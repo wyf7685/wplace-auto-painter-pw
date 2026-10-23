@@ -1,6 +1,6 @@
 import contextlib
 import dataclasses
-import datetime
+import datetime as dt
 import enum
 import functools
 from contextvars import ContextVar
@@ -257,9 +257,9 @@ class Highlight:
     def _(cls, data: tuple[object]) -> str:
         return cls._seq(map(cls.apply, data), "()")
 
-    @register(datetime.datetime)
+    @register(dt.datetime)
     @classmethod
-    def _(cls, data: datetime.datetime) -> str:
+    def _(cls, data: dt.datetime) -> str:
         attrs = [cls.apply(getattr(data, name)) for name in DATETIME_FIELDS]
         if data.tzinfo is not None:
             attrs.append(style.ly(data.tzinfo))

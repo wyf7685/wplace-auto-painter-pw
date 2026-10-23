@@ -6,12 +6,12 @@ readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
   "anyio>=4.15.1",
-  "ayafileio>=1.11.1",
+  "ayafileio>=1.15.0",
   "bot7685-ext==0.6.0",
-  "httpx2>=2.13.1",
+  "httpx2>=2.16.0",
   "loguru>=0.7.3",
   "playwright==1.55.0",
-  "pydantic>=2.13.5",
+  "pydantic>=2.14.1",
   "packaging>=26.3",
   "pyside6>=6.11.2",
   "pyside6-fluent-widgets>=1.11.3",
@@ -25,9 +25,9 @@ dev = [
   { include-group = "lint" },
   { include-group = "build" },
   { include-group = "test" },
-  "poethepoet>=0.48.0",
+  "poethepoet>=0.49.0",
 ]
-lint = ["ruff>=0.16.10", "prek>=0.5.4", "ty>=0.0.84"]
+lint = ["ruff>=0.17.2", "prek>=0.5.7", "ty>=0.0.91"]
 build = ["pyinstaller>=6.22.3"]
 test = ["pytest>=8.4.0"]
 
