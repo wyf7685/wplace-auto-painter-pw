@@ -7,9 +7,9 @@ import sys
 import threading
 import time
 import types
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Generator
 from json import JSONEncoder
-from typing import TYPE_CHECKING, Any, Literal, NotRequired, Self, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Literal, NotRequired, Self, TypedDict, cast, overload
 
 import anyio
 from pydantic import BaseModel, Field, SecretStr
@@ -18,6 +18,13 @@ from tzlocal import get_localzone
 from app.log import escape_tag, logger
 
 type AsyncCallable[**P, R] = Callable[P, Coroutine[None, None, R]]
+
+
+def copy_params[**P, R](
+    source: Callable[P, object],
+    target: Callable[..., R],
+) -> Callable[P, R]:
+    return cast("Callable[P, R]", functools.update_wrapper(target, source))
 
 
 class _SubprocessOptions(TypedDict):
@@ -224,6 +231,7 @@ class SecretStrEncoder(JSONEncoder):
 
 
 type _ValidLogLevel = Literal["TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"]
+type _ExceptionOpt = BaseException | bool | None
 _valid_log_levels: set[_ValidLogLevel] = {
     "TRACE",
     "DEBUG",
@@ -233,20 +241,36 @@ _valid_log_levels: set[_ValidLogLevel] = {
     "ERROR",
     "CRITICAL",
 }
+_valid_option_keys: set[str] = {param for param in inspect.signature(logger.opt).parameters if param != "self"}
 
 
 class LoggerWrapper:
     def __init__(self, logger_name: str) -> None:
         self.logger_name = escape_tag(logger_name)
+        self.logger = logger
+        self._opt: dict[str, Any] = {}
+
+    def _opt_impl(self, **options: Any) -> LoggerWrapper:
+        opt = self._opt | {k: v for k, v in options.items() if k in _valid_option_keys}
+        new_wrapper = LoggerWrapper(self.logger_name)
+        new_wrapper._opt = opt
+        return new_wrapper
+
+    opt = copy_params(logger.opt, _opt_impl)
 
     def log(
         self,
         level: _ValidLogLevel,
         message: str,
-        exception: Exception | bool | None = None,
+        exception: _ExceptionOpt = None,
         depth: int = 1,
     ) -> None:
-        logger.opt(colors=True, exception=exception, depth=depth).log(level, f"<lm>{self.logger_name}</lm> | {message}")
+        opt: dict[str, Any] = self._opt | {
+            "colors": True,
+            "exception": exception,
+            "depth": self._opt.get("depth", 0) + depth,
+        }
+        self.logger.opt(**opt).log(level, f"<lm>{self.logger_name}</lm> | {message}")
 
     def exception(self, message: str, /) -> None:
         self.log("ERROR", message, exception=True, depth=2)
@@ -255,21 +279,21 @@ class LoggerWrapper:
 
     if TYPE_CHECKING:
 
-        def trace(self, message: str, /, exception: Exception | bool | None = None) -> None: ...
-        def debug(self, message: str, /, exception: Exception | bool | None = None) -> None: ...
-        def info(self, message: str, /, exception: Exception | bool | None = None) -> None: ...
-        def success(self, message: str, /, exception: Exception | bool | None = None) -> None: ...
-        def warning(self, message: str, /, exception: Exception | bool | None = None) -> None: ...
-        def error(self, message: str, /, exception: Exception | bool | None = None) -> None: ...
-        def critical(self, message: str, /, exception: Exception | bool | None = None) -> None: ...
+        def trace(self, message: str, /, exception: _ExceptionOpt = None) -> None: ...
+        def debug(self, message: str, /, exception: _ExceptionOpt = None) -> None: ...
+        def info(self, message: str, /, exception: _ExceptionOpt = None) -> None: ...
+        def success(self, message: str, /, exception: _ExceptionOpt = None) -> None: ...
+        def warning(self, message: str, /, exception: _ExceptionOpt = None) -> None: ...
+        def error(self, message: str, /, exception: _ExceptionOpt = None) -> None: ...
+        def critical(self, message: str, /, exception: _ExceptionOpt = None) -> None: ...
     else:
 
-        def __getattr__(self, item: str) -> Callable[[str, Exception | None], None]:
+        def __getattr__(self, item: str) -> Callable[[str, _ExceptionOpt], None]:
             level = item.upper()
             if level not in _valid_log_levels:
                 raise AttributeError(f"Invalid log level: {item}")
 
-            def method(message: str, exception: Exception | None = None) -> None:
+            def method(message: str, exception: _ExceptionOpt = None) -> None:
                 self.log(level, message, exception=exception, depth=2)
 
             setattr(self, item, method)
@@ -278,3 +302,22 @@ class LoggerWrapper:
 
 def logger_wrapper(logger_name: str, /) -> LoggerWrapper:
     return LoggerWrapper(logger_name)
+
+
+@overload
+def flatten_exception_group[T: BaseException](exc: BaseExceptionGroup[T]) -> Generator[T]: ...
+@overload
+def flatten_exception_group[T: BaseException](exc: BaseExceptionGroup[T] | T) -> Generator[T]: ...
+
+
+def flatten_exception_group[T: BaseException](
+    exc: BaseExceptionGroup[T] | T,
+) -> Generator[T]:
+    if not isinstance(exc, BaseExceptionGroup):
+        yield exc
+        return
+
+    if TYPE_CHECKING:
+        exc = cast("BaseExceptionGroup[T]", exc)
+    for child in exc.exceptions:
+        yield from flatten_exception_group(child)

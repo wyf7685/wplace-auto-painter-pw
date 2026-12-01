@@ -6,6 +6,7 @@ if TYPE_CHECKING:
     from .color import parse_rgb_str as parse_rgb_str
     from .func import PerfLog as PerfLog
     from .func import SecretStrEncoder as SecretStrEncoder
+    from .func import flatten_exception_group as flatten_exception_group
     from .func import is_token_expired as is_token_expired
     from .func import logger_wrapper as logger_wrapper
     from .func import subprocess_options as subprocess_options
@@ -18,6 +19,7 @@ _LOCATION = {
     "parse_rgb_str": "color",
     "PerfLog": "func",
     "SecretStrEncoder": "func",
+    "flatten_exception_group": "func",
     "is_token_expired": "func",
     "logger_wrapper": "func",
     "subprocess_options": "func",
@@ -31,6 +33,7 @@ __all__ = [
     "PerfLog",
     "SecretStrEncoder",
     "draw_ansi",
+    "flatten_exception_group",
     "is_token_expired",
     "logger_wrapper",
     "parse_rgb_str",

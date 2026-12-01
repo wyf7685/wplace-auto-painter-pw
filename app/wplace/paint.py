@@ -13,7 +13,7 @@ from app.config import Config, UserConfig
 from app.exception import PaintFinished, PaintRequestFailed, ShouldQuit, TokenExpired
 from app.log import escape_tag, log_prefix_width, logger
 from app.schemas import TemplateConfig, WplaceUserInfo
-from app.utils import Highlight, draw_ansi, is_token_expired, logger_wrapper
+from app.utils import Highlight, draw_ansi, flatten_exception_group, is_token_expired, logger_wrapper
 from app.wplace.page import CANVAS_ZOOM, UserContext, WplacePage
 from app.wplace.paint_input import PAINT_INPUT_HANDLERS
 from app.wplace.paint_input.common import Pixel
@@ -272,23 +272,24 @@ class Painter:
     async def _run_once_with_catch(self) -> float | None:
         try:
             wait_secs = await self._run_once()
-        except PaintFinished as error:
-            self.log.warning(f"{type(error).__name__}: {error}; exiting paint loop")
-            return None
-        except ShouldQuit:
+        except* PaintFinished as exc_group:
+            first_exc = next(flatten_exception_group(exc_group))
+            self.log.warning(f"{type(first_exc).__name__}: {first_exc}; exiting paint loop")
+            wait_secs = None
+        except* ShouldQuit:
             raise
-        except PaintRequestFailed:
+        except* PaintRequestFailed:
             wait_secs = random.uniform(5, 10) * 60
             self.log.exception("Paint request failed")
-            self.log.info(f"Sleeping for <y>{wait_secs / 60:.2f}</> minutes before retrying...")
-        except httpx2.RequestError:
+            self.log.warning(f"Sleeping for <y>{wait_secs / 60:.2f}</> minutes before retrying...")
+        except* httpx2.RequestError:
             wait_secs = random.uniform(0.5, 1.5) * 60  # 0.5-1.5 minutes
             self.log.exception("Request error occurred")
-            self.log.info(f"Maybe network issue? Sleeping for <y>{wait_secs / 60:.2f}</> minutes before retrying...")
-        except Exception:
+            self.log.warning(f"Maybe network issue? Sleeping for <y>{wait_secs / 60:.2f}</> minutes before retrying...")
+        except* Exception:
             wait_secs = random.uniform(1, 3) * 60  # 1-3 minutes
             self.log.exception("An error occurred")
-            self.log.info(f"Sleeping for <y>{wait_secs / 60:.2f}</> minutes before retrying...")
+            self.log.warning(f"Sleeping for <y>{wait_secs / 60:.2f}</> minutes before retrying...")
         return wait_secs
 
     async def run(self) -> None:
