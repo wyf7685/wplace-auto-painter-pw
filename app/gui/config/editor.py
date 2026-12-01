@@ -5,6 +5,7 @@ lazy from copy import deepcopy
 lazy from pathlib import Path
 lazy from typing import Any, Literal
 
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QHBoxLayout, QMessageBox, QSplitter, QVBoxLayout, QWidget
 lazy from pydantic import ValidationError
 lazy from PySide6.QtCore import Qt, QTimer
@@ -68,6 +69,8 @@ class _ConfigFieldError(ValueError):
 
 class ConfigEditorWidget(QWidget):
     """Fluent configuration editor with modular widgets and pydantic validation."""
+
+    config_saved = Signal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -665,6 +668,7 @@ class ConfigEditorWidget(QWidget):
                 )
             return result
         else:
+            self.config_saved.emit()
             if show_message:
                 InfoBar.success(
                     title=tr("config.save.success.title"),

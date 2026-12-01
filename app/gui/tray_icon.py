@@ -4,6 +4,7 @@ from PySide6.QtWidgets import QSystemTrayIcon
 lazy from qfluentwidgets import Action, FluentIcon, SystemTrayMenu
 
 lazy from app.i18n import tr
+lazy from app.log import logger
 
 
 class AppTrayIcon(QSystemTrayIcon):
@@ -33,7 +34,12 @@ class AppTrayIcon(QSystemTrayIcon):
 
         menu.addSeparator()
         exit_action = Action(FluentIcon.POWER_BUTTON, tr("tray.exit"))
-        exit_action.triggered.connect(on_exit)
+
+        def exit_triggered() -> None:
+            logger.info("User triggered tray exit action")
+            on_exit()
+
+        exit_action.triggered.connect(exit_triggered)
         menu.addAction(exit_action)
         self.setContextMenu(menu)
         self.set_runtime_state("stopped")

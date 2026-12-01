@@ -80,7 +80,7 @@
   "config.global.language": "Application Language",
   "config.global.proxy": "Proxy",
   "config.flag.check_update": "Check update",
-  "config.flag.check_update.tooltip": "Automatically check for updates",
+  "config.flag.check_update.tooltip": "Check after startup or enabling this option, then every 6 hours. Changes take effect after saving.",
   "config.flag.disable_notifications": "Disable notifications",
   "config.flag.disable_notifications.tooltip": "Disable desktop notifications (not recommended)",
   "config.users.title": "Users",
