@@ -69,6 +69,7 @@ class Controller:
         self._ready_file = ready_file
         self._tray_hint_shown = False
         self._update_exit_preapproved = False
+        self._exit_source = "event_loop"
         self._startup_paint_filter: _StartupPaintFilter | None = None
 
         self._instance_lock = QLockFile(str(DATA_DIR / f".{APP_NAME}.lock"))
@@ -86,6 +87,10 @@ class Controller:
         self._update_timer = QTimer(self.app)
         self._update_timer.setInterval(UPDATE_CHECK_INTERVAL_MS)
         self._update_timer.timeout.connect(self._automatic_update_check)
+        self._initial_update_timer = QTimer(self.app)
+        self._initial_update_timer.setSingleShot(True)
+        self._initial_update_timer.setInterval(1000)
+        self._initial_update_timer.timeout.connect(self._automatic_update_check)
         self.window = MainWindow(
             self.icon,
             latest_log_sequence=self.bridge.latest_sequence,
@@ -93,8 +98,9 @@ class Controller:
             on_stop=self.stop_runtime,
             on_save=self.save_config,
             on_update=self.handle_update_action,
-            on_exit=self.exit_app,
+            on_exit=lambda: self.exit_app(source="window"),
         )
+        self.window.config_editor.config_saved.connect(self._sync_auto_update_checks)
         if startup_marks is not None:
             startup_marks.append(("window_construction", perf_counter()))
             self._startup_paint_filter = _StartupPaintFilter(self.window, startup_marks)
@@ -111,14 +117,14 @@ class Controller:
         self.updater.state_changed.connect(self.window.set_update_state)
         self.updater.progress_changed.connect(self.window.set_update_progress)
         self.updater.error_occurred.connect(self._handle_update_error)
-        self.updater.restart_requested.connect(self.exit_app)
+        self.updater.restart_requested.connect(lambda: self.exit_app(source="update_restart"))
         self.app.aboutToQuit.connect(self.save_gui_state)
         self.tray.setToolTip(APP_NAME)
         self.tray.setup_menu(
             on_show=self.window.show_main_window,
             on_start=self.start_runtime,
             on_stop=self.stop_runtime,
-            on_exit=self.exit_app,
+            on_exit=lambda: self.exit_app(source="tray"),
         )
         if startup_marks is not None:
             startup_marks.append(("controller_ready", perf_counter()))
@@ -134,9 +140,7 @@ class Controller:
         if self._ready_file is not None:
             QTimer.singleShot(0, self._mark_update_ready)
         QTimer.singleShot(250, self.updater.cleanup_old_helpers)
-        if self._auto_update_check_enabled():
-            QTimer.singleShot(1000, self._automatic_update_check)
-            self._update_timer.start()
+        self._sync_auto_update_checks()
 
         exit_code = self.app.exec()
         self.tray.hide()
@@ -145,7 +149,7 @@ class Controller:
         self.runtime.join(timeout=10)
         self.bridge.stop()
         self._instance_lock.unlock()
-        logger.info("GUI exited")
+        logger.info("GUI exited; exit_code={}, source={}", exit_code, self._exit_source)
         sys.exit(exit_code)
 
     @staticmethod
@@ -161,6 +165,8 @@ class Controller:
     def _auto_update_check_enabled() -> bool:
         try:
             return Config.load().check_update
+        except FileNotFoundError:
+            return bool(Config.model_fields["check_update"].default)
         except Exception:
             logger.exception(
                 "Failed to read automatic update setting; config_file={!s}; disabling automatic update checks",
@@ -168,8 +174,16 @@ class Controller:
             )
             return False
 
+    def _sync_auto_update_checks(self) -> None:
+        if not self._auto_update_check_enabled():
+            self._initial_update_timer.stop()
+            self._update_timer.stop()
+        elif not self._update_timer.isActive():
+            self._initial_update_timer.start()
+            self._update_timer.start()
+
     def _automatic_update_check(self) -> None:
-        if self.updater.state in {"idle", "current", "error"}:
+        if self._update_timer.isActive() and self.updater.state in {"idle", "current", "error"}:
             self.updater.check(notify_errors=False)
 
     def _mark_update_ready(self) -> None:
@@ -185,6 +199,7 @@ class Controller:
                 ready_file,
                 get_version_display(),
             )
+            self._exit_source = "update_readiness_failure"
             self.app.exit(1)
 
     @staticmethod
@@ -369,12 +384,16 @@ class Controller:
                 return False
         return True
 
-    def exit_app(self) -> None:
+    def exit_app(self, *, source: str = "application") -> None:
+        logger.info("GUI exit requested; source={}, update_preapproved={}", source, self._update_exit_preapproved)
         if self._update_exit_preapproved:
             self._update_exit_preapproved = False
         elif not self._confirm_unsaved_changes():
+            logger.info("GUI exit blocked by unsaved configuration; source={}", source)
             return
 
+        self._exit_source = source
+        logger.info("GUI exit accepted; source={}; stopping runtime and quitting application", source)
         self.runtime.stop()
         self.window.allow_exit()
         self.app.quit()

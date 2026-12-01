@@ -5,6 +5,7 @@ from PySide6.QtWidgets import QHBoxLayout, QWidget
 lazy from qfluentwidgets import CaptionLabel, PrimaryPushButton, PushButton
 
 lazy from app.i18n import tr
+lazy from app.log import logger
 
 
 class ToolRowWidget(QWidget):
@@ -33,7 +34,12 @@ class ToolRowWidget(QWidget):
         self.start_btn.clicked.connect(on_start)
         self.stop_btn.clicked.connect(on_stop)
         self.save_btn.clicked.connect(on_save)
-        self.exit_btn.clicked.connect(on_exit)
+
+        def exit_clicked() -> None:
+            logger.info("User clicked GUI exit button")
+            on_exit()
+
+        self.exit_btn.clicked.connect(exit_clicked)
 
         layout.addWidget(self.start_btn)
         layout.addWidget(self.stop_btn)

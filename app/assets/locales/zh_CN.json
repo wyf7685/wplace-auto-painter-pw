@@ -80,7 +80,7 @@
   "config.global.language": "应用语言",
   "config.global.proxy": "代理",
   "config.flag.check_update": "检查更新",
-  "config.flag.check_update.tooltip": "自动检查更新",
+  "config.flag.check_update.tooltip": "启动或启用此选项后检查一次，之后每 6 小时检查。修改在保存后生效。",
   "config.flag.disable_notifications": "禁用通知",
   "config.flag.disable_notifications.tooltip": "禁用桌面通知（不推荐）",
   "config.users.title": "用户",
