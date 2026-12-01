@@ -6,13 +6,13 @@ lazy from app.exception import AppException
 lazy from app.log import logger
 lazy from app.version import get_app_version
 
+lazy from .paint import setup_paint
+
 
 async def run_painter(on_user_failed: Callable[[str], None] | None = None) -> bool:
     logger.opt(colors=True).info(f"Starting painter loop (version=<c>{get_app_version()}</>)")
 
     ensure_config_ready()
-
-    from .paint import setup_paint
 
     failed = False
     try:

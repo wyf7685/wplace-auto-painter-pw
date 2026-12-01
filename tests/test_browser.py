@@ -1,14 +1,12 @@
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
 import anyio
 import pytest
+lazy from playwright.async_api import BrowserType, Playwright
 
 import app.browser.manager as manager
-
-if TYPE_CHECKING:
-    from playwright.async_api import BrowserType, Playwright
 
 
 class FakePlaywright:

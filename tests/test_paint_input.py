@@ -11,6 +11,7 @@ from app.exception import PaintFinished, TokenExpired
 from app.wplace.page import WplacePage
 from app.wplace.paint_input.common import Pixel
 from app.wplace.paint_input.space_drag_retrace import plan_space_drag_strokes
+lazy from app.wplace.page import page as page_module
 
 
 def _bresenham(start: tuple[int, int], end: tuple[int, int]) -> set[tuple[int, int]]:
@@ -203,8 +204,6 @@ def _wplace_page(
 
 @pytest.mark.parametrize("overshoot", [False, True])
 def test_map_drag_preserves_requested_displacement(monkeypatch: pytest.MonkeyPatch, overshoot: bool) -> None:
-    from app.wplace.page import page as page_module
-
     async def no_sleep(delay: float) -> None:
         pass
 

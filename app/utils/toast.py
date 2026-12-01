@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from app.const import APP_ID, APP_NAME_HUMAN_READABLE, assets
 from app.log import logger
+lazy from app.config import Config
 
 if TYPE_CHECKING:
     from windows_toasts import ToastDuration as Duration
@@ -34,6 +35,8 @@ else:
 
 _WINDOWS_TOASTS_AVAILABLE = False
 if sys.platform == "win32":
+    lazy import winreg
+
     try:
         import winerror
         from windows_toasts import (
@@ -96,8 +99,6 @@ if _WINDOWS_TOASTS_AVAILABLE:
 
     @functools.cache
     def _ensure_aumid() -> None:
-        import winreg
-
         key_path = f"SOFTWARE\\Classes\\AppUserModelId\\{APP_ID}"
         with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, key_path) as master_key:
             winreg.SetValueEx(master_key, "DisplayName", 0, winreg.REG_SZ, APP_NAME_HUMAN_READABLE)
@@ -105,8 +106,6 @@ if _WINDOWS_TOASTS_AVAILABLE:
 
     def _is_disabled() -> bool:
         """Return ``True`` if notifications are disabled."""
-        from app.config import Config
-
         try:
             _ensure_aumid()
         except Exception:

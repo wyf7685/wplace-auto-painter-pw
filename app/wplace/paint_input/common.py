@@ -1,14 +1,13 @@
 import random
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, NamedTuple
+from typing import NamedTuple
 
 import anyio
 from bot7685_ext.wplace.consts import COLORS_NAME
 
-if TYPE_CHECKING:
-    from app.utils.func import LoggerWrapper
-    from app.wplace.page import WplacePage
-    from app.wplace.page.panel import PaintPanel
+lazy from app.utils.func import LoggerWrapper
+lazy from app.wplace.page import WplacePage
+lazy from app.wplace.page.panel import PaintPanel
 
 SPACE_DRAG_MAX_RADIUS = 20
 

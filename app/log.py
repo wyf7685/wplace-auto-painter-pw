@@ -8,6 +8,7 @@ lazy from collections.abc import Callable
 import loguru
 
 from app.const import LOGS_DIR
+lazy from app.config import Config
 
 logger: loguru.Logger = loguru.logger
 
@@ -65,8 +66,6 @@ logger.remove()
 
 @functools.cache
 def get_log_level() -> int:
-    from app.config import Config
-
     return logger.level(Config.load().log_level).no
 
 

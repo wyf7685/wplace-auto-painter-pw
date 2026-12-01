@@ -38,7 +38,15 @@ lazy from pathlib import Path
 
 lazy import anyio
 lazy from playwright._impl._errors import TimeoutError as PlaywrightTimeoutError
-lazy from playwright.async_api import Browser, BrowserContext, BrowserType, Playwright, ProxySettings, ViewportSize
+lazy from playwright.async_api import (
+    Browser,
+    BrowserContext,
+    BrowserType,
+    Playwright,
+    ProxySettings,
+    ViewportSize,
+    async_playwright,
+)
 
 lazy from app.config import Config
 lazy from app.exception import BrowserNotAvailable
@@ -110,8 +118,6 @@ async def _ensure_playwright() -> Playwright:
     async with state.instance_lock:
         if state.instance is not None:
             return state.instance
-
-        from playwright.async_api import async_playwright
 
         setup_playwright_env()
         logger.debug("Starting Playwright...")
@@ -362,6 +368,4 @@ async def create_playwright_context() -> AsyncGenerator[None]:
 
 @functools.cache
 def pw_timeout_error() -> type[PlaywrightTimeoutError]:
-    from playwright._impl._errors import TimeoutError as PlaywrightTimeoutError
-
     return PlaywrightTimeoutError

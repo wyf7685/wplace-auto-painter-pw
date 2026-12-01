@@ -96,8 +96,6 @@ class MainWindow(FluentWindow):
     @override
     def switchTo(self, interface: QWidget) -> None:
         if interface is self.about_page and self._about_content is None:
-            from .about_page import AboutPage
-
             content = AboutPage(self.windowIcon(), self._on_update, self.about_page)
             layout = QVBoxLayout(self.about_page)
             layout.setContentsMargins(0, 0, 0, 0)
