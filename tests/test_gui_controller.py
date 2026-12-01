@@ -54,7 +54,31 @@ def _run_scenario(tmp_path: Path, script: str) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_first_run_and_saved_preferences_control_pending_update_checks(tmp_path: Path) -> None:
+def test_first_run_checks_updates_from_controller_run(tmp_path: Path) -> None:
+    _run_scenario(
+        tmp_path,
+        """
+        def check_updates(*, notify_errors):
+            checks.append(notify_errors)
+            controller.exit_app(source="startup_check")
+
+        controller.updater.check = check_updates
+        QTimer.singleShot(5000, lambda: controller.app.exit(3))
+        try:
+            controller.run()
+        except SystemExit as exc:
+            assert exc.code == 0
+        else:
+            raise AssertionError("Controller.run must exit")
+        assert checks == [False]
+        assert not constants.CONFIG_FILE.exists()
+        assert not any(record["level"].no >= 40 for record in messages)
+        logger.complete()
+        """,
+    )
+
+
+def test_saved_preferences_control_pending_update_checks(tmp_path: Path) -> None:
     _run_scenario(
         tmp_path,
         """
@@ -146,20 +170,36 @@ def test_exit_actions_log_cancelled_failed_save_and_completed_exit(tmp_path: Pat
                 try:
                     assert controller.window.isVisible()
                     editor = controller.window.config_editor
+                    save_results = []
+                    save_to_disk = editor.save_to_disk
+
+                    def record_save(*, show_message):
+                        result = save_to_disk(show_message=show_message)
+                        save_results.append(result)
+                        return result
+
+                    editor.save_to_disk = record_save
                     editor.proxy_edit.setText("http://localhost:8080")
                     QMessageBox.question = staticmethod(lambda *args: QMessageBox.StandardButton.Cancel)
                     trigger_exit()
                     assert not controller.window._allow_close
                     assert editor.has_unsaved_changes()
+                    assert save_results == []
 
                     QMessageBox.question = staticmethod(lambda *args: QMessageBox.StandardButton.Save)
                     trigger_exit()
+                    assert len(save_results) == 1
+                    assert not save_results[0].success
+                    assert save_results[0].field == "token"
+                    controller.app.processEvents()
+                    assert controller.app.focusWidget() is editor.user_detail_card.token_edit
                     assert not controller.window._allow_close
                     assert not constants.CONFIG_FILE.exists()
 
                     QMessageBox.question = staticmethod(lambda *args: QMessageBox.StandardButton.Discard)
                     trigger_exit()
                     assert controller.window._allow_close
+                    assert len(save_results) == 1
                 except BaseException:
                     traceback.print_exc()
                     controller.app.exit(2)
