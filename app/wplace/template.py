@@ -1,11 +1,12 @@
-import anyio
-import bot7685_ext.wplace
-import httpx2
+lazy import anyio
+lazy import bot7685_ext.wplace
+lazy import httpx2
 
-from app.config import Config
 from app.log import logger
-from app.schemas import TemplateConfig, WplacePixelCoords
-from app.utils import PerfLog, parse_rgb_str, with_retry, with_semaphore
+from app.utils import PerfLog
+lazy from app.config import Config
+lazy from app.schemas import TemplateConfig, WplacePixelCoords
+lazy from app.utils import parse_rgb_str, with_retry, with_semaphore
 
 logger = logger.opt(colors=True)
 

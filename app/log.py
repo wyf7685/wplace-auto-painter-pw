@@ -1,9 +1,9 @@
 import functools
-import inspect
 import logging
 import re
 import sys
-from collections.abc import Callable
+lazy import inspect
+lazy from collections.abc import Callable
 
 import loguru
 

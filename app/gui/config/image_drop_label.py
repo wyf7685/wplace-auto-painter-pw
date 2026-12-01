@@ -1,8 +1,9 @@
-from pathlib import Path
 from typing import override
+lazy from pathlib import Path
 
 from PySide6.QtCore import QPoint, QPointF, QRect, Qt, Signal
-from PySide6.QtGui import (
+from PySide6.QtWidgets import QLabel, QSizePolicy, QWidget
+lazy from PySide6.QtGui import (
     QDragEnterEvent,
     QDropEvent,
     QMouseEvent,
@@ -12,11 +13,10 @@ from PySide6.QtGui import (
     QResizeEvent,
     QWheelEvent,
 )
-from PySide6.QtWidgets import QLabel, QSizePolicy, QWidget
-from qfluentwidgets import isDarkTheme, qconfig, themeColor
+lazy from qfluentwidgets import isDarkTheme, qconfig, themeColor
 
-from app.i18n import tr
-from app.log import logger
+lazy from app.i18n import tr
+lazy from app.log import logger
 
 _MIN_SCALE = 0.1
 _MAX_SCALE = 8.0
@@ -66,9 +66,19 @@ class ImageDropLabel(QLabel):
         self._is_drawing = False
 
     def _update_style(self) -> None:
-        border_color = "rgba(255, 255, 255, 0.3)" if isDarkTheme() else "rgba(0, 0, 0, 0.2)"
-        text_color = "white" if isDarkTheme() else "black"
-        hover_bg = "rgba(255, 255, 255, 0.05)" if isDarkTheme() else "rgba(0, 0, 0, 0.03)"
+        border_color, text_color, hover_bg = (
+            (
+                "rgba(255, 255, 255, 0.3)",
+                "white",
+                "rgba(255, 255, 255, 0.05)",
+            )
+            if isDarkTheme()
+            else (
+                "rgba(0, 0, 0, 0.2)",
+                "black",
+                "rgba(0, 0, 0, 0.03)",
+            )
+        )
 
         self.setStyleSheet(f"""
             ImageDropLabel {{

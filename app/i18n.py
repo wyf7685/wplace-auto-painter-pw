@@ -1,8 +1,8 @@
-import json
-from collections.abc import Mapping
 from typing import ClassVar, Final, Literal, get_args
+lazy import json
+lazy from collections.abc import Mapping
 
-from app.const import assets
+lazy from app.const import assets
 
 type LanguageCode = Literal["zh_CN", "en_US"]
 type Translations = Mapping[str, str]

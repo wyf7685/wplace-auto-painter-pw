@@ -10,23 +10,23 @@ with contextlib.redirect_stdout(None):
     importlib.import_module("qfluentwidgets")
 
 from PySide6.QtCore import QEvent, QLockFile, QObject, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPixmap
-from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
-from qfluentwidgets import InfoBar, InfoBarPosition, Theme, setTheme
+lazy from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPixmap
+lazy from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
+lazy from qfluentwidgets import InfoBar, InfoBarPosition, Theme, setTheme
 
-from app.config import Config
-from app.const import APP_NAME, CONFIG_FILE, DATA_DIR, REPOSITORY_RELEASES_URL, assets
-from app.exception import ConfigError
-from app.i18n import tr
-from app.log import logger
-from app.version import get_version_display
+lazy from app.config import Config
+lazy from app.const import APP_NAME, CONFIG_FILE, DATA_DIR, REPOSITORY_RELEASES_URL, assets
+lazy from app.exception import ConfigError
+lazy from app.i18n import tr
+lazy from app.log import logger
+lazy from app.version import get_version_display
 
-from .logging import LogBridge
-from .main_window import MainWindow
-from .runtime import TaskRuntime
-from .state import GUIState
-from .tray_icon import AppTrayIcon
-from .update_controller import GuiUpdateController
+lazy from .logging import LogBridge
+lazy from .main_window import MainWindow
+lazy from .runtime import TaskRuntime
+lazy from .state import GUIState
+lazy from .tray_icon import AppTrayIcon
+lazy from .update_controller import GuiUpdateController
 
 UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
 

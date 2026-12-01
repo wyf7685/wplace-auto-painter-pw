@@ -1,6 +1,6 @@
 [environment]
 root = ["."]
-python-version = "3.14"
+python-version = "3.15"
 python-platform = "all"
 
 [[overrides]]

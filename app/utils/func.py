@@ -1,19 +1,19 @@
-import base64
-import datetime as dt
-import functools
 import inspect
-import subprocess
-import sys
-import threading
-import time
-import types
-from collections.abc import Callable, Coroutine, Generator
 from json import JSONEncoder
 from typing import TYPE_CHECKING, Any, Literal, NotRequired, Self, TypedDict, cast, overload
+lazy import base64
+lazy import datetime as dt
+lazy import functools
+lazy import subprocess
+lazy import sys
+lazy import threading
+lazy import time
+lazy import types
+lazy from collections.abc import Callable, Coroutine, Generator
 
-import anyio
 from pydantic import BaseModel, Field, SecretStr
-from tzlocal import get_localzone
+lazy import anyio
+lazy from tzlocal import get_localzone
 
 from app.log import escape_tag, logger
 

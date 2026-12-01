@@ -1,27 +1,24 @@
 import contextlib
-import functools
-import hashlib
-import json
-from pathlib import Path
-from typing import TYPE_CHECKING, Self
+lazy import functools
+lazy import hashlib
+lazy import json
+lazy from collections.abc import AsyncGenerator
+lazy from pathlib import Path
+lazy from typing import Self
 
-import anyio
-import anyio.to_thread
-from pydantic import SecretStr
+lazy import anyio
+lazy import anyio.to_thread
+lazy from playwright.async_api import BrowserContext, Page
+lazy from pydantic import SecretStr
 
-from app.browser import get_persistent_context
-from app.config import Config
-from app.const import APP_NAME_HUMAN_READABLE, USER_CONTEXT_DIR, assets
-from app.exception import FetchFailed, TokenExpired
-from app.i18n import tr
-from app.log import logger
-from app.schemas import UserConfig, WplaceCredentials, WplaceUserInfo
-from app.utils import Highlight, logger_wrapper
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
-
-    from playwright.async_api import BrowserContext, Page
+lazy from app.browser import get_persistent_context
+lazy from app.config import Config
+lazy from app.const import APP_NAME_HUMAN_READABLE, USER_CONTEXT_DIR, assets
+lazy from app.exception import FetchFailed, TokenExpired
+lazy from app.i18n import tr
+lazy from app.log import logger
+lazy from app.schemas import UserConfig, WplaceCredentials, WplaceUserInfo
+lazy from app.utils import Highlight, logger_wrapper, toast
 
 
 @contextlib.asynccontextmanager
@@ -61,8 +58,6 @@ class UserContext:
             self._context = None
 
     async def notify_open_browser(self) -> None:
-        from app.utils import toast
-
         self.log.debug("Sending notification for opening browser...")
         clicked = await anyio.to_thread.run_sync(
             functools.partial(

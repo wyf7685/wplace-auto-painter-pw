@@ -34,7 +34,7 @@ jobs:
       - name: Setup uv
         uses: astral-sh/setup-uv@v7
         with:
-          python-version: "3.14"
+          python-version: "3.15"
           enable-cache: true
 
       - name: Install Linux Qt dependencies
@@ -75,7 +75,7 @@ jobs:
       - name: Setup uv
         uses: astral-sh/setup-uv@v7
         with:
-          python-version: "3.14"
+          python-version: "3.15"
           enable-cache: true
 
       - name: Install dependencies
@@ -153,7 +153,7 @@ jobs:
       - name: Setup uv
         uses: astral-sh/setup-uv@v7
         with:
-          python-version: "3.14"
+          python-version: "3.15"
           enable-cache: true
 
       - name: Install dependencies

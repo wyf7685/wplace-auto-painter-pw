@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
 
 import app.gui.config.editor as editor_module
 import app.gui.controller as controller_module
-import app.wplace as wplace_module
+import app.gui.runtime as runtime_module
 from app.gui.config.area_editor_dialog import AreaEditorDialog
 from app.gui.controller import Controller
 from app.gui.main_window import MainWindow
@@ -167,7 +167,7 @@ def test_runtime_reports_failed_painter_as_error(
     async def failed_painter(_on_user_failed: Any = None) -> bool:
         return False
 
-    monkeypatch.setattr(wplace_module, "run_painter", failed_painter)
+    monkeypatch.setattr(runtime_module, "run_painter", failed_painter)
     runtime = TaskRuntime()
     states: list[str] = []
     runtime.signals.state_changed.connect(states.append)
@@ -188,7 +188,7 @@ def test_runtime_emits_user_failure_without_error_state(
         on_user_failed("failed-user")
         return True
 
-    monkeypatch.setattr(wplace_module, "run_painter", partially_failed_painter)
+    monkeypatch.setattr(runtime_module, "run_painter", partially_failed_painter)
     runtime = TaskRuntime()
     states: list[str] = []
     failed_users: list[str] = []

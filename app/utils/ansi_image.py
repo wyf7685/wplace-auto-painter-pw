@@ -1,7 +1,7 @@
-import shutil
-from collections.abc import Callable
+lazy import shutil
+lazy from collections.abc import Callable
 
-from bot7685_ext.wplace import template_dimensions, template_thumbnail_rgba
+lazy from bot7685_ext.wplace import template_dimensions, template_thumbnail_rgba
 
 type Cols = int
 type Rows = int

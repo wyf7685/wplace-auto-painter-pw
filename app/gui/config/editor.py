@@ -1,14 +1,14 @@
-import json
-import shutil
-from copy import deepcopy
-from dataclasses import dataclass
-from pathlib import Path
-from typing import Any, Literal
+import dataclasses
+lazy import json
+lazy import shutil
+lazy from copy import deepcopy
+lazy from pathlib import Path
+lazy from typing import Any, Literal
 
-from pydantic import ValidationError
-from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QHBoxLayout, QMessageBox, QSplitter, QVBoxLayout, QWidget
-from qfluentwidgets import (
+lazy from pydantic import ValidationError
+lazy from PySide6.QtCore import Qt, QTimer
+lazy from qfluentwidgets import (
     BodyLabel,
     CheckBox,
     ComboBox,
@@ -23,18 +23,18 @@ from qfluentwidgets import (
     SubtitleLabel,
 )
 
-from app.config import Config, export_config_schema
-from app.const import CONFIG_FILE, TEMPLATES_DIR
-from app.i18n import lang, tr
-from app.log import logger
-from app.schemas import WplacePixelCoords
+lazy from app.config import Config, export_config_schema
+lazy from app.const import CONFIG_FILE, TEMPLATES_DIR
+lazy from app.i18n import lang, tr
+lazy from app.log import logger
+lazy from app.schemas import WplacePixelCoords
 
-from .constants import BROWSER_TYPES, LANGUAGE_CODES, LOG_LEVELS
-from .help_hint import help_field_label
-from .user_detail_card import UserDetailCard
-from .user_draft import default_user, normalize_user
+lazy from .constants import BROWSER_TYPES, LANGUAGE_CODES, LOG_LEVELS
+lazy from .help_hint import help_field_label
+lazy from .user_detail_card import UserDetailCard
+lazy from .user_draft import default_user, normalize_user
 
-ConfigField = Literal[
+type ConfigField = Literal[
     "identifier",
     "token",
     "template_file_id",
@@ -48,7 +48,7 @@ ConfigField = Literal[
 ]
 
 
-@dataclass(frozen=True, slots=True)
+@dataclasses.dataclass(frozen=True, slots=True)
 class ConfigSaveResult:
     error: str | None = None
     user_index: int | None = None

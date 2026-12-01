@@ -1,13 +1,14 @@
-from pathlib import Path
+lazy from pathlib import Path
 
-from PySide6.QtCore import QRect, Qt
-from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QWidget
-from qfluentwidgets import BodyLabel, InfoBar, InfoBarPosition, MessageBoxBase, PushButton, SubtitleLabel
+from qfluentwidgets import MessageBoxBase
+lazy from PySide6.QtCore import QRect, Qt
+lazy from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QWidget
+lazy from qfluentwidgets import BodyLabel, InfoBar, InfoBarPosition, PushButton, SubtitleLabel
 
-from app.i18n import tr
+lazy from app.i18n import tr
 
-from .help_hint import HelpHintButton
-from .image_drop_label import ImageDropLabel
+lazy from .help_hint import HelpHintButton
+lazy from .image_drop_label import ImageDropLabel
 
 
 class AreaEditorDialog(MessageBoxBase):

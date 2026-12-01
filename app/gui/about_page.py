@@ -1,10 +1,11 @@
 from collections.abc import Callable
 from typing import Literal
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont, QFontDatabase, QIcon
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
-from qfluentwidgets import (
+from qfluentwidgets import SmoothScrollArea
+lazy from PySide6.QtCore import Qt
+lazy from PySide6.QtGui import QFont, QFontDatabase, QIcon
+lazy from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+lazy from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
     ElevatedCardWidget,
@@ -14,15 +15,14 @@ from qfluentwidgets import (
     ProgressBar,
     SettingCard,
     SettingCardGroup,
-    SmoothScrollArea,
     StrongBodyLabel,
     TextBrowser,
     TitleLabel,
 )
 
-from app.const import APP_NAME, REPOSITORY_RELEASES_URL, REPOSITORY_URL
-from app.i18n import tr
-from app.version import get_commit_hash, get_version_display
+lazy from app.const import APP_NAME, REPOSITORY_RELEASES_URL, REPOSITORY_URL
+lazy from app.i18n import tr
+lazy from app.version import get_commit_hash, get_version_display
 
 type UpdateState = Literal[
     "idle",

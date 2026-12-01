@@ -1,10 +1,10 @@
-from collections.abc import Callable
+lazy from collections.abc import Callable
 
-from app.browser import create_playwright_context
-from app.config import ensure_config_ready
-from app.exception import AppException
-from app.log import logger
-from app.version import get_app_version
+lazy from app.browser import create_playwright_context
+lazy from app.config import ensure_config_ready
+lazy from app.exception import AppException
+lazy from app.log import logger
+lazy from app.version import get_app_version
 
 
 async def run_painter(on_user_failed: Callable[[str], None] | None = None) -> bool:

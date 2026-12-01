@@ -1,29 +1,29 @@
-import asyncio
 import contextlib
-import json
-import math
-import random
-from collections.abc import Sequence
-from itertools import pairwise
-from typing import TYPE_CHECKING, Any, Self
+lazy import asyncio
+lazy import itertools
+lazy import json
+lazy import math
+lazy import random
+lazy from collections.abc import AsyncGenerator, Sequence
+lazy from typing import Any, Self
 
-import anyio
+lazy import anyio
+lazy from playwright.async_api import ConsoleMessage, ElementHandle, Page, Response
 
-from app.browser import pw_timeout_error
-from app.const import assets
-from app.exception import ElementNotFound, PaintAccountBanned, PaintRequestBlocked, PaintRequestFailed, TokenExpired
-from app.log import escape_tag
-from app.utils import Highlight
+lazy from app.browser import pw_timeout_error
+lazy from app.const import assets
+lazy from app.exception import (
+    ElementNotFound,
+    PaintAccountBanned,
+    PaintRequestBlocked,
+    PaintRequestFailed,
+    TokenExpired,
+)
+lazy from app.log import escape_tag
+lazy from app.utils import Highlight
 
-from .context import UserContext
-from .panel import PaintPanel
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
-
-    from playwright.async_api import ConsoleMessage, ElementHandle, Page, Response
-else:
-    ConsoleMessage = ElementHandle = Page = Response = Any
+lazy from .context import UserContext
+lazy from .panel import PaintPanel
 
 PAINT_OPEN_SELECTOR = ".disable-pinch-zoom > div.absolute button:has(> .paint-button-content):not(.paint-panel *)"
 PAINT_REQUEST_URL = "https://backend.wplace.live/paint"
@@ -344,7 +344,7 @@ class WplacePage:
         """Queue a continuous pixel stroke by holding Space while moving the pointer."""
         if not offsets:
             raise ValueError("offsets cannot be empty")
-        for previous, current in pairwise(offsets):
+        for previous, current in itertools.pairwise(offsets):
             if max(abs(current[0] - previous[0]), abs(current[1] - previous[1])) > 1:
                 raise ValueError("space drag offsets must be adjacent")
 

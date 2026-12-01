@@ -1,9 +1,9 @@
-from typing import Literal, assert_never
+lazy from typing import Literal, assert_never
 
-from app.exception import FetchFailed, TokenExpired
-from app.log import logger
-from app.schemas import PurchaseChargeConfig, PurchaseMaxChargeConfig, WplaceUserInfo
-from app.wplace.page import UserContext
+lazy from app.exception import FetchFailed, TokenExpired
+lazy from app.log import logger
+lazy from app.schemas import PurchaseChargeConfig, PurchaseMaxChargeConfig, WplaceUserInfo
+lazy from app.wplace.page import UserContext
 
 WPLACE_APP_URL = "https://wplace.live/"
 WPLACE_PURCHASE_API_URL = "https://backend.wplace.live/purchase"

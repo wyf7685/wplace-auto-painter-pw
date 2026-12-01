@@ -1,15 +1,15 @@
-from typing import TYPE_CHECKING, Self
+lazy from typing import Self
 
-from bot7685_ext.wplace.consts import COLORS_NAME
+lazy from bot7685_ext.wplace.consts import COLORS_NAME
 
-from app.browser import pw_timeout_error
-from app.const import APP_NAME_HUMAN_READABLE
-from app.exception import ElementNotFound
-from app.i18n import tr
-from app.log import escape_tag
+lazy from app.browser import pw_timeout_error
+lazy from app.const import APP_NAME_HUMAN_READABLE
+lazy from app.exception import ElementNotFound
+lazy from app.i18n import tr
+lazy from app.log import escape_tag
+lazy from app.utils import toast
 
-if TYPE_CHECKING:
-    from .page import WplacePage
+lazy from .page import WplacePage
 
 
 class PaintPanel:
@@ -105,8 +105,6 @@ class PaintPanel:
             return
 
         self.log.warning("Captcha detected after triggering submit, manual intervention is required")
-
-        from app.utils import toast
 
         self.log.debug("Notifying user to resolve captcha...")
         toast.notify(

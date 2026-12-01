@@ -1,7 +1,7 @@
-from .coords import WplacePixelCoords as WplacePixelCoords
-from .template import TemplateConfig as TemplateConfig
-from .user import PurchaseChargeConfig as PurchaseChargeConfig
-from .user import PurchaseMaxChargeConfig as PurchaseMaxChargeConfig
-from .user import UserConfig as UserConfig
-from .user import WplaceCredentials as WplaceCredentials
-from .wplace import WplaceUserInfo as WplaceUserInfo
+lazy from .coords import WplacePixelCoords as WplacePixelCoords
+lazy from .template import TemplateConfig as TemplateConfig
+lazy from .user import PurchaseChargeConfig as PurchaseChargeConfig
+lazy from .user import PurchaseMaxChargeConfig as PurchaseMaxChargeConfig
+lazy from .user import UserConfig as UserConfig
+lazy from .user import WplaceCredentials as WplaceCredentials
+lazy from .wplace import WplaceUserInfo as WplaceUserInfo

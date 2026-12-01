@@ -31,25 +31,21 @@ import contextlib
 import dataclasses
 import functools
 import re
-import time
 from contextvars import ContextVar
-from pathlib import Path
-from typing import TYPE_CHECKING
+lazy import time
+lazy from collections.abc import AsyncGenerator
+lazy from pathlib import Path
 
-import anyio
+lazy import anyio
+lazy from playwright._impl._errors import TimeoutError as PlaywrightTimeoutError
+lazy from playwright.async_api import Browser, BrowserContext, BrowserType, Playwright, ProxySettings, ViewportSize
 
-from app.config import Config
-from app.exception import BrowserNotAvailable
-from app.log import escape_tag, logger
+lazy from app.config import Config
+lazy from app.exception import BrowserNotAvailable
+lazy from app.log import escape_tag, logger
 
-from .const import PLAYWRIGHT_IDLE_TIMEOUT
-from .install import install_playwright_browser, setup_playwright_env
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
-
-    from playwright._impl._errors import TimeoutError as PlaywrightTimeoutError
-    from playwright.async_api import Browser, BrowserContext, BrowserType, Playwright, ProxySettings, ViewportSize
+lazy from .const import PLAYWRIGHT_IDLE_TIMEOUT
+lazy from .install import install_playwright_browser, setup_playwright_env
 
 # ---------------------------------------------------------------------------
 # Loop bounded state

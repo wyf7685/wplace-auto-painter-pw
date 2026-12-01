@@ -1,8 +1,8 @@
-from pathlib import Path
-from typing import Any
+lazy from pathlib import Path
+lazy from typing import Any
 
-from app.const import TEMPLATES_DIR
-from app.log import logger
+lazy from app.const import TEMPLATES_DIR
+lazy from app.log import logger
 
 
 def default_user(identifier: str) -> dict[str, Any]:

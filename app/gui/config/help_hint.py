@@ -9,11 +9,18 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QWidget,
 )
-from qfluentwidgets import BodyLabel, TeachingTip, TeachingTipTailPosition, TeachingTipView, isDarkTheme, themeColor
+from qfluentwidgets import (
+    BodyLabel,
+    TeachingTip,
+    TeachingTipTailPosition,
+    TeachingTipView,
+    isDarkTheme,
+    themeColor,
+)
 from qfluentwidgets.components.widgets.teaching_tip import BottomTailTeachingTipManager, TopTailTeachingTipManager
-from shiboken6 import isValid
+lazy from shiboken6 import isValid
 
-from app.i18n import tr
+lazy from app.i18n import tr
 
 HOVER_OPEN_DELAY_MS = 200
 _HELP_TIP_GAP = 4

@@ -1,9 +1,9 @@
-from collections.abc import Callable
+lazy from collections.abc import Callable
 
 from PySide6.QtWidgets import QSystemTrayIcon
-from qfluentwidgets import Action, FluentIcon, SystemTrayMenu
+lazy from qfluentwidgets import Action, FluentIcon, SystemTrayMenu
 
-from app.i18n import tr
+lazy from app.i18n import tr
 
 
 class AppTrayIcon(QSystemTrayIcon):
