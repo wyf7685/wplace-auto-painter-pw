@@ -2,7 +2,7 @@
 
 ## Project and Scope
 
-Python 3.14 application using Playwright, AnyIO, Pydantic v2, PySide6, and [`bot7685-ext`](https://github.com/wyf7685/bot7685-ext). Preserve existing module boundaries and avoid unrelated refactoring.
+Python 3.15 application using Playwright, AnyIO, Pydantic v2, PySide6, and [`bot7685-ext`](https://github.com/wyf7685/bot7685-ext). Preserve existing module boundaries and avoid unrelated refactoring.
 
 - `main.py`, `app/__main__.py`: CLI, startup order, and GUI/headless dispatch.
 - `app/wplace/`: painting, template diffs, purchases, and page automation; `paint_input/`: painting input modes.

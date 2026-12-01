@@ -4,7 +4,7 @@
 >
 > This project is not affiliated with [WPlace.live](https://wplace.live/), and its use may violate the site's rules. The developers are not responsible for any account penalties. Use at your own risk.
 
-[![python](https://img.shields.io/badge/python-3.14+-blue?logo=python&logoColor=edb641)](https://www.python.org/)
+[![python](https://img.shields.io/badge/python-3.15+-blue?logo=python&logoColor=edb641)](https://www.python.org/)
 [![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
 ![works on my machine](https://img.shields.io/badge/works%20on-my%20machine-green)
 
@@ -33,7 +33,7 @@ Repeated pixels in retracing paths are used only for pointer movement. Charge ac
 Before setting up this project, ensure you have the following installed:
 
 - **uv** - A fast Python package installer. See [`astral-sh/uv`](https://github.com/astral-sh/uv)
-- **Python 3.14+** - Download from [python.org](https://www.python.org/downloads/) or using `uv`: `uv python install 3.14`
+- **Python 3.15+** - Download from [python.org](https://www.python.org/downloads/) or using `uv`: `uv python install 3.15`
 
 1. Clone the repository:
 
