@@ -1,17 +1,23 @@
 import contextlib
-from collections.abc import Generator
+lazy from collections.abc import Generator
 
-import httpx2
-from packaging.version import InvalidVersion, Version
+lazy import httpx2
+lazy from packaging.version import InvalidVersion, Version
 
-from app.const import REPOSITORY_API_URL
-from app.version import BuildInfo
+lazy from app.const import REPOSITORY_API_URL
+lazy from app.version import BuildInfo
 
-from .model import GitHubRelease, UpdateError, UpdateInfo, UpdateManifest, UpdateProtocolError, current_platform_key
+lazy from .model import (
+    GitHubRelease,
+    UpdateError,
+    UpdateInfo,
+    UpdateManifest,
+    UpdateProtocolError,
+    current_platform_key,
+)
 
 API_VERSION = "2026-03-10"
 MANIFEST_ASSET_NAME = "update-manifest.json"
-REQUEST_TIMEOUT = httpx2.Timeout(30.0, connect=10.0)
 
 
 class ReleaseClient:
@@ -22,7 +28,7 @@ class ReleaseClient:
         return httpx2.Client(
             proxy=self._proxy,
             follow_redirects=True,
-            timeout=REQUEST_TIMEOUT,
+            timeout=httpx2.Timeout(30.0, connect=10.0),
             headers={
                 "Accept": "application/vnd.github+json",
                 "X-GitHub-Api-Version": API_VERSION,

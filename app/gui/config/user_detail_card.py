@@ -1,13 +1,13 @@
-import weakref
-from pathlib import Path
-from typing import TYPE_CHECKING, Any
+lazy import weakref
+lazy from pathlib import Path
+lazy from typing import Any
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QFileDialog, QFormLayout, QHBoxLayout, QVBoxLayout, QWidget
-from qfluentwidgets import (
+from qfluentwidgets import ElevatedCardWidget
+lazy from PySide6.QtWidgets import QFileDialog, QFormLayout, QHBoxLayout, QVBoxLayout, QWidget
+lazy from qfluentwidgets import (
     CheckBox,
     ComboBox,
-    ElevatedCardWidget,
     InfoBar,
     LineEdit,
     PushButton,
@@ -18,15 +18,13 @@ from qfluentwidgets import (
 )
 
 from app.i18n import tr
-from app.log import logger
+lazy from app.log import logger
 
-from .area_editor_dialog import AreaEditorDialog
-from .help_hint import help_field_label
-from .preferred_colors import PreferredColorsEditor
-from .user_draft import format_selected_area, parse_selected_area, resolve_template_image
-
-if TYPE_CHECKING:
-    from .editor import ConfigEditorWidget
+lazy from .area_editor_dialog import AreaEditorDialog
+lazy from .editor import ConfigEditorWidget
+lazy from .help_hint import help_field_label
+lazy from .preferred_colors import PreferredColorsEditor
+lazy from .user_draft import format_selected_area, parse_selected_area, resolve_template_image
 
 
 class UserDetailCard(ElevatedCardWidget):

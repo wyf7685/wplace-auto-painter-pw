@@ -1,3 +1,3 @@
-from .editor import ConfigEditorWidget
+lazy from .editor import ConfigEditorWidget
 
 __all__ = ["ConfigEditorWidget"]

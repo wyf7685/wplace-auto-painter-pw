@@ -1,23 +1,22 @@
 import json
 import re
-import time
 from dataclasses import dataclass
-from pathlib import Path
-from typing import TYPE_CHECKING, cast
+lazy import time
+lazy from pathlib import Path
+lazy from typing import cast
 
-import anyio
-import ayafileio
-import httpx2
+lazy import anyio
+lazy import ayafileio
+lazy import httpx2
+lazy from playwright.async_api import Page
 
-from app.browser import get_browser
-from app.config import Config
 from app.const import DATA_DIR
-from app.exception import ResolveFailed
-from app.log import escape_tag, logger
-from app.utils import with_retry, with_semaphore
-
-if TYPE_CHECKING:
-    from playwright.async_api import Page
+from app.utils import with_semaphore
+lazy from app.browser import get_browser
+lazy from app.config import Config
+lazy from app.exception import ResolveFailed
+lazy from app.log import escape_tag, logger
+lazy from app.utils import with_retry
 
 CHUNKS_DIR = DATA_DIR / "js_chunks"
 CHUNK_ETAG_FILE = CHUNKS_DIR / "etag.json"
@@ -38,14 +37,12 @@ async def load_chunk_etags() -> dict[str, str]:
     if not CHUNK_ETAG_FILE.exists():
         return {}
 
-    async with ayafileio.open(CHUNK_ETAG_FILE, "r", encoding="utf-8") as file:
-        content = await file.read()
+    content = await ayafileio.read_text(CHUNK_ETAG_FILE, encoding="utf-8")
     return json.loads(content)
 
 
 async def save_chunk_etags(etags: dict[str, str]) -> None:
-    async with ayafileio.open(CHUNK_ETAG_FILE, "w", encoding="utf-8") as file:
-        await file.write(json.dumps(etags))
+    await ayafileio.write_text(CHUNK_ETAG_FILE, json.dumps(etags, indent=2), encoding="utf-8")
 
 
 class Chunks:

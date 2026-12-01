@@ -1,11 +1,12 @@
 import dataclasses
-from typing import ClassVar
+import functools
+lazy from typing import ClassVar
 
-from pydantic import TypeAdapter
-from PySide6.QtCore import QPoint, QSize
+lazy from pydantic import TypeAdapter
+lazy from PySide6.QtCore import QPoint, QSize
 
 from app.const import DATA_DIR
-from app.log import logger
+lazy from app.log import logger
 
 _GUI_STATE_FILE = DATA_DIR / "gui_state.json"
 
@@ -48,6 +49,11 @@ class GUIState:
 
     main_window: MainWindowState = dataclasses.field(default_factory=MainWindowState)
 
+    @staticmethod
+    @functools.cache
+    def _state_ta() -> TypeAdapter[GUIState]:
+        return TypeAdapter(GUIState)
+
     @classmethod
     def load(cls) -> GUIState:
         if cls._instance is not None:
@@ -55,7 +61,7 @@ class GUIState:
 
         if _GUI_STATE_FILE.is_file():
             try:
-                state = _state_ta.validate_json(_GUI_STATE_FILE.read_bytes())
+                state = cls._state_ta().validate_json(_GUI_STATE_FILE.read_bytes())
             except Exception:
                 logger.exception(
                     "Failed to load GUI state; state_file={!s}; restoring default window geometry",
@@ -71,7 +77,4 @@ class GUIState:
     @classmethod
     def save(cls) -> None:
         _GUI_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        _GUI_STATE_FILE.write_bytes(_state_ta.dump_json(cls.load()))
-
-
-_state_ta = TypeAdapter(GUIState)
+        _GUI_STATE_FILE.write_bytes(cls._state_ta().dump_json(cls.load()))

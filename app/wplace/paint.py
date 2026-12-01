@@ -1,25 +1,25 @@
 import contextlib
-import random
-import uuid
-from collections.abc import AsyncGenerator, Callable, Iterable
-from datetime import datetime, timedelta
+lazy import random
+lazy import uuid
+lazy from collections.abc import AsyncGenerator, Callable, Iterable
+lazy from datetime import datetime, timedelta
 
 import anyio
-import httpx2
-from bot7685_ext.wplace import ColorEntry, group_adjacent
-from bot7685_ext.wplace.consts import ColorName
+lazy import httpx2
+lazy from bot7685_ext.wplace import ColorEntry, group_adjacent
+lazy from bot7685_ext.wplace.consts import ColorName
 
-from app.config import Config, UserConfig
-from app.exception import PaintFinished, PaintRequestFailed, ShouldQuit, TokenExpired
 from app.log import escape_tag, log_prefix_width, logger
-from app.schemas import TemplateConfig, WplaceUserInfo
-from app.utils import Highlight, draw_ansi, flatten_exception_group, is_token_expired, logger_wrapper
-from app.wplace.page import CANVAS_ZOOM, UserContext, WplacePage
-from app.wplace.paint_input import PAINT_INPUT_HANDLERS
-from app.wplace.paint_input.common import Pixel
-from app.wplace.purchase import process_purchase
-from app.wplace.resolver import resolve_js
-from app.wplace.template import calc_template_diff
+lazy from app.config import Config, UserConfig
+lazy from app.exception import PaintFinished, PaintRequestFailed, ShouldQuit, TokenExpired
+lazy from app.schemas import TemplateConfig, WplaceUserInfo
+lazy from app.utils import Highlight, draw_ansi, flatten_exception_group, is_token_expired, logger_wrapper
+lazy from app.wplace.page import CANVAS_ZOOM, UserContext, WplacePage
+lazy from app.wplace.paint_input import PAINT_INPUT_HANDLERS
+lazy from app.wplace.paint_input.common import Pixel
+lazy from app.wplace.purchase import process_purchase
+lazy from app.wplace.resolver import resolve_js
+lazy from app.wplace.template import calc_template_diff
 
 logger = logger.opt(colors=True)
 

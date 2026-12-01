@@ -1,15 +1,13 @@
 from collections import deque
 from collections.abc import Iterable
-from typing import TYPE_CHECKING
 
 import anyio.to_thread
 
-from .common import SPACE_DRAG_MAX_RADIUS, Pixel, paint_strokes
+lazy from app.utils.func import LoggerWrapper
+lazy from app.wplace.page import WplacePage
+lazy from app.wplace.page.panel import PaintPanel
 
-if TYPE_CHECKING:
-    from app.utils.func import LoggerWrapper
-    from app.wplace.page import WplacePage
-    from app.wplace.page.panel import PaintPanel
+from .common import SPACE_DRAG_MAX_RADIUS, Pixel, paint_strokes
 
 _SPACE_DRAG_NEIGHBORS = tuple((dx, dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if dx or dy)
 

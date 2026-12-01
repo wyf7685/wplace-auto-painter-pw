@@ -25,8 +25,8 @@ Reset
 """
 
 import re
-from collections.abc import Iterable, Iterator
-from typing import Final
+lazy from collections.abc import Iterable, Iterator
+lazy from typing import Final
 
 from PySide6.QtGui import QColor, QTextCharFormat
 

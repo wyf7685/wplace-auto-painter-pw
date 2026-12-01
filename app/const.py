@@ -1,8 +1,8 @@
-import base64
-import json
 import sys
 from pathlib import Path
-from typing import ClassVar, NoReturn
+lazy import base64
+lazy import json
+lazy from typing import ClassVar, NoReturn
 
 IS_FROZEN = bool(getattr(sys, "frozen", False))
 APP_NAME = "wplace-auto-painter"

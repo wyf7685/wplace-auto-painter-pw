@@ -1,8 +1,9 @@
-from bot7685_ext.wplace.consts import ALL_COLORS, ColorName
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QIcon, QPixmap
-from PySide6.QtWidgets import QAbstractItemView, QHBoxLayout, QListWidgetItem, QVBoxLayout, QWidget
-from qfluentwidgets import BodyLabel, ElevatedCardWidget, LineEdit, ListWidget, PushButton
+from PySide6.QtWidgets import QWidget
+lazy from bot7685_ext.wplace.consts import ALL_COLORS, ColorName
+lazy from PySide6.QtCore import Qt
+lazy from PySide6.QtGui import QColor, QIcon, QPixmap
+lazy from PySide6.QtWidgets import QAbstractItemView, QHBoxLayout, QListWidgetItem, QVBoxLayout
+lazy from qfluentwidgets import BodyLabel, ElevatedCardWidget, LineEdit, ListWidget, PushButton
 
 from app.i18n import tr
 

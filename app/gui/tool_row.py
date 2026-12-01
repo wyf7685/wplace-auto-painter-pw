@@ -1,10 +1,10 @@
-from collections.abc import Callable
+lazy from collections.abc import Callable
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QHBoxLayout, QWidget
-from qfluentwidgets import CaptionLabel, PrimaryPushButton, PushButton
+lazy from qfluentwidgets import CaptionLabel, PrimaryPushButton, PushButton
 
-from app.i18n import tr
+lazy from app.i18n import tr
 
 
 class ToolRowWidget(QWidget):

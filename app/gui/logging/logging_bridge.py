@@ -2,12 +2,12 @@ from collections import deque
 from collections.abc import Callable
 from threading import Lock
 
-import loguru
 from PySide6.QtCore import QObject, Qt, Signal
+lazy import loguru
 
-from app.log import log_format, logger
+lazy from app.log import log_format, logger
 
-from .log_entry import LogEntry
+lazy from .log_entry import LogEntry
 
 
 class LogBridge(QObject):

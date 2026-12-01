@@ -1,16 +1,13 @@
 import asyncio
 import contextlib
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import Any, Literal, cast
+lazy from collections.abc import AsyncGenerator
 
 import pytest
 
 from app.exception import FetchFailed, TokenExpired
 from app.wplace.purchase import WPLACE_APP_URL, WPLACE_PURCHASE_API_URL, _post_purchase
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
-
-    from app.wplace.page import UserContext
+lazy from app.wplace.page import UserContext
 
 
 class FakePage:

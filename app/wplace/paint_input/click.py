@@ -1,13 +1,9 @@
-from typing import TYPE_CHECKING
+lazy from app.utils.func import LoggerWrapper
+lazy from app.wplace.page import WplacePage
+lazy from app.wplace.page.panel import PaintPanel
 
 from .common import switch_color, take_short_break
-
-if TYPE_CHECKING:
-    from app.utils.func import LoggerWrapper
-    from app.wplace.page import WplacePage
-    from app.wplace.page.panel import PaintPanel
-
-    from .common import Pixel
+lazy from .common import Pixel
 
 
 async def paint_pixels(pixels: list[Pixel], page: WplacePage, paint: PaintPanel, log: LoggerWrapper) -> None:

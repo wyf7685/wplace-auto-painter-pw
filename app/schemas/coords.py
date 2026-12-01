@@ -1,10 +1,8 @@
 import math
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, NamedTuple, Self
-
-if TYPE_CHECKING:
-    from collections.abc import Iterable
+from typing import NamedTuple, Self
+lazy from collections.abc import Iterable
 
 SCALE_X = 325949.3234522017
 SCALE_Y = -325949.3234522014

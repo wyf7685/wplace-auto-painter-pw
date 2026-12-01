@@ -10,16 +10,18 @@ Ref:
 https://github.com/kexue-z/nonebot-plugin-htmlrender/blob/v0.7.0.a.3/nonebot_plugin_htmlrender/install.py
 """
 
-import asyncio
 import contextlib
-import os
-from collections.abc import Awaitable, Callable, Generator
-from urllib.parse import urlparse
+lazy import asyncio
+lazy import os
+lazy from collections.abc import Awaitable, Callable, Generator
+lazy from urllib.parse import urlparse
 
-from app.log import escape_tag, logger
-from app.utils import subprocess_options
+lazy from playwright._impl._driver import compute_driver_executable, get_driver_env
 
-from .const import MIRRORS, PLAYWRIGHT_BROWSERS_PATH, MirrorSource
+lazy from app.log import escape_tag, logger
+lazy from app.utils import subprocess_options
+
+lazy from .const import MIRRORS, PLAYWRIGHT_BROWSERS_PATH, MirrorSource
 
 
 def setup_playwright_env() -> None:
@@ -138,8 +140,6 @@ async def install_playwright_browser(browser: str, timeout: float = 300.0) -> bo
 
     Returns ``True`` on success, ``False`` on failure.
     """
-    from playwright._impl._driver import compute_driver_executable, get_driver_env
-
     setup_playwright_env()
     PLAYWRIGHT_BROWSERS_PATH.mkdir(parents=True, exist_ok=True)
 

@@ -1,13 +1,16 @@
-import contextlib
-import json
-from collections import Counter
 from typing import ClassVar, Literal
+lazy import contextlib
+lazy import json
+lazy from collections import Counter
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.const import CONFIG_FILE, CONFIG_SCHEMA_FILE
-from app.exception import ConfigNotFound, ConfigParseFailed, NoUsersConfigured, UserTemplateInvalid
 from app.schemas import UserConfig
+lazy from app.browser.manager import proxy_settings
+lazy from app.const import CONFIG_FILE, CONFIG_SCHEMA_FILE
+lazy from app.exception import ConfigNotFound, ConfigParseFailed, NoUsersConfigured, UserTemplateInvalid
+lazy from app.log import get_log_level
+lazy from app.utils.func import SecretStrEncoder
 
 
 class Config(BaseModel):
@@ -51,10 +54,6 @@ class Config(BaseModel):
         return cls._cache
 
     def save(self) -> None:
-        from app.browser.manager import proxy_settings
-        from app.log import get_log_level
-        from app.utils import SecretStrEncoder
-
         CONFIG_FILE.write_text(
             json.dumps(
                 {"$schema": CONFIG_SCHEMA_FILE.relative_to(CONFIG_FILE.parent).as_posix()}

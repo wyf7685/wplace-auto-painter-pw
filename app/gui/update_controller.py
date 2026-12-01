@@ -1,16 +1,13 @@
 import threading
-from collections.abc import Callable
-from typing import TYPE_CHECKING
+lazy from collections.abc import Callable
 
 from PySide6.QtCore import QObject, Signal
 
-from app.const import INSTALL_DIR, IS_FROZEN
-from app.log import logger
-from app.update import PreparedUpdate, UpdateInfo
-from app.version import get_version_display
-
-if TYPE_CHECKING:
-    from app.update.service import UpdateService
+lazy from app.const import INSTALL_DIR, IS_FROZEN
+lazy from app.log import logger
+lazy from app.update import PreparedUpdate, UpdateInfo
+lazy from app.update.service import UpdateService
+lazy from app.version import get_version_display
 
 
 class GuiUpdateController(QObject):
@@ -30,8 +27,6 @@ class GuiUpdateController(QObject):
 
     @staticmethod
     def cleanup_old_helpers() -> None:
-        from app.update.service import UpdateService
-
         UpdateService.cleanup_old_helpers()
 
     @property
@@ -110,8 +105,6 @@ class GuiUpdateController(QObject):
 
     def _check_worker(self, notify_errors: bool) -> None:
         try:
-            from app.update.service import UpdateService
-
             service = UpdateService()
             info = service.check()
         except Exception as exc:
@@ -135,8 +128,6 @@ class GuiUpdateController(QObject):
 
     def _download_worker(self, info: UpdateInfo) -> None:
         try:
-            from app.update.service import UpdateService
-
             service = self._service or UpdateService()
             prepared = service.prepare(info, self.progress_changed.emit)
         except Exception as exc:

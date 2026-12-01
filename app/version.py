@@ -1,9 +1,9 @@
+import dataclasses
 import functools
-import json
-import shutil
-import subprocess
-import tomllib
-from dataclasses import dataclass
+lazy import json
+lazy import shutil
+lazy import subprocess
+lazy import tomllib
 
 from app.const import ASSETS_DIR, IS_FROZEN, PROJECT_ROOT
 
@@ -13,7 +13,7 @@ SHORT_COMMIT_LENGTH = 7
 UPDATER_PROTOCOL = 1
 
 
-@dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True)
 class BuildInfo:
     version: str
     tag: str

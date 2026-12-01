@@ -1,24 +1,22 @@
-from collections.abc import Callable
-from typing import TYPE_CHECKING, override
+from typing import override
+lazy from collections.abc import Callable
 
 from PySide6.QtCore import QPoint, Signal, Slot
-from PySide6.QtGui import QCloseEvent, QIcon
-from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
-from qfluentwidgets import FluentIcon, NavigationItemPosition
+lazy from PySide6.QtGui import QCloseEvent, QIcon
+lazy from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
+lazy from qfluentwidgets import FluentIcon, NavigationItemPosition
 
-from app.const import APP_NAME
-from app.i18n import tr
+lazy from app.const import APP_NAME
+lazy from app.i18n import tr
 
 from ._window import FluentWindow
-from .config import ConfigEditorWidget
-from .logging import AnsiLogViewer, LogEntry
-from .state import GUIState
-from .tool_row import ToolRowWidget
+lazy from .about_page import AboutPage, UpdateState
+lazy from .config import ConfigEditorWidget
+lazy from .logging import AnsiLogViewer, LogEntry
+lazy from .state import GUIState
+lazy from .tool_row import ToolRowWidget
 
-if TYPE_CHECKING:
-    from .about_page import AboutPage, UpdateState
-
-    type UpdateStateTuple = tuple[UpdateState, str, str]
+type UpdateStateTuple = tuple[UpdateState, str, str]
 
 
 class MainWindow(FluentWindow):
@@ -98,8 +96,6 @@ class MainWindow(FluentWindow):
     @override
     def switchTo(self, interface: QWidget) -> None:
         if interface is self.about_page and self._about_content is None:
-            from .about_page import AboutPage
-
             content = AboutPage(self.windowIcon(), self._on_update, self.about_page)
             layout = QVBoxLayout(self.about_page)
             layout.setContentsMargins(0, 0, 0, 0)

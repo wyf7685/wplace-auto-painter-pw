@@ -1,7 +1,7 @@
 from time import perf_counter
 
+lazy from app.__main__ import main
+
 if __name__ == "__main__":
     startup_marks = [("python_entry", perf_counter())]
-    from app.__main__ import main
-
     main(startup_marks)

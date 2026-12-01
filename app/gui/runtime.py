@@ -1,12 +1,13 @@
 import threading
 
-import anyio
-import anyio.to_thread
 from PySide6.QtCore import QObject, Signal
+lazy import anyio
+lazy import anyio.to_thread
 
-from app.const import CONFIG_FILE
 from app.exception import ConfigError
-from app.log import logger
+lazy from app.const import CONFIG_FILE
+lazy from app.log import logger
+lazy from app.wplace import run_painter
 
 
 class RuntimeSignals(QObject):
@@ -53,8 +54,6 @@ class TaskRuntime:
             thread.join(timeout=timeout)
 
     def _thread_main(self) -> None:
-        from app.wplace import run_painter
-
         failed = False
 
         async def runner() -> None:
