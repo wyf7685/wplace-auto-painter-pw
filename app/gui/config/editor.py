@@ -1,6 +1,7 @@
 import dataclasses
 lazy import json
 lazy import shutil
+lazy from collections import OrderedDict
 lazy from copy import deepcopy
 lazy from pathlib import Path
 lazy from typing import Any, Literal
@@ -33,7 +34,7 @@ lazy from app.schemas import WplacePixelCoords
 lazy from .constants import BROWSER_TYPES, LANGUAGE_CODES, LOG_LEVELS
 lazy from .help_hint import help_field_label
 lazy from .user_detail_card import UserDetailCard
-lazy from .user_draft import default_user, normalize_user
+lazy from .user_draft import deep_ordered, default_user, normalize_user
 
 type ConfigField = Literal[
     "identifier",
@@ -74,9 +75,9 @@ class ConfigEditorWidget(QWidget):
 
     def __init__(self) -> None:
         super().__init__()
-        self._users: list[dict[str, Any]] = []
+        self._users: list[OrderedDict[str, Any]] = []
         self._current_user_row = -1
-        self._saved_snapshot: dict[str, Any] = {}
+        self._saved_snapshot: OrderedDict[str, Any] | None = None
 
         self._build_widgets()
         self._build_layout()
@@ -263,8 +264,8 @@ class ConfigEditorWidget(QWidget):
             field=field,
         )
 
-    def _snapshot(self) -> dict[str, Any]:
-        return {
+    def _snapshot(self) -> OrderedDict[str, Any]:
+        snapshot = {
             "users": deepcopy(self._users),
             "browser": self.browser_cb.currentText(),
             "proxy": self.proxy_edit.text().strip(),
@@ -273,6 +274,7 @@ class ConfigEditorWidget(QWidget):
             "disable_notifications": self.disable_notifications_cb.isChecked(),
             "language": self._current_language_code(),
         }
+        return deep_ordered(snapshot)
 
     def has_unsaved_changes(self) -> bool:
         try:
@@ -378,7 +380,7 @@ class ConfigEditorWidget(QWidget):
                 field="selected_area",
             ) from exc
 
-        self._users[row] = user
+        self._users[row] = deep_ordered(user)
 
         if (item := self.users_list.item(row)) is not None:
             item.setText(str(user.get("identifier") or f"user-{row + 1}"))

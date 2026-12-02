@@ -1,12 +1,31 @@
+from typing import Any, overload
+lazy from collections import OrderedDict
 lazy from pathlib import Path
-lazy from typing import Any
 
 lazy from app.const import TEMPLATES_DIR
 lazy from app.log import logger
 
 
-def default_user(identifier: str) -> dict[str, Any]:
-    return {
+@overload
+def deep_ordered[V](data: dict[str, V]) -> OrderedDict[str, V]: ...
+@overload
+def deep_ordered[V](data: list[dict[str, V]]) -> list[OrderedDict[str, V]]: ...
+@overload
+def deep_ordered[T](data: T) -> T: ...
+
+
+def deep_ordered(
+    data: dict[str, Any] | list[dict[str, Any]] | Any,
+) -> OrderedDict[str, Any] | list[OrderedDict[str, Any]] | Any:
+    if isinstance(data, dict):
+        return OrderedDict((k, deep_ordered(v)) for k, v in sorted(data.items()))
+    if isinstance(data, list):
+        return [deep_ordered(v) for v in data]
+    return data
+
+
+def default_user(identifier: str) -> OrderedDict[str, Any]:
+    user = {
         "identifier": identifier,
         "credentials": {"token": "", "cf_clearance": ""},
         "template": {
@@ -21,9 +40,10 @@ def default_user(identifier: str) -> dict[str, Any]:
         "max_paint_charges": None,
         "_template_source": "",
     }
+    return deep_ordered(user)
 
 
-def normalize_user(user: dict[str, Any]) -> dict[str, Any]:
+def normalize_user(user: dict[str, Any]) -> OrderedDict[str, Any]:
     result = default_user(user.get("identifier") or "user")
     result["identifier"] = user.get("identifier") or result["identifier"]
 
@@ -95,7 +115,7 @@ def normalize_user(user: dict[str, Any]) -> dict[str, Any]:
     if isinstance(max_charges, int):
         result["max_paint_charges"] = max_charges
 
-    return result
+    return deep_ordered(result)
 
 
 def format_selected_area(selected_area: tuple[int, int, int, int] | None) -> str:

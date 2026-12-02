@@ -56,8 +56,7 @@ class Config(BaseModel):
     def save(self) -> None:
         CONFIG_FILE.write_text(
             json.dumps(
-                {"$schema": CONFIG_SCHEMA_FILE.relative_to(CONFIG_FILE.parent).as_posix()}
-                | self.model_dump(exclude_defaults=True),
+                {"$schema": CONFIG_SCHEMA_FILE.relative_to(CONFIG_FILE.parent).as_posix()} | self.model_dump(),
                 indent=2,
                 ensure_ascii=False,
                 cls=SecretStrEncoder,
