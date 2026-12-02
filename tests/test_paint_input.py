@@ -308,7 +308,12 @@ def test_map_drag_releases_button_when_cancelled_during_render(monkeypatch: pyte
             render_started.set()
             await anyio.sleep_forever()
 
+        async def release_button(*, button: str) -> None:
+            await anyio.lowlevel.checkpoint()
+            events.append(("mouse_up", button))
+
         monkeypatch.setattr(page.page, "evaluate", block_render, raising=False)
+        monkeypatch.setattr(page.page.mouse, "up", release_button)
         async with anyio.create_task_group() as task_group:
             task_group.start_soon(page._move_by_pixel, 1, 0)
             await render_started.wait()
