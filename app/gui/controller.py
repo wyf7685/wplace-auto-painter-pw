@@ -1,15 +1,10 @@
-import contextlib
-import importlib
 import sys
 from pathlib import Path
 from time import perf_counter
 from typing import NoReturn, override
 
-# qfluentwidgets.common.config has a print statement, suppress it
-with contextlib.redirect_stdout(None):
-    importlib.import_module("qfluentwidgets")
-
-from PySide6.QtCore import QEvent, QLockFile, QObject, Qt, QTimer, QUrl
+from PySide6.QtCore import QObject
+lazy from PySide6.QtCore import QEvent, QLockFile, Qt, QTimer, QUrl
 lazy from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPixmap
 lazy from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 lazy from qfluentwidgets import InfoBar, InfoBarPosition, Theme, setTheme

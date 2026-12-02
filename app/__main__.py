@@ -1,8 +1,9 @@
-import argparse
-import contextlib
-import sys
-from pathlib import Path
-from time import perf_counter
+import builtins
+lazy import argparse
+lazy import contextlib
+lazy import sys
+lazy from pathlib import Path
+lazy from time import perf_counter
 
 lazy import anyio
 
@@ -12,6 +13,10 @@ lazy from app.gui import run_gui
 lazy from app.i18n import lang
 lazy from app.version import get_version_display
 lazy from app.wplace import run_painter
+
+# qfluentwidgets.common.config has a print statement, suppress it
+# also, we never use print in this application, just disable it globally
+setattr(builtins, "print", lambda *_args, **_kwargs: None)  # noqa: B010
 
 
 def _parse_args() -> tuple[argparse.Namespace, list[str]]:
