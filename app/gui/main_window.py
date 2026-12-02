@@ -11,13 +11,12 @@ lazy from app.const import APP_NAME
 lazy from app.i18n import tr
 
 from ._window import FluentWindow
-lazy from .about_page import AboutPage, UpdateState
+lazy from .about_page import AboutPage
 lazy from .config import ConfigEditorWidget
 lazy from .logging import AnsiLogViewer, LogEntry
 lazy from .state import GUIState
 lazy from .tool_row import ToolRowWidget
-
-type UpdateStateTuple = tuple[UpdateState, str, str]
+lazy from .update_controller import UpdateState, UpdateStateTuple
 
 
 class MainWindow(FluentWindow):

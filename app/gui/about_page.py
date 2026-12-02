@@ -1,5 +1,4 @@
-from collections.abc import Callable
-from typing import Literal
+lazy from collections.abc import Callable
 
 from qfluentwidgets import SmoothScrollArea
 lazy from PySide6.QtCore import Qt
@@ -24,17 +23,7 @@ lazy from app.const import APP_NAME, REPOSITORY_RELEASES_URL, REPOSITORY_URL
 lazy from app.i18n import tr
 lazy from app.version import get_commit_hash, get_version_display
 
-type UpdateState = Literal[
-    "idle",
-    "unsupported",
-    "checking",
-    "current",
-    "available",
-    "downloading",
-    "ready",
-    "applying",
-    "error",
-]
+lazy from .update_controller import UpdateState
 
 UPDATE_BUTTON_ACTION_MAP: dict[UpdateState, str] = {
     "idle": "check",

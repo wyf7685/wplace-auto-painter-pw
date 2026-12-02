@@ -1,4 +1,5 @@
 import threading
+from typing import Literal
 lazy from collections.abc import Callable
 
 from PySide6.QtCore import QObject, Signal
@@ -9,6 +10,19 @@ lazy from app.update import PreparedUpdate, UpdateInfo
 lazy from app.update.service import UpdateService
 lazy from app.version import get_version_display
 
+type UpdateState = Literal[
+    "idle",
+    "unsupported",
+    "checking",
+    "current",
+    "available",
+    "downloading",
+    "ready",
+    "applying",
+    "error",
+]
+type UpdateStateTuple = tuple[UpdateState, str, str]
+
 
 class GuiUpdateController(QObject):
     state_changed = Signal(str, str, str)
@@ -18,7 +32,7 @@ class GuiUpdateController(QObject):
 
     def __init__(self) -> None:
         super().__init__()
-        self._state = "idle" if IS_FROZEN else "unsupported"
+        self._state: UpdateState = "idle" if IS_FROZEN else "unsupported"
         self._info: UpdateInfo | None = None
         self._prepared: PreparedUpdate | None = None
         self._service: UpdateService | None = None
@@ -30,7 +44,7 @@ class GuiUpdateController(QObject):
         UpdateService.cleanup_old_helpers()
 
     @property
-    def state(self) -> str:
+    def state(self) -> UpdateState:
         return self._state
 
     @property
@@ -94,7 +108,7 @@ class GuiUpdateController(QObject):
             return
         self.restart_requested.emit()
 
-    def _start_operation(self, name: str, state: str, target: Callable[[], None]) -> bool:
+    def _start_operation(self, name: str, state: UpdateState, target: Callable[[], None]) -> bool:
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 return False
@@ -151,6 +165,6 @@ class GuiUpdateController(QObject):
         self._prepared = prepared
         self._set_state("ready")
 
-    def _set_state(self, state: str) -> None:
+    def _set_state(self, state: UpdateState) -> None:
         self._state = state
         self.state_changed.emit(state, self.version, self.release_notes)
