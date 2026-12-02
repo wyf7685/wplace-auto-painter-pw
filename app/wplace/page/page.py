@@ -274,43 +274,51 @@ class WplacePage:
         await self.page.mouse.up(button="left")
         await self.page.mouse.move(start_x, start_y, steps=random.randint(3, 7))
         await anyio.sleep(random.uniform(0.02, 0.08))
-        await self.page.mouse.down(button="left")
-        await anyio.sleep(random.uniform(0.02, 0.07))
+        try:
+            await self.page.mouse.down(button="left")
+            await anyio.sleep(random.uniform(0.02, 0.07))
 
-        arc_amplitude = random.uniform(0.6, 2.8)
-        if distance > 120:
-            arc_amplitude += random.uniform(0.4, 1.6)
-        if random.random() < 0.45:
-            arc_amplitude *= -1
+            arc_amplitude = random.uniform(0.6, 2.8)
+            if distance > 120:
+                arc_amplitude += random.uniform(0.4, 1.6)
+            if random.random() < 0.45:
+                arc_amplitude *= -1
 
-        steps = max(8, min(40, int(distance / random.uniform(16.0, 24.0))))
-        for idx in range(1, steps + 1):
-            progress = idx / steps
-            # Ease-in/out to avoid perfectly constant velocity.
-            eased = 0.5 - 0.5 * math.cos(progress * math.pi)
-            curve = math.sin(progress * math.pi) * arc_amplitude
-            jitter_scale = 1 - abs(0.5 - progress) * 1.8
-            jitter_x = random.uniform(-0.6, 0.6) * max(0.0, jitter_scale)
-            jitter_y = random.uniform(-0.6, 0.6) * max(0.0, jitter_scale)
+            steps = max(8, min(40, int(distance / random.uniform(16.0, 24.0))))
+            for idx in range(1, steps + 1):
+                progress = idx / steps
+                # Ease-in/out to avoid perfectly constant velocity.
+                eased = 0.5 - 0.5 * math.cos(progress * math.pi)
+                curve = math.sin(progress * math.pi) * arc_amplitude
+                jitter_scale = 1 - abs(0.5 - progress) * 1.8
+                jitter_x = random.uniform(-0.6, 0.6) * max(0.0, jitter_scale)
+                jitter_y = random.uniform(-0.6, 0.6) * max(0.0, jitter_scale)
 
-            point_x = start_x + vec_x * eased + normal_x * curve + jitter_x
-            point_y = start_y + vec_y * eased + normal_y * curve + jitter_y
-            await self.page.mouse.move(point_x, point_y)
+                point_x = start_x + vec_x * eased + normal_x * curve + jitter_x
+                point_y = start_y + vec_y * eased + normal_y * curve + jitter_y
+                await self.page.mouse.move(point_x, point_y)
 
-            if idx < steps and random.random() < 0.12:
-                await anyio.sleep(random.uniform(0.004, 0.018))
+                if idx < steps and random.random() < 0.12:
+                    await anyio.sleep(random.uniform(0.004, 0.018))
 
-        if random.random() < 0.35:
-            await self.page.mouse.move(
-                target_x + random.uniform(-1.0, 1.0),
-                target_y + random.uniform(-1.0, 1.0),
-                steps=random.randint(2, 4),
+            if random.random() < 0.35:
+                await self.page.mouse.move(
+                    target_x + random.uniform(-1.0, 1.0),
+                    target_y + random.uniform(-1.0, 1.0),
+                    steps=random.randint(2, 4),
+                )
+                await anyio.sleep(random.uniform(0.01, 0.04))
+            await self.page.mouse.move(target_x, target_y, steps=random.randint(2, 4))
+
+            # MapLibre samples rendered movement over 160 ms. Flush pending frames
+            # before holding still so releasing the button cannot start a fling.
+            await self.page.evaluate(
+                "() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))"
             )
-            await anyio.sleep(random.uniform(0.01, 0.04))
-        await self.page.mouse.move(target_x, target_y, steps=random.randint(2, 4))
-
-        await anyio.sleep(random.uniform(0.03, 0.11))
-        await self.page.mouse.up(button="left")
+            await anyio.sleep(random.uniform(0.2, 0.25))
+        finally:
+            with anyio.CancelScope(shield=True):
+                await self.page.mouse.up(button="left")
         await anyio.sleep(random.uniform(0.05, 0.16))
 
     async def move_by_pixel(self, dx: int, dy: int, max_step: int = 30) -> None:
