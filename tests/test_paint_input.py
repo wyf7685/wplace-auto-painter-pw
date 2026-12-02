@@ -1,4 +1,5 @@
 import asyncio
+import math
 from itertools import pairwise
 from types import SimpleNamespace
 from typing import Any, cast
@@ -202,32 +203,125 @@ def _wplace_page(
     return page
 
 
-@pytest.mark.parametrize("overshoot", [False, True])
-def test_map_drag_preserves_requested_displacement(monkeypatch: pytest.MonkeyPatch, overshoot: bool) -> None:
-    async def no_sleep(delay: float) -> None:
-        pass
+class InertialMouse(FakeMouse):
+    """Model MapLibre's rendered pan sampling without browser or network state."""
 
-    monkeypatch.setattr(page_module.anyio, "sleep", no_sleep)
-    monkeypatch.setattr(page_module.random, "uniform", lambda _low, high: high)
+    def __init__(self, events: list[tuple[object, ...]], render_delay: float) -> None:
+        super().__init__(events)
+        self.render_delay = render_delay
+        self.time = 0.0
+        self.position = (0.0, 0.0)
+        self.pressed = False
+        self.displacement = [0.0, 0.0]
+        self.pending: list[tuple[float, float, float]] = []
+        self.samples: list[tuple[float, float, float]] = []
+
+    async def sleep(self, delay: float) -> None:
+        self.time += delay
+        while self.pending and self.pending[0][0] <= self.time:
+            sample = self.pending.pop(0)
+            self.displacement[0] += sample[1]
+            self.displacement[1] += sample[2]
+            self.samples.append(sample)
+
+    async def render(self, _expression: str) -> None:
+        await self.sleep(self.render_delay + 1 / 60)
+
+    async def move(self, x: float, y: float, *, steps: int = 1) -> None:
+        await super().move(x, y, steps=steps)
+        await self.sleep(1 / 60)
+        dx, dy = x - self.position[0], y - self.position[1]
+        if self.pressed and (dx or dy):
+            self.pending.append((self.time + self.render_delay, dx, dy))
+        self.position = (x, y)
+
+    async def down(self, *, button: str) -> None:
+        await super().down(button=button)
+        self.pressed = True
+        self.samples.clear()
+
+    async def up(self, *, button: str) -> None:
+        await super().up(button=button)
+        if not self.pressed:
+            return
+        # A release renders any remaining input before computing pan inertia.
+        await self.sleep(max(0.0, self.pending[-1][0] - self.time) if self.pending else 0.0)
+        samples = [sample for sample in self.samples if self.time - sample[0] <= 0.160]
+        if len(samples) >= 2:
+            dx = sum(sample[1] for sample in samples)
+            dy = sum(sample[2] for sample in samples)
+            distance = math.hypot(dx, dy)
+            if distance:
+                duration = samples[-1][0] - samples[0][0]
+                speed = min(distance * 0.3 / duration, 1400)
+                amount = speed * speed / (2 * 2500 * 0.3)
+                self.displacement[0] += dx * amount / distance
+                self.displacement[1] += dy * amount / distance
+        self.pressed = False
+
+
+@pytest.mark.parametrize("offset", [(1, 0), (0, -1), (67, -43)])
+@pytest.mark.parametrize("render_delay", [0.0, 0.12])
+@pytest.mark.parametrize("upper_bound", [False, True])
+@pytest.mark.parametrize("overshoot", [False, True])
+def test_map_drag_preserves_requested_displacement(
+    monkeypatch: pytest.MonkeyPatch,
+    offset: tuple[int, int],
+    render_delay: float,
+    upper_bound: bool,
+    overshoot: bool,
+) -> None:
+    events: list[tuple[object, ...]] = []
+    mouse = InertialMouse(events, render_delay)
+    page = _wplace_page(events)
+    page.page = cast(
+        "Any",
+        SimpleNamespace(mouse=mouse, evaluate=mouse.render, viewport_size={"width": 1280, "height": 720}),
+    )
+    monkeypatch.setattr(page_module.anyio, "sleep", mouse.sleep)
+    monkeypatch.setattr(page_module.random, "uniform", lambda low, high: high if upper_bound else low)
     monkeypatch.setattr(page_module.random, "randint", lambda low, _high: low)
     monkeypatch.setattr(page_module.random, "random", lambda: 0.0 if overshoot else 1.0)
+
+    asyncio.run(page.move_by_pixel(*offset))
+
+    assert mouse.displacement == pytest.approx([-offset[0] * 8.192, -offset[1] * 8.192])
+
+
+def test_map_drag_releases_button_after_movement_failure() -> None:
     events: list[tuple[object, ...]] = []
-    asyncio.run(_wplace_page(events).move_by_pixel(67, -43))
 
-    position = (0.0, 0.0)
-    start: tuple[float, float] | None = None
-    displacement = [0.0, 0.0]
-    for event in events:
-        if event[0] == "mouse_move":
-            position = (cast("float", event[1]), cast("float", event[2]))
-        elif event[0] == "mouse_down":
-            start = position
-        elif event[0] == "mouse_up" and start is not None:
-            displacement[0] += position[0] - start[0]
-            displacement[1] += position[1] - start[1]
-            start = None
+    with pytest.raises(RuntimeError, match="mouse move failed"):
+        asyncio.run(_wplace_page(events, fail_on_move=2)._move_by_pixel(1, 0))
 
-    assert displacement == pytest.approx([-67 * 8.192, 43 * 8.192])
+    assert events[-1] == ("mouse_up", "left")
+
+
+def test_map_drag_releases_button_when_cancelled_during_render(monkeypatch: pytest.MonkeyPatch) -> None:
+    events: list[tuple[object, ...]] = []
+    page = _wplace_page(events)
+
+    async def run() -> None:
+        render_started = anyio.Event()
+
+        async def block_render(_expression: str) -> None:
+            render_started.set()
+            await anyio.sleep_forever()
+
+        async def release_button(*, button: str) -> None:
+            await anyio.lowlevel.checkpoint()
+            events.append(("mouse_up", button))
+
+        monkeypatch.setattr(page.page, "evaluate", block_render, raising=False)
+        monkeypatch.setattr(page.page.mouse, "up", release_button)
+        async with anyio.create_task_group() as task_group:
+            task_group.start_soon(page._move_by_pixel, 1, 0)
+            await render_started.wait()
+            task_group.cancel_scope.cancel()
+
+    anyio.run(run)
+
+    assert events[-1] == ("mouse_up", "left")
 
 
 def test_space_drag_uses_key_hold_around_mouse_movement() -> None:
