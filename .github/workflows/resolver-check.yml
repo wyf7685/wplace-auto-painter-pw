@@ -1,0 +1,81 @@
+name: Resolver Check
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - app/wplace/resolver.py
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: resolver-check-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolver:
+    name: Check live resolver
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/data/playwright-browsers
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.15"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Read Playwright version
+        id: playwright
+        run: |
+          version=$(uv run --frozen python -c 'from importlib.metadata import version; print(version("playwright"))')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Restore browser cache
+        id: browser-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: data/playwright-browsers
+          key: resolver-browser-v1-${{ runner.os }}-${{ runner.arch }}-ubuntu-22.04-chromium-${{ steps.playwright.outputs.version }}
+
+      # OS libraries are not part of the browser cache and are required on every runner.
+      - name: Install browser system dependencies
+        run: uv run --frozen python -m playwright install-deps chromium
+
+      - name: Install Chromium
+        if: steps.browser-cache.outputs.cache-hit != 'true'
+        run: uv run --frozen python -m playwright install chromium
+
+      # Save before contacting WPlace so a failed probe still leaves a usable browser cache.
+      - name: Save browser cache
+        if: steps.browser-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: data/playwright-browsers
+          key: ${{ steps.browser-cache.outputs.cache-primary-key }}
+
+      - name: Check resolver
+        run: uv run --frozen python scripts/check_resolver.py
+
+      - name: Upload failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: resolver-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            data/resolver-check/run-*/report.json
+            data/resolver-check/run-*/logs/*.log
+            data/resolver-check/run-*/js_chunks/**/*.js
+          if-no-files-found: warn
+          retention-days: 7
