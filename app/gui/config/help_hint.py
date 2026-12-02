@@ -1,14 +1,7 @@
 from typing import ClassVar, override
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QEnterEvent, QHideEvent, QPainter, QPaintEvent, QPen, QRegion, QShowEvent
-from PySide6.QtWidgets import (
-    QAbstractButton,
-    QAbstractScrollArea,
-    QApplication,
-    QHBoxLayout,
-    QWidget,
-)
+from PySide6.QtCore import QObject
+from PySide6.QtWidgets import QAbstractButton
 from qfluentwidgets import (
     BodyLabel,
     TeachingTip,
@@ -18,6 +11,14 @@ from qfluentwidgets import (
     themeColor,
 )
 from qfluentwidgets.components.widgets.teaching_tip import BottomTailTeachingTipManager, TopTailTeachingTipManager
+lazy from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, Qt, QTimer
+lazy from PySide6.QtGui import QColor, QEnterEvent, QHideEvent, QPainter, QPaintEvent, QPen, QRegion, QShowEvent
+lazy from PySide6.QtWidgets import (
+    QAbstractScrollArea,
+    QApplication,
+    QHBoxLayout,
+    QWidget,
+)
 lazy from shiboken6 import isValid
 
 lazy from app.i18n import tr

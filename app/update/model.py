@@ -1,13 +1,13 @@
-import platform
-import sys
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Literal
+lazy import platform
+lazy import sys
+lazy from pathlib import Path
+lazy from typing import Literal
 
-from packaging.version import InvalidVersion, Version
 from pydantic import BaseModel, Field, field_validator, model_validator
+lazy from packaging.version import InvalidVersion, Version
 
-from app.const import APP_NAME
+lazy from app.const import APP_NAME
 
 
 class UpdateError(Exception):

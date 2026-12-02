@@ -4,8 +4,8 @@ import math
 import re
 from datetime import UTC, datetime
 
-from bot7685_ext.wplace.consts import FREE_COLORS, PAID_COLORS
 from pydantic import BaseModel, ConfigDict
+lazy from bot7685_ext.wplace.consts import FREE_COLORS, PAID_COLORS
 
 
 def alias_generator(name: str) -> str:

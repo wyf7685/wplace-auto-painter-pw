@@ -1,23 +1,23 @@
-import hashlib
-import json
-import os
-import shutil
-import stat
-import subprocess
-import tarfile
-import tempfile
-import uuid
-import zipfile
-from collections.abc import Callable
-from pathlib import Path, PurePosixPath
+lazy import hashlib
+lazy import json
+lazy import os
+lazy import shutil
+lazy import stat
+lazy import subprocess
+lazy import tarfile
+lazy import tempfile
+lazy import uuid
+lazy import zipfile
+lazy from collections.abc import Callable
+lazy from pathlib import Path, PurePosixPath
 
-from app.config import Config
-from app.const import APP_NAME, INSTALL_DIR, IS_FROZEN, PACKAGE_MANIFEST_FILE, UPDATES_DIR, assets
-from app.utils.func import subprocess_options
-from app.version import UNKNOWN_VERSION, get_build_info
+lazy from app.config import Config
+lazy from app.const import APP_NAME, INSTALL_DIR, IS_FROZEN, PACKAGE_MANIFEST_FILE, UPDATES_DIR, assets
+lazy from app.utils import subprocess_options
+lazy from app.version import UNKNOWN_VERSION, get_build_info
 
-from .client import ReleaseClient
-from .model import PackageManifest, PreparedUpdate, UpdateError, UpdateInfo, expected_executable_name
+lazy from .client import ReleaseClient
+lazy from .model import PackageManifest, PreparedUpdate, UpdateError, UpdateInfo, expected_executable_name
 
 type ProgressCallback = Callable[[int, int], None]
 CHUNK_SIZE = 1024 * 1024

@@ -1,11 +1,11 @@
-from pathlib import Path
+lazy from pathlib import Path
 
-from bot7685_ext.wplace import template_dimensions
 from pydantic import BaseModel, Field, field_validator, model_validator
+lazy from bot7685_ext.wplace import template_dimensions
 
-from app.const import TEMPLATES_DIR
+lazy from app.const import TEMPLATES_DIR
 
-from .coords import WplacePixelCoords
+lazy from .coords import WplacePixelCoords
 
 
 class TemplateConfig(BaseModel):

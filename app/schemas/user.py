@@ -1,10 +1,10 @@
-from typing import Literal
+lazy from typing import Literal
 
-from bot7685_ext.wplace.consts import COLORS_ID, ColorName
 from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
+lazy from bot7685_ext.wplace.consts import COLORS_ID, ColorName
 lazy from playwright._impl._api_structures import SetCookieParam
 
-from .template import TemplateConfig
+lazy from .template import TemplateConfig
 
 
 def _construct_pw_cookie(name: str, value: str) -> SetCookieParam:

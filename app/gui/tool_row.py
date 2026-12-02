@@ -1,7 +1,8 @@
 lazy from collections.abc import Callable
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QHBoxLayout, QWidget
+from PySide6.QtWidgets import QWidget
+lazy from PySide6.QtWidgets import QHBoxLayout
 lazy from qfluentwidgets import CaptionLabel, PrimaryPushButton, PushButton
 
 lazy from app.i18n import tr

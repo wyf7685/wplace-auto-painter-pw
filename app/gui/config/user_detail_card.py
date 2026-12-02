@@ -17,7 +17,7 @@ lazy from qfluentwidgets import (
     TextEdit,
 )
 
-from app.i18n import tr
+lazy from app.i18n import tr
 lazy from app.log import logger
 
 lazy from .area_editor_dialog import AreaEditorDialog

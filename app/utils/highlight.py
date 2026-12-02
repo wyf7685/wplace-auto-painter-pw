@@ -8,8 +8,8 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Protocol, Self,
 lazy import dataclasses
 lazy from collections.abc import Callable, Iterable
 
-from lru import LRU
 from pydantic import BaseModel
+lazy from lru import LRU
 
 lazy from app.log import escape_tag
 

@@ -1,7 +1,8 @@
 from typing import override
 lazy from collections.abc import Callable
 
-from PySide6.QtCore import QPoint, Signal, Slot
+from PySide6.QtCore import Signal, Slot
+lazy from PySide6.QtCore import QPoint
 lazy from PySide6.QtGui import QCloseEvent, QIcon
 lazy from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 lazy from qfluentwidgets import FluentIcon, NavigationItemPosition

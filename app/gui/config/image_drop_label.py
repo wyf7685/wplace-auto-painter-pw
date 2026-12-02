@@ -1,8 +1,9 @@
 from typing import override
 lazy from pathlib import Path
 
-from PySide6.QtCore import QPoint, QPointF, QRect, Qt, Signal
-from PySide6.QtWidgets import QLabel, QSizePolicy, QWidget
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import QLabel
+lazy from PySide6.QtCore import QPoint, QPointF, QRect, Qt
 lazy from PySide6.QtGui import (
     QDragEnterEvent,
     QDropEvent,
@@ -13,6 +14,7 @@ lazy from PySide6.QtGui import (
     QResizeEvent,
     QWheelEvent,
 )
+lazy from PySide6.QtWidgets import QSizePolicy, QWidget
 lazy from qfluentwidgets import isDarkTheme, qconfig, themeColor
 
 lazy from app.i18n import tr
