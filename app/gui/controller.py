@@ -363,13 +363,21 @@ class Controller:
 
         self.window.show_main_window()
         self.window.goto_config_page()
-        choice = QMessageBox.question(
-            self.window,
+        dialog = QMessageBox(
+            QMessageBox.Icon.Question,
             tr("config.unsaved.title"),
             tr("config.unsaved.content"),
-            QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Save,
+            parent=self.window,
         )
+        for button, key in (
+            (QMessageBox.StandardButton.Save, "config.unsaved.save"),
+            (QMessageBox.StandardButton.Discard, "config.unsaved.discard"),
+            (QMessageBox.StandardButton.Cancel, "config.unsaved.cancel"),
+        ):
+            dialog.addButton(button).setText(tr(key))
+        dialog.setDefaultButton(QMessageBox.StandardButton.Save)
+        dialog.setEscapeButton(QMessageBox.StandardButton.Cancel)
+        choice = dialog.exec()
         if choice == QMessageBox.StandardButton.Cancel:
             return False
         if choice == QMessageBox.StandardButton.Save:

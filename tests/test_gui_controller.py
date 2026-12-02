@@ -153,14 +153,45 @@ def test_saved_preferences_control_pending_update_checks(tmp_path: Path) -> None
     )
 
 
+@pytest.mark.parametrize(
+    ("language", "button_labels"),
+    [
+        ("zh_CN", ("\u4fdd\u5b58", "\u4e0d\u4fdd\u5b58", "\u53d6\u6d88")),
+        ("en_US", ("Save", "Discard", "Cancel")),
+    ],
+)
 @pytest.mark.parametrize("source", ["window", "tray"])
-def test_exit_actions_log_cancelled_failed_save_and_completed_exit(tmp_path: Path, source: str) -> None:
+def test_exit_actions_log_cancelled_failed_save_and_completed_exit(
+    tmp_path: Path, source: str, language: str, button_labels: tuple[str, str, str]
+) -> None:
     _run_scenario(
         tmp_path,
-        f"source = {source!r}\n"
+        f"source = {source!r}\nlanguage = {language!r}\nbutton_labels = {button_labels!r}\n"
         + dedent(
             """
-            def trigger_exit():
+            from app.i18n import lang
+
+            lang.set_language(language)
+
+            def trigger_exit(choice):
+                def respond_to_dialog():
+                    try:
+                        dialog = controller.app.activeModalWidget()
+                        assert isinstance(dialog, QMessageBox)
+                        buttons = (
+                            QMessageBox.StandardButton.Save,
+                            QMessageBox.StandardButton.Discard,
+                            QMessageBox.StandardButton.Cancel,
+                        )
+                        assert tuple(dialog.button(button).text() for button in buttons) == button_labels
+                        assert dialog.defaultButton() is dialog.button(QMessageBox.StandardButton.Save)
+                        assert dialog.escapeButton() is dialog.button(QMessageBox.StandardButton.Cancel)
+                        QTest.mouseClick(dialog.button(choice), Qt.MouseButton.LeftButton)
+                    except BaseException:
+                        traceback.print_exc()
+                        controller.app.exit(2)
+
+                QTimer.singleShot(0, respond_to_dialog)
                 if source == "window":
                     QTest.mouseClick(controller.window._tool_rows[0].exit_btn, Qt.MouseButton.LeftButton)
                 else:
@@ -180,24 +211,23 @@ def test_exit_actions_log_cancelled_failed_save_and_completed_exit(tmp_path: Pat
 
                     editor.save_to_disk = record_save
                     editor.proxy_edit.setText("http://localhost:8080")
-                    QMessageBox.question = staticmethod(lambda *args: QMessageBox.StandardButton.Cancel)
-                    trigger_exit()
+                    trigger_exit(QMessageBox.StandardButton.Cancel)
                     assert not controller.window._allow_close
                     assert editor.has_unsaved_changes()
                     assert save_results == []
 
-                    QMessageBox.question = staticmethod(lambda *args: QMessageBox.StandardButton.Save)
-                    trigger_exit()
+                    trigger_exit(QMessageBox.StandardButton.Save)
                     assert len(save_results) == 1
                     assert not save_results[0].success
                     assert save_results[0].field == "token"
+                    controller.window.activateWindow()
+                    assert QTest.qWaitForWindowActive(controller.window)
                     controller.app.processEvents()
                     assert controller.app.focusWidget() is editor.user_detail_card.token_edit
                     assert not controller.window._allow_close
                     assert not constants.CONFIG_FILE.exists()
 
-                    QMessageBox.question = staticmethod(lambda *args: QMessageBox.StandardButton.Discard)
-                    trigger_exit()
+                    trigger_exit(QMessageBox.StandardButton.Discard)
                     assert controller.window._allow_close
                     assert len(save_results) == 1
                 except BaseException:
