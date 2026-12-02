@@ -6,6 +6,8 @@ on:
       - master
     paths:
       - app/wplace/resolver.py
+      - scripts/check_resolver.py
+      - .github/workflows/resolver-check.yml
   schedule:
     - cron: "17 2 * * *"
   workflow_dispatch:
