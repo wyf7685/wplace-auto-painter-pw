@@ -35,7 +35,7 @@ uv run poe release package --bundle-dir dist/wplace-auto-painter --platform wind
 - `check` runs lint and tests; `build` runs checks, builds the standalone updater, then builds the onedir application.
 - The Linux platform is `linux-x86_64`; Linux Qt tests require `libegl1`. CI uses `uv sync --frozen`.
 - `scripts/check_resolver.py` runs the live, anonymous resolver check with isolated placeholder configuration and fresh chunks. Each run writes reports and logs under `data/resolver-check/run-*`; it never paints or purchases.
-- `.github/workflows/resolver-check.yml` runs daily at 02:17 UTC, on pushes to `master` that change `app/wplace/resolver.py`, and through manual dispatch. Chromium binaries are cached by runner platform and Playwright version immediately after installation; system dependencies are installed on every run. Failed probes upload only reports, logs, and JS sources for seven days.
+- `.github/workflows/resolver-check.yml` runs daily at 02:17 UTC, on pushes to `master` that change the resolver, probe script, or workflow, and through manual dispatch. Every run installs Chromium and its system dependencies. Failed probes upload only reports, logs, and JS sources for seven days.
 - Never set `BUILD_CI=true` locally: the spec files isolate analysis from DLLs on the local `PATH`.
 - Run `uv run ruff check --fix .` or `uv run ruff format .` only when applying fixes; avoid unrelated formatting.
 
