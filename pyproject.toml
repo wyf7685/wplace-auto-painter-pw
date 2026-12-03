@@ -38,11 +38,10 @@ package = false
 verbosity = -1
 
 [tool.poe.tasks]
-lint.parallel = [
-  { cmd = "ruff check ." },
-  { cmd = "ruff format --check ." },
-  { cmd = "ty check --python-platform all ." },
-]
+ruff-check.cmd = "ruff check ."
+ruff-format.cmd = "ruff format --check ."
+ty-check.cmd = "ty check --python-platform all ."
+lint.parallel = ["ruff-check", "ruff-format", "ty-check"]
 lint.ignore_fail = "return_non_zero"
 test.cmd = "python -m pytest -q -n auto --maxprocesses=4 tests"
 check.sequence = ["lint", "test"]
