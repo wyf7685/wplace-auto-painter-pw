@@ -63,6 +63,7 @@ def test_first_run_checks_updates_from_controller_run(tmp_path: Path) -> None:
             controller.exit_app(source="startup_check")
 
         controller.updater.check = check_updates
+        controller._initial_update_timer.setInterval(0)
         QTimer.singleShot(5000, lambda: controller.app.exit(3))
         try:
             controller.run()

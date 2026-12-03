@@ -29,7 +29,7 @@ dev = [
 ]
 lint = ["ruff>=0.17.6", "prek>=0.5.12", "ty>=0.0.115"]
 build = ["pyinstaller>=6.22.3"]
-test = ["pytest>=9.2.0"]
+test = ["pytest>=9.2.0", "pytest-xdist>=3.8.0"]
 
 [tool.uv]
 package = false
@@ -44,7 +44,7 @@ lint.parallel = [
   { cmd = "ty check --python-platform all ." },
 ]
 lint.ignore_fail = "return_non_zero"
-test.cmd = "python -m pytest -q tests"
+test.cmd = "python -m pytest -q -n auto --maxprocesses=4 tests"
 check.sequence = ["lint", "test"]
 build-updater.cmd = "pyinstaller --clean --noconfirm updater.spec"
 build-app.cmd = "pyinstaller --clean --noconfirm build.spec"

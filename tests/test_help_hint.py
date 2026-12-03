@@ -13,7 +13,7 @@ from qfluentwidgets import TeachingTip
 
 import app.gui.config.editor as editor_module
 from app.gui.config.editor import ConfigEditorWidget
-from app.gui.config.help_hint import HOVER_OPEN_DELAY_MS, HelpHintButton, _HelpTipView
+from app.gui.config.help_hint import HelpHintButton, _HelpTipView
 
 
 @pytest.fixture
@@ -26,15 +26,13 @@ def qapp() -> Iterator[QApplication]:
 
 
 def _enter(button: HelpHintButton) -> None:
+    # Keep real timer delivery without waiting for the user-facing hover delay.
+    button._hover_timer.setInterval(0)
     button.enterEvent(QEnterEvent(QPointF(1, 1), QPointF(1, 1), QPointF(1, 1)))
 
 
 def _leave(button: HelpHintButton) -> None:
     button.leaveEvent(QEvent(QEvent.Type.Leave))
-
-
-def _wait_for_hover() -> None:
-    QTest.qWait(HOVER_OPEN_DELAY_MS + 50)
 
 
 def _visible_tips(root: QWidget) -> list[TeachingTip]:
@@ -100,7 +98,8 @@ def test_help_hint_opens_on_hover_and_closes_on_click(qapp: QApplication) -> Non
     qapp.processEvents()
     try:
         _enter(button)
-        _wait_for_hover()
+        assert _visible_tips(host) == []
+        qapp.processEvents()
         tips = _visible_tips(host)
         assert len(tips) == 1
         _assert_tip_near_button(tips[0], button)
@@ -116,7 +115,7 @@ def test_help_hint_opens_on_hover_and_closes_on_click(qapp: QApplication) -> Non
         assert _visible_tips(host) == []
 
         _enter(button)
-        _wait_for_hover()
+        qapp.processEvents()
         assert _visible_tips(host) == []
 
         _click_button_at_position(qapp, button)
@@ -125,7 +124,7 @@ def test_help_hint_opens_on_hover_and_closes_on_click(qapp: QApplication) -> Non
 
         _leave(button)
         _enter(button)
-        _wait_for_hover()
+        qapp.processEvents()
         reopened = _visible_tips(host)
         assert len(reopened) == 1
     finally:
@@ -167,13 +166,13 @@ def test_help_hint_switches_and_closes_for_outside_press_or_scroll(qapp: QApplic
     qapp.processEvents()
     try:
         _enter(first)
-        _wait_for_hover()
+        qapp.processEvents()
         assert len(_visible_tips(host)) == 1
         assert HelpHintButton._owner is first
 
         _leave(first)
         _enter(second)
-        _wait_for_hover()
+        qapp.processEvents()
         visible = _visible_tips(host)
         assert len(visible) == 1
         assert HelpHintButton._owner is second
@@ -184,7 +183,7 @@ def test_help_hint_switches_and_closes_for_outside_press_or_scroll(qapp: QApplic
 
         _leave(second)
         _enter(second)
-        _wait_for_hover()
+        qapp.processEvents()
         assert len(_visible_tips(host)) == 1
         bar = scroll.verticalScrollBar()
         assert bar is not None
@@ -217,7 +216,7 @@ def test_template_source_hint_targets_its_own_row(
         scroll.ensureWidgetVisible(source)
         qapp.processEvents()
         _enter(source)
-        _wait_for_hover()
+        qapp.processEvents()
         tips = _visible_tips(editor)
         assert len(tips) == 1
         tip = tips[0]
@@ -252,7 +251,7 @@ def test_config_scroll_dismisses_only_same_window_help(
     try:
         proxy = next(button for button in editor.findChildren(HelpHintButton) if button.help_key == "config.help.proxy")
         _enter(proxy)
-        _wait_for_hover()
+        qapp.processEvents()
         assert len(_visible_tips(editor)) == 1
 
         scroll = scrolling_editor.user_detail_card.findChild(QScrollArea)
