@@ -78,9 +78,13 @@ def _model_message(spec: FieldSpec | None, identifier: str, message: str) -> str
     if spec.path == ("identifier",) and "identifier cannot be empty" in message.lower():
         return tr("config.validation.identifier_empty")
     if spec.path == ("credentials", "token"):
+        if "empty" in message.lower():
+            return tr("config.validation.token_empty", identifier=identifier)
         return tr("config.validation.invalid_value", detail=tr(spec.label_key))
-    if spec.path == ("template", "file_id") and "empty" in message.lower():
-        return tr("config.validation.template_file_id_empty", identifier=identifier)
+    if spec.path == ("template", "file_id"):
+        if "empty" in message.lower():
+            return tr("config.validation.template_file_id_empty", identifier=identifier)
+        return tr("config.validation.template_file_id_invalid")
     if spec.kind == FieldKind.COORDS:
         return tr("config.validation.template_coords_invalid", identifier=identifier)
     if spec.kind == FieldKind.AREA:
@@ -187,14 +191,6 @@ def validate_session(session: ConfigEditSession) -> ValidationResult:
                 )
                 value = _fallback(spec, index)
 
-            if spec.path == ("credentials", "token") and isinstance(raw, str) and not raw.strip():
-                issues.append(
-                    ValidationIssue(
-                        user_key=user.key,
-                        path=spec.path,
-                        message=tr("config.validation.token_empty", identifier=identifier),
-                    )
-                )
             if (
                 spec.path == ("identifier",)
                 and (user.key, spec.path) not in conversion_failures

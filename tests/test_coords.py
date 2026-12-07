@@ -44,3 +44,11 @@ def test_parse_requires_exactly_four_numbers(raw: str) -> None:
 def test_parse_rejects_out_of_range_coordinates(raw: str) -> None:
     with pytest.raises(ValueError, match="Invalid coords"):
         WplacePixelCoords.parse(raw)
+
+
+def test_coordinate_offsets_remain_available_outside_config_bounds() -> None:
+    coords = WplacePixelCoords(2047, 0, 999, 0).offset(1, 0)
+
+    assert coords.as_tuple() == (2048, 0, 0, 0)
+    with pytest.raises(ValueError, match="Invalid coords"):
+        coords.validate_bounds()

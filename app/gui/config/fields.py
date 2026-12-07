@@ -228,7 +228,7 @@ def _purchase_config(raw: RawValue) -> RawValue:
     if mode == "max_charges":
         target = _parse_purchase_integer(raw.get("target_max", ""), optional=True)
         retain = _parse_purchase_integer(raw.get("retain_droplets", ""), optional=False)
-        return {"type": mode, "target_max": target, "retain_droplets": retain}
+        return {"type": mode, "target_max": target or None, "retain_droplets": retain}
     if mode == "charges":
         retain = _parse_purchase_integer(raw.get("retain_droplets", ""), optional=False)
         return {"type": mode, "retain_droplets": retain}

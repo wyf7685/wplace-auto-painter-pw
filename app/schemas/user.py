@@ -25,6 +25,13 @@ class WplaceCredentials(BaseModel):
         default=None, description="WPlace cookie 'cf_clearance' value, could be null if not needed"
     )
 
+    @field_validator("token")
+    @classmethod
+    def validate_token(cls, value: SecretStr) -> SecretStr:
+        if not value.get_secret_value().strip():
+            raise ValueError("token cannot be empty")
+        return value
+
     def to_pw_cookies(self) -> list[SetCookieParam]:
         cookies: list[SetCookieParam] = [_construct_pw_cookie("j", self.token.get_secret_value())]
         if self.cf_clearance:
@@ -34,13 +41,13 @@ class WplaceCredentials(BaseModel):
 
 class PurchaseMaxChargeConfig(BaseModel):
     type: Literal["max_charges"]
-    target_max: int | None = None
-    retain_droplets: int = 0
+    target_max: int | None = Field(default=None, ge=0)
+    retain_droplets: int = Field(default=0, ge=0)
 
 
 class PurchaseChargeConfig(BaseModel):
     type: Literal["charges"]
-    retain_droplets: int = 0
+    retain_droplets: int = Field(default=0, ge=0)
 
 
 class UserConfig(BaseModel):
@@ -57,6 +64,7 @@ class UserConfig(BaseModel):
     )
     auto_purchase: PurchaseMaxChargeConfig | PurchaseChargeConfig | None = Field(
         default=None,
+        discriminator="type",
         description="Optional automatic charge purchasing configuration",
     )
     paint_input_mode: Literal["click", "space_drag", "space_drag_retrace"] = Field(

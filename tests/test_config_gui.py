@@ -12,7 +12,7 @@ from PySide6.QtCore import QEventLoop, Qt, QTimer
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
-from qfluentwidgets import ComboBox, LineEdit
+from qfluentwidgets import BodyLabel, ComboBox, LineEdit
 
 import app.gui.config.editor as editor_module
 from app.config import Config
@@ -171,6 +171,43 @@ def test_purchase_branch_inputs_survive_mode_and_user_switches(
     assert purchase.retain.text() == "456"
 
 
+@pytest.mark.parametrize(
+    ("mode_index", "field"),
+    [(1, "target_max"), (1, "retain_droplets"), (2, "retain_droplets")],
+)
+def test_purchase_parameters_reject_negative_then_save_zero(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path, mode_index: int, field: str
+) -> None:
+    app, editor = config_editor
+    _valid_user(editor, tmp_path)
+    purchase = cast("PurchaseAdapter", editor.user_detail_card.adapters[("auto_purchase",)])
+    purchase.mode.setCurrentIndex(mode_index)
+    control = purchase.target if field == "target_max" else purchase.retain
+    control.setText("-1")
+
+    result = _save(editor, show_message=True)
+    app.processEvents()
+
+    assert not result.success
+    assert [issue.path for issue in result.issues] == [("auto_purchase",)]
+    issue = result.issues[0]
+    visible_errors = [label.text() for label in editor.user_detail_card.findChildren(BodyLabel) if label.isVisible()]
+    assert issue.message in visible_errors
+    assert control.text() == "-1"
+    assert editor.has_unsaved_changes()
+    assert not editor.config_file.exists()
+
+    control.setText("0")
+    assert _save(editor).success
+    payload = json.loads(editor.config_file.read_text(encoding="utf-8"))
+    saved = payload["users"][0]["auto_purchase"]
+    if field == "target_max":
+        assert saved[field] is None
+    else:
+        assert saved[field] == 0
+    assert not editor.has_unsaved_changes()
+
+
 def test_removing_middle_user_preserves_other_drafts(
     config_editor: tuple[QApplication, ConfigEditorWidget], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -228,6 +265,47 @@ def test_validation_error_is_persistent_and_focuses_owning_field(
     assert bars
     assert bars[-1].duration < 0
     assert QApplication.focusWidget() is editor.user_detail_card.adapters[("selected_area",)].control
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid", "valid", "message_key"),
+    [
+        (("credentials", "token"), " \t ", "redacted-test-token", "config.validation.token_empty"),
+        (("template", "file_id"), "../escape", "template", "config.validation.template_file_id_invalid"),
+        (("template", "coords"), "2048,0,0,0", "1,2,3,4", "config.validation.template_coords_invalid"),
+    ],
+)
+def test_model_errors_preserve_drafts_and_allow_corrected_save(
+    config_editor: tuple[QApplication, ConfigEditorWidget],
+    tmp_path: Path,
+    field: tuple[str, ...],
+    invalid: str,
+    valid: str,
+    message_key: str,
+) -> None:
+    app, editor = config_editor
+    _valid_user(editor, tmp_path)
+    form = editor.user_detail_card
+    form.set_value(field, invalid)
+
+    result = _save(editor, show_message=True)
+    app.processEvents()
+
+    assert not result.success
+    assert [issue.path for issue in result.issues] == [field]
+    identifier = str(editor.session.users[0].fields[("identifier",)])
+    assert result.issues[0].message == tr(message_key, identifier=identifier)
+    visible_errors = [label.text() for label in form.findChildren(BodyLabel) if label.isVisible()]
+    assert result.issues[0].message in visible_errors
+    assert form.value(field) == invalid
+    assert editor.has_unsaved_changes()
+    assert not editor.config_file.exists()
+    assert not (tmp_path / "templates").exists()
+
+    form.set_value(field, valid)
+    assert _save(editor).success
+    assert editor.config_file.is_file()
+    assert not editor.has_unsaved_changes()
 
 
 def test_save_keeps_event_loop_responsive_and_rejects_duplicate_request(

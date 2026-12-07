@@ -1,11 +1,16 @@
 from __future__ import annotations
 
-import pytest
+import json
+from pathlib import Path
 
+import pytest
+from pydantic import ValidationError
+
+import app.config as config_module
 from app.gui.config.fields import FIELD_BY_PATH, GLOBAL_FIELDS, USER_FIELDS, FieldKind, RawValue
 from app.gui.config.session import ConfigEditSession
 from app.gui.config.validation import validate_session
-from app.schemas import PurchaseChargeConfig, PurchaseMaxChargeConfig
+from app.schemas import PurchaseChargeConfig, PurchaseMaxChargeConfig, WplaceCredentials
 
 
 def _user(identifier: str, *, token: str = "cookie-value") -> dict[str, RawValue]:  # noqa: S107
@@ -163,6 +168,162 @@ def test_purchase_mode_switch_preserves_inactive_branch_values() -> None:
     assert restored["target_max"] == "450"
 
 
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [(None, None), ("", None), (" ", None), ("0", None), (0, None), (" 0 ", None), ("450", 450), (450, 450)],
+)
+def test_purchase_target_normalization_preserves_raw_draft(target: RawValue, expected: int | None) -> None:
+    session = ConfigEditSession(_raw(_user("target-user")))
+    purchase: dict[str, RawValue] = {"type": "max_charges", "target_max": target, "retain_droplets": "1250"}
+    session.set_value("user-1", ("auto_purchase",), purchase)
+
+    result = validate_session(session)
+
+    assert result.success
+    assert result.config is not None
+    saved = result.config.users[0].auto_purchase
+    assert isinstance(saved, PurchaseMaxChargeConfig)
+    assert saved.target_max == expected
+    assert saved.retain_droplets == 1250
+    assert session.get_user("user-1").fields[("auto_purchase",)] == purchase
+
+
+@pytest.mark.parametrize("target", ["-1", -1, " -5 "])
+def test_negative_purchase_target_reports_field_error_without_discarding_draft(target: RawValue) -> None:
+    session = ConfigEditSession(_raw(_user("target-user")))
+    purchase: dict[str, RawValue] = {"type": "max_charges", "target_max": target, "retain_droplets": "1250"}
+    session.set_value("user-1", ("auto_purchase",), purchase)
+
+    result = validate_session(session)
+
+    assert not result.success
+    assert result.config is None
+    assert [(issue.user_key, issue.path) for issue in result.issues] == [("user-1", ("auto_purchase",))]
+    assert session.get_user("user-1").fields[("auto_purchase",)] == purchase
+
+
+@pytest.mark.parametrize("mode", ["max_charges", "charges"])
+@pytest.mark.parametrize("retain", ["-1", -1, " -5 "])
+def test_negative_retained_droplets_reports_field_error_without_discarding_draft(mode: str, retain: RawValue) -> None:
+    session = ConfigEditSession(_raw(_user("purchase-user")))
+    purchase: dict[str, RawValue] = {"type": mode, "target_max": "450", "retain_droplets": retain}
+    session.set_value("user-1", ("auto_purchase",), purchase)
+
+    result = validate_session(session)
+
+    assert not result.success
+    assert result.config is None
+    assert [(issue.user_key, issue.path) for issue in result.issues] == [("user-1", ("auto_purchase",))]
+    assert session.get_user("user-1").fields[("auto_purchase",)] == purchase
+
+
+@pytest.mark.parametrize(
+    ("mode", "field"),
+    [("max_charges", "target_max"), ("max_charges", "retain_droplets"), ("charges", "retain_droplets")],
+)
+def test_config_load_rejects_negative_purchase_parameters(
+    mode: str, field: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    purchase: dict[str, RawValue] = {"type": mode, "target_max": 450, "retain_droplets": 0}
+    purchase[field] = -1
+    raw_user = _user("purchase-user")
+    raw_user["auto_purchase"] = purchase
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(_raw(raw_user)), encoding="utf-8")
+    monkeypatch.setattr(config_module, "CONFIG_FILE", path)
+    monkeypatch.setattr(config_module.Config, "_cache", None)
+
+    with pytest.raises(ValidationError) as error:
+        config_module.Config.load()
+
+    assert any(
+        item["loc"][:3] == ("users", 0, "auto_purchase") and item["loc"][-1] == field
+        for item in error.value.errors(include_input=False)
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        (("credentials", "token"), ""),
+        (("credentials", "token"), " \t "),
+        (("template", "file_id"), "../escape"),
+        (("template", "file_id"), r"..\escape"),
+        (("template", "coords"), {"tlx": 2048, "tly": 0, "pxx": 0, "pxy": 0}),
+        (("template", "coords"), {"tlx": 0, "tly": 0, "pxx": 1000, "pxy": 0}),
+    ],
+)
+def test_config_load_rejects_invalid_credentials_and_templates(
+    field: tuple[str, str], value: RawValue, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    raw_user = _user("model-user")
+    section = raw_user[field[0]]
+    assert isinstance(section, dict)
+    section[field[1]] = value
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(_raw(raw_user)), encoding="utf-8")
+    monkeypatch.setattr(config_module, "CONFIG_FILE", path)
+    monkeypatch.setattr(config_module.Config, "_cache", None)
+
+    with pytest.raises(ValidationError) as error:
+        config_module.Config.load()
+
+    assert any(item["loc"][:4] == ("users", 0, *field) for item in error.value.errors(include_input=False))
+
+
+@pytest.mark.parametrize("value", ["placeholder-cookie", " placeholder-cookie "])
+def test_credentials_preserve_nonblank_cookie_values(value: str) -> None:
+    credentials = WplaceCredentials(token=value)
+
+    assert credentials.to_pw_cookies()[0]["value"] == value
+
+
+@pytest.mark.parametrize(
+    ("mode", "target", "retain"),
+    [
+        ("max_charges", None, 0),
+        ("max_charges", 0, 0),
+        ("max_charges", 1, 1),
+        ("max_charges", 1_000_001, 1_000_000_001),
+        ("charges", None, 0),
+        ("charges", None, 1_000_000_001),
+    ],
+)
+def test_config_preserves_valid_purchase_parameters(mode: str, target: int | None, retain: int) -> None:
+    raw_user = _user("purchase-user")
+    raw_user["auto_purchase"] = {"type": mode, "target_max": target, "retain_droplets": retain}
+
+    config = config_module.Config.model_validate_json(json.dumps(_raw(raw_user)))
+
+    purchase = config.users[0].auto_purchase
+    assert purchase is not None
+    assert purchase.retain_droplets == retain
+    if mode == "max_charges":
+        assert isinstance(purchase, PurchaseMaxChargeConfig)
+        assert purchase.target_max == target
+    else:
+        assert isinstance(purchase, PurchaseChargeConfig)
+
+
+@pytest.mark.parametrize("mode", ["none", "charges"])
+def test_inactive_purchase_target_does_not_block_saving(mode: str) -> None:
+    session = ConfigEditSession(_raw(_user("target-user")))
+    purchase: dict[str, RawValue] = {"type": mode, "target_max": "-1", "retain_droplets": "1250"}
+    session.set_value("user-1", ("auto_purchase",), purchase)
+
+    result = validate_session(session)
+
+    assert result.success
+    assert result.config is not None
+    saved = result.config.users[0].auto_purchase
+    if mode == "none":
+        assert saved is None
+    else:
+        assert isinstance(saved, PurchaseChargeConfig)
+        assert saved.retain_droplets == 1250
+    assert session.get_user("user-1").fields[("auto_purchase",)] == purchase
+
+
 def test_unknown_loaded_enum_is_preserved_and_reported() -> None:
     raw_user = _user("enum-user")
     raw_user["paint_input_mode"] = "future_input_mode"
@@ -182,10 +343,7 @@ def test_empty_token_is_rejected_without_token_content_in_issues() -> None:
     result = validate_session(session)
 
     assert not result.success
-    token_issues = [
-        issue for issue in result.issues if issue.user_key == "user-1" and issue.path == ("credentials", "token")
-    ]
-    assert token_issues
+    assert [(issue.user_key, issue.path) for issue in result.issues] == [("user-1", ("credentials", "token"))]
     assert all("cookie-value" not in issue.message for issue in result.issues)
     assert all("clearance-value" not in issue.message for issue in result.issues)
 

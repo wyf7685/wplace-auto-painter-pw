@@ -33,19 +33,6 @@ def _source_for(user: UserDraft) -> str:
     return value if isinstance(value, str) and value.strip() else ""
 
 
-def _plain_file_id(file_id: str) -> bool:
-    return (
-        bool(file_id)
-        and file_id not in {".", ".."}
-        and "/" not in file_id
-        and "\\" not in file_id
-        and ":" not in file_id
-        and "\0" not in file_id
-        and Path(file_id).name == file_id
-        and PureWindowsPath(file_id).name == file_id
-    )
-
-
 def _target_identity(templates_dir: Path, file_id: str) -> str:
     return os.path.normcase(str((templates_dir / f"{file_id}.png").resolve()))
 
@@ -138,15 +125,6 @@ def save_session(
     import_owner_for_target: dict[str, str] = {}
     for (draft, user), source in zip(users, sources_by_user, strict=True):
         file_id = user.template.file_id
-        if not _plain_file_id(file_id):
-            issues.append(
-                ValidationIssue(
-                    draft.key,
-                    ("template", "file_id"),
-                    tr("config.save.template_file_id_invalid"),
-                )
-            )
-            continue
         target = templates_dir / f"{file_id}.png"
         target_key = _target_identity(templates_dir, file_id)
         target_paths.setdefault(target_key, target)

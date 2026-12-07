@@ -1,4 +1,4 @@
-lazy from pathlib import Path
+lazy from pathlib import Path, PureWindowsPath
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 lazy from bot7685_ext.wplace import template_dimensions
@@ -18,7 +18,22 @@ class TemplateConfig(BaseModel):
         file_id = value.strip()
         if not file_id:
             raise ValueError("template.file_id cannot be empty")
+        if (
+            file_id in {".", ".."}
+            or "/" in file_id
+            or "\\" in file_id
+            or ":" in file_id
+            or "\0" in file_id
+            or Path(file_id).name != file_id
+            or PureWindowsPath(file_id).name != file_id
+        ):
+            raise ValueError("template.file_id must be a plain file name")
         return file_id
+
+    @field_validator("coords")
+    @classmethod
+    def validate_coords(cls, value: WplacePixelCoords) -> WplacePixelCoords:
+        return value.validate_bounds()
 
     @property
     def file(self) -> Path:
