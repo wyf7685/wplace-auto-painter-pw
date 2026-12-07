@@ -6,6 +6,7 @@
 
 [![python](https://img.shields.io/badge/python-3.15+-blue?logo=python&logoColor=edb641)](https://www.python.org/)
 [![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
+[![CodeFactor](https://www.codefactor.io/repository/github/wyf7685/wplace-auto-painter-pw/badge)](https://www.codefactor.io/repository/github/wyf7685/wplace-auto-painter-pw)
 ![works on my machine](https://img.shields.io/badge/works%20on-my%20machine-green)
 
 Paint on wplace with playwright
