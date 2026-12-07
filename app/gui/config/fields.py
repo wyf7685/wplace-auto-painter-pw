@@ -1,5 +1,5 @@
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from types import NoneType
 from typing import get_args
@@ -179,6 +179,19 @@ def _parse_integer(raw: RawValue, *, optional: bool) -> int | None:
         raise ValueError("Expected an integer") from None
 
 
+def _parse_area(raw: RawValue) -> RawValue | None:
+    text = _require_text(raw).strip()
+    if not text:
+        return None
+    parts = [part.strip() for part in text.split(",")]
+    if len(parts) != 4:
+        raise ValueError("Expected x,y,w,h")
+    try:
+        return [int(part) for part in parts]
+    except ValueError:
+        raise ValueError("Expected x,y,w,h") from None
+
+
 def _parse_purchase_integer(value: RawValue, *, optional: bool) -> int | None:
     if value is None and optional:
         return None
@@ -206,47 +219,38 @@ def _purchase_config(raw: RawValue) -> RawValue:
 
 
 def _to_config(spec: FieldSpec, raw: RawValue) -> RawValue:
-    if spec.kind in _TEXT_KINDS:
-        text = _require_text(raw)
-        if spec.trim:
-            text = text.strip()
-        if spec.nullable and not text:
-            return None
-        return text
-    if spec.kind == FieldKind.ENUM:
-        value = _require_text(raw)
-        if value not in spec.choices:
-            raise ValueError("Unknown option")
-        return value
-    if spec.kind == FieldKind.BOOL:
-        if not isinstance(raw, bool):
-            raise ValueError("Expected a boolean")
-        return raw
-    if spec.kind == FieldKind.INT:
-        return _parse_integer(raw, optional=False)
-    if spec.kind == FieldKind.OPTIONAL_INT:
-        return _parse_integer(raw, optional=True)
-    if spec.kind == FieldKind.COORDS:
-        coords = WplacePixelCoords.parse(_require_text(raw))
-        return {"tlx": coords.tlx, "tly": coords.tly, "pxx": coords.pxx, "pxy": coords.pxy}
-    if spec.kind == FieldKind.AREA:
-        text = _require_text(raw).strip()
-        if not text:
-            return None
-        parts = [part.strip() for part in text.split(",")]
-        if len(parts) != 4:
-            raise ValueError("Expected x,y,w,h")
-        try:
-            return [int(part) for part in parts]
-        except ValueError:
-            raise ValueError("Expected x,y,w,h") from None
-    if spec.kind == FieldKind.COLORS:
-        if not isinstance(raw, list) or any(not isinstance(color, str) for color in raw):
-            raise ValueError("Expected a list of color names")
-        return deepcopy(raw)
-    if spec.kind == FieldKind.PURCHASE:
-        return _purchase_config(raw)
-    raise ValueError(f"Unsupported field kind: {spec.kind}")
+    match spec.kind:
+        case FieldKind.TEXT | FieldKind.MULTILINE | FieldKind.SOURCE:
+            text = _require_text(raw)
+            if spec.trim:
+                text = text.strip()
+            if spec.nullable and not text:
+                return None
+            return text
+        case FieldKind.ENUM:
+            value = _require_text(raw)
+            if value not in spec.choices:
+                raise ValueError("Unknown option")
+            return value
+        case FieldKind.BOOL:
+            if not isinstance(raw, bool):
+                raise ValueError("Expected a boolean")  # noqa: TRY004
+            return raw
+        case FieldKind.INT | FieldKind.OPTIONAL_INT:
+            return _parse_integer(raw, optional=spec.kind is FieldKind.OPTIONAL_INT)
+        case FieldKind.COORDS:
+            coords = WplacePixelCoords.parse(_require_text(raw))
+            return asdict(coords)
+        case FieldKind.AREA:
+            return _parse_area(raw)
+        case FieldKind.COLORS:
+            if not isinstance(raw, list) or any(not isinstance(color, str) for color in raw):
+                raise ValueError("Expected a list of color names")
+            return deepcopy(raw)
+        case FieldKind.PURCHASE:
+            return _purchase_config(raw)
+        case _:
+            raise ValueError(f"Unsupported field kind: {spec.kind}")
 
 
 _BROWSER_CHOICES = _literal_values(Config, "browser")
