@@ -2,13 +2,17 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from types import NoneType
-from typing import get_args
+from typing import Literal, get_args
 
 from bot7685_ext.wplace.consts import ALL_COLORS
 lazy from pydantic import BaseModel
+lazy from pydantic.fields import FieldInfo
 
 from app.config import Config
+from app.i18n import field_text_key
 from app.schemas import TemplateConfig, UserConfig, WplaceCredentials, WplacePixelCoords
+
+from .field_proxy import model_proxy, retrieve_field
 
 type FieldPath = tuple[str, ...]
 type RawValue = str | int | float | bool | list[RawValue] | dict[str, RawValue] | None
@@ -54,15 +58,32 @@ class FieldSpec:
     path: FieldPath
     group: FieldGroup
     kind: FieldKind
-    label_key: str
-    help_key: str | None = None
-    placeholder_key: str | None = None
+    scope: Literal["global", "user"]
     choices: tuple[str, ...] = ()
     choice_labels: tuple[str, ...] = ()
     persisted: bool = True
     nullable: bool = False
     trim: bool = True
     _default: RawValue = field(default=None, repr=False)
+
+    @property
+    def translation_path(self) -> FieldPath:
+        return ("users", *self.path) if self.scope == "user" else self.path
+
+    def text_key(self, part: Literal["label", "help", "placeholder"], *child_path: str) -> str:
+        return field_text_key((*self.translation_path, *child_path), part)
+
+    @property
+    def label_key(self) -> str:
+        return self.text_key("label")
+
+    @property
+    def help_key(self) -> str:
+        return self.text_key("help")
+
+    @property
+    def placeholder_key(self) -> str:
+        return self.text_key("placeholder")
 
     @property
     def default(self) -> RawValue:
@@ -77,18 +98,13 @@ class FieldSpec:
         return _to_config(self, raw)
 
 
-def _literal_values(model: type[BaseModel], field_name: str) -> tuple[str, ...]:
-    return tuple(get_args(model.model_fields[field_name].annotation))
+def _field_is_nullable(info: FieldInfo) -> bool:
+    return NoneType in get_args(info.annotation)
 
 
-def _field_is_nullable(model: type[BaseModel], field_name: str) -> bool:
-    return NoneType in get_args(model.model_fields[field_name].annotation)
-
-
-def _union_model_literals(model: type[BaseModel], field_name: str, literal_field: str) -> tuple[str, ...]:
-    annotation = model.model_fields[field_name].annotation
-    variants = (item for item in get_args(annotation) if isinstance(item, type) and issubclass(item, BaseModel))
-    return tuple(value for variant in variants for value in _literal_values(variant, literal_field))
+def _union_model_literals(info: FieldInfo, literal_field: str) -> tuple[str, ...]:
+    variants = (item for item in get_args(info.annotation) if isinstance(item, type) and issubclass(item, BaseModel))
+    return tuple(value for variant in variants for value in get_args(variant.model_fields[literal_field].annotation))
 
 
 def _coordinates_text(value: dict[str, RawValue]) -> str | None:
@@ -153,10 +169,11 @@ def _to_draft(spec: FieldSpec, value: RawValue) -> RawValue:
     return _draft_value(spec.kind, value)
 
 
-def _model_draft_default(model: type[BaseModel], field_name: str, kind: FieldKind) -> RawValue:
-    model_field = model.model_fields[field_name]
-    value = model_field.get_default(call_default_factory=True)
-    if value is None and _field_is_nullable(model, field_name) and kind in _TEXT_KINDS:
+def _model_draft_default(info: FieldInfo, kind: FieldKind) -> RawValue:
+    if info.is_required():
+        raise ValueError("Required model fields need an explicit draft default")
+    value = info.get_default(call_default_factory=True)
+    if value is None and _field_is_nullable(info) and kind in _TEXT_KINDS:
         return ""
     return _draft_value(kind, value)
 
@@ -253,180 +270,148 @@ def _to_config(spec: FieldSpec, raw: RawValue) -> RawValue:
             raise ValueError(f"Unsupported field kind: {spec.kind}")
 
 
-_BROWSER_CHOICES = _literal_values(Config, "browser")
-_LOG_LEVEL_CHOICES = _literal_values(Config, "log_level")
-_LANGUAGE_CHOICES = _literal_values(Config, "language")
-_PAINT_MODE_CHOICES = _literal_values(UserConfig, "paint_input_mode")
-_PURCHASE_CHOICES = ("none", *_union_model_literals(UserConfig, "auto_purchase", "type"))
+def _model_field(
+    selector: object,
+    *,
+    group: FieldGroup,
+    kind: FieldKind,
+    default: RawValue = None,
+    choices: tuple[str, ...] = (),
+    choice_prefix: str | None = None,
+) -> FieldSpec:
+    reference = retrieve_field(selector)
+    if reference.model is Config:
+        scope = "global"
+    elif reference.model is UserConfig:
+        scope = "user"
+    else:
+        raise ValueError("Config fields must be selected from Config or UserConfig")
+    if kind == FieldKind.ENUM:
+        choices = get_args(reference.info.annotation)
+    elif kind == FieldKind.PURCHASE:
+        choices = ("none", *_union_model_literals(reference.info, "type"))
+    return FieldSpec(
+        path=reference.path,
+        scope=scope,
+        group=group,
+        kind=kind,
+        choices=choices,
+        choice_labels=tuple(f"{choice_prefix}.{choice.lower()}" for choice in choices) if choice_prefix else choices,
+        nullable=_field_is_nullable(reference.info),
+        _default=_model_draft_default(reference.info, kind) if default is None else default,
+    )
+
+
+_CONFIG = model_proxy(Config)
+_USER = model_proxy(UserConfig)
 GLOBAL_FIELDS: tuple[FieldSpec, ...] = (
-    FieldSpec(
-        path=("browser",),
+    _model_field(
+        _CONFIG.browser,
         group=FieldGroup.NETWORK,
         kind=FieldKind.ENUM,
-        label_key="config.global.browser",
-        choices=_BROWSER_CHOICES,
-        choice_labels=tuple(f"config.choice.browser.{choice.lower()}" for choice in _BROWSER_CHOICES),
-        _default="chromium",
+        default="chromium",
+        choice_prefix="config.choice.browser",
     ),
-    FieldSpec(
-        path=("proxy",),
+    _model_field(
+        _CONFIG.proxy,
         group=FieldGroup.NETWORK,
         kind=FieldKind.TEXT,
-        label_key="config.global.proxy",
-        help_key="config.help.proxy",
-        placeholder_key="config.placeholder.proxy",
-        nullable=_field_is_nullable(Config, "proxy"),
-        _default=_model_draft_default(Config, "proxy", FieldKind.TEXT),
     ),
-    FieldSpec(
-        path=("log_level",),
+    _model_field(
+        _CONFIG.log_level,
         group=FieldGroup.APPLICATION,
         kind=FieldKind.ENUM,
-        label_key="config.global.log_level",
-        choices=_LOG_LEVEL_CHOICES,
-        choice_labels=tuple(f"config.choice.log_level.{choice.lower()}" for choice in _LOG_LEVEL_CHOICES),
-        _default=_model_draft_default(Config, "log_level", FieldKind.ENUM),
+        choice_prefix="config.choice.log_level",
     ),
-    FieldSpec(
-        path=("language",),
+    _model_field(
+        _CONFIG.language,
         group=FieldGroup.APPLICATION,
         kind=FieldKind.ENUM,
-        label_key="config.global.language",
-        choices=_LANGUAGE_CHOICES,
-        choice_labels=tuple(f"language.{choice.lower()}" for choice in _LANGUAGE_CHOICES),
-        _default=_model_draft_default(Config, "language", FieldKind.ENUM),
+        choice_prefix="language",
     ),
-    FieldSpec(
-        path=("check_update",),
+    _model_field(
+        _CONFIG.check_update,
         group=FieldGroup.NOTIFICATIONS,
         kind=FieldKind.BOOL,
-        label_key="config.flag.check_update",
-        help_key="config.flag.check_update.tooltip",
-        _default=_model_draft_default(Config, "check_update", FieldKind.BOOL),
     ),
-    FieldSpec(
-        path=("disable_notifications",),
+    _model_field(
+        _CONFIG.disable_notifications,
         group=FieldGroup.NOTIFICATIONS,
         kind=FieldKind.BOOL,
-        label_key="config.flag.disable_notifications",
-        help_key="config.flag.disable_notifications.tooltip",
-        _default=_model_draft_default(Config, "disable_notifications", FieldKind.BOOL),
     ),
 )
 
 USER_FIELDS: tuple[FieldSpec, ...] = (
-    FieldSpec(
-        path=("identifier",),
+    _model_field(
+        _USER.identifier,
         group=FieldGroup.ACCOUNT,
         kind=FieldKind.TEXT,
-        label_key="config.field.identifier",
-        placeholder_key="config.placeholder.identifier",
-        _default="user-1",
+        default="user-1",
     ),
-    FieldSpec(
-        path=("credentials", "token"),
+    _model_field(
+        _USER.credentials.token,
         group=FieldGroup.ACCOUNT,
         kind=FieldKind.MULTILINE,
-        label_key="config.field.token",
-        placeholder_key="config.placeholder.token",
-        _default="",
+        default="",
     ),
-    FieldSpec(
-        path=("credentials", "cf_clearance"),
+    _model_field(
+        _USER.credentials.cf_clearance,
         group=FieldGroup.ACCOUNT,
         kind=FieldKind.MULTILINE,
-        label_key="config.field.cf_clearance",
-        help_key="config.help.cf_clearance",
-        placeholder_key="config.placeholder.cf_clearance",
-        nullable=_field_is_nullable(WplaceCredentials, "cf_clearance"),
-        _default=_model_draft_default(WplaceCredentials, "cf_clearance", FieldKind.MULTILINE),
     ),
-    FieldSpec(
-        path=("template", "file_id"),
+    _model_field(
+        _USER.template.file_id,
         group=FieldGroup.TEMPLATE,
         kind=FieldKind.TEXT,
-        label_key="config.field.template_file_id",
-        help_key="config.help.template_file_id",
-        placeholder_key="config.placeholder.file_id",
-        _default="",
+        default="",
     ),
-    FieldSpec(
-        path=("template", "coords"),
+    _model_field(
+        _USER.template.coords,
         group=FieldGroup.TEMPLATE,
         kind=FieldKind.COORDS,
-        label_key="config.field.template_coords",
-        help_key="config.help.template_coords",
-        placeholder_key="config.placeholder.coords",
-        _default="(Tl X: 0, Tl Y: 0, Px X: 0, Px Y: 0)",
+        default="(Tl X: 0, Tl Y: 0, Px X: 0, Px Y: 0)",
     ),
     FieldSpec(
         path=("_template_source",),
+        scope="user",
         group=FieldGroup.TEMPLATE,
         kind=FieldKind.SOURCE,
-        label_key="config.field.template_source",
-        help_key="config.help.template_source",
-        placeholder_key="config.placeholder.template_source",
         nullable=True,
         persisted=False,
         _default="",
     ),
-    FieldSpec(
-        path=("selected_area",),
+    _model_field(
+        _USER.selected_area,
         group=FieldGroup.TEMPLATE,
         kind=FieldKind.AREA,
-        label_key="config.field.selected_area",
-        help_key="config.help.selected_area",
-        placeholder_key="config.placeholder.selected_area",
-        nullable=_field_is_nullable(UserConfig, "selected_area"),
-        _default=_model_draft_default(UserConfig, "selected_area", FieldKind.AREA),
     ),
-    FieldSpec(
-        path=("preferred_colors",),
+    _model_field(
+        _USER.preferred_colors,
         group=FieldGroup.PAINTING,
         kind=FieldKind.COLORS,
-        label_key="config.field.preferred_colors",
-        help_key="config.help.preferred_colors",
         choices=tuple(str(color) for color in ALL_COLORS),
-        choice_labels=tuple(str(color) for color in ALL_COLORS),
-        _default=_model_draft_default(UserConfig, "preferred_colors", FieldKind.COLORS),
     ),
-    FieldSpec(
-        path=("paint_input_mode",),
+    _model_field(
+        _USER.paint_input_mode,
         group=FieldGroup.PAINTING,
         kind=FieldKind.ENUM,
-        label_key="config.field.paint_input_mode",
-        help_key="config.help.paint_input_mode",
-        choices=_PAINT_MODE_CHOICES,
-        choice_labels=tuple(f"config.paint_input_mode.{choice}" for choice in _PAINT_MODE_CHOICES),
-        _default=_model_draft_default(UserConfig, "paint_input_mode", FieldKind.ENUM),
+        choice_prefix="config.paint_input_mode",
     ),
-    FieldSpec(
-        path=("min_paint_charges",),
+    _model_field(
+        _USER.min_paint_charges,
         group=FieldGroup.PAINTING,
         kind=FieldKind.INT,
-        label_key="config.field.min_paint_charges",
-        help_key="config.help.min_paint_charges",
-        _default=_model_draft_default(UserConfig, "min_paint_charges", FieldKind.INT),
     ),
-    FieldSpec(
-        path=("max_paint_charges",),
+    _model_field(
+        _USER.max_paint_charges,
         group=FieldGroup.PAINTING,
         kind=FieldKind.OPTIONAL_INT,
-        label_key="config.field.max_paint_charges",
-        help_key="config.help.max_paint_charges",
-        nullable=_field_is_nullable(UserConfig, "max_paint_charges"),
-        _default=_model_draft_default(UserConfig, "max_paint_charges", FieldKind.OPTIONAL_INT),
     ),
-    FieldSpec(
-        path=("auto_purchase",),
+    _model_field(
+        _USER.auto_purchase,
         group=FieldGroup.PURCHASE,
         kind=FieldKind.PURCHASE,
-        label_key="config.field.auto_purchase",
-        help_key="config.help.auto_purchase",
-        choices=_PURCHASE_CHOICES,
-        choice_labels=tuple(f"config.auto_purchase.{choice}" for choice in _PURCHASE_CHOICES),
-        nullable=_field_is_nullable(UserConfig, "auto_purchase"),
-        _default=_model_draft_default(UserConfig, "auto_purchase", FieldKind.PURCHASE),
+        choice_prefix="config.auto_purchase",
     ),
 )
 
@@ -458,21 +443,6 @@ def _assert_model_field_coverage() -> None:
     all_specs = (*GLOBAL_FIELDS, *USER_FIELDS)
     if len({spec.path for spec in all_specs}) != len(all_specs):
         raise RuntimeError("config field paths must be unique")
-
-    for spec in GLOBAL_FIELDS:
-        if spec.nullable != _field_is_nullable(Config, spec.path[0]):
-            raise RuntimeError(f"incorrect nullability metadata for {spec.path}")
-    for spec in USER_FIELDS:
-        if not spec.persisted:
-            continue
-        if len(spec.path) == 1:
-            model, field_name = UserConfig, spec.path[0]
-        elif spec.path[0] == "credentials":
-            model, field_name = WplaceCredentials, spec.path[1]
-        else:
-            model, field_name = TemplateConfig, spec.path[1]
-        if spec.nullable != _field_is_nullable(model, field_name):
-            raise RuntimeError(f"incorrect nullability metadata for {spec.path}")
 
 
 _assert_model_field_coverage()

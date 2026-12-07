@@ -21,7 +21,7 @@ lazy from PySide6.QtWidgets import (
 )
 lazy from shiboken6 import isValid
 
-lazy from app.i18n import tr
+lazy from app.i18n import lang, tr
 
 HOVER_OPEN_DELAY_MS = 200
 _HELP_TIP_GAP = 4
@@ -137,7 +137,8 @@ def help_field_label(title_key: str, help_key: str, parent: QWidget) -> QWidget:
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(6)
     layout.addWidget(BodyLabel(tr(title_key), host), alignment=Qt.AlignmentFlag.AlignVCenter)
-    layout.addWidget(HelpHintButton(help_key, host), alignment=Qt.AlignmentFlag.AlignVCenter)
+    if lang.has_translation(help_key):
+        layout.addWidget(HelpHintButton(help_key, host), alignment=Qt.AlignmentFlag.AlignVCenter)
     layout.addStretch(1)
     return host
 

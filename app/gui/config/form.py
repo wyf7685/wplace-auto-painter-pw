@@ -49,11 +49,7 @@ class ConfigForm(QWidget):
                 groups[spec.group] = layout
                 groups_layout.addWidget(card)
             layout = groups[spec.group]
-            label = (
-                help_field_label(spec.label_key, spec.help_key, host)
-                if spec.help_key
-                else BodyLabel(tr(spec.label_key))
-            )
+            label = help_field_label(spec.label_key, spec.help_key, host)
             adapter = create_adapter(spec, host)
             error = BodyLabel()
             error.setWordWrap(True)

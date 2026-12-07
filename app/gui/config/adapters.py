@@ -5,7 +5,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QFormLayout, QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import BodyLabel, CheckBox, ComboBox, LineEdit, MessageBoxBase, PushButton, TextEdit
 
-from app.i18n import tr
+from app.i18n import lang, tr
 
 from .fields import FieldKind, FieldSpec, RawValue
 from .help_hint import help_field_label
@@ -47,7 +47,7 @@ class FieldAdapter(QWidget):
             control.textChanged.connect(self._text_changed)
         self.control = control
         self.control.setObjectName("configField." + ".".join(spec.path))
-        if spec.placeholder_key and isinstance(control, (LineEdit, TextEdit)):
+        if isinstance(control, (LineEdit, TextEdit)) and lang.has_translation(spec.placeholder_key):
             control.setPlaceholderText(tr(spec.placeholder_key))
         layout.addWidget(control, 1)
         if spec.kind in {FieldKind.SOURCE, FieldKind.AREA}:
@@ -114,10 +114,15 @@ class PurchaseAdapter(FieldAdapter):
         self.mode = ComboBox()
         self.target = LineEdit()
         self.retain = LineEdit()
-        self.target.setPlaceholderText(tr("config.purchase.unlimited"))
-        self.target_label = help_field_label("config.field.auto_target_max", "config.help.auto_target_max", self)
+        for name, control in (("target_max", self.target), ("retain_droplets", self.retain)):
+            placeholder_key = spec.text_key("placeholder", name)
+            if lang.has_translation(placeholder_key):
+                control.setPlaceholderText(tr(placeholder_key))
+        self.target_label = help_field_label(
+            spec.text_key("label", "target_max"), spec.text_key("help", "target_max"), self
+        )
         self.retain_label = help_field_label(
-            "config.field.auto_retain_droplets", "config.help.auto_retain_droplets", self
+            spec.text_key("label", "retain_droplets"), spec.text_key("help", "retain_droplets"), self
         )
         layout = QFormLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -200,7 +205,7 @@ class ColorsAdapter(FieldAdapter):
         values = [item for item in original if isinstance(item, str)] if isinstance(original, list) else []
         editor.set_colors(values)
         layout = QVBoxLayout()
-        layout.addWidget(BodyLabel(tr("config.field.preferred_colors")))
+        layout.addWidget(BodyLabel(tr(self.spec.label_key)))
         layout.addWidget(editor)
         dialog.viewLayout.addLayout(layout)
         dialog.yesButton.setText(tr("area_editor.ok"))

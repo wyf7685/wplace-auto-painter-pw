@@ -3,13 +3,12 @@ import os
 import threading
 from collections.abc import Iterator
 from pathlib import Path
-from time import monotonic
 from typing import cast
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEventLoop, Qt, QTimer
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
@@ -17,11 +16,15 @@ from qfluentwidgets import ComboBox, LineEdit
 
 import app.gui.config.editor as editor_module
 from app.config import Config
+from app.const import assets
 from app.gui.config.adapters import PurchaseAdapter
 from app.gui.config.editor import ConfigEditorWidget
+from app.gui.config.fields import GLOBAL_FIELD_BY_PATH
+from app.gui.config.form import ConfigForm
+from app.gui.config.help_hint import HelpHintButton
 from app.gui.config.persistence import SaveResult
 from app.gui.config.session import ConfigEditSession
-from app.i18n import tr
+from app.i18n import Lang, tr
 
 
 @pytest.fixture
@@ -61,10 +64,20 @@ def _valid_user(editor: ConfigEditorWidget, tmp_path: Path) -> Path:
 
 def _save(editor: ConfigEditorWidget, *, show_message: bool = False) -> SaveResult:
     results: list[SaveResult] = []
-    editor.request_save(results.append, show_message=show_message)
-    deadline = monotonic() + 10
-    while not results and monotonic() < deadline:
-        QTest.qWait(5)
+    loop = QEventLoop()
+    timer = QTimer(loop)
+    timer.setSingleShot(True)
+    timer.timeout.connect(loop.quit)
+
+    def completed(result: SaveResult) -> None:
+        results.append(result)
+        loop.quit()
+
+    editor.request_save(completed, show_message=show_message)
+    timer.start(10000)
+    if not results:
+        loop.exec()
+    timer.stop()
     assert results, "Configuration save did not finish"
     return results[0]
 
@@ -251,3 +264,31 @@ def test_save_keeps_event_loop_responsive_and_rejects_duplicate_request(
     assert results
     assert results[0].success
     assert editor.editing_host.isEnabled()
+
+
+@pytest.mark.parametrize("fallback", [True, False])
+def test_optional_field_text_uses_fallback_or_stays_absent(
+    config_editor: tuple[QApplication, ConfigEditorWidget], monkeypatch: pytest.MonkeyPatch, fallback: bool
+) -> None:
+    app, editor = config_editor
+    spec = GLOBAL_FIELD_BY_PATH[("proxy",)]
+    tables = {
+        code: json.loads((assets.locales / f"{code}.json").read_text(encoding="utf-8")) for code in ("zh_CN", "en_US")
+    }
+    for key in (spec.help_key, spec.placeholder_key):
+        tables["en_US"].pop(key)
+        if not fallback:
+            tables["zh_CN"].pop(key)
+    monkeypatch.setattr(Lang, "_current_language", "en_US")
+    monkeypatch.setattr(Lang, "_translations", tables)
+    form = ConfigForm((spec,), editor)
+    try:
+        control = cast("LineEdit", form.adapters[spec.path].control)
+        assert control.placeholderText() == (tables["zh_CN"][spec.placeholder_key] if fallback else "")
+        hints = form.findChildren(HelpHintButton)
+        assert [hint.help_key for hint in hints] == ([spec.help_key] if fallback else [])
+        if fallback:
+            assert hints[0].accessibleDescription() == tables["zh_CN"][spec.help_key]
+    finally:
+        form.deleteLater()
+        app.processEvents()

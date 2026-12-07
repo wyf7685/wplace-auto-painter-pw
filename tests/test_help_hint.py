@@ -89,7 +89,7 @@ def _cleanup(root: QWidget) -> None:
 
 def test_help_hint_opens_on_hover_and_closes_on_click(qapp: QApplication) -> None:
     host = QWidget()
-    button = HelpHintButton("config.help.selected_area", host)
+    button = HelpHintButton("config.fields.users.selected_area.help", host)
     layout = QHBoxLayout(host)
     layout.addWidget(button)
     host.resize(320, 160)
@@ -149,8 +149,8 @@ def test_help_hint_switches_and_closes_for_outside_press_or_scroll(qapp: QApplic
     scroll = QScrollArea(host)
     content = QWidget()
     content_layout = QVBoxLayout(content)
-    first = HelpHintButton("config.help.proxy", content)
-    second = HelpHintButton("config.help.selected_area", content)
+    first = HelpHintButton("config.fields.proxy.help", content)
+    second = HelpHintButton("config.fields.users.selected_area.help", content)
     outside = QWidget(content)
     outside.setFixedSize(40, 40)
     content_layout.addWidget(first)
@@ -209,8 +209,8 @@ def test_template_source_hint_targets_its_own_row(
     qapp.processEvents()
     try:
         buttons = {button.help_key: button for button in editor.findChildren(HelpHintButton)}
-        source = buttons["config.help.template_source"]
-        coords = buttons["config.help.template_coords"]
+        source = buttons["config.fields.users._template_source.help"]
+        coords = buttons["config.fields.users.template.coords.help"]
         scroll = editor.user_detail_card.findChild(QScrollArea)
         assert scroll is not None
         scroll.ensureWidgetVisible(source)
@@ -251,7 +251,9 @@ def test_config_scroll_dismisses_only_same_window_help(
     scrolling_editor.select_globals()
     qapp.processEvents()
     try:
-        proxy = next(button for button in editor.findChildren(HelpHintButton) if button.help_key == "config.help.proxy")
+        proxy = next(
+            button for button in editor.findChildren(HelpHintButton) if button.help_key == "config.fields.proxy.help"
+        )
         _enter(proxy)
         qapp.processEvents()
         assert len(_visible_tips(editor)) == 1
