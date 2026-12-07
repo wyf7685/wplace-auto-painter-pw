@@ -242,11 +242,13 @@ def test_config_scroll_dismisses_only_same_window_help(
     monkeypatch.setattr(editor_module, "CONFIG_FILE", tmp_path / "config.json")
     monkeypatch.setattr(editor_module, "TEMPLATES_DIR", tmp_path / "templates")
     editor = ConfigEditorWidget()
-    editor.resize(960, 600)
+    editor.resize(960, 360)
     editor.show()
     scrolling_editor = editor if same_window else ConfigEditorWidget()
-    scrolling_editor.resize(960, 600)
+    scrolling_editor.resize(960, 360)
     scrolling_editor.show()
+    editor.select_globals()
+    scrolling_editor.select_globals()
     qapp.processEvents()
     try:
         proxy = next(button for button in editor.findChildren(HelpHintButton) if button.help_key == "config.help.proxy")
@@ -254,7 +256,7 @@ def test_config_scroll_dismisses_only_same_window_help(
         qapp.processEvents()
         assert len(_visible_tips(editor)) == 1
 
-        scroll = scrolling_editor.user_detail_card.findChild(QScrollArea)
+        scroll = scrolling_editor.global_form.findChild(QScrollArea)
         assert scroll is not None
         bar = scroll.verticalScrollBar()
         assert bar is not None

@@ -1,7 +1,10 @@
 from typing import ClassVar, Literal
 lazy import contextlib
 lazy import json
+lazy import os
+lazy import tempfile
 lazy from collections import Counter
+lazy from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -53,16 +56,34 @@ class Config(BaseModel):
             cls._cache = cls.model_validate_json(CONFIG_FILE.read_text("utf-8"), extra="ignore")
         return cls._cache
 
-    def save(self) -> None:
-        CONFIG_FILE.write_text(
-            json.dumps(
-                {"$schema": CONFIG_SCHEMA_FILE.relative_to(CONFIG_FILE.parent).as_posix()} | self.model_dump(),
-                indent=2,
-                ensure_ascii=False,
-                cls=SecretStrEncoder,
-            ),
-            encoding="utf-8",
+    def save(self, *, path: Path | None = None) -> None:
+        target = CONFIG_FILE if path is None else Path(path)
+        contents = json.dumps(
+            {"$schema": CONFIG_SCHEMA_FILE.relative_to(CONFIG_FILE.parent).as_posix()} | self.model_dump(),
+            indent=2,
+            ensure_ascii=False,
+            cls=SecretStrEncoder,
         )
+        fd = -1
+        temporary: Path | None = None
+        try:
+            fd, temporary_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+            temporary = Path(temporary_name)
+            stream = os.fdopen(fd, "w", encoding="utf-8")
+            fd = -1
+            with stream:
+                stream.write(contents)
+                stream.flush()
+                os.fsync(stream.fileno())
+            temporary.replace(target)
+            temporary = None
+        finally:
+            if fd >= 0:
+                os.close(fd)
+            if temporary is not None:
+                with contextlib.suppress(OSError):
+                    temporary.unlink()
+
         Config._cache = self
         get_log_level.cache_clear()
         proxy_settings.cache_clear()

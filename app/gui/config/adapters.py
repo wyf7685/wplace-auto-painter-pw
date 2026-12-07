@@ -1,0 +1,220 @@
+from copy import deepcopy
+from typing import cast
+
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import QFormLayout, QHBoxLayout, QVBoxLayout, QWidget
+from qfluentwidgets import BodyLabel, CheckBox, ComboBox, LineEdit, MessageBoxBase, PushButton, TextEdit
+
+from app.i18n import tr
+
+from .fields import FieldKind, FieldSpec, RawValue
+from .help_hint import help_field_label
+from .preferred_colors import PreferredColorsEditor
+
+
+def display_text(value: RawValue) -> str:
+    return "" if value is None else str(value)
+
+
+class FieldAdapter(QWidget):
+    """Keep the exact raw value until the user actually edits the control."""
+
+    changed = Signal(object)
+    action_requested = Signal()
+
+    def __init__(self, spec: FieldSpec, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.spec = spec
+        self._raw: RawValue = None
+        self._loading = False
+        self._choice_values: list[str] = []
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.action_button: PushButton | None = None
+        self.control: QWidget
+        if spec.kind == FieldKind.BOOL:
+            control = CheckBox()
+            control.toggled.connect(self._boolean_changed)
+        elif spec.kind == FieldKind.ENUM:
+            control = ComboBox()
+            control.currentIndexChanged.connect(self._choice_changed)
+        elif spec.kind == FieldKind.MULTILINE:
+            control = TextEdit()
+            control.setFixedHeight(72)
+            control.textChanged.connect(self._text_changed)
+        else:
+            control = LineEdit()
+            control.textChanged.connect(self._text_changed)
+        self.control = control
+        self.control.setObjectName("configField." + ".".join(spec.path))
+        if spec.placeholder_key and isinstance(control, (LineEdit, TextEdit)):
+            control.setPlaceholderText(tr(spec.placeholder_key))
+        layout.addWidget(control, 1)
+        if spec.kind in {FieldKind.SOURCE, FieldKind.AREA}:
+            key = "config.template_source.browse" if spec.kind == FieldKind.SOURCE else "config.selected_area.edit"
+            self.action_button = PushButton(tr(key))
+            self.action_button.clicked.connect(self.action_requested)
+            layout.addWidget(self.action_button)
+        self.setFocusProxy(control)
+
+    def value(self) -> RawValue:
+        return deepcopy(self._raw)
+
+    def set_value(self, value: RawValue) -> None:
+        self._loading = True
+        try:
+            self._raw = deepcopy(value)
+            if isinstance(self.control, CheckBox):
+                self.control.setChecked(value is True)
+                self.control.setText("" if isinstance(value, bool) else tr("config.value.invalid"))
+            elif isinstance(self.control, ComboBox):
+                self.control.clear()
+                self._choice_values = list(self.spec.choices)
+                self.control.addItems([tr(key) for key in self.spec.choice_labels])
+                raw_text = display_text(value)
+                if raw_text not in self._choice_values:
+                    self._choice_values.append(raw_text)
+                    self.control.addItem(tr("config.value.unknown", value=raw_text))
+                self.control.setCurrentIndex(self._choice_values.index(raw_text))
+            elif isinstance(self.control, TextEdit):
+                self.control.setPlainText(display_text(value))
+            elif isinstance(self.control, LineEdit):
+                self.control.setText(display_text(value))
+        finally:
+            self._loading = False
+
+    def publish(self, value: RawValue) -> None:
+        if not self._loading:
+            self._raw = deepcopy(value)
+            self.changed.emit(self.value())
+
+    def _boolean_changed(self, value: bool) -> None:
+        self.publish(value)
+
+    def _choice_changed(self, index: int) -> None:
+        if 0 <= index < len(self._choice_values):
+            self.publish(self._choice_values[index])
+
+    def _text_changed(self) -> None:
+        if isinstance(self.control, TextEdit):
+            self.publish(self.control.toPlainText())
+        elif isinstance(self.control, LineEdit):
+            self.publish(self.control.text())
+
+
+class PurchaseAdapter(FieldAdapter):
+    """A single field owns purchase mode and its retained branch inputs."""
+
+    def __init__(self, spec: FieldSpec, parent: QWidget | None = None) -> None:
+        QWidget.__init__(self, parent)
+        self.spec = spec
+        self._raw: RawValue = None
+        self._loading = False
+        self.action_button = None
+        self.mode = ComboBox()
+        self.target = LineEdit()
+        self.retain = LineEdit()
+        self.target.setPlaceholderText(tr("config.purchase.unlimited"))
+        self.target_label = help_field_label("config.field.auto_target_max", "config.help.auto_target_max", self)
+        self.retain_label = help_field_label(
+            "config.field.auto_retain_droplets", "config.help.auto_retain_droplets", self
+        )
+        layout = QFormLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addRow(self.mode)
+        layout.addRow(self.target_label, self.target)
+        layout.addRow(self.retain_label, self.retain)
+        self._choice_values = list(spec.choices)
+        self.mode.addItems([tr(key) for key in spec.choice_labels])
+        self.mode.currentIndexChanged.connect(self._purchase_changed)
+        self.target.textChanged.connect(self._purchase_changed)
+        self.retain.textChanged.connect(self._purchase_changed)
+        self.control = self.mode
+        self.mode.setObjectName("configField.auto_purchase")
+        self.setFocusProxy(self.mode)
+
+    def set_value(self, value: RawValue) -> None:
+        self._loading = True
+        try:
+            self._raw = deepcopy(value)
+            data = value if isinstance(value, dict) else {}
+            choice = display_text(data.get("type", "none"))
+            self.mode.clear()
+            self._choice_values = list(self.spec.choices)
+            self.mode.addItems([tr(key) for key in self.spec.choice_labels])
+            if choice not in self._choice_values:
+                self._choice_values.append(choice)
+                self.mode.addItem(tr("config.value.unknown", value=choice))
+            self.mode.setCurrentIndex(self._choice_values.index(choice))
+            self.target.setText(display_text(data.get("target_max", "")))
+            self.retain.setText(display_text(data.get("retain_droplets", "0")))
+            self._sync_visibility(choice)
+        finally:
+            self._loading = False
+
+    def _sync_visibility(self, choice: str) -> None:
+        for widget in (self.target_label, self.target):
+            widget.setVisible(choice == "max_charges")
+        for widget in (self.retain_label, self.retain):
+            widget.setVisible(choice in {"max_charges", "charges"})
+
+    def _purchase_changed(self) -> None:
+        index = self.mode.currentIndex()
+        if self._loading or not 0 <= index < len(self._choice_values):
+            return
+        choice = self._choice_values[index]
+        self._sync_visibility(choice)
+        self.publish({"type": choice, "target_max": self.target.text(), "retain_droplets": self.retain.text()})
+
+
+class ColorsAdapter(FieldAdapter):
+    def __init__(self, spec: FieldSpec, parent: QWidget | None = None) -> None:
+        QWidget.__init__(self, parent)
+        self.spec = spec
+        self._raw: RawValue = []
+        self._loading = False
+        self.action_button = PushButton(tr("config.colors.edit"))
+        self.summary = BodyLabel()
+        self.summary.setWordWrap(True)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.summary, 1)
+        layout.addWidget(self.action_button)
+        self.action_button.clicked.connect(self._edit)
+        self.control = self.action_button
+        self.setFocusProxy(self.action_button)
+
+    def set_value(self, value: RawValue) -> None:
+        self._raw = deepcopy(value)
+        if isinstance(value, list):
+            text = ", ".join(display_text(item) for item in value)
+            self.summary.setText(text or tr("config.colors.automatic"))
+        else:
+            self.summary.setText(tr("config.value.invalid"))
+
+    def _edit(self) -> None:
+        dialog = MessageBoxBase(self.window())
+        dialog.widget.setMinimumWidth(660)
+        editor = PreferredColorsEditor()
+        original = self.value()
+        values = [item for item in original if isinstance(item, str)] if isinstance(original, list) else []
+        editor.set_colors(values)
+        layout = QVBoxLayout()
+        layout.addWidget(BodyLabel(tr("config.field.preferred_colors")))
+        layout.addWidget(editor)
+        dialog.viewLayout.addLayout(layout)
+        dialog.yesButton.setText(tr("area_editor.ok"))
+        dialog.cancelButton.setText(tr("area_editor.cancel"))
+        if dialog.exec() == int(dialog.DialogCode.Accepted):
+            value = cast("RawValue", editor.colors())
+            self.set_value(value)
+            self.changed.emit(self.value())
+        dialog.deleteLater()
+
+
+def create_adapter(spec: FieldSpec, parent: QWidget) -> FieldAdapter:
+    if spec.kind == FieldKind.PURCHASE:
+        return PurchaseAdapter(spec, parent)
+    if spec.kind == FieldKind.COLORS:
+        return ColorsAdapter(spec, parent)
+    return FieldAdapter(spec, parent)

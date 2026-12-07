@@ -113,10 +113,12 @@ def test_empty_image_preview_opens_file_picker_from_config_editor(
 
     monkeypatch.setattr(AreaEditorDialog, "exec", choose_image)
     try:
-        editor.user_detail_card.edit_area_btn.click()
+        button = editor.user_detail_card.adapters[("selected_area",)].action_button
+        assert button is not None
+        button.click()
 
-        assert editor.user_detail_card.template_source_edit.text() == str(selected_image)
-        assert editor.user_detail_card.file_id_edit.text() == "selected"
+        assert editor.user_detail_card.value(("_template_source",)) == str(selected_image)
+        assert editor.user_detail_card.value(("template", "file_id")) == "selected"
     finally:
         editor.close()
         editor.deleteLater()
@@ -289,7 +291,7 @@ def test_update_helper_waits_for_unsaved_confirmation(monkeypatch: pytest.Monkey
     controller: Any = object.__new__(Controller)
     controller.updater = updater
     controller._update_exit_preapproved = False
-    monkeypatch.setattr(controller, "_confirm_unsaved_changes", lambda: False)
+    monkeypatch.setattr(controller, "_confirm_unsaved_changes", lambda callback: callback(False))
 
     Controller._install_update(controller)
 
@@ -303,10 +305,10 @@ def test_update_restart_reuses_completed_confirmation(monkeypatch: pytest.Monkey
     confirmation_count = 0
     controller: Any = object.__new__(Controller)
 
-    def confirm_unsaved_changes() -> bool:
+    def confirm_unsaved_changes(callback: Any) -> None:
         nonlocal confirmation_count
         confirmation_count += 1
-        return True
+        callback(True)
 
     class UpdaterStub:
         state = "ready"

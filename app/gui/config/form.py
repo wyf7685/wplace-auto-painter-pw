@@ -1,0 +1,131 @@
+from collections.abc import Mapping
+from typing import override
+
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
+from PySide6.QtWidgets import QVBoxLayout, QWidget
+from qfluentwidgets import BodyLabel, ElevatedCardWidget, SmoothScrollArea, StrongBodyLabel
+
+from app.i18n import tr
+
+from .adapters import FieldAdapter, create_adapter
+from .fields import FieldGroup, FieldPath, FieldSpec, RawValue
+from .help_hint import help_field_label
+from .validation import ValidationIssue
+
+
+class ConfigForm(QWidget):
+    """Render declared fields without owning a configuration or user selection."""
+
+    field_changed = Signal(object, object)
+    action_requested = Signal(object)
+
+    def __init__(self, specs: tuple[FieldSpec, ...], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.specs = specs
+        self.adapters: dict[FieldPath, FieldAdapter] = {}
+        self._errors: dict[FieldPath, BodyLabel] = {}
+        self._loading = False
+        self._control_paths: dict[QObject, FieldPath] = {}
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        self.scroll_area = SmoothScrollArea(self)
+        self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll_area.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        host = QWidget()
+        host.setObjectName("configFormHost")
+        host.setStyleSheet("QWidget#configFormHost { background: transparent; }")
+        groups_layout = QVBoxLayout(host)
+        groups_layout.setContentsMargins(4, 4, 12, 4)
+        groups_layout.setSpacing(12)
+        groups: dict[FieldGroup, QVBoxLayout] = {}
+        for spec in specs:
+            if spec.group not in groups:
+                card = ElevatedCardWidget(host)
+                layout = QVBoxLayout(card)
+                layout.setContentsMargins(16, 14, 16, 14)
+                layout.setSpacing(8)
+                layout.addWidget(StrongBodyLabel(tr("config.group." + spec.group)))
+                groups[spec.group] = layout
+                groups_layout.addWidget(card)
+            layout = groups[spec.group]
+            label = (
+                help_field_label(spec.label_key, spec.help_key, host)
+                if spec.help_key
+                else BodyLabel(tr(spec.label_key))
+            )
+            adapter = create_adapter(spec, host)
+            error = BodyLabel()
+            error.setWordWrap(True)
+            error.setTextFormat(Qt.TextFormat.PlainText)
+            error.setVisible(False)
+            layout.addWidget(label)
+            layout.addWidget(adapter)
+            layout.addWidget(error)
+            layout.addSpacing(6)
+            self.adapters[spec.path] = adapter
+            self._errors[spec.path] = error
+            adapter.changed.connect(lambda value, path=spec.path: self._changed(path, value))
+            adapter.action_requested.connect(lambda path=spec.path: self.action_requested.emit(path))
+            adapter.control.installEventFilter(self)
+            self._control_paths[adapter.control] = spec.path
+        groups_layout.addStretch()
+        self.scroll_area.setWidget(host)
+        root.addWidget(self.scroll_area)
+
+    def bind(self, values: Mapping[FieldPath, RawValue]) -> None:
+        self._loading = True
+        try:
+            for path, adapter in self.adapters.items():
+                adapter.set_value(values[path])
+            self.show_issues(())
+        finally:
+            self._loading = False
+
+    def value(self, path: FieldPath) -> RawValue:
+        return self.adapters[path].value()
+
+    def set_value(self, path: FieldPath, value: RawValue) -> None:
+        adapter = self.adapters[path]
+        if adapter.value() != value:
+            adapter.set_value(value)
+            self._changed(path, value)
+
+    def _changed(self, path: FieldPath, value: RawValue) -> None:
+        if self._loading:
+            return
+        self._errors[path].setVisible(False)
+        self.field_changed.emit(path, value)
+
+    def show_issues(self, issues: tuple[ValidationIssue, ...]) -> None:
+        for error in self._errors.values():
+            error.setVisible(False)
+        messages: dict[FieldPath, list[str]] = {}
+        for issue in issues:
+            if issue.path in self._errors:
+                messages.setdefault(issue.path, []).append(issue.message)
+        for path, details in messages.items():
+            error = self._errors[path]
+            error.setText("\n".join(details))
+            error.setVisible(True)
+
+    def focus_field(self, path: FieldPath) -> None:
+        if path not in self.adapters:
+            self.scroll_area.verticalScrollBar().setValue(0)
+            return
+        adapter = self.adapters[path]
+        self.scroll_area.ensureWidgetVisible(adapter)
+        QTimer.singleShot(0, adapter.setFocus)
+
+    @override
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.FocusOut and not self._loading and watched in self._control_paths:
+            path = self._control_paths[watched]
+            adapter = self.adapters[path]
+            try:
+                adapter.spec.to_config(adapter.value())
+            except ValueError, TypeError:
+                error = self._errors[path]
+                error.setText(tr("config.field.invalid_input"))
+                error.setVisible(True)
+        return super().eventFilter(watched, event)
