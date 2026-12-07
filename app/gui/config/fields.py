@@ -18,6 +18,14 @@ type FieldPath = tuple[str, ...]
 type RawValue = str | int | float | bool | list[RawValue] | dict[str, RawValue] | None
 
 
+class FieldValueError(ValueError):
+    """Retain the relative field path when decoding a composite draft fails."""
+
+    def __init__(self, path: FieldPath, message: str) -> None:
+        super().__init__(message)
+        self.path = path
+
+
 class FieldGroup(StrEnum):
     """Rendered configuration group; declaration order drives form layout."""
 
@@ -225,13 +233,16 @@ def _purchase_config(raw: RawValue) -> RawValue:
     mode = raw.get("type")
     if mode == "none":
         return None
-    if mode == "max_charges":
-        target = _parse_purchase_integer(raw.get("target_max", ""), optional=True)
-        retain = _parse_purchase_integer(raw.get("retain_droplets", ""), optional=False)
-        return {"type": mode, "target_max": target or None, "retain_droplets": retain}
-    if mode == "charges":
-        retain = _parse_purchase_integer(raw.get("retain_droplets", ""), optional=False)
-        return {"type": mode, "retain_droplets": retain}
+    if mode in ("max_charges", "charges"):
+        values: dict[str, RawValue] = {"type": mode}
+        names = ("target_max", "retain_droplets") if mode == "max_charges" else ("retain_droplets",)
+        for name in names:
+            try:
+                value = _parse_purchase_integer(raw.get(name, ""), optional=name == "target_max")
+            except TypeError, ValueError:
+                raise FieldValueError((name,), "Expected an integer") from None
+            values[name] = (value or None) if name == "target_max" else value
+        return values
     raise ValueError("Unknown purchase mode")
 
 

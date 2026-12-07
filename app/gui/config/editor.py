@@ -195,7 +195,9 @@ class ConfigEditorWidget(QWidget):
 
     def _field_changed(self, key: str | None, path: FieldPath, value: RawValue) -> None:
         self.session.set_value(key, path, value)
-        self._issues = tuple(issue for issue in self._issues if (issue.user_key, issue.path) != (key, path))
+        self._issues = tuple(
+            issue for issue in self._issues if not (issue.user_key == key and issue.path[: len(path)] == path)
+        )
         if path == ("identifier",):
             self._refresh_users()
         self._refresh_status()

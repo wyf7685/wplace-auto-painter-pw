@@ -93,25 +93,37 @@ class ConfigForm(QWidget):
         self._errors[path].setVisible(False)
         self.field_changed.emit(path, value)
 
+    def _adapter_path(self, path: FieldPath) -> FieldPath | None:
+        return next((registered for registered in self.adapters if path[: len(registered)] == registered), None)
+
     def show_issues(self, issues: tuple[ValidationIssue, ...]) -> None:
         for error in self._errors.values():
             error.setVisible(False)
         messages: dict[FieldPath, list[str]] = {}
         for issue in issues:
-            if issue.path in self._errors:
-                messages.setdefault(issue.path, []).append(issue.message)
+            if (path := self._adapter_path(issue.path)) is not None:
+                messages.setdefault(path, []).append(issue.message)
         for path, details in messages.items():
             error = self._errors[path]
             error.setText("\n".join(details))
             error.setVisible(True)
 
     def focus_field(self, path: FieldPath) -> None:
-        if path not in self.adapters:
+        adapter_path = self._adapter_path(path)
+        if adapter_path is None:
             self.scroll_area.verticalScrollBar().setValue(0)
             return
-        adapter = self.adapters[path]
-        self.scroll_area.ensureWidgetVisible(adapter)
-        QTimer.singleShot(0, adapter.setFocus)
+        adapter = self.adapters[adapter_path]
+        control = adapter.focus_target(path[len(adapter_path) :])
+
+        def focus() -> None:
+            self.scroll_area.ensureWidgetVisible(adapter)
+            error = self._errors[adapter_path]
+            if error.isVisible():
+                self.scroll_area.ensureWidgetVisible(error)
+            control.setFocus()
+
+        QTimer.singleShot(0, focus)
 
     @override
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:

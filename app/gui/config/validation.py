@@ -7,7 +7,7 @@ from pydantic import ValidationError
 from app.config import Config
 from app.i18n import tr
 
-from .fields import GLOBAL_FIELDS, USER_FIELDS, FieldKind, FieldPath, FieldSpec, RawValue
+from .fields import GLOBAL_FIELDS, USER_FIELDS, FieldKind, FieldPath, FieldSpec, FieldValueError, RawValue
 from .session import ConfigEditSession, UserDraft
 
 
@@ -72,11 +72,20 @@ def _decode_message(spec: FieldSpec, raw: RawValue, identifier: str) -> str:
     return tr("config.validation.invalid_value", detail=tr(spec.label_key))
 
 
-def _model_message(spec: FieldSpec | None, identifier: str, message: str) -> str:
+def _model_message(spec: FieldSpec | None, identifier: str, message: str, path: FieldPath, error_type: str) -> str:
     if spec is None:
         return tr("config.validation.user_invalid", identifier=identifier, detail=message)
     if spec.path == ("identifier",) and "identifier cannot be empty" in message.lower():
         return tr("config.validation.identifier_empty")
+    if spec.path in {("min_paint_charges",), ("max_paint_charges",)}:
+        if error_type == "greater_than":
+            return tr("config.validation.positive_integer", field=tr(spec.label_key))
+        if spec.path == ("max_paint_charges",) and error_type == "value_error":
+            return tr("config.validation.max_charges_too_low", identifier=identifier)
+    if spec.kind == FieldKind.PURCHASE and len(path) > len(spec.path):
+        label = tr(spec.text_key("label", path[-1]))
+        key = "nonnegative_integer" if error_type == "greater_than_equal" else "integer_required"
+        return tr("config.validation." + key, field=label)
     if spec.path == ("credentials", "token"):
         if "empty" in message.lower():
             return tr("config.validation.token_empty", identifier=identifier)
@@ -132,7 +141,9 @@ def _append_model_issues(
 
         spec = _field_for_location(specs, relative)
         path = spec.path if spec is not None else ()
-        if (user_key, path) in conversion_failures:
+        if spec is not None and spec.kind == FieldKind.PURCHASE and relative[-1] in {"target_max", "retain_droplets"}:
+            path = (*spec.path, relative[-1])
+        if (user_key, spec.path if spec is not None else path) in conversion_failures:
             continue
         if duplicate_identifiers_found and not location and "duplicate user identifier" in message.lower():
             continue
@@ -145,7 +156,7 @@ def _append_model_issues(
         if spec is None and user_key is None:
             friendly_message = tr("config.validation.invalid_value", detail=message.removeprefix("Value error, "))
         else:
-            friendly_message = _model_message(spec, identifier, message)
+            friendly_message = _model_message(spec, identifier, message, path, str(error_item.get("type", "")))
         issues.append(ValidationIssue(user_key=user_key, path=path, message=friendly_message))
 
 
@@ -180,13 +191,19 @@ def validate_session(session: ConfigEditSession) -> ValidationResult:
             raw = _read_user_field(user, spec)
             try:
                 value = spec.to_config(raw)
-            except TypeError, ValueError:
+            except (TypeError, ValueError) as error:
+                path = (*spec.path, *error.path) if isinstance(error, FieldValueError) else spec.path
+                message = (
+                    tr("config.validation.integer_required", field=tr(spec.text_key("label", *error.path)))
+                    if isinstance(error, FieldValueError)
+                    else _decode_message(spec, raw, identifier)
+                )
                 conversion_failures.add((user.key, spec.path))
                 issues.append(
                     ValidationIssue(
                         user_key=user.key,
-                        path=spec.path,
-                        message=_decode_message(spec, raw, identifier),
+                        path=path,
+                        message=message,
                     )
                 )
                 value = _fallback(spec, index)

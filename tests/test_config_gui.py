@@ -171,33 +171,47 @@ def test_purchase_branch_inputs_survive_mode_and_user_switches(
     assert purchase.retain.text() == "456"
 
 
+@pytest.mark.parametrize("language", ["zh_CN", "en_US"])
+@pytest.mark.parametrize("invalid", ["-1", "not-a-number", "1.5"])
 @pytest.mark.parametrize(
     ("mode_index", "field"),
     [(1, "target_max"), (1, "retain_droplets"), (2, "retain_droplets")],
 )
-def test_purchase_parameters_reject_negative_then_save_zero(
-    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path, mode_index: int, field: str
+def test_purchase_parameters_focus_invalid_child_then_save_zero(
+    config_editor: tuple[QApplication, ConfigEditorWidget],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    language: str,
+    invalid: str,
+    mode_index: int,
+    field: str,
 ) -> None:
     app, editor = config_editor
+    monkeypatch.setattr(Lang, "_current_language", language)
     _valid_user(editor, tmp_path)
     purchase = cast("PurchaseAdapter", editor.user_detail_card.adapters[("auto_purchase",)])
     purchase.mode.setCurrentIndex(mode_index)
     control = purchase.target if field == "target_max" else purchase.retain
-    control.setText("-1")
+    control.setText(invalid)
 
     result = _save(editor, show_message=True)
     app.processEvents()
 
     assert not result.success
-    assert [issue.path for issue in result.issues] == [("auto_purchase",)]
+    assert [issue.path for issue in result.issues] == [("auto_purchase", field)]
     issue = result.issues[0]
+    label = tr(f"config.fields.users.auto_purchase.{field}.label")
+    key = "nonnegative_integer" if invalid == "-1" else "integer_required"
+    assert issue.message == tr("config.validation." + key, field=label)
     visible_errors = [label.text() for label in editor.user_detail_card.findChildren(BodyLabel) if label.isVisible()]
     assert issue.message in visible_errors
-    assert control.text() == "-1"
+    assert control.text() == invalid
+    assert QApplication.focusWidget() is control
     assert editor.has_unsaved_changes()
     assert not editor.config_file.exists()
 
     control.setText("0")
+    assert not editor._issues
     assert _save(editor).success
     payload = json.loads(editor.config_file.read_text(encoding="utf-8"))
     saved = payload["users"][0]["auto_purchase"]
@@ -205,6 +219,82 @@ def test_purchase_parameters_reject_negative_then_save_zero(
         assert saved[field] is None
     else:
         assert saved[field] == 0
+    assert not editor.has_unsaved_changes()
+
+
+def test_next_purchase_error_focuses_each_invalid_parameter(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path
+) -> None:
+    app, editor = config_editor
+    _valid_user(editor, tmp_path)
+    purchase = cast("PurchaseAdapter", editor.user_detail_card.adapters[("auto_purchase",)])
+    purchase.mode.setCurrentIndex(1)
+    purchase.target.setText("-1")
+    purchase.retain.setText("-2")
+
+    result = _save(editor, show_message=True)
+    app.processEvents()
+
+    assert [issue.path for issue in result.issues] == [
+        ("auto_purchase", "target_max"),
+        ("auto_purchase", "retain_droplets"),
+    ]
+    assert QApplication.focusWidget() is purchase.target
+    editor.error_button.click()
+    app.processEvents()
+    assert QApplication.focusWidget() is purchase.retain
+    assert purchase.target.text() == "-1"
+    assert purchase.retain.text() == "-2"
+
+
+@pytest.mark.parametrize("language", ["zh_CN", "en_US"])
+@pytest.mark.parametrize(
+    ("field", "invalid", "valid", "message_key"),
+    [
+        ("min_paint_charges", "0", "30", "positive_integer"),
+        ("min_paint_charges", "-1", "30", "positive_integer"),
+        ("max_paint_charges", "0", "30", "positive_integer"),
+        ("max_paint_charges", "-1", "30", "positive_integer"),
+        ("max_paint_charges", "10", "30", "max_charges_too_low"),
+    ],
+)
+def test_charge_errors_focus_field_and_allow_corrected_save(
+    config_editor: tuple[QApplication, ConfigEditorWidget],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    language: str,
+    field: str,
+    invalid: str,
+    valid: str,
+    message_key: str,
+) -> None:
+    app, editor = config_editor
+    monkeypatch.setattr(Lang, "_current_language", language)
+    _valid_user(editor, tmp_path)
+    form = editor.user_detail_card
+    control = cast("LineEdit", form.adapters[(field,)].control)
+    control.setText(invalid)
+
+    result = _save(editor, show_message=True)
+    app.processEvents()
+
+    assert not result.success
+    assert [issue.path for issue in result.issues] == [(field,)]
+    message = tr(
+        "config.validation." + message_key,
+        field=tr(f"config.fields.users.{field}.label"),
+        identifier="user-1",
+    )
+    assert result.issues[0].message == message
+    assert message in [label.text() for label in form.findChildren(BodyLabel) if label.isVisible()]
+    assert QApplication.focusWidget() is control
+    assert form.scroll_area.verticalScrollBar().value() > 0
+    assert control.text() == invalid
+    assert not editor.config_file.exists()
+
+    control.setText(valid)
+    assert not editor._issues
+    assert _save(editor).success
     assert not editor.has_unsaved_changes()
 
 

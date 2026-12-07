@@ -1,5 +1,5 @@
 from copy import deepcopy
-from typing import cast
+from typing import cast, override
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QFormLayout, QHBoxLayout, QVBoxLayout, QWidget
@@ -7,7 +7,7 @@ from qfluentwidgets import BodyLabel, CheckBox, ComboBox, LineEdit, MessageBoxBa
 
 from app.i18n import lang, tr
 
-from .fields import FieldKind, FieldSpec, RawValue
+from .fields import FieldKind, FieldPath, FieldSpec, RawValue
 from .help_hint import help_field_label
 from .preferred_colors import PreferredColorsEditor
 
@@ -59,6 +59,9 @@ class FieldAdapter(QWidget):
 
     def value(self) -> RawValue:
         return deepcopy(self._raw)
+
+    def focus_target(self, path: FieldPath) -> QWidget:  # noqa: ARG002
+        return self.control
 
     def set_value(self, value: RawValue) -> None:
         self._loading = True
@@ -137,6 +140,14 @@ class PurchaseAdapter(FieldAdapter):
         self.control = self.mode
         self.mode.setObjectName("configField.auto_purchase")
         self.setFocusProxy(self.mode)
+
+    @override
+    def focus_target(self, path: FieldPath) -> QWidget:
+        if path == ("target_max",) and not self.target.isHidden():
+            return self.target
+        if path == ("retain_droplets",) and not self.retain.isHidden():
+            return self.retain
+        return self.mode
 
     def set_value(self, value: RawValue) -> None:
         self._loading = True

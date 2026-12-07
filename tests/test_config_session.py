@@ -188,6 +188,30 @@ def test_purchase_target_normalization_preserves_raw_draft(target: RawValue, exp
     assert session.get_user("user-1").fields[("auto_purchase",)] == purchase
 
 
+@pytest.mark.parametrize(
+    ("minimum", "maximum", "expected_fields"),
+    [
+        (0, 0, {"min_paint_charges", "max_paint_charges"}),
+        (0, 10, {"min_paint_charges"}),
+        (30, 0, {"max_paint_charges"}),
+        (30, 10, {"max_paint_charges"}),
+    ],
+)
+def test_config_charge_constraints_report_field_locations(
+    minimum: int, maximum: int, expected_fields: set[str]
+) -> None:
+    raw_user = _user("charge-user")
+    raw_user["min_paint_charges"] = minimum
+    raw_user["max_paint_charges"] = maximum
+
+    with pytest.raises(ValidationError) as error:
+        config_module.Config.model_validate(_raw(raw_user))
+
+    assert {item["loc"] for item in error.value.errors(include_input=False)} == {
+        ("users", 0, field) for field in expected_fields
+    }
+
+
 @pytest.mark.parametrize("target", ["-1", -1, " -5 "])
 def test_negative_purchase_target_reports_field_error_without_discarding_draft(target: RawValue) -> None:
     session = ConfigEditSession(_raw(_user("target-user")))
@@ -198,7 +222,7 @@ def test_negative_purchase_target_reports_field_error_without_discarding_draft(t
 
     assert not result.success
     assert result.config is None
-    assert [(issue.user_key, issue.path) for issue in result.issues] == [("user-1", ("auto_purchase",))]
+    assert [(issue.user_key, issue.path) for issue in result.issues] == [("user-1", ("auto_purchase", "target_max"))]
     assert session.get_user("user-1").fields[("auto_purchase",)] == purchase
 
 
@@ -213,7 +237,9 @@ def test_negative_retained_droplets_reports_field_error_without_discarding_draft
 
     assert not result.success
     assert result.config is None
-    assert [(issue.user_key, issue.path) for issue in result.issues] == [("user-1", ("auto_purchase",))]
+    assert [(issue.user_key, issue.path) for issue in result.issues] == [
+        ("user-1", ("auto_purchase", "retain_droplets"))
+    ]
     assert session.get_user("user-1").fields[("auto_purchase",)] == purchase
 
 
