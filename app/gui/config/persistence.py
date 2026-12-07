@@ -30,7 +30,7 @@ class SaveResult:
 
 def _source_for(user: UserDraft) -> str:
     value = user.fields.get(("_template_source",))
-    return value if isinstance(value, str) and value.strip() else ""
+    return value.strip() if isinstance(value, str) and value.strip() else ""
 
 
 def _target_identity(templates_dir: Path, file_id: str) -> str:
