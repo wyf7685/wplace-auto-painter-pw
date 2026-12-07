@@ -100,17 +100,12 @@ jobs:
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           uv run poe release build-info --tag "$RELEASE_TAG"
 
-      - name: Build standalone updater
-        env:
-          BUILD_CI: "true"
-        run: uv run poe build-updater
-
-      - name: Build onedir application
+      - name: Build application
         env:
           BUILD_CI: "true"
           BUILD_COMMIT: ${{ steps.metadata.outputs.commit }}
           BUILD_TAG: ${{ steps.metadata.outputs.tag }}
-        run: uv run poe build-app
+        run: uv run poe build-all
 
       - name: Smoke test packaged version
         shell: bash

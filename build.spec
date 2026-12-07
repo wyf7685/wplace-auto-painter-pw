@@ -20,12 +20,12 @@ from app.version import UPDATER_PROTOCOL
 APP_NAME = "wplace-auto-painter"
 UPDATER_NAME = "wplace-auto-painter-updater"
 EXECUTABLE_SUFFIX = ".exe" if sys.platform == "win32" else ""
-ENTRYPOINT = ROOT / "main.py"
+APP_ENTRYPOINT = ROOT / "main.py"
+UPDATER_ENTRYPOINT = ROOT / "app" / "update_helper.py"
 ASSETS = ROOT / "app" / "assets"
 ICON = ASSETS / "icon" / "gui.ico"
 GENERATED_DIR = ROOT / "build" / "generated"
 BUILD_INFO_FILE = GENERATED_DIR / "build_info.json"
-UPDATER_FILE = Path(os.getenv("UPDATE_HELPER_PATH", ROOT / "dist" / f"{UPDATER_NAME}{EXECUTABLE_SUFFIX}"))
 WINDOWS_UNUSED_PYSIDE6_TARGETS = frozenset(
     {
         "PySide6/Qt6Network.dll",
@@ -71,9 +71,7 @@ def prune_windows_pyside6(entries: list[TocEntry]) -> list[TocEntry]:
 
     def is_unused(entry: TocEntry) -> bool:
         target = entry[0].replace("\\", "/")
-        return target in WINDOWS_UNUSED_PYSIDE6_TARGETS or target.startswith(
-            WINDOWS_UNUSED_PYSIDE6_PREFIXES
-        )
+        return target in WINDOWS_UNUSED_PYSIDE6_TARGETS or target.startswith(WINDOWS_UNUSED_PYSIDE6_PREFIXES)
 
     return [entry for entry in entries if not is_unused(entry)]
 
@@ -136,72 +134,133 @@ def ignore_env_path() -> Generator[None]:
         os.environ["PATH"] = env_path
 
 
-build_info = write_build_info()
-if not UPDATER_FILE.is_file():
-    raise RuntimeError(f"Update helper is not available: {UPDATER_FILE}")
+def build_updater() -> EXE:
+    with ignore_env_path():
+        analysis = Analysis(
+            scripts=[UPDATER_ENTRYPOINT],
+            pathex=[ROOT],
+            binaries=[],
+            datas=[],
+            hiddenimports=[],
+            hookspath=[],
+            hooksconfig={},
+            runtime_hooks=[],
+            excludes=[],
+            noarchive=False,
+            optimize=0,
+        )
 
-print("Building main application in one-folder mode")
-with ignore_env_path():
-    analysis = Analysis(
-        scripts=[ENTRYPOINT],
-        pathex=[ROOT],
-        binaries=[],
-        datas=[
-            (ASSETS, ASSETS.relative_to(ROOT)),
-            (BUILD_INFO_FILE, ASSETS.relative_to(ROOT)),
-            (UPDATER_FILE, ASSETS.relative_to(ROOT) / "updater"),
-        ],
-        hiddenimports=[],
-        hookspath=[],
-        hooksconfig={},
-        runtime_hooks=[],
-        excludes=["PySide6.QtNetwork"] if sys.platform == "win32" else [],
-        noarchive=False,
-        optimize=0,
+    pyz = PYZ(analysis.pure)
+    executable = EXE(
+        pyz,
+        analysis.scripts,
+        analysis.binaries,
+        analysis.datas,
+        [],
+        name=UPDATER_NAME,
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=False,
+        console=False,
+        disable_windowed_traceback=False,
+        argv_emulation=False,
+        target_arch=None,
+        codesign_identity=None,
+        entitlements_file=None,
     )
-analysis.binaries = prune_windows_pyside6(analysis.binaries)
-analysis.datas = prune_windows_pyside6(analysis.datas)
 
-pyz = PYZ(analysis.pure)
-executable = EXE(
-    pyz,
-    analysis.scripts,
-    [],
-    exclude_binaries=True,
-    name=APP_NAME,
-    icon=ICON,
-    debug=False,
-    bootloader_ignore_signals=False,
-    strip=False,
-    upx=False,
-    console=False,
-    disable_windowed_traceback=False,
-    argv_emulation=False,
-    target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
-    contents_directory="_internal",
-)
-collection = COLLECT(
-    executable,
-    analysis.binaries,
-    analysis.datas,
-    strip=False,
-    upx=False,
-    name=APP_NAME,
-)
+    return executable  # noqa: RET504
 
-bundle_dir = Path(str(CONF["distpath"])) / APP_NAME
-package_manifest = build_info | {
-    "schema_version": 1,
-    "executable": f"{APP_NAME}{EXECUTABLE_SUFFIX}",
-    "managed_entries": [
-        f"{APP_NAME}{EXECUTABLE_SUFFIX}",
-        "_internal",
-        "package-manifest.json",
-    ],
-}
-bundle_dir.joinpath("package-manifest.json").write_text(
-    json.dumps(package_manifest, indent=2) + "\n",
-    encoding="utf-8",
-)
+
+def build_app(updater_file: Path) -> COLLECT:
+    if not updater_file.is_file():
+        raise RuntimeError(f"Update helper is not available: {updater_file}")
+
+    build_info = write_build_info()
+
+    with ignore_env_path():
+        analysis = Analysis(
+            scripts=[APP_ENTRYPOINT],
+            pathex=[ROOT],
+            binaries=[],
+            datas=[
+                (ASSETS, ASSETS.relative_to(ROOT)),
+                (BUILD_INFO_FILE, ASSETS.relative_to(ROOT)),
+                (updater_file, ASSETS.relative_to(ROOT) / "updater"),
+            ],
+            hiddenimports=[],
+            hookspath=[],
+            hooksconfig={},
+            runtime_hooks=[],
+            excludes=["PySide6.QtNetwork"] if sys.platform == "win32" else [],
+            noarchive=False,
+            optimize=0,
+        )
+    analysis.binaries = prune_windows_pyside6(analysis.binaries)
+    analysis.datas = prune_windows_pyside6(analysis.datas)
+
+    pyz = PYZ(analysis.pure)
+    executable = EXE(
+        pyz,
+        analysis.scripts,
+        [],
+        exclude_binaries=True,
+        name=APP_NAME,
+        icon=ICON,
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=False,
+        console=False,
+        disable_windowed_traceback=False,
+        argv_emulation=False,
+        target_arch=None,
+        codesign_identity=None,
+        entitlements_file=None,
+        contents_directory="_internal",
+    )
+    collection = COLLECT(
+        executable,
+        analysis.binaries,
+        analysis.datas,
+        strip=False,
+        upx=False,
+        name=APP_NAME,
+    )
+
+    bundle_dir = Path(str(CONF["distpath"])) / APP_NAME
+    package_manifest = build_info | {
+        "schema_version": 1,
+        "executable": f"{APP_NAME}{EXECUTABLE_SUFFIX}",
+        "managed_entries": [
+            f"{APP_NAME}{EXECUTABLE_SUFFIX}",
+            "_internal",
+            "package-manifest.json",
+        ],
+    }
+    bundle_dir.joinpath("package-manifest.json").write_text(
+        json.dumps(package_manifest, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    return collection
+
+
+build_target = os.getenv("BUILD_TARGET", "")
+print(f"Build target: {build_target!r}")
+
+match build_target:
+    case "updater":
+        build_updater()
+    case "app":
+        updater_file = Path(
+            os.getenv("UPDATE_HELPER_PATH", Path(str(CONF["distpath"])) / f"{UPDATER_NAME}{EXECUTABLE_SUFFIX}")
+        )
+        build_app(updater_file)
+    case "" | "all":
+        updater = build_updater()
+        assert updater.name is not None
+        build_app(Path(updater.name))
+    case _:
+        raise RuntimeError(f"Invalid build target: {build_target!r}")

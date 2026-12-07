@@ -45,7 +45,11 @@ lint.parallel = ["ruff-check", "ruff-format", "ty-check"]
 lint.ignore_fail = "return_non_zero"
 test.cmd = "python -m pytest -q -n auto --maxprocesses=4 tests"
 check.sequence = ["lint", "test"]
-build-updater.cmd = "pyinstaller --clean --noconfirm updater.spec"
+build-updater.cmd = "pyinstaller --clean --noconfirm build.spec"
+build-updater.env = { BUILD_TARGET = "updater" }
 build-app.cmd = "pyinstaller --clean --noconfirm build.spec"
-build.sequence = ["check", "build-updater", "build-app"]
+build-app.env = { BUILD_TARGET = "app" }
+build-all.cmd = "pyinstaller --clean --noconfirm build.spec"
+build-all.env = { BUILD_TARGET = "all" }
+build.sequence = ["check", "build-all"]
 release.cmd = "python scripts/release.py"
