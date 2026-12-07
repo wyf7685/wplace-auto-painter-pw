@@ -57,7 +57,7 @@ uv run main.py
 
 ## Local Packaging
 
-Build the standalone updater before building the main application. Do not set `BUILD_CI=true` for local builds: `build.spec` and `updater.spec` isolate the build from DLLs that may be introduced through the local `PATH`.
+The build command runs checks, then uses `build.spec` to build the standalone updater before the main application.
 
 ```bash
 uv run poe build

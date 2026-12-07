@@ -102,7 +102,6 @@ jobs:
 
       - name: Build application
         env:
-          BUILD_CI: "true"
           BUILD_COMMIT: ${{ steps.metadata.outputs.commit }}
           BUILD_TAG: ${{ steps.metadata.outputs.tag }}
         run: uv run poe build-all

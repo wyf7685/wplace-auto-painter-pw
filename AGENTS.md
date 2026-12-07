@@ -37,7 +37,6 @@ uv run poe release package --bundle-dir dist/wplace-auto-painter --platform wind
 - The Linux platform is `linux-x86_64`; Linux Qt tests require `libegl1`. CI uses `uv sync --frozen`.
 - `scripts/check_resolver.py` runs the live, anonymous resolver check with isolated placeholder configuration and fresh chunks. Each run writes reports and logs under `data/resolver-check/run-*`; it never paints or purchases.
 - `.github/workflows/resolver-check.yml` runs daily at 02:17 UTC, on pushes to `master` that change the resolver, probe script, or workflow, and through manual dispatch. Every run installs Chromium and its system dependencies. Failed probes upload only reports, logs, and JS sources for seven days.
-- Never set `BUILD_CI=true` locally: the spec files isolate analysis from DLLs on the local `PATH`.
 - Run `uv run ruff check --fix .` or `uv run ruff format .` only when applying fixes; avoid unrelated formatting.
 
 ## Code and Data Conventions
@@ -91,7 +90,7 @@ uv run poe release package --bundle-dir dist/wplace-auto-painter --platform wind
 - Package manifests manage only top-level application entries, never `data` / `logs` or unmanaged entries. Back up before activation and roll back if launch or readiness fails.
 - `app/update_helper.py` builds independently and must not import the main application or third-party libraries. Self-update is frozen-build-only. Review `UPDATER_PROTOCOL` for incompatible protocol or schema changes.
 - Use `uv run poe release` for releases. `publish-release` requires `gh`, `curl`, and `GH_TOKEN`; it reuses drafts, rejects already-published releases, and publishes only after every asset passes size, SHA-256, and upload-state verification.
-- Release archives use an onedir layout and exclude `data/` and `logs/`. Windows builds prune Qt modules and plugins; check the exclusion lists in `build.spec` when introducing Qt features or image formats.
+- Release archives use an onedir layout and exclude `data/` and `logs/`. Windows and Linux builds prune Qt modules, plugins, and translations; check the platform-specific exclusion lists in `build.spec` when introducing Qt features or image formats. Linux pruning also removes collected top-level Qt library symlinks and preserves XCB, Wayland, and desktop input-method plugins.
 
 ## Verification and Delivery
 

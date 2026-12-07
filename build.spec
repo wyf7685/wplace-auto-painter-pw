@@ -1,11 +1,9 @@
-import contextlib
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tomllib
-from collections.abc import Generator
 from pathlib import Path
 
 ROOT = Path.cwd()
@@ -61,17 +59,63 @@ WINDOWS_UNUSED_PYSIDE6_TARGETS = frozenset(
     }
 )
 WINDOWS_UNUSED_PYSIDE6_PREFIXES = ("PySide6/translations/",)
+LINUX_UNUSED_PYSIDE6_TARGETS = frozenset(
+    # PyInstaller also collects top-level symlinks to the Qt shared libraries.
+    f"{prefix}{library}"
+    for prefix in ("", "PySide6/Qt/lib/")
+    for library in (
+        "libQt6Network.so.6",
+        "libQt6OpenGL.so.6",
+        "libQt6Pdf.so.6",
+        "libQt6Qml.so.6",
+        "libQt6QmlMeta.so.6",
+        "libQt6QmlModels.so.6",
+        "libQt6QmlWorkerScript.so.6",
+        "libQt6Quick.so.6",
+        "libQt6VirtualKeyboard.so.6",
+        "libQt6VirtualKeyboardQml.so.6",
+    )
+) | frozenset(
+    {
+        "PySide6/QtNetwork.abi3.so",
+        "PySide6/Qt/plugins/generic/libqtuiotouchplugin.so",
+        "PySide6/Qt/plugins/iconengines/libqsvgicon.so",
+        "PySide6/Qt/plugins/imageformats/libqgif.so",
+        "PySide6/Qt/plugins/imageformats/libqicns.so",
+        "PySide6/Qt/plugins/imageformats/libqpdf.so",
+        "PySide6/Qt/plugins/imageformats/libqsvg.so",
+        "PySide6/Qt/plugins/imageformats/libqtga.so",
+        "PySide6/Qt/plugins/imageformats/libqtiff.so",
+        "PySide6/Qt/plugins/imageformats/libqwbmp.so",
+        "PySide6/Qt/plugins/imageformats/libqwebp.so",
+        "PySide6/Qt/plugins/platforminputcontexts/libqtvirtualkeyboardplugin.so",
+        "PySide6/Qt/plugins/platforms/libqminimal.so",
+        "PySide6/Qt/plugins/platforms/libqoffscreen.so",
+    }
+)
+LINUX_UNUSED_PYSIDE6_PREFIXES = (
+    "PySide6/Qt/translations/",
+    "PySide6/Qt/plugins/networkinformation/",
+    "PySide6/Qt/plugins/tls/",
+)
 
 type TocEntry = tuple[str, str, str]
 
 
-def prune_windows_pyside6(entries: list[TocEntry]) -> list[TocEntry]:
-    if sys.platform != "win32":
-        return entries
+def prune_pyside6(entries: list[TocEntry]) -> list[TocEntry]:
+    match sys.platform:
+        case "win32":
+            targets = WINDOWS_UNUSED_PYSIDE6_TARGETS
+            prefixes = WINDOWS_UNUSED_PYSIDE6_PREFIXES
+        case "linux":
+            targets = LINUX_UNUSED_PYSIDE6_TARGETS
+            prefixes = LINUX_UNUSED_PYSIDE6_PREFIXES
+        case _:
+            return entries
 
     def is_unused(entry: TocEntry) -> bool:
         target = entry[0].replace("\\", "/")
-        return target in WINDOWS_UNUSED_PYSIDE6_TARGETS or target.startswith(WINDOWS_UNUSED_PYSIDE6_PREFIXES)
+        return target in targets or target.startswith(prefixes)
 
     return [entry for entry in entries if not is_unused(entry)]
 
@@ -120,35 +164,20 @@ def write_build_info() -> dict[str, object]:
     return build_info
 
 
-@contextlib.contextmanager
-def ignore_env_path() -> Generator[None]:
-    if os.getenv("BUILD_CI") == "true":
-        yield
-        return
-
-    env_path = os.environ.pop("PATH", "")
-    os.environ["PATH"] = ""
-    try:
-        yield
-    finally:
-        os.environ["PATH"] = env_path
-
-
 def build_updater() -> EXE:
-    with ignore_env_path():
-        analysis = Analysis(
-            scripts=[UPDATER_ENTRYPOINT],
-            pathex=[ROOT],
-            binaries=[],
-            datas=[],
-            hiddenimports=[],
-            hookspath=[],
-            hooksconfig={},
-            runtime_hooks=[],
-            excludes=[],
-            noarchive=False,
-            optimize=0,
-        )
+    analysis = Analysis(
+        scripts=[UPDATER_ENTRYPOINT],
+        pathex=[ROOT],
+        binaries=[],
+        datas=[],
+        hiddenimports=[],
+        hookspath=[],
+        hooksconfig={},
+        runtime_hooks=[],
+        excludes=[],
+        noarchive=False,
+        optimize=0,
+    )
 
     pyz = PYZ(analysis.pure)
     executable = EXE(
@@ -179,26 +208,25 @@ def build_app(updater_file: Path) -> COLLECT:
 
     build_info = write_build_info()
 
-    with ignore_env_path():
-        analysis = Analysis(
-            scripts=[APP_ENTRYPOINT],
-            pathex=[ROOT],
-            binaries=[],
-            datas=[
-                (ASSETS, ASSETS.relative_to(ROOT)),
-                (BUILD_INFO_FILE, ASSETS.relative_to(ROOT)),
-                (updater_file, ASSETS.relative_to(ROOT) / "updater"),
-            ],
-            hiddenimports=[],
-            hookspath=[],
-            hooksconfig={},
-            runtime_hooks=[],
-            excludes=["PySide6.QtNetwork"] if sys.platform == "win32" else [],
-            noarchive=False,
-            optimize=0,
-        )
-    analysis.binaries = prune_windows_pyside6(analysis.binaries)
-    analysis.datas = prune_windows_pyside6(analysis.datas)
+    analysis = Analysis(
+        scripts=[APP_ENTRYPOINT],
+        pathex=[ROOT],
+        binaries=[],
+        datas=[
+            (ASSETS, ASSETS.relative_to(ROOT)),
+            (BUILD_INFO_FILE, ASSETS.relative_to(ROOT)),
+            (updater_file, ASSETS.relative_to(ROOT) / "updater"),
+        ],
+        hiddenimports=[],
+        hookspath=[],
+        hooksconfig={},
+        runtime_hooks=[],
+        excludes=["PySide6.QtNetwork"] if sys.platform in {"win32", "linux"} else [],
+        noarchive=False,
+        optimize=0,
+    )
+    analysis.binaries = prune_pyside6(analysis.binaries)
+    analysis.datas = prune_pyside6(analysis.datas)
 
     pyz = PYZ(analysis.pure)
     executable = EXE(
