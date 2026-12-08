@@ -25,6 +25,7 @@ CHUNKS_DIR = DATA_DIR / "js_chunks"
 CHUNK_ETAG_FILE = CHUNKS_DIR / "etag.json"
 # Chunk URLs are content-hashed; avoid browser startup on every painting cycle.
 JS_RESOLUTION_CACHE_TTL = 60 * 60
+CHUNK_DISCOVERY_TIMEOUT = 30
 MAX_CHUNK_RETRIES = 3
 CHUNK_RETRY_DELAY = 1
 RESOLVE_RETRY_DELAY = 60
@@ -220,8 +221,9 @@ class ChunkDownloader:
                     )
                 await page.wait_for_load_state("load", timeout=60_000)
                 await page.wait_for_selector('head link[rel="modulepreload"]', state="attached", timeout=30_000)
-                chunks = await cls._extract_chunk_names(page)
-        except PlaywrightError as exc:
+                with anyio.fail_after(CHUNK_DISCOVERY_TIMEOUT):
+                    chunks = await cls._extract_chunk_names(page)
+        except (PlaywrightError, TimeoutError) as exc:
             raise _temporarily_unavailable(resource) from exc
 
         if not chunks:

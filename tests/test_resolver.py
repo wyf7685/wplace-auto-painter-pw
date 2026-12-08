@@ -1,4 +1,4 @@
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Coroutine
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -237,24 +237,31 @@ def test_prepare_chunks_saves_completed_etags_when_cancelled(monkeypatch: pytest
     monkeypatch.setattr(resolver.Config, "load", lambda: SimpleNamespace(proxy=None))
     downloader = ChunkDownloader(max_workers=2)
     expected_etags = {"chunks/complete.js": '"complete-etag"'}
+    content = b"const completed = true;"
+    download_chunk = downloader.download_chunk
 
     async def run() -> None:
         complete = anyio.Event()
 
-        async def download(chunk_name: str) -> None:
-            if chunk_name == "chunks/complete.js":
-                downloader.etags[chunk_name] = expected_etags[chunk_name]
-                complete.set()
-                return
+        async def handler(request: httpx2.Request) -> httpx2.Response:
+            if request.url.path.endswith("/complete.js"):
+                return httpx2.Response(200, headers={"ETag": expected_etags["chunks/complete.js"]}, content=content)
             await complete.wait()
             scope.cancel()
             await anyio.lowlevel.checkpoint()
+            raise AssertionError("Cancellation did not interrupt the pending request")
 
+        async def download(chunk_name: str) -> None:
+            await download_chunk(chunk_name)
+            complete.set()
+
+        _mock_chunk_transport(monkeypatch, handler)
         monkeypatch.setattr(downloader, "download_chunk", download)
         with anyio.fail_after(5), anyio.CancelScope() as scope:
             await downloader.prepare_chunks({"chunks/complete.js", "chunks/cancel.js"})
 
         assert scope.cancelled_caught
+        assert (tmp_path / "chunks/complete.js").read_bytes() == content
         assert await resolver.load_chunk_etags() == expected_etags
 
     anyio.run(run)
@@ -293,7 +300,9 @@ def test_retry_after_sets_monotonic_deadline(resolver_clock: SimpleNamespace, he
 
 
 def _mock_chunk_transport(
-    monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx2.Request], httpx2.Response]
+    monkeypatch: pytest.MonkeyPatch,
+    handler: Callable[[httpx2.Request], httpx2.Response]
+    | Callable[[httpx2.Request], Coroutine[None, None, httpx2.Response]],
 ) -> None:
     client_type = httpx2.AsyncClient
 
@@ -383,10 +392,15 @@ def test_chunk_network_failure_enters_backoff_after_bounded_retries(
     assert retry_delays == [1, 1, 1]
 
 
-def _mock_discovery_browser(monkeypatch: pytest.MonkeyPatch, page: Any) -> None:
+def _mock_discovery_browser(monkeypatch: pytest.MonkeyPatch, page: Any) -> list[Any]:
+    closed: list[Any] = []
+
     @asynccontextmanager
     async def managed(value: Any) -> AsyncGenerator[Any]:
-        yield value
+        try:
+            yield value
+        finally:
+            closed.append(value)
 
     async def new_page() -> Any:
         return managed(page)
@@ -395,6 +409,7 @@ def _mock_discovery_browser(monkeypatch: pytest.MonkeyPatch, page: Any) -> None:
         return managed(SimpleNamespace(new_page=new_page))
 
     monkeypatch.setattr(resolver, "get_browser", lambda **_kwargs: managed(SimpleNamespace(new_context=new_context)))
+    return closed
 
 
 @pytest.mark.parametrize("network_error", [False, True])
@@ -430,6 +445,46 @@ def test_discovery_dependency_block_preserves_retry_header(resolver_clock: Simpl
     assert exc_info.value.resource == resource
     assert exc_info.value.status == 429
     assert exc_info.value.retry_at == resolver_clock.now + 120
+
+
+def test_discovery_timeout_closes_page_and_enters_shared_cooldown(
+    monkeypatch: pytest.MonkeyPatch, resolver_clock: SimpleNamespace
+) -> None:
+    monkeypatch.setattr(resolver, "CHUNK_DISCOVERY_TIMEOUT", 0)
+    evaluations = 0
+
+    async def goto(_url: str, **_kwargs: object) -> Any:
+        return SimpleNamespace(ok=True)
+
+    async def ready(*_args: object, **_kwargs: object) -> None:
+        pass
+
+    async def evaluate(_script: str) -> None:
+        nonlocal evaluations
+        evaluations += 1
+        await anyio.Event().wait()
+
+    page = SimpleNamespace(goto=goto, wait_for_load_state=ready, wait_for_selector=ready, evaluate=evaluate)
+    closed = _mock_discovery_browser(monkeypatch, page)
+
+    async def run() -> None:
+        with anyio.fail_after(5):
+            with pytest.raises(ExceptionGroup) as exc_info:
+                await resolver.resolve_js()
+
+            (error,) = resolver.flatten_exception_group(exc_info.value)
+            assert isinstance(error, ResolveTemporarilyUnavailable)
+            assert isinstance(error.__cause__, TimeoutError)
+            assert error.resource == "https://wplace.live/"
+            assert error.retry_at == resolver_clock.now + 60
+            assert page in closed
+
+            with pytest.raises(ResolveTemporarilyUnavailable) as cooldown_info:
+                await resolver.resolve_js()
+            assert cooldown_info.value.retry_at == error.retry_at
+            assert evaluations == 1
+
+    anyio.run(run)
 
 
 def _resolvable_chunks(tmp_path: Path) -> Chunks:
