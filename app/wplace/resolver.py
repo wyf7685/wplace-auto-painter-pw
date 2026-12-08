@@ -2,12 +2,13 @@ import json
 import re
 from dataclasses import dataclass
 lazy import time
+lazy from collections import deque
 lazy from pathlib import Path
 lazy from typing import cast
 
+import httpx2
 lazy import anyio
 lazy import ayafileio
-lazy import httpx2
 lazy from playwright.async_api import Page
 
 from app.const import DATA_DIR
@@ -16,12 +17,12 @@ lazy from app.browser import get_browser
 lazy from app.config import Config
 lazy from app.exception import ResolveFailed
 lazy from app.log import escape_tag, logger
-lazy from app.utils import with_retry
 
 CHUNKS_DIR = DATA_DIR / "js_chunks"
 CHUNK_ETAG_FILE = CHUNKS_DIR / "etag.json"
 # Chunk URLs are content-hashed; avoid browser startup on every painting cycle.
 JS_RESOLUTION_CACHE_TTL = 60 * 60
+MAX_CHUNK_RETRIES = 3
 
 
 type ModuleReference = tuple[str, str]
@@ -130,58 +131,57 @@ CHUNK_DISCOVERY_SCRIPT = r"""(async () => {
 })()"""
 
 
-async def _extract_chunk_names(page: Page) -> set[str]:
-    chunk_names = cast("list[str]", await page.evaluate(CHUNK_DISCOVERY_SCRIPT))
-    return set(chunk_names)
+class ChunkDownloader:
+    def __init__(self, max_workers: int) -> None:
+        self._client: httpx2.AsyncClient | None = None
+        self.max_workers = max_workers
+        self.downloaded = 0
+        self.etags: dict[str, str] = {}
 
+    @property
+    def client(self) -> httpx2.AsyncClient:
+        if self._client is None:
+            raise RuntimeError("ChunkDownloader client accessed before initialization")
+        return self._client
 
-async def find_chunk_names() -> set[str]:
-    logger.debug("Discovering JS chunks from the browser dependency graph...")
-    async with (
-        get_browser(headless=True) as browser,
-        await browser.new_context() as context,
-        await context.new_page() as page,
-    ):
-        await page.goto("https://wplace.live/", wait_until="domcontentloaded", timeout=60_000)
-        await page.wait_for_load_state("load", timeout=60_000)
-        await page.wait_for_selector('head link[rel="modulepreload"]', state="attached", timeout=30_000)
-        chunks = await _extract_chunk_names(page)
+    @classmethod
+    async def _extract_chunk_names(cls, page: Page) -> set[str]:
+        chunk_names = cast("list[str]", await page.evaluate(CHUNK_DISCOVERY_SCRIPT))
+        return set(chunk_names)
 
-    if not chunks:
-        raise ResolveFailed("no JS chunks found in browser dependency graph")
+    @classmethod
+    async def find_chunk_names(cls) -> set[str]:
+        logger.debug("Discovering JS chunks from the browser dependency graph...")
+        async with (
+            get_browser(headless=True) as browser,
+            await browser.new_context() as context,
+            await context.new_page() as page,
+        ):
+            await page.goto("https://wplace.live/", wait_until="domcontentloaded", timeout=60_000)
+            await page.wait_for_load_state("load", timeout=60_000)
+            await page.wait_for_selector('head link[rel="modulepreload"]', state="attached", timeout=30_000)
+            chunks = await cls._extract_chunk_names(page)
 
-    logger.opt(colors=True).debug(f"Found <y>{len(chunks)}</> JS chunks")
-    return chunks
+        if not chunks:
+            raise ResolveFailed("no JS chunks found in browser dependency graph")
 
+        logger.opt(colors=True).debug(f"Found <y>{len(chunks)}</> JS chunks")
+        return chunks
 
-async def prepare_chunks(chunk_names: set[str]) -> Chunks:
-    CHUNKS_DIR.mkdir(parents=True, exist_ok=True)
-    etags = await load_chunk_etags()
-    for chunk_name in set(etags.keys()) - chunk_names:
-        # Remove obsolete chunks
-        del etags[chunk_name]
-        CHUNKS_DIR.joinpath(chunk_name).unlink(missing_ok=True)
-
-    downloaded = 0
-
-    @with_retry(httpx2.RequestError, retries=3, delay=1)
-    @with_semaphore(16)
-    async def download_js_chunk(chunk_name: str) -> None:
-        nonlocal downloaded
-
+    async def download_chunk(self, chunk_name: str) -> None:
         chunk_path = CHUNKS_DIR / chunk_name
         chunk_path.parent.mkdir(parents=True, exist_ok=True)
 
         headers = (
-            {"If-None-Match": etags[chunk_name]}
-            if chunk_name in etags and chunk_path.exists() and chunk_path.stat().st_size > 0
+            {"If-None-Match": self.etags[chunk_name]}
+            if chunk_name in self.etags and chunk_path.exists() and chunk_path.stat().st_size > 0
             else {}
         )
         url = f"https://wplace.live/_app/immutable/{chunk_name}"
         temp_path = chunk_path.with_name(f".{chunk_path.name}.tmp")
 
         try:
-            async with client.stream("GET", url, headers=headers) as response:
+            async with self.client.stream("GET", url, headers=headers) as response:
                 if response.status_code == 304:
                     return  # Not modified
                 response.raise_for_status()
@@ -192,30 +192,66 @@ async def prepare_chunks(chunk_names: set[str]) -> Chunks:
 
             temp_path.replace(chunk_path)
             if etag := response.headers.get("ETag"):
-                etags[chunk_name] = etag
+                self.etags[chunk_name] = etag
             else:
-                etags.pop(chunk_name, None)
-            downloaded += 1
+                self.etags.pop(chunk_name, None)
+            self.downloaded += 1
         finally:
             temp_path.unlink(missing_ok=True)
 
-    try:
-        async with (
-            httpx2.AsyncClient(proxy=Config.load().proxy, timeout=30) as client,
-            anyio.create_task_group() as tg,
-        ):
-            for chunk_name in chunk_names:
-                tg.start_soon(download_js_chunk, chunk_name)
-    finally:
-        # Persist whatever completed: losing the whole ledger to one failed chunk
-        # would force a full re-download on the next cycle.
-        await save_chunk_etags(etags)
+    async def download_worker(self, queue: deque[tuple[str, int]]) -> None:
+        """Drain the shared FIFO queue, returning retryable failures to its tail."""
+        while queue:
+            chunk_name, retries = queue.popleft()
+            try:
+                await self.download_chunk(chunk_name)
+            except Exception as exc:
+                retries += 1
+                if retries > MAX_CHUNK_RETRIES:
+                    logger.opt(colors=True).exception(
+                        f"Failed to download JS chunk: <i><c>{escape_tag(chunk_name)}</></>"
+                    )
+                    raise
+                logger.opt(colors=True).debug(
+                    f"Requeuing JS chunk <i><c>{escape_tag(chunk_name)}</></> "
+                    f"(retry {retries}/{MAX_CHUNK_RETRIES}): {escape_tag(repr(exc))}"
+                )
+                queue.append((chunk_name, retries))
 
-    logger.opt(colors=True).debug(
-        f"Prepared JS chunks, <y>{downloaded}</> downloaded, <y>{len(chunk_names) - downloaded}</> cached"
-    )
+    async def prepare_chunks(self, chunk_names: set[str]) -> Chunks:
+        CHUNKS_DIR.mkdir(parents=True, exist_ok=True)
+        self.etags = await load_chunk_etags()
+        for chunk_name in set(self.etags.keys()) - chunk_names:
+            # Remove obsolete chunks
+            del self.etags[chunk_name]
+            CHUNKS_DIR.joinpath(chunk_name).unlink(missing_ok=True)
 
-    return Chunks(CHUNKS_DIR)
+        queue = deque((chunk_name, 0) for chunk_name in chunk_names)
+        try:
+            async with (
+                httpx2.AsyncClient(proxy=Config.load().proxy, timeout=30) as self._client,
+                anyio.create_task_group() as tg,
+            ):
+                for _ in range(self.max_workers):
+                    tg.start_soon(self.download_worker, queue)
+        finally:
+            # Persist whatever completed: losing the whole ledger to one failed chunk
+            # would force a full re-download on the next cycle.
+            await save_chunk_etags(self.etags)
+
+        logger.opt(colors=True).debug(
+            f"Prepared JS chunks, <y>{self.downloaded}</> downloaded, <y>{len(chunk_names) - self.downloaded}</> cached"
+        )
+
+        return Chunks(CHUNKS_DIR)
+
+    @classmethod
+    async def download(cls) -> Chunks:
+        chunk_names = await cls.find_chunk_names()
+        # Target eight chunks per worker, bounded to keep download concurrency predictable.
+        max_workers = max(4, min(64, (len(chunk_names) + 7) // 8))
+        self = cls(max_workers=max_workers)
+        return await self.prepare_chunks(chunk_names)
 
 
 PATTERN_PAINT_FN = re.compile(r"await\s+(?P<name>[a-zA-Z0-9_$]+)\.paint\s*\(")
@@ -400,8 +436,7 @@ async def resolve_js() -> ResolvedJs:
         logger.debug("Using cached JS resolution")
         return _resolve_cache[1]
 
-    chunk_names = await find_chunk_names()
-    chunks = await prepare_chunks(chunk_names)
+    chunks = await ChunkDownloader.download()
     result = ResolvedJs(
         modules=(find_paint_fn(chunks), find_worker_fn(chunks), find_season_num(chunks)),
         patch_version=find_patch_version(chunks),

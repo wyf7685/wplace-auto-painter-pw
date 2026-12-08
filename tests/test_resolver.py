@@ -1,9 +1,13 @@
+from collections import deque
 from pathlib import Path
+from types import SimpleNamespace
 
+import anyio
 import pytest
 
+import app.wplace.resolver as resolver
 from app.exception import ResolveFailed
-from app.wplace.resolver import Chunks, find_patch_version
+from app.wplace.resolver import ChunkDownloader, Chunks, find_patch_version
 
 
 def make_chunks(tmp_path: Path, source: str) -> Chunks:
@@ -70,3 +74,109 @@ def test_find_patch_version_ignores_quoted_map_examples(tmp_path: Path) -> None:
 def test_find_patch_version_rejects_missing_or_malformed_sources(tmp_path: Path, source: str) -> None:
     with pytest.raises(ResolveFailed):
         find_patch_version(make_chunks(tmp_path, source))
+
+
+@pytest.mark.parametrize("failures", [1, 3])
+def test_download_worker_retries_at_queue_tail(monkeypatch: pytest.MonkeyPatch, failures: int) -> None:
+    downloader = ChunkDownloader(max_workers=1)
+    calls: list[str] = []
+    completed: list[str] = []
+    attempts = 0
+
+    async def download(chunk_name: str) -> None:
+        nonlocal attempts
+        calls.append(chunk_name)
+        if chunk_name == "chunks/retry.js":
+            attempts += 1
+            if attempts <= failures:
+                raise OSError("temporary download failure")
+        completed.append(chunk_name)
+
+    monkeypatch.setattr(downloader, "download_chunk", download)
+    queue = deque([("chunks/retry.js", 0), ("chunks/healthy.js", 0)])
+    anyio.run(downloader.download_worker, queue)
+
+    assert calls == ["chunks/retry.js", "chunks/healthy.js"] + ["chunks/retry.js"] * failures
+    assert completed == ["chunks/healthy.js", "chunks/retry.js"]
+
+
+def test_download_worker_raises_last_error_after_retry_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    downloader = ChunkDownloader(max_workers=1)
+    errors = [OSError(f"attempt {index}") for index in range(4)]
+    attempts = 0
+    completed: list[str] = []
+
+    async def download(chunk_name: str) -> None:
+        nonlocal attempts
+        if chunk_name == "chunks/broken.js":
+            error = errors[attempts]
+            attempts += 1
+            raise error
+        completed.append(chunk_name)
+
+    monkeypatch.setattr(downloader, "download_chunk", download)
+    queue = deque([("chunks/broken.js", 0), ("chunks/healthy.js", 0)])
+    with pytest.raises(OSError, match="attempt 3") as exc_info:
+        anyio.run(downloader.download_worker, queue)
+
+    assert exc_info.value is errors[-1]
+    assert attempts == 4
+    assert completed == ["chunks/healthy.js"]
+
+
+def test_prepare_chunks_retries_after_other_workers_exit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(resolver, "CHUNKS_DIR", tmp_path)
+    monkeypatch.setattr(resolver, "CHUNK_ETAG_FILE", tmp_path / "etag.json")
+    monkeypatch.setattr(resolver.Config, "load", lambda: SimpleNamespace(proxy=None))
+    downloader = ChunkDownloader(max_workers=2)
+    attempts = {"chunks/retry.js": 0, "chunks/healthy.js": 0}
+    completed: set[str] = set()
+
+    async def run() -> None:
+        healthy_finished = anyio.Event()
+        retry_started = anyio.Event()
+
+        async def download(chunk_name: str) -> None:
+            attempts[chunk_name] += 1
+            if chunk_name == "chunks/retry.js" and attempts[chunk_name] == 1:
+                retry_started.set()
+                await healthy_finished.wait()
+                raise OSError("temporary download failure")
+            if chunk_name == "chunks/healthy.js":
+                await retry_started.wait()
+            completed.add(chunk_name)
+            if chunk_name == "chunks/healthy.js":
+                healthy_finished.set()
+
+        monkeypatch.setattr(downloader, "download_chunk", download)
+        with anyio.fail_after(5):
+            await downloader.prepare_chunks(set(attempts))
+
+    anyio.run(run)
+
+    assert attempts == {"chunks/retry.js": 2, "chunks/healthy.js": 1}
+    assert completed == set(attempts)
+
+
+def test_download_worker_does_not_retry_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
+    downloader = ChunkDownloader(max_workers=1)
+    calls: list[str] = []
+    queue = deque([("chunks/cancel.js", 0), ("chunks/healthy.js", 0)])
+
+    async def run() -> None:
+        with anyio.CancelScope() as scope:
+
+            async def download(chunk_name: str) -> None:
+                calls.append(chunk_name)
+                scope.cancel()
+                await anyio.lowlevel.checkpoint()
+
+            monkeypatch.setattr(downloader, "download_chunk", download)
+            await downloader.download_worker(queue)
+
+        assert scope.cancelled_caught
+
+    anyio.run(run)
+
+    assert calls == ["chunks/cancel.js"]
+    assert list(queue) == [("chunks/healthy.js", 0)]
