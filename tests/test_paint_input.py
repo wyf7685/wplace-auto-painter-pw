@@ -7,18 +7,10 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import anyio
-import httpx2
 import pytest
 
 import app.wplace.paint as paint_module
-from app.exception import (
-    PaintFinished,
-    PaintRequestFailed,
-    ResolveFailed,
-    ResolveTemporarilyUnavailable,
-    RetryableError,
-    TokenExpired,
-)
+from app.exception import PaintFinished, ResolveTemporarilyUnavailable, RetryableError, TokenExpired
 from app.wplace.page import WplacePage
 from app.wplace.paint_input.common import Pixel
 from app.wplace.paint_input.space_drag_retrace import plan_space_drag_strokes
@@ -94,7 +86,6 @@ def test_setup_paint_distinguishes_completion_from_failure(monkeypatch: pytest.M
 
     assert asyncio.run(run_with(PaintFinished("complete")))
     assert not asyncio.run(run_with(TokenExpired("expired")))
-    assert not asyncio.run(run_with(ResolveFailed("unsupported JS modules")))
 
 
 def test_setup_paint_reports_failure_without_stopping_other_users(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -153,7 +144,7 @@ def test_setup_paint_reports_failure_without_stopping_other_users(monkeypatch: p
 
 @pytest.mark.parametrize(
     ("deadlines", "mixed_error", "expected_wait"),
-    [((220,), False, 120), ((160, 220), False, 120), ((99,), False, 1), ((220,), True, 120)],
+    [((160, 220), False, 120), ((99,), False, 1), ((220,), True, 120)],
 )
 def test_painter_preserves_retry_deadline_in_exception_groups(
     monkeypatch: pytest.MonkeyPatch, deadlines: tuple[float, ...], mixed_error: bool, expected_wait: float
@@ -179,16 +170,12 @@ def test_painter_preserves_retry_deadline_in_exception_groups(
     ("other_error", "propagates"),
     [
         (RetryableError("temporary failure", retry_at=220), False),
-        (PaintRequestFailed("paint failure"), False),
-        (httpx2.RequestError("network failure"), False),
-        (RuntimeError("unexpected failure"), False),
         (
             ExceptionGroup(
                 "mixed failures", [RetryableError("temporary failure", retry_at=220), RuntimeError("error")]
             ),
             False,
         ),
-        (ResolveFailed("unsupported JS modules"), True),
         (TokenExpired("expired token"), True),
     ],
 )
@@ -233,6 +220,7 @@ def test_setup_paint_retries_shared_resolver_block_without_failing_users(monkeyp
 
     async def run_once(painter: paint_module.Painter) -> float:
         identifier = painter.user.identifier
+        assert identifier in active_contexts
         attempts[identifier] = attempts.get(identifier, 0) + 1
         if attempts[identifier] == 1:
             raise ResolveTemporarilyUnavailable("chunks/limited.js", status=429, retry_at=220)

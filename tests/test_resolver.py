@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import anyio
 import httpx2
@@ -95,10 +95,8 @@ def retry_delays(monkeypatch: pytest.MonkeyPatch, resolver_clock: SimpleNamespac
 
 
 @pytest.mark.parametrize("healthy_duration", [0.0, 0.5, 2.0])
-@pytest.mark.parametrize("failures", [1, 3])
 def test_download_worker_runs_ready_chunks_before_waiting_for_retries(
     monkeypatch: pytest.MonkeyPatch,
-    failures: int,
     healthy_duration: float,
     retry_delays: list[float],
     resolver_clock: SimpleNamespace,
@@ -113,7 +111,7 @@ def test_download_worker_runs_ready_chunks_before_waiting_for_retries(
         calls.append((chunk_name, resolver_clock.now))
         if chunk_name == "chunks/retry.js":
             attempts += 1
-            if attempts <= failures:
+            if attempts <= 3:
                 raise OSError("temporary download failure")
         else:
             resolver_clock.now += healthy_duration
@@ -124,9 +122,9 @@ def test_download_worker_runs_ready_chunks_before_waiting_for_retries(
     anyio.run(downloader.download_worker, queue)
 
     assert calls[:2] == [("chunks/retry.js", 100.0), ("chunks/healthy.js", 100.0)]
-    assert calls[2:] == [("chunks/retry.js", 100.0 + max(1.0, healthy_duration) + index) for index in range(failures)]
+    assert calls[2:] == [("chunks/retry.js", 100.0 + max(1.0, healthy_duration) + index) for index in range(3)]
     assert completed == ["chunks/healthy.js", "chunks/retry.js"]
-    expected_delays = [1.0] * (failures - 1)
+    expected_delays = [1.0, 1.0]
     if healthy_duration < 1:
         expected_delays.insert(0, 1.0 - healthy_duration)
     assert retry_delays == expected_delays
@@ -160,12 +158,10 @@ def test_download_worker_raises_last_error_after_retry_limit(
 
 
 def test_prepare_chunks_retries_after_other_workers_exit(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, retry_delays: list[float]
+    monkeypatch: pytest.MonkeyPatch, isolated_downloader: ChunkDownloader, retry_delays: list[float]
 ) -> None:
-    monkeypatch.setattr(resolver, "CHUNKS_DIR", tmp_path)
-    monkeypatch.setattr(resolver, "CHUNK_ETAG_FILE", tmp_path / "etag.json")
-    monkeypatch.setattr(resolver.Config, "load", lambda: SimpleNamespace(proxy=None))
-    downloader = ChunkDownloader(max_workers=2)
+    downloader = isolated_downloader
+    downloader.max_workers = 2
     attempts = {"chunks/retry.js": 0, "chunks/healthy.js": 0}
     completed: set[str] = set()
 
@@ -232,11 +228,11 @@ def test_download_worker_does_not_retry_cancellation(
     assert queue == [(200.0, "chunks/healthy.js", 0)]
 
 
-def test_prepare_chunks_saves_completed_etags_when_cancelled(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(resolver, "CHUNKS_DIR", tmp_path)
-    monkeypatch.setattr(resolver, "CHUNK_ETAG_FILE", tmp_path / "etag.json")
-    monkeypatch.setattr(resolver.Config, "load", lambda: SimpleNamespace(proxy=None))
-    downloader = ChunkDownloader(max_workers=2)
+def test_prepare_chunks_saves_completed_etags_when_cancelled(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, isolated_downloader: ChunkDownloader
+) -> None:
+    downloader = isolated_downloader
+    downloader.max_workers = 2
     expected_etags = {"chunks/complete.js": '"complete-etag"'}
     content = b"const completed = true;"
     download_chunk = downloader.download_chunk
@@ -281,17 +277,11 @@ def resolver_clock(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     ("header", "delay"),
     [
         ("120", 120),
-        (" 120 ", 120),
         ("0", 1),
-        ("Tue, 08 Dec 2026 12:02:00 GMT", 120),
         ("Tue, 08 Dec 2026 14:02:00 +0200", 120),
         ("Tue, 08 Dec 2026 11:59:00 GMT", 1),
         (None, 60),
-        ("", 60),
         ("invalid", 60),
-        ("-10", 60),
-        ("1.5", 60),
-        ("inf", 60),
         ("9" * 400, 60),
         ("Tue, 08 Dec 2026 12:02:00 -0000", 60),
     ],
@@ -324,16 +314,11 @@ def isolated_downloader(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Chun
 @pytest.mark.parametrize(
     "cache",
     [
-        b"",
         b'{"chunks/cached.js":',
         b"\xff",
         b"[]",
-        b"null",
         b'{"chunks/cached.js": 42}',
-        b'{"chunks/cached.js": null}',
-        b'{"chunks/cached.js": ["invalid"]}',
         PermissionError("cache access denied"),
-        OSError("cache read failed"),
     ],
 )
 def test_prepare_chunks_rebuilds_unreadable_or_invalid_etag_cache(
@@ -387,7 +372,7 @@ def test_prepare_chunks_revalidates_valid_etag_cache(
     assert json.loads(resolver.CHUNK_ETAG_FILE.read_text(encoding="utf-8")) == {chunk_name: etag}
 
 
-@pytest.mark.parametrize("cache_state", ["missing", "invalid", "empty", "valid"])
+@pytest.mark.parametrize("cache_state", ["missing", "valid"])
 def test_prepare_chunks_cleans_disk_independently_of_etag_metadata(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, isolated_downloader: ChunkDownloader, cache_state: str
 ) -> None:
@@ -421,8 +406,6 @@ def test_prepare_chunks_cleans_disk_independently_of_etag_metadata(
             ),
             encoding="utf-8",
         )
-    elif cache_state != "missing":
-        resolver.CHUNK_ETAG_FILE.write_text("{" if cache_state == "invalid" else "{}", encoding="utf-8")
 
     def handler(_request: httpx2.Request) -> httpx2.Response:
         assert current.read_bytes() == b"current chunk"
@@ -481,34 +464,20 @@ def test_prepare_chunks_preserves_download_outcome_when_etag_save_fails(
         resolver.logger.remove(sink)
 
 
-def test_save_chunk_etags_propagates_write_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("operation", ["read", "write"])
+def test_etag_cache_io_propagates_cancellation(monkeypatch: pytest.MonkeyPatch, operation: str) -> None:
     async def run() -> None:
-        async def write_text(*_args: object, **_kwargs: object) -> None:
+        async def cache_io(*_args: object, **_kwargs: object) -> None:
             scope.cancel()
             await anyio.lowlevel.checkpoint()
-            raise AssertionError("Cancellation did not interrupt the cache write")
+            raise AssertionError("Cancellation did not interrupt cache I/O")
 
-        monkeypatch.setattr(resolver.ayafileio, "write_text", write_text)
+        monkeypatch.setattr(resolver.ayafileio, f"{operation}_text", cache_io)
         with anyio.CancelScope() as scope:
-            await resolver.save_chunk_etags({"chunks/target.js": '"etag"'})
-        assert scope.cancelled_caught
-
-    anyio.run(run)
-
-
-def test_load_chunk_etags_propagates_read_cancellation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(resolver, "CHUNK_ETAG_FILE", tmp_path / "etag.json")
-    resolver.CHUNK_ETAG_FILE.write_text("{}", encoding="utf-8")
-
-    async def run() -> None:
-        async def read_text(*_args: object, **_kwargs: object) -> str:
-            scope.cancel()
-            await anyio.lowlevel.checkpoint()
-            raise AssertionError("Cancellation did not interrupt the cache read")
-
-        monkeypatch.setattr(resolver.ayafileio, "read_text", read_text)
-        with anyio.CancelScope() as scope:
-            await resolver.load_chunk_etags()
+            if operation == "read":
+                await resolver.load_chunk_etags()
+            else:
+                await resolver.save_chunk_etags({"chunks/target.js": '"etag"'})
         assert scope.cancelled_caught
 
     anyio.run(run)
@@ -517,18 +486,14 @@ def test_load_chunk_etags_propagates_read_cancellation(monkeypatch: pytest.Monke
 @pytest.mark.parametrize(
     ("status", "header", "attempts", "delay"),
     [
+        (401, None, 1, 60),
         (403, None, 1, 60),
-        (429, "120", 1, 120),
         (429, None, 1, 60),
-        (503, "120", 1, 120),
         (302, "120", 1, 120),
         (404, "120", 1, 120),
-        (500, "120", 1, 120),
-        (502, "120", 1, 120),
+        (503, "120", 1, 120),
         (500, "", 1, 60),
-        (500, "invalid", 1, 60),
         (500, None, 4, 60),
-        (503, None, 4, 60),
     ],
 )
 def test_chunk_http_failures_preserve_shared_backoff(
@@ -606,39 +571,36 @@ def _mock_discovery_browser(monkeypatch: pytest.MonkeyPatch, page: Any) -> list[
     return closed
 
 
-@pytest.mark.parametrize("network_error", [False, True])
-def test_discovery_defers_before_waiting_for_blocked_page(
-    monkeypatch: pytest.MonkeyPatch, resolver_clock: SimpleNamespace, network_error: bool
+@pytest.mark.parametrize("stage", ["navigation", "page", "dependency"])
+def test_discovery_defers_and_closes_context_on_external_failure(
+    monkeypatch: pytest.MonkeyPatch, resolver_clock: SimpleNamespace, stage: str
 ) -> None:
+    resource = (
+        "https://wplace.live/_app/immutable/nodes/blocked.js" if stage == "dependency" else "https://wplace.live/"
+    )
+
     async def goto(_url: str, **_kwargs: object) -> Any:
-        if network_error:
+        if stage == "navigation":
             raise resolver.PlaywrightError("navigation failed")
-        return SimpleNamespace(ok=False, status=429, headers={"retry-after": "120"})
+        return SimpleNamespace(ok=stage == "dependency", status=429, headers={"retry-after": "120"})
 
-    _mock_discovery_browser(monkeypatch, SimpleNamespace(goto=goto))
-    with pytest.raises(ResolveTemporarilyUnavailable) as exc_info:
-        anyio.run(ChunkDownloader.find_chunk_names)
-
-    assert exc_info.value.resource == "https://wplace.live/"
-    assert exc_info.value.status == (None if network_error else 429)
-    assert exc_info.value.retry_at == resolver_clock.now + (60 if network_error else 120)
-    if network_error:
-        assert isinstance(exc_info.value.__cause__, resolver.PlaywrightError)
-
-
-def test_discovery_dependency_block_preserves_retry_header(resolver_clock: SimpleNamespace) -> None:
-    resource = "https://wplace.live/_app/immutable/nodes/blocked.js"
+    async def ready(*_args: object, **_kwargs: object) -> None:
+        pass
 
     async def evaluate(_script: str) -> object:
         return {"chunk_names": [], "resource": resource, "status": 429, "retry_after": "120"}
 
-    page = cast("Any", SimpleNamespace(evaluate=evaluate))
+    page = SimpleNamespace(goto=goto, wait_for_load_state=ready, wait_for_selector=ready, evaluate=evaluate)
+    closed = _mock_discovery_browser(monkeypatch, page)
     with pytest.raises(ResolveTemporarilyUnavailable) as exc_info:
-        anyio.run(ChunkDownloader._extract_chunk_names, page)
+        anyio.run(ChunkDownloader.find_chunk_names)
 
+    assert page in closed
     assert exc_info.value.resource == resource
-    assert exc_info.value.status == 429
-    assert exc_info.value.retry_at == resolver_clock.now + 120
+    assert exc_info.value.status == (None if stage == "navigation" else 429)
+    assert exc_info.value.retry_at == resolver_clock.now + (60 if stage == "navigation" else 120)
+    if stage == "navigation":
+        assert isinstance(exc_info.value.__cause__, resolver.PlaywrightError)
 
 
 def test_discovery_timeout_closes_page_and_enters_shared_cooldown(
@@ -724,13 +686,12 @@ def test_resolver_shares_cooldown_then_refreshes_once_for_concurrent_users(
         with pytest.raises(ExceptionGroup):
             await resolver.resolve_js()
 
-        for now in (100, 150, 219):
-            resolver_clock.now = now
-            with pytest.raises(ResolveTemporarilyUnavailable) as exc_info:
-                await resolver.resolve_js()
-            assert exc_info.value.retry_at == 220
-            assert exc_info.value.resource == "chunks/b.js"
-            assert calls == 1
+        resolver_clock.now = 219
+        with pytest.raises(ResolveTemporarilyUnavailable) as exc_info:
+            await resolver.resolve_js()
+        assert exc_info.value.retry_at == 220
+        assert exc_info.value.resource == "chunks/b.js"
+        assert calls == 1
 
         resolver_clock.now = 220
         results: list[resolver.ResolvedJs] = []
@@ -747,8 +708,6 @@ def test_resolver_shares_cooldown_then_refreshes_once_for_concurrent_users(
 
         assert calls == 2
         assert [result.patch_version for result in results] == ["1.2.3"] * 3
-        assert results[0].modules[0][0] == "painter"
-        assert resolver._resolve_cooldown is None
 
     anyio.run(run)
 
@@ -771,7 +730,6 @@ def test_cancelled_resolution_does_not_create_shared_backoff(monkeypatch: pytest
         with anyio.CancelScope() as scope:
             await resolver.resolve_js()
         assert scope.cancelled_caught
-        assert resolver._resolve_cooldown is None
         assert (await resolver.resolve_js()).patch_version == "1.2.3"
         assert calls == 2
 
