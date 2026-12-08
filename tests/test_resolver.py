@@ -1,12 +1,17 @@
 from collections import deque
+from collections.abc import AsyncGenerator, Callable
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 
 import anyio
+import httpx2
 import pytest
 
 import app.wplace.resolver as resolver
-from app.exception import ResolveFailed
+from app.exception import ResolveFailed, ResolveTemporarilyUnavailable
 from app.wplace.resolver import ChunkDownloader, Chunks, find_patch_version
 
 
@@ -239,5 +244,261 @@ def test_prepare_chunks_saves_completed_etags_when_cancelled(monkeypatch: pytest
 
         assert scope.cancelled_caught
         assert await resolver.load_chunk_etags() == expected_etags
+
+    anyio.run(run)
+
+
+@pytest.fixture
+def resolver_clock(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    clock = SimpleNamespace(now=100.0, wall=datetime(2026, 12, 8, 12, tzinfo=UTC).timestamp())
+    monkeypatch.setattr(resolver, "time", SimpleNamespace(monotonic=lambda: clock.now, time=lambda: clock.wall))
+    monkeypatch.setattr(resolver, "_resolve_cache", None)
+    monkeypatch.setattr(resolver, "_resolve_cooldown", None)
+    return clock
+
+
+@pytest.mark.parametrize(
+    ("header", "delay"),
+    [
+        ("120", 120),
+        (" 120 ", 120),
+        ("0", 1),
+        ("Tue, 08 Dec 2026 12:02:00 GMT", 120),
+        ("Tue, 08 Dec 2026 14:02:00 +0200", 120),
+        ("Tue, 08 Dec 2026 11:59:00 GMT", 1),
+        (None, 60),
+        ("", 60),
+        ("invalid", 60),
+        ("-10", 60),
+        ("1.5", 60),
+        ("inf", 60),
+        ("9" * 400, 60),
+        ("Tue, 08 Dec 2026 12:02:00 -0000", 60),
+    ],
+)
+def test_retry_after_sets_monotonic_deadline(resolver_clock: SimpleNamespace, header: str | None, delay: float) -> None:
+    assert resolver._retry_at(header) == resolver_clock.now + delay
+
+
+def _mock_chunk_transport(
+    monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx2.Request], httpx2.Response]
+) -> None:
+    client_type = httpx2.AsyncClient
+
+    def client(**kwargs: Any) -> httpx2.AsyncClient:
+        return client_type(**kwargs, transport=httpx2.MockTransport(handler), trust_env=False)
+
+    monkeypatch.setattr(resolver.httpx2, "AsyncClient", client)
+
+
+@pytest.fixture
+def isolated_downloader(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ChunkDownloader:
+    monkeypatch.setattr(resolver, "CHUNKS_DIR", tmp_path)
+    monkeypatch.setattr(resolver, "CHUNK_ETAG_FILE", tmp_path / "etag.json")
+    monkeypatch.setattr(resolver.Config, "load", lambda: SimpleNamespace(proxy=None))
+    return ChunkDownloader(max_workers=1)
+
+
+@pytest.mark.parametrize(
+    ("status", "header", "attempts", "delay"),
+    [(403, None, 1, 60), (429, "120", 1, 120), (429, None, 1, 60), (503, "120", 1, 120), (500, None, 4, 60)],
+)
+def test_chunk_http_failures_preserve_shared_backoff(
+    monkeypatch: pytest.MonkeyPatch,
+    isolated_downloader: ChunkDownloader,
+    resolver_clock: SimpleNamespace,
+    retry_delays: list[float],
+    status: int,
+    header: str | None,
+    attempts: int,
+    delay: float,
+) -> None:
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(status, headers={"Retry-After": header} if header is not None else {})
+
+    _mock_chunk_transport(monkeypatch, handler)
+    with pytest.raises(ExceptionGroup) as exc_info:
+        anyio.run(isolated_downloader.prepare_chunks, {"chunks/blocked.js"})
+
+    (error,) = resolver.flatten_exception_group(exc_info.value)
+    assert isinstance(error, ResolveTemporarilyUnavailable)
+    assert error.resource == "chunks/blocked.js"
+    assert error.status == status
+    assert error.retry_at == resolver_clock.now + delay
+    assert isinstance(error.__cause__, httpx2.HTTPStatusError)
+    assert len(requests) == attempts
+    assert retry_delays == [1] * (attempts - 1)
+
+
+def test_chunk_network_failure_enters_backoff_after_bounded_retries(
+    monkeypatch: pytest.MonkeyPatch,
+    isolated_downloader: ChunkDownloader,
+    resolver_clock: SimpleNamespace,
+    retry_delays: list[float],
+) -> None:
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        raise httpx2.RequestError("network unavailable", request=request)
+
+    _mock_chunk_transport(monkeypatch, handler)
+    with pytest.raises(ExceptionGroup) as exc_info:
+        anyio.run(isolated_downloader.prepare_chunks, {"chunks/unavailable.js"})
+
+    (error,) = resolver.flatten_exception_group(exc_info.value)
+    assert isinstance(error, ResolveTemporarilyUnavailable)
+    assert error.status is None
+    assert error.retry_at == resolver_clock.now + 60
+    assert isinstance(error.__cause__, httpx2.RequestError)
+    assert len(requests) == 4
+    assert retry_delays == [1, 1, 1]
+
+
+def _mock_discovery_browser(monkeypatch: pytest.MonkeyPatch, page: Any) -> None:
+    @asynccontextmanager
+    async def managed(value: Any) -> AsyncGenerator[Any]:
+        yield value
+
+    async def new_page() -> Any:
+        return managed(page)
+
+    async def new_context() -> Any:
+        return managed(SimpleNamespace(new_page=new_page))
+
+    monkeypatch.setattr(resolver, "get_browser", lambda **_kwargs: managed(SimpleNamespace(new_context=new_context)))
+
+
+@pytest.mark.parametrize("network_error", [False, True])
+def test_discovery_defers_before_waiting_for_blocked_page(
+    monkeypatch: pytest.MonkeyPatch, resolver_clock: SimpleNamespace, network_error: bool
+) -> None:
+    async def goto(_url: str, **_kwargs: object) -> Any:
+        if network_error:
+            raise resolver.PlaywrightError("navigation failed")
+        return SimpleNamespace(ok=False, status=429, headers={"retry-after": "120"})
+
+    _mock_discovery_browser(monkeypatch, SimpleNamespace(goto=goto))
+    with pytest.raises(ResolveTemporarilyUnavailable) as exc_info:
+        anyio.run(ChunkDownloader.find_chunk_names)
+
+    assert exc_info.value.resource == "https://wplace.live/"
+    assert exc_info.value.status == (None if network_error else 429)
+    assert exc_info.value.retry_at == resolver_clock.now + (60 if network_error else 120)
+    if network_error:
+        assert isinstance(exc_info.value.__cause__, resolver.PlaywrightError)
+
+
+def test_discovery_dependency_block_preserves_retry_header(resolver_clock: SimpleNamespace) -> None:
+    resource = "https://wplace.live/_app/immutable/nodes/blocked.js"
+
+    async def evaluate(_script: str) -> object:
+        return {"chunk_names": [], "resource": resource, "status": 429, "retry_after": "120"}
+
+    page = cast("Any", SimpleNamespace(evaluate=evaluate))
+    with pytest.raises(ResolveTemporarilyUnavailable) as exc_info:
+        anyio.run(ChunkDownloader._extract_chunk_names, page)
+
+    assert exc_info.value.resource == resource
+    assert exc_info.value.status == 429
+    assert exc_info.value.retry_at == resolver_clock.now + 120
+
+
+def _resolvable_chunks(tmp_path: Path) -> Chunks:
+    return make_chunks(
+        tmp_path,
+        """
+        import {painter as paintObj} from "./source.js";
+        await paintObj.paint([]);
+        function wrapper(data){return send({type:"paintPixels",data:data})}
+        var ignored=0,seasonNum=state.seasons.length-1;
+        export {wrapper as worker, seasonNum as season};
+        const patches=Object.assign({"./markdown/1.2.3.md":patch});
+        """,
+    )
+
+
+def test_resolver_shares_cooldown_then_refreshes_once_for_concurrent_users(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, resolver_clock: SimpleNamespace
+) -> None:
+    chunks = _resolvable_chunks(tmp_path)
+    calls = 0
+
+    async def run() -> None:
+        refresh_started = anyio.Event()
+        release_refresh = anyio.Event()
+
+        async def download(_cls: type[ChunkDownloader]) -> Chunks:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise ExceptionGroup(
+                    "concurrent HTTP failures",
+                    [
+                        ResolveTemporarilyUnavailable("chunks/a.js", status=429, retry_at=160),
+                        ResolveTemporarilyUnavailable("chunks/b.js", status=429, retry_at=220),
+                    ],
+                )
+            refresh_started.set()
+            await release_refresh.wait()
+            return chunks
+
+        monkeypatch.setattr(ChunkDownloader, "download", classmethod(download))
+        with pytest.raises(ExceptionGroup):
+            await resolver.resolve_js()
+
+        for now in (100, 150, 219):
+            resolver_clock.now = now
+            with pytest.raises(ResolveTemporarilyUnavailable) as exc_info:
+                await resolver.resolve_js()
+            assert exc_info.value.retry_at == 220
+            assert exc_info.value.resource == "chunks/b.js"
+            assert calls == 1
+
+        resolver_clock.now = 220
+        results: list[resolver.ResolvedJs] = []
+
+        async def resolve_for_user() -> None:
+            results.append(await resolver.resolve_js())
+
+        with anyio.fail_after(5):
+            async with anyio.create_task_group() as group:
+                for _ in range(3):
+                    group.start_soon(resolve_for_user)
+                await refresh_started.wait()
+                release_refresh.set()
+
+        assert calls == 2
+        assert [result.patch_version for result in results] == ["1.2.3"] * 3
+        assert results[0].modules[0][0] == "painter"
+        assert resolver._resolve_cooldown is None
+
+    anyio.run(run)
+
+
+@pytest.mark.usefixtures("resolver_clock")
+def test_cancelled_resolution_does_not_create_shared_backoff(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    chunks = _resolvable_chunks(tmp_path)
+    calls = 0
+
+    async def run() -> None:
+        async def download(_cls: type[ChunkDownloader]) -> Chunks:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                scope.cancel()
+                await anyio.lowlevel.checkpoint()
+            return chunks
+
+        monkeypatch.setattr(ChunkDownloader, "download", classmethod(download))
+        with anyio.CancelScope() as scope:
+            await resolver.resolve_js()
+        assert scope.cancelled_caught
+        assert resolver._resolve_cooldown is None
+        assert (await resolver.resolve_js()).patch_version == "1.2.3"
+        assert calls == 2
 
     anyio.run(run)

@@ -1,5 +1,7 @@
 import asyncio
 import math
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from itertools import pairwise
 from types import SimpleNamespace
 from typing import Any, cast
@@ -8,7 +10,7 @@ import anyio
 import pytest
 
 import app.wplace.paint as paint_module
-from app.exception import PaintFinished, TokenExpired
+from app.exception import PaintFinished, ResolveFailed, ResolveTemporarilyUnavailable, RetryableError, TokenExpired
 from app.wplace.page import WplacePage
 from app.wplace.paint_input.common import Pixel
 from app.wplace.paint_input.space_drag_retrace import plan_space_drag_strokes
@@ -84,6 +86,7 @@ def test_setup_paint_distinguishes_completion_from_failure(monkeypatch: pytest.M
 
     assert asyncio.run(run_with(PaintFinished("complete")))
     assert not asyncio.run(run_with(TokenExpired("expired")))
+    assert not asyncio.run(run_with(ResolveFailed("unsupported JS modules")))
 
 
 def test_setup_paint_reports_failure_without_stopping_other_users(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -138,6 +141,75 @@ def test_setup_paint_reports_failure_without_stopping_other_users(monkeypatch: p
             task_group.cancel_scope.cancel()
 
     anyio.run(exercise)
+
+
+@pytest.mark.parametrize(
+    ("deadlines", "mixed_error", "expected_wait"),
+    [((220,), False, 120), ((160, 220), False, 120), ((99,), False, 1), ((220,), True, 120)],
+)
+def test_painter_preserves_retry_deadline_in_exception_groups(
+    monkeypatch: pytest.MonkeyPatch, deadlines: tuple[float, ...], mixed_error: bool, expected_wait: float
+) -> None:
+    painter = paint_module.Painter(cast("Any", SimpleNamespace(identifier="test-user")))
+    errors: list[Exception] = [
+        RetryableError("temporary dependency failure", retry_at=deadline) for deadline in deadlines
+    ]
+    if mixed_error:
+        errors.append(RuntimeError("another concurrent failure"))
+
+    async def run_once() -> float:
+        raise ExceptionGroup("recoverable failures", [ExceptionGroup("nested failures", errors)])
+
+    monkeypatch.setattr(painter, "_run_once", run_once)
+    monkeypatch.setattr(paint_module, "time", SimpleNamespace(monotonic=lambda: 100.0))
+    monkeypatch.setattr(paint_module.random, "uniform", lambda _low, _high: 1.0)
+
+    assert anyio.run(painter._run_once_with_catch) == expected_wait
+
+
+def test_setup_paint_retries_shared_resolver_block_without_failing_users(monkeypatch: pytest.MonkeyPatch) -> None:
+    users = [SimpleNamespace(identifier="first-user"), SimpleNamespace(identifier="second-user")]
+    attempts: dict[str, int] = {}
+    active_contexts: set[str] = set()
+    waits: list[float] = []
+    failed_users: list[str] = []
+    monkeypatch.setattr(paint_module.Config, "load", lambda: SimpleNamespace(users=users))
+    monkeypatch.setattr(paint_module, "time", SimpleNamespace(monotonic=lambda: 100.0))
+
+    @asynccontextmanager
+    async def context(user: Any) -> AsyncGenerator[Any]:
+        active_contexts.add(user.identifier)
+        try:
+            yield SimpleNamespace()
+        finally:
+            active_contexts.remove(user.identifier)
+
+    async def run_once(painter: paint_module.Painter) -> float:
+        identifier = painter.user.identifier
+        attempts[identifier] = attempts.get(identifier, 0) + 1
+        if attempts[identifier] == 1:
+            raise ResolveTemporarilyUnavailable("chunks/limited.js", status=429, retry_at=220)
+        raise PaintFinished("complete")
+
+    async def sleep(delay: float) -> None:
+        if delay != 30:
+            assert not active_contexts
+            waits.append(delay)
+        await anyio.lowlevel.checkpoint()
+
+    monkeypatch.setattr(paint_module.UserContext, "create", context)
+    monkeypatch.setattr(paint_module.Painter, "_run_once", run_once)
+    monkeypatch.setattr(paint_module.anyio, "sleep", sleep)
+
+    async def run() -> None:
+        with anyio.fail_after(5):
+            assert await paint_module.setup_paint(failed_users.append)
+
+    anyio.run(run)
+
+    assert failed_users == []
+    assert attempts == {"first-user": 2, "second-user": 2}
+    assert waits == [120, 120]
 
 
 class FakeMouse:
