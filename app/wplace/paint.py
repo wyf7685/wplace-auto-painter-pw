@@ -1,5 +1,6 @@
 import contextlib
 lazy import random
+lazy import time
 lazy import uuid
 lazy from collections.abc import AsyncGenerator, Callable, Iterable
 lazy from datetime import datetime, timedelta
@@ -11,7 +12,13 @@ lazy from bot7685_ext.wplace.consts import ColorName
 
 from app.log import escape_tag, log_prefix_width, logger
 lazy from app.config import Config, UserConfig
-lazy from app.exception import PaintFinished, PaintRequestFailed, ShouldQuit, TokenExpired
+lazy from app.exception import (
+    PaintFinished,
+    PaintRequestFailed,
+    RetryableError,
+    ShouldQuit,
+    TokenExpired,
+)
 lazy from app.schemas import TemplateConfig, WplaceUserInfo
 lazy from app.utils import Highlight, draw_ansi, flatten_exception_group, is_token_expired, logger_wrapper
 lazy from app.wplace.page import CANVAS_ZOOM, UserContext, WplacePage
@@ -270,14 +277,22 @@ class Painter:
         return wait_secs
 
     async def _run_once_with_catch(self) -> float | None:
+        retry_at: float | None = None
+        finished = False
         try:
             wait_secs = await self._run_once()
         except* PaintFinished as exc_group:
             first_exc = next(flatten_exception_group(exc_group))
             self.log.warning(f"{type(first_exc).__name__}: {first_exc}; exiting paint loop")
+            finished = True
             wait_secs = None
         except* ShouldQuit:
             raise
+        except* RetryableError as exc_group:
+            retry_at = max(exc.retry_at for exc in flatten_exception_group(exc_group))
+            wait_secs = max(1.0, retry_at - time.monotonic())
+            self.log.exception("Recoverable error occurred")
+            self.log.warning(f"Sleeping for <y>{wait_secs / 60:.2f}</> minutes before retrying...")
         except* PaintRequestFailed:
             wait_secs = random.uniform(5, 10) * 60
             self.log.exception("Paint request failed")
@@ -290,6 +305,14 @@ class Painter:
             wait_secs = random.uniform(1, 3) * 60  # 1-3 minutes
             self.log.exception("An error occurred")
             self.log.warning(f"Sleeping for <y>{wait_secs / 60:.2f}</> minutes before retrying...")
+        if finished:
+            return None
+        # Other except* handlers must not shorten a server-requested wait.
+        if retry_at is not None and wait_secs is not None:
+            remaining = max(1.0, retry_at - time.monotonic())
+            if wait_secs < remaining:
+                wait_secs = remaining
+                self.log.warning(f"Keeping retry deadline: waiting <y>{wait_secs / 60:.2f}</> minutes...")
         return wait_secs
 
     async def run(self) -> None:

@@ -70,6 +70,11 @@ uv run poe release package --bundle-dir dist/wplace-auto-painter --platform wind
 - Keep `.local/paint_btn.ts` and `app/assets/js/paint_btn.js` synchronized. Regenerate the asset with `npx esbuild .local/paint_btn.ts --bundle --minify --outfile=app/assets/js/paint_btn.js`.
 - Preserve distinct handling for expired tokens, policy blocks, challenges, verification, account timeouts, and generic failures. Purchases run inside the browser context without an explicit `Content-Type` header (see `tests/test_purchase.py`).
 - The resolver inspects unstable minified bundles; never assume symbol names are stable.
+- Painter retries use monotonic `RetryableError.retry_at` deadlines. Preserve the latest deadline across exception groups and close the user context before waiting. Recoverable errors must not fail accounts; `PaintFinished` takes precedence over them, while other `ShouldQuit` exceptions propagate.
+- Share resolver cooldown metadata, not exceptions: skip discovery and downloads until expiry, then refresh once for concurrent callers. Honor `Retry-After` seconds or aware HTTP dates, defaulting to 60 seconds with a one-second minimum. HTTP 401/403/429 and HTTP errors carrying `Retry-After` defer immediately; other transport/HTTP failures defer after bounded retries. Discovery failures share the cooldown; parsing failures retain `ResolveFailed`, and cancellation must not create backoff.
+- Limit dependency-graph evaluation, including fetches and body reads, to 30 seconds. Close the discovery context before reporting a timeout.
+- Chunk retries must not block ready work: requeue ordinary failures with a one-second delay, at most three retries. Exhausted transport/HTTP errors remain recoverable with the latest failure as cause; other errors propagate. Cancellation must not retry; shield persistence of completed ETags.
+- ETag metadata is disposable: warn with traceback on read, validation, serialization, or write failures, preserving download outcomes and cancellation. Successful downloads rebuild invalid metadata. Prune metadata and obsolete `*/*.js` files independently against discovered chunk names; never use ETag keys as deletion paths.
 
 ### Templates, Configuration, and GUI
 
