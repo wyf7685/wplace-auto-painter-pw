@@ -95,7 +95,13 @@ async def load_chunk_etags() -> dict[str, str]:
 
 
 async def save_chunk_etags(etags: dict[str, str]) -> None:
-    await ayafileio.write_text(CHUNK_ETAG_FILE, json.dumps(etags, indent=2), encoding="utf-8")
+    try:
+        await ayafileio.write_text(CHUNK_ETAG_FILE, json.dumps(etags, indent=2), encoding="utf-8")
+    except Exception:
+        logger.opt(exception=True).warning(
+            "Failed to save JS chunk ETag cache; cache_file={!s}; keeping the download outcome unchanged",
+            CHUNK_ETAG_FILE,
+        )
 
 
 class Chunks:
@@ -307,10 +313,12 @@ class ChunkDownloader:
     async def prepare_chunks(self, chunk_names: set[str]) -> Chunks:
         CHUNKS_DIR.mkdir(parents=True, exist_ok=True)
         self.etags = await load_chunk_etags()
-        for chunk_name in set(self.etags.keys()) - chunk_names:
-            # Remove obsolete chunks
+        for chunk_name in self.etags.keys() - chunk_names:
             del self.etags[chunk_name]
-            CHUNKS_DIR.joinpath(chunk_name).unlink(missing_ok=True)
+        for chunk_path in CHUNKS_DIR.glob("*/*.js"):
+            chunk_name = chunk_path.relative_to(CHUNKS_DIR).as_posix()
+            if chunk_name not in chunk_names and chunk_path.is_file():
+                chunk_path.unlink(missing_ok=True)
 
         queue = [(0.0, chunk_name, 0) for chunk_name in chunk_names]
         heapify(queue)

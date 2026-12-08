@@ -387,6 +387,115 @@ def test_prepare_chunks_revalidates_valid_etag_cache(
     assert json.loads(resolver.CHUNK_ETAG_FILE.read_text(encoding="utf-8")) == {chunk_name: etag}
 
 
+@pytest.mark.parametrize("cache_state", ["missing", "invalid", "empty", "valid"])
+def test_prepare_chunks_cleans_disk_independently_of_etag_metadata(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, isolated_downloader: ChunkDownloader, cache_state: str
+) -> None:
+    cache_dir = tmp_path / "cache"
+    monkeypatch.setattr(resolver, "CHUNKS_DIR", cache_dir)
+    monkeypatch.setattr(resolver, "CHUNK_ETAG_FILE", cache_dir / "etag.json")
+    chunk_name = "chunks/current.js"
+    current = cache_dir / chunk_name
+    current.parent.mkdir(parents=True)
+    current.write_bytes(b"current chunk")
+    obsolete_names = ["chunks/stale.js", "nodes/untracked.js", "entry/stale.js"]
+    for name in obsolete_names:
+        path = cache_dir / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"obsolete chunk")
+    unrelated = cache_dir / "notes.txt"
+    unrelated.write_bytes(b"keep notes")
+    outside = tmp_path / "keep.js"
+    outside.write_bytes(b"keep outside")
+
+    if cache_state == "valid":
+        resolver.CHUNK_ETAG_FILE.write_text(
+            json.dumps(
+                {
+                    chunk_name: '"current-etag"',
+                    "chunks/stale.js": '"stale-etag"',
+                    "nodes/metadata-only.js": '"missing-file-etag"',
+                    "notes.txt": '"unrelated-etag"',
+                    "../keep.js": '"outside-etag"',
+                }
+            ),
+            encoding="utf-8",
+        )
+    elif cache_state != "missing":
+        resolver.CHUNK_ETAG_FILE.write_text("{" if cache_state == "invalid" else "{}", encoding="utf-8")
+
+    def handler(_request: httpx2.Request) -> httpx2.Response:
+        assert current.read_bytes() == b"current chunk"
+        return httpx2.Response(200, headers={"ETag": '"fresh-etag"'}, content=b"downloaded chunk")
+
+    _mock_chunk_transport(monkeypatch, handler)
+    anyio.run(isolated_downloader.prepare_chunks, {chunk_name})
+
+    assert current.read_bytes() == b"downloaded chunk"
+    for name in obsolete_names:
+        assert not (cache_dir / name).exists()
+    assert unrelated.read_bytes() == b"keep notes"
+    assert outside.read_bytes() == b"keep outside"
+    assert json.loads(resolver.CHUNK_ETAG_FILE.read_text(encoding="utf-8")) == {chunk_name: '"fresh-etag"'}
+
+
+@pytest.mark.usefixtures("retry_delays")
+@pytest.mark.parametrize("download_fails", [False, True])
+def test_prepare_chunks_preserves_download_outcome_when_etag_save_fails(
+    monkeypatch: pytest.MonkeyPatch, isolated_downloader: ChunkDownloader, download_fails: bool
+) -> None:
+    write_error = PermissionError("cache write denied")
+    download_errors: list[httpx2.RequestError] = []
+    warnings: list[BaseException] = []
+
+    async def write_text(*_args: object, **_kwargs: object) -> None:
+        raise write_error
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if download_fails:
+            error = httpx2.RequestError("download failed", request=request)
+            download_errors.append(error)
+            raise error
+        return httpx2.Response(200, headers={"ETag": '"fresh-etag"'}, content=b"completed chunk")
+
+    def capture_warning(message: Any) -> None:
+        record = message.record
+        if record["level"].name == "WARNING" and record["exception"] is not None:
+            warnings.append(record["exception"].value)
+
+    monkeypatch.setattr(resolver.ayafileio, "write_text", write_text)
+    _mock_chunk_transport(monkeypatch, handler)
+    sink = resolver.logger.add(capture_warning, level="WARNING", diagnose=False)
+    try:
+        if download_fails:
+            with pytest.raises(ExceptionGroup) as exc_info:
+                anyio.run(isolated_downloader.prepare_chunks, {"chunks/target.js"})
+            (error,) = resolver.flatten_exception_group(exc_info.value)
+            assert isinstance(error, ResolveTemporarilyUnavailable)
+            assert error.__cause__ is download_errors[-1]
+        else:
+            chunks = anyio.run(isolated_downloader.prepare_chunks, {"chunks/target.js"})
+            assert chunks.read("chunks/target.js") == "completed chunk"
+        assert write_error in warnings
+    finally:
+        resolver.logger.remove(sink)
+
+
+def test_save_chunk_etags_propagates_write_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def run() -> None:
+        async def write_text(*_args: object, **_kwargs: object) -> None:
+            scope.cancel()
+            await anyio.lowlevel.checkpoint()
+            raise AssertionError("Cancellation did not interrupt the cache write")
+
+        monkeypatch.setattr(resolver.ayafileio, "write_text", write_text)
+        with anyio.CancelScope() as scope:
+            await resolver.save_chunk_etags({"chunks/target.js": '"etag"'})
+        assert scope.cancelled_caught
+
+    anyio.run(run)
+
+
 def test_load_chunk_etags_propagates_read_cancellation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(resolver, "CHUNK_ETAG_FILE", tmp_path / "etag.json")
     resolver.CHUNK_ETAG_FILE.write_text("{}", encoding="utf-8")
