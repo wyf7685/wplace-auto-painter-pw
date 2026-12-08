@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 import app.config as config_module
-from app.gui.config.fields import FIELD_BY_PATH, GLOBAL_FIELDS, USER_FIELDS, FieldKind, RawValue
+from app.gui.config.fields import FIELD_BY_PATH, GLOBAL_FIELDS, USER_FIELDS, FieldKind, FieldPath, RawValue
 from app.gui.config.session import ConfigEditSession
 from app.gui.config.validation import validate_session
 from app.schemas import PurchaseChargeConfig, PurchaseMaxChargeConfig, WplaceCredentials
@@ -86,6 +86,52 @@ def test_nondefault_paint_mode_and_nested_values_round_trip() -> None:
     assert user.credentials.token.get_secret_value() == "cookie-value"
     assert result.config.browser == "firefox"
     assert result.config.proxy == "http://127.0.0.1:8080"
+
+
+@pytest.mark.parametrize(
+    ("missing", "expected"),
+    [
+        (("identifier",), (("identifier",),)),
+        (("template", "coords"), (("template", "coords"),)),
+        (("credentials", "token"), (("credentials", "token"),)),
+        (("template", "file_id"), (("template", "file_id"),)),
+        (("credentials",), (("credentials", "token"),)),
+        (("template",), (("template", "file_id"), ("template", "coords"))),
+    ],
+)
+def test_loaded_user_missing_required_fields_remains_invalid(
+    missing: FieldPath, expected: tuple[FieldPath, ...]
+) -> None:
+    raw_user = _user("existing-user")
+    parent = raw_user
+    for part in missing[:-1]:
+        child = parent[part]
+        assert isinstance(child, dict)
+        parent = child
+    del parent[missing[-1]]
+
+    session = ConfigEditSession(_raw(raw_user))
+    result = validate_session(session)
+
+    assert not result.success
+    assert result.config is None
+    assert {issue.path for issue in result.issues} == set(expected)
+    assert all(session.users[0].fields[path] == "" for path in expected)
+    assert not session.has_unsaved_changes()
+
+
+def test_loaded_user_missing_optional_fields_uses_model_defaults() -> None:
+    raw_user: dict[str, RawValue] = {
+        "identifier": "existing-user",
+        "credentials": {"token": "cookie-value"},
+        "template": {"file_id": "template", "coords": {"tlx": 1, "tly": 2, "pxx": 3, "pxy": 4}},
+    }
+    raw = _raw(raw_user)
+
+    result = validate_session(ConfigEditSession(raw))
+
+    assert result.success
+    assert result.config == config_module.Config.model_validate(raw)
 
 
 def test_invalid_coordinates_and_area_survive_user_switching() -> None:
@@ -403,6 +449,8 @@ def test_first_run_defaults_and_accept_saved_clear_template_sources() -> None:
     assert [user.key for user in session.users] == ["user-1"]
     assert session.selected_key == "user-1"
     assert not session.has_unsaved_changes()
+    assert session.users[0].fields[("identifier",)] == "user-1"
+    assert session.users[0].fields[("template", "coords")] == "(Tl X: 0, Tl Y: 0, Px X: 0, Px Y: 0)"
 
     session.set_value("user-1", ("_template_source",), "C:/images/template.png")
     snapshot = session.snapshot()

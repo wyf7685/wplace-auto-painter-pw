@@ -45,7 +45,7 @@ class ConfigEditSession:
         for index, raw_user in enumerate(raw_user_list, start=1):
             if not isinstance(raw_user, dict):
                 raise TypeError("each raw user must be a mapping")
-            fields = default_user_fields(f"user-{index}")
+            fields = {spec.path: "" if spec.required else spec.default for spec in USER_FIELDS}
             for spec in USER_FIELDS:
                 value = _read_path(raw_user, spec.path)
                 if value is not _MISSING:

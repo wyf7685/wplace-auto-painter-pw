@@ -19,7 +19,7 @@ from app.config import Config
 from app.const import assets
 from app.gui.config.adapters import PurchaseAdapter
 from app.gui.config.editor import ConfigEditorWidget
-from app.gui.config.fields import GLOBAL_FIELD_BY_PATH
+from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, FieldPath
 from app.gui.config.form import ConfigForm
 from app.gui.config.help_hint import HelpHintButton
 from app.gui.config.persistence import SaveResult
@@ -217,6 +217,48 @@ def test_purchase_parameters_focus_invalid_child_then_save_zero(
     payload = json.loads(editor.config_file.read_text(encoding="utf-8"))
     saved = payload["users"][0]["auto_purchase"]
     assert saved[field] == 0
+    assert not editor.has_unsaved_changes()
+
+
+@pytest.mark.parametrize(
+    ("path", "corrected"),
+    [(("identifier",), "repaired-user"), (("template", "coords"), "1,2,3,4")],
+)
+def test_loaded_user_missing_required_field_blocks_save_until_corrected(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path, path: FieldPath, corrected: str
+) -> None:
+    app, editor = config_editor
+    _valid_user(editor, tmp_path)
+    assert _save(editor).success
+    raw = json.loads(editor.config_file.read_text(encoding="utf-8"))
+    parent = raw["users"][0]
+    for part in path[:-1]:
+        parent = parent[part]
+    del parent[path[-1]]
+    original = json.dumps(raw)
+    editor.config_file.write_text(original, encoding="utf-8")
+    editor.reload_from_disk()
+    form = editor.user_detail_card
+    control = cast("LineEdit", form.adapters[path].control)
+    assert control.text() == ""
+    assert not editor.has_unsaved_changes()
+
+    result = _save(editor, show_message=True)
+    app.processEvents()
+
+    assert not result.success
+    assert [issue.path for issue in result.issues] == [path]
+    assert result.issues[0].message in [label.text() for label in form.findChildren(BodyLabel) if label.isVisible()]
+    assert QApplication.focusWidget() is control
+    assert editor.config_file.read_text(encoding="utf-8") == original
+
+    control.setText(corrected)
+    assert _save(editor).success
+    saved = Config.model_validate_json(editor.config_file.read_text(encoding="utf-8")).users[0]
+    if path == ("identifier",):
+        assert saved.identifier == corrected
+    else:
+        assert saved.template.coords.as_tuple() == (1, 2, 3, 4)
     assert not editor.has_unsaved_changes()
 
 

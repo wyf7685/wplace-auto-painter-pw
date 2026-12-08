@@ -71,6 +71,7 @@ class FieldSpec:
     choice_labels: tuple[str, ...] = ()
     persisted: bool = True
     nullable: bool = False
+    required: bool = False
     trim: bool = True
     _default: RawValue = field(default=None, repr=False)
 
@@ -309,6 +310,7 @@ def _model_field(
         choices=choices,
         choice_labels=tuple(f"{choice_prefix}.{choice.lower()}" for choice in choices) if choice_prefix else choices,
         nullable=_field_is_nullable(reference.info),
+        required=reference.info.is_required(),
         _default=_model_draft_default(reference.info, kind) if default is None else default,
     )
 
