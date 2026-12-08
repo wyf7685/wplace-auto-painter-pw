@@ -1,3 +1,4 @@
+from math import ceil
 from typing import ClassVar, override
 
 from PySide6.QtCore import QObject
@@ -11,8 +12,19 @@ from qfluentwidgets import (
     themeColor,
 )
 from qfluentwidgets.components.widgets.teaching_tip import BottomTailTeachingTipManager, TopTailTeachingTipManager
-lazy from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, Qt, QTimer
-lazy from PySide6.QtGui import QColor, QEnterEvent, QHideEvent, QPainter, QPaintEvent, QPen, QRegion, QShowEvent
+lazy from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt, QTimer
+lazy from PySide6.QtGui import (
+    QColor,
+    QEnterEvent,
+    QFont,
+    QFontMetricsF,
+    QHideEvent,
+    QPainter,
+    QPaintEvent,
+    QPen,
+    QRegion,
+    QShowEvent,
+)
 lazy from PySide6.QtWidgets import (
     QAbstractScrollArea,
     QApplication,
@@ -55,7 +67,11 @@ class _HelpTipPositionManager(BottomTailTeachingTipManager):
     @override
     def position(self, tip: TeachingTip) -> QPoint:
         position = super()._pos(tip) - QPoint(0, _HELP_TIP_GAP)
-        target_rect = QRect(tip.target.mapToGlobal(QPoint()), tip.target.size())
+        button_rect = QRect(tip.target.mapToGlobal(QPoint()), tip.target.size())
+        target_rect = button_rect
+        if isinstance(tip.target, HelpHintButton):
+            target_rect = tip.target.icon_rect().translated(button_rect.topLeft()).toAlignedRect()
+            position.setY(position.y() + target_rect.top() - button_rect.top())
         margins = tip.hBoxLayout.contentsMargins()
         size = tip.sizeHint()
         screen = tip.target.screen().availableGeometry()
@@ -72,7 +88,7 @@ class _HelpTipPositionManager(BottomTailTeachingTipManager):
             manager.doLayout(tip.bubble)
             tip.bubble.update()
         # Native mask scaling can round an edge inward at fractional DPI.
-        input_exclusion = target_rect.adjusted(-1, -1, 1, 1).translated(-position)
+        input_exclusion = button_rect.adjusted(-1, -1, 1, 1).translated(-position)
         tip.setMask(QRegion(QRect(QPoint(), size)).subtracted(QRegion(input_exclusion)))
         return position
 
@@ -131,14 +147,15 @@ def _widget_is_inside(widget: QWidget, container: QWidget) -> bool:
 
 
 def help_field_label(title_key: str, help_key: str, parent: QWidget) -> QWidget:
-    """Field name plus a help button, used as a form-row label."""
+    """Field name and help icon share a line box and align by visible glyph bounds."""
     host = QWidget(parent)
     layout = QHBoxLayout(host)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(6)
-    layout.addWidget(BodyLabel(tr(title_key), host), alignment=Qt.AlignmentFlag.AlignVCenter)
+    label = BodyLabel(tr(title_key), host)
+    layout.addWidget(label, alignment=Qt.AlignmentFlag.AlignVCenter)
     if lang.has_translation(help_key):
-        layout.addWidget(HelpHintButton(help_key, host), alignment=Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(HelpHintButton(help_key, host, label=label), alignment=Qt.AlignmentFlag.AlignVCenter)
     layout.addStretch(1)
     return host
 
@@ -154,12 +171,18 @@ class HelpHintButton(QAbstractButton):
     _filter: ClassVar[_OutsideClickFilter | None] = None
     _open_generation: ClassVar[int] = 0
 
-    def __init__(self, help_key: str, parent: QWidget | None = None) -> None:
+    def __init__(self, help_key: str, parent: QWidget | None = None, *, label: BodyLabel | None = None) -> None:
         super().__init__(parent)
         self.help_key = help_key
         self._pointer_inside = False
         self._suppressed = False
         self._scroll_bound = False
+        self._label = label
+        self._label_metrics_key: tuple[str, str] | None = None
+        self._label_center_offset = 0.0
+        self._question_font = QFont()
+        self._question_font_key: str | None = None
+        self._question_center = QPointF()
         self._hover_timer = QTimer(self)
         self._hover_timer.setSingleShot(True)
         self._hover_timer.setInterval(HOVER_OPEN_DELAY_MS)
@@ -172,6 +195,38 @@ class HelpHintButton(QAbstractButton):
         self.setAccessibleDescription(tr(help_key))
         self.clicked.connect(self._on_clicked)
         self.destroyed.connect(self._release_tip)
+        if label is not None:
+            label.installEventFilter(self)
+            self._sync_label_metrics()
+
+    def _sync_label_metrics(self) -> None:
+        label = self._label
+        if label is None:
+            return
+        font = label.font()
+        key = (font.key(), label.text())
+        if key == self._label_metrics_key:
+            return
+        self._label_metrics_key = key
+        metrics = QFontMetricsF(font, label)
+        ink = metrics.tightBoundingRect(label.text())
+        # QLabel centers the line box; the glyph bounds are relative to its baseline.
+        self._label_center_offset = (metrics.ascent() - metrics.descent()) / 2 + ink.center().y()
+        height = ceil(max(metrics.height(), 18 + 2 * abs(self._label_center_offset)))
+        label.setFixedHeight(height)
+        self.setFixedHeight(height)
+        self.update()
+
+    @override
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched is self._label and event.type() in (
+            QEvent.Type.Paint,
+            QEvent.Type.FontChange,
+            QEvent.Type.StyleChange,
+        ):
+            # QLabel has no textChanged signal; a paint also catches same-size text replacements.
+            self._sync_label_metrics()
+        return super().eventFilter(watched, event)
 
     @classmethod
     def dismiss_outside(cls, watched: QWidget) -> None:
@@ -231,6 +286,9 @@ class HelpHintButton(QAbstractButton):
             self.dismiss(suppress=False)
         super().hideEvent(event)
 
+    def icon_rect(self) -> QRectF:
+        return QRectF(self.width() / 2 - 8, self.height() / 2 + self._label_center_offset - 8, 16, 16)
+
     @override
     def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self)
@@ -243,13 +301,20 @@ class HelpHintButton(QAbstractButton):
             fill = QColor(255, 255, 255, 36) if isDarkTheme() else QColor(0, 0, 0, 18)
         painter.setPen(QPen(border, 1))
         painter.setBrush(fill)
-        painter.drawEllipse(QRectF(1, 1, self.width() - 2, self.height() - 2))
-        font = painter.font()
-        font.setBold(True)
-        font.setPixelSize(12)
-        painter.setFont(font)
+        icon_rect = self.icon_rect()
+        center = icon_rect.center()
+        painter.drawEllipse(icon_rect)
+        font = self.font()
+        font_key = font.key()
+        if font_key != self._question_font_key:
+            self._question_font_key = font_key
+            font.setBold(True)
+            font.setPixelSize(12)
+            self._question_font = font
+            self._question_center = QFontMetricsF(font, self).tightBoundingRect("?").center()
+        painter.setFont(self._question_font)
         painter.setPen(border)
-        painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "?")
+        painter.drawText(center - self._question_center, "?")
 
     def _owns_open_tip(self) -> bool:
         return HelpHintButton._owner is self and HelpHintButton._tip is not None and isValid(HelpHintButton._tip)

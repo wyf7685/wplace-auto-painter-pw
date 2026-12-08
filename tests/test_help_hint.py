@@ -3,6 +3,8 @@ from collections.abc import Iterator
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+if os.name == "nt":
+    os.environ.setdefault("QT_QPA_FONTDIR", str(Path(os.environ["WINDIR"]) / "Fonts"))
 
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
@@ -13,7 +15,8 @@ from qfluentwidgets import TeachingTip
 
 import app.gui.config.editor as editor_module
 from app.gui.config.editor import ConfigEditorWidget
-from app.gui.config.help_hint import HelpHintButton, _HelpTipView
+from app.gui.config.help_hint import HelpHintButton, _HelpTipView, help_field_label
+from app.i18n import lang, tr
 
 
 @pytest.fixture
@@ -85,6 +88,74 @@ def _cleanup(root: QWidget) -> None:
     app = QApplication.instance()
     if isinstance(app, QApplication):
         app.processEvents()
+
+
+def _painted_bounds(widget: QWidget, *, red: bool = False) -> QRect:
+    image = widget.grab().toImage()
+    points = []
+    for y in range(image.height()):
+        for x in range(image.width()):
+            color = image.pixelColor(x, y)
+            painted = color.red() > color.green() + 40 if red else max(color.red(), color.green(), color.blue()) < 240
+            if painted:
+                points.append(QPoint(x, y))
+    assert points
+    return QRect(
+        QPoint(min(point.x() for point in points), min(point.y() for point in points)),
+        QPoint(max(point.x() for point in points), max(point.y() for point in points)),
+    )
+
+
+@pytest.mark.parametrize("language", ["zh_CN", "en_US"])
+def test_field_help_icon_tracks_rendered_text_center(qapp: QApplication, language: str) -> None:
+    previous_language = lang.get_language()
+    host = QWidget()
+    host.setStyleSheet("background: white;")
+    try:
+        lang.set_language(language)
+        row = help_field_label(
+            "config.fields.users.template.file_id.label", "config.fields.users.template.file_id.help", host
+        )
+        layout = QVBoxLayout(host)
+        layout.addWidget(row)
+        label = row.findChild(QLabel)
+        button = row.findChild(HelpHintButton)
+        assert label is not None
+        assert button is not None
+        label.setStyleSheet("color: red; background: white;")
+        host.show()
+        cases = ((label.text(), 14), ("gyp", 14), (tr("config.fields.users.selected_area.label"), 24), ("ID", 12))
+        for text, font_size in cases:
+            label.setText(text)
+            font = label.font()
+            font.setPixelSize(font_size)
+            label.setFont(font)
+            qapp.processEvents()
+            qapp.processEvents()
+            text_bounds = _painted_bounds(label, red=True)
+            icon_bounds = _painted_bounds(button)
+            scale = button.devicePixelRatioF()
+            text_center = label.y() + (text_bounds.top() + text_bounds.bottom()) / (2 * scale)
+            icon_center = button.y() + (icon_bounds.top() + icon_bounds.bottom()) / (2 * scale)
+            assert abs(text_center - icon_center) <= 1
+            assert abs(icon_bounds.width() - icon_bounds.height()) <= 1
+            assert label.height() == button.height()
+            if font_size == 24:
+                _click_button_at_position(qapp, button)
+                qapp.processEvents()
+                tip = _visible_tips(host)[0]
+                bubble_rect = QRect(tip.bubble.mapToGlobal(QPoint()), tip.bubble.size())
+                button_y = button.mapToGlobal(QPoint()).y()
+                if bubble_rect.center().y() < button_y:
+                    gap = button_y + icon_bounds.top() / scale - (bubble_rect.bottom() + 1)
+                else:
+                    gap = bubble_rect.top() - (button_y + (icon_bounds.bottom() + 1) / scale)
+                assert 0 < gap <= 6
+                _click_button_at_position(qapp, button)
+                qapp.processEvents()
+    finally:
+        lang.set_language(previous_language)
+        _cleanup(host)
 
 
 def test_help_hint_opens_on_hover_and_closes_on_click(qapp: QApplication) -> None:
