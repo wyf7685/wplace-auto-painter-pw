@@ -1,8 +1,15 @@
 from dataclasses import dataclass
-from typing import cast, get_args, get_origin
+from typing import TypeForm, cast, get_args, get_origin
 
 from pydantic import BaseModel
-from pydantic.fields import FieldInfo
+lazy from pydantic.fields import FieldInfo
+
+
+@dataclass(frozen=True, slots=True)
+class ModelField:
+    model: type[BaseModel]
+    path: tuple[str, ...]
+    info: FieldInfo
 
 
 class _ModelProxy:
@@ -23,7 +30,7 @@ class _ModelProxy:
         if not path or not path[-1]:
             raise AttributeError("A model field selector must end at a field, not a model or list element")
 
-        annotation: object = self._model
+        annotation: TypeForm | None = self._model
         info: FieldInfo | None = None
         for part in path:
             if isinstance(annotation, type) and issubclass(annotation, BaseModel):
@@ -43,13 +50,6 @@ class _ModelProxy:
 def model_proxy[Model: BaseModel](model: type[Model]) -> Model:
     """Provide model-typed navigation only for passing selections to retrieve_field()."""
     return cast("Model", _ModelProxy(model))
-
-
-@dataclass(frozen=True, slots=True)
-class ModelField:
-    model: type[BaseModel]
-    path: tuple[str, ...]
-    info: FieldInfo
 
 
 def retrieve_field(selector: object) -> ModelField:
