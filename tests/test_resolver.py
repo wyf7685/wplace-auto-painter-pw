@@ -1,3 +1,4 @@
+import json
 from collections.abc import AsyncGenerator, Callable, Coroutine
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -318,6 +319,90 @@ def isolated_downloader(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Chun
     monkeypatch.setattr(resolver, "CHUNK_ETAG_FILE", tmp_path / "etag.json")
     monkeypatch.setattr(resolver.Config, "load", lambda: SimpleNamespace(proxy=None))
     return ChunkDownloader(max_workers=1)
+
+
+@pytest.mark.parametrize(
+    "cache",
+    [
+        b"",
+        b'{"chunks/cached.js":',
+        b"\xff",
+        b"[]",
+        b"null",
+        b'{"chunks/cached.js": 42}',
+        b'{"chunks/cached.js": null}',
+        b'{"chunks/cached.js": ["invalid"]}',
+        PermissionError("cache access denied"),
+        OSError("cache read failed"),
+    ],
+)
+def test_prepare_chunks_rebuilds_unreadable_or_invalid_etag_cache(
+    monkeypatch: pytest.MonkeyPatch, isolated_downloader: ChunkDownloader, cache: bytes | OSError
+) -> None:
+    chunk_name = "chunks/cached.js"
+    chunk_path = resolver.CHUNKS_DIR / chunk_name
+    chunk_path.parent.mkdir(parents=True)
+    chunk_path.write_bytes(b"old chunk")
+    if isinstance(cache, OSError):
+        read_error = cache
+
+        async def read_text(*_args: object, **_kwargs: object) -> str:
+            raise read_error
+
+        monkeypatch.setattr(resolver.ayafileio, "read_text", read_text)
+    else:
+        resolver.CHUNK_ETAG_FILE.write_bytes(cache)
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        assert "If-None-Match" not in request.headers
+        return httpx2.Response(200, headers={"ETag": '"fresh-etag"'}, content=b"fresh chunk")
+
+    _mock_chunk_transport(monkeypatch, handler)
+    anyio.run(isolated_downloader.prepare_chunks, {chunk_name})
+
+    assert chunk_path.read_bytes() == b"fresh chunk"
+    assert json.loads(resolver.CHUNK_ETAG_FILE.read_text(encoding="utf-8")) == {chunk_name: '"fresh-etag"'}
+
+
+def test_prepare_chunks_revalidates_valid_etag_cache(
+    monkeypatch: pytest.MonkeyPatch, isolated_downloader: ChunkDownloader
+) -> None:
+    chunk_name = "chunks/cached.js"
+    chunk_path = resolver.CHUNKS_DIR / chunk_name
+    chunk_path.parent.mkdir(parents=True)
+    chunk_path.write_bytes(b"cached chunk")
+    etag = 'W/"cached-etag"'
+    resolver.CHUNK_ETAG_FILE.write_text(json.dumps({chunk_name: etag}), encoding="utf-8")
+    conditional_headers: list[str | None] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        conditional_headers.append(request.headers.get("If-None-Match"))
+        return httpx2.Response(304)
+
+    _mock_chunk_transport(monkeypatch, handler)
+    anyio.run(isolated_downloader.prepare_chunks, {chunk_name})
+
+    assert conditional_headers == [etag]
+    assert chunk_path.read_bytes() == b"cached chunk"
+    assert json.loads(resolver.CHUNK_ETAG_FILE.read_text(encoding="utf-8")) == {chunk_name: etag}
+
+
+def test_load_chunk_etags_propagates_read_cancellation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(resolver, "CHUNK_ETAG_FILE", tmp_path / "etag.json")
+    resolver.CHUNK_ETAG_FILE.write_text("{}", encoding="utf-8")
+
+    async def run() -> None:
+        async def read_text(*_args: object, **_kwargs: object) -> str:
+            scope.cancel()
+            await anyio.lowlevel.checkpoint()
+            raise AssertionError("Cancellation did not interrupt the cache read")
+
+        monkeypatch.setattr(resolver.ayafileio, "read_text", read_text)
+        with anyio.CancelScope() as scope:
+            await resolver.load_chunk_etags()
+        assert scope.cancelled_caught
+
+    anyio.run(run)
 
 
 @pytest.mark.parametrize(

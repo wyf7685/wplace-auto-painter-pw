@@ -7,7 +7,7 @@ lazy from email.utils import parsedate_to_datetime
 lazy from heapq import heapify, heappop, heappush
 lazy from pathlib import Path
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 lazy import anyio
 lazy import ayafileio
 lazy import httpx2
@@ -29,6 +29,8 @@ CHUNK_DISCOVERY_TIMEOUT = 30
 MAX_CHUNK_RETRIES = 3
 CHUNK_RETRY_DELAY = 1
 RESOLVE_RETRY_DELAY = 60
+
+_CHUNK_ETAGS_ADAPTER = TypeAdapter(dict[str, str], config=ConfigDict(hide_input_in_errors=True))
 
 
 type ModuleReference = tuple[str, str]
@@ -79,11 +81,17 @@ def _temporarily_unavailable(
 
 
 async def load_chunk_etags() -> dict[str, str]:
-    if not CHUNK_ETAG_FILE.exists():
+    try:
+        content = await ayafileio.read_text(CHUNK_ETAG_FILE, encoding="utf-8")
+        return _CHUNK_ETAGS_ADAPTER.validate_json(content, strict=True)
+    except FileNotFoundError:
         return {}
-
-    content = await ayafileio.read_text(CHUNK_ETAG_FILE, encoding="utf-8")
-    return json.loads(content)
+    except OSError, UnicodeError, ValidationError:
+        logger.opt(exception=True).warning(
+            "Failed to load JS chunk ETag cache; cache_file={!s}; downloading chunks without cached ETags",
+            CHUNK_ETAG_FILE,
+        )
+        return {}
 
 
 async def save_chunk_etags(etags: dict[str, str]) -> None:
