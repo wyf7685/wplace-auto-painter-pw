@@ -2,6 +2,14 @@ class AppException(Exception):
     """Base class for application-specific exceptions."""
 
 
+class RetryableError(AppException):
+    """A recoverable error with a monotonic deadline for the next attempt."""
+
+    def __init__(self, message: str, *, retry_at: float) -> None:
+        super().__init__(message)
+        self.retry_at = retry_at
+
+
 class ConfigError(AppException):
     """Exception raised for errors in the configuration."""
 
@@ -40,6 +48,16 @@ class BrowserNotAvailable(ShouldQuit):
 
 class ResolveFailed(ShouldQuit):
     """Exception raised when resolving JS functions fails."""
+
+
+class ResolveTemporarilyUnavailable(RetryableError):
+    """A shared resolver dependency is unavailable until a monotonic deadline."""
+
+    def __init__(self, resource: str, *, retry_at: float, status: int | None = None) -> None:
+        suffix = f" (HTTP {status})" if status is not None else ""
+        super().__init__(f"JS resolution temporarily unavailable: {resource}{suffix}", retry_at=retry_at)
+        self.resource = resource
+        self.status = status
 
 
 class TokenExpired(ShouldQuit):
