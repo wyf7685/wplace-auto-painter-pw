@@ -7,10 +7,18 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import anyio
+import httpx2
 import pytest
 
 import app.wplace.paint as paint_module
-from app.exception import PaintFinished, ResolveFailed, ResolveTemporarilyUnavailable, RetryableError, TokenExpired
+from app.exception import (
+    PaintFinished,
+    PaintRequestFailed,
+    ResolveFailed,
+    ResolveTemporarilyUnavailable,
+    RetryableError,
+    TokenExpired,
+)
 from app.wplace.page import WplacePage
 from app.wplace.paint_input.common import Pixel
 from app.wplace.paint_input.space_drag_retrace import plan_space_drag_strokes
@@ -165,6 +173,45 @@ def test_painter_preserves_retry_deadline_in_exception_groups(
     monkeypatch.setattr(paint_module.random, "uniform", lambda _low, _high: 1.0)
 
     assert anyio.run(painter._run_once_with_catch) == expected_wait
+
+
+@pytest.mark.parametrize(
+    ("other_error", "propagates"),
+    [
+        (RetryableError("temporary failure", retry_at=220), False),
+        (PaintRequestFailed("paint failure"), False),
+        (httpx2.RequestError("network failure"), False),
+        (RuntimeError("unexpected failure"), False),
+        (
+            ExceptionGroup(
+                "mixed failures", [RetryableError("temporary failure", retry_at=220), RuntimeError("error")]
+            ),
+            False,
+        ),
+        (ResolveFailed("unsupported JS modules"), True),
+        (TokenExpired("expired token"), True),
+    ],
+)
+def test_painter_preserves_completion_in_exception_groups(
+    monkeypatch: pytest.MonkeyPatch, other_error: Exception, propagates: bool
+) -> None:
+    painter = paint_module.Painter(cast("Any", SimpleNamespace(identifier="test-user")))
+
+    async def run_once() -> float:
+        raise ExceptionGroup(
+            "concurrent failures", [ExceptionGroup("finished", [PaintFinished("complete")]), other_error]
+        )
+
+    monkeypatch.setattr(painter, "_run_once", run_once)
+    monkeypatch.setattr(paint_module, "time", SimpleNamespace(monotonic=lambda: 100.0))
+    monkeypatch.setattr(paint_module.random, "uniform", lambda _low, _high: 1.0)
+
+    if propagates:
+        with pytest.raises(ExceptionGroup) as exc_info:
+            anyio.run(painter._run_once_with_catch)
+        assert exc_info.value.subgroup(type(other_error)) is not None
+    else:
+        assert anyio.run(painter._run_once_with_catch) is None
 
 
 def test_setup_paint_retries_shared_resolver_block_without_failing_users(monkeypatch: pytest.MonkeyPatch) -> None:

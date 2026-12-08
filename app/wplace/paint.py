@@ -278,18 +278,18 @@ class Painter:
 
     async def _run_once_with_catch(self) -> float | None:
         retry_at: float | None = None
+        finished = False
         try:
             wait_secs = await self._run_once()
         except* PaintFinished as exc_group:
             first_exc = next(flatten_exception_group(exc_group))
             self.log.warning(f"{type(first_exc).__name__}: {first_exc}; exiting paint loop")
+            finished = True
             wait_secs = None
         except* ShouldQuit:
             raise
         except* RetryableError as exc_group:
-            retry_at = max(
-                exc.retry_at for exc in flatten_exception_group(exc_group) if isinstance(exc, RetryableError)
-            )
+            retry_at = max(exc.retry_at for exc in flatten_exception_group(exc_group))
             wait_secs = max(1.0, retry_at - time.monotonic())
             self.log.exception("Recoverable error occurred")
             self.log.warning(f"Sleeping for <y>{wait_secs / 60:.2f}</> minutes before retrying...")
@@ -305,6 +305,8 @@ class Painter:
             wait_secs = random.uniform(1, 3) * 60  # 1-3 minutes
             self.log.exception("An error occurred")
             self.log.warning(f"Sleeping for <y>{wait_secs / 60:.2f}</> minutes before retrying...")
+        if finished:
+            return None
         # Other except* handlers must not shorten a server-requested wait.
         if retry_at is not None and wait_secs is not None:
             remaining = max(1.0, retry_at - time.monotonic())
