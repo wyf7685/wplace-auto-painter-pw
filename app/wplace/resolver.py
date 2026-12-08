@@ -6,9 +6,9 @@ lazy from collections import deque
 lazy from pathlib import Path
 lazy from typing import cast
 
-import httpx2
 lazy import anyio
 lazy import ayafileio
+lazy import httpx2
 lazy from playwright.async_api import Page
 
 from app.const import DATA_DIR
@@ -23,6 +23,7 @@ CHUNK_ETAG_FILE = CHUNKS_DIR / "etag.json"
 # Chunk URLs are content-hashed; avoid browser startup on every painting cycle.
 JS_RESOLUTION_CACHE_TTL = 60 * 60
 MAX_CHUNK_RETRIES = 3
+CHUNK_RETRY_DELAY = 1
 
 
 type ModuleReference = tuple[str, str]
@@ -216,6 +217,7 @@ class ChunkDownloader:
                     f"Requeuing JS chunk <i><c>{escape_tag(chunk_name)}</></> "
                     f"(retry {retries}/{MAX_CHUNK_RETRIES}): {escape_tag(repr(exc))}"
                 )
+                await anyio.sleep(CHUNK_RETRY_DELAY)
                 queue.append((chunk_name, retries))
 
     async def prepare_chunks(self, chunk_names: set[str]) -> Chunks:
@@ -237,7 +239,8 @@ class ChunkDownloader:
         finally:
             # Persist whatever completed: losing the whole ledger to one failed chunk
             # would force a full re-download on the next cycle.
-            await save_chunk_etags(self.etags)
+            with anyio.CancelScope(shield=True):
+                await save_chunk_etags(self.etags)
 
         logger.opt(colors=True).debug(
             f"Prepared JS chunks, <y>{self.downloaded}</> downloaded, <y>{len(chunk_names) - self.downloaded}</> cached"

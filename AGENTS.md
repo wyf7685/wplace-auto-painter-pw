@@ -70,7 +70,7 @@ uv run poe release package --bundle-dir dist/wplace-auto-painter --platform wind
 - Keep `.local/paint_btn.ts` and `app/assets/js/paint_btn.js` synchronized. Regenerate the asset with `npx esbuild .local/paint_btn.ts --bundle --minify --outfile=app/assets/js/paint_btn.js`.
 - Preserve distinct handling for expired tokens, policy blocks, challenges, verification, account timeouts, and generic failures. Purchases run inside the browser context without an explicit `Content-Type` header (see `tests/test_purchase.py`).
 - The resolver inspects unstable minified bundles; never assume symbol names are stable.
-- Chunk downloads share a FIFO queue of `(chunk_name, retries)` entries. Failed downloads return to the tail for up to three retries after the initial attempt; exhaustion re-raises the latest error, and cancellation must propagate without requeuing.
+- Chunk downloads share a FIFO queue of `(chunk_name, retries)` entries. Failed downloads wait one second before returning to the tail for up to three retries after the initial attempt; exhaustion re-raises the latest error, and cancellation must propagate without requeuing. Shield ETag persistence during cancellation so completed downloads retain their cache metadata.
 
 ### Templates, Configuration, and GUI
 
