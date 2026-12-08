@@ -241,7 +241,7 @@ def _purchase_config(raw: RawValue) -> RawValue:
                 value = _parse_purchase_integer(raw.get(name, ""), optional=name == "target_max")
             except TypeError, ValueError:
                 raise FieldValueError((name,), "Expected an integer") from None
-            values[name] = (value or None) if name == "target_max" else value
+            values[name] = value
         return values
     raise ValueError("Unknown purchase mode")
 

@@ -16,7 +16,7 @@ def test_optional_translation_uses_the_same_fallback_as_visible_text(
     monkeypatch: pytest.MonkeyPatch, english: str | None, chinese: str | None, expected: str | None
 ) -> None:
     key = "config.fields.proxy.help"
-    monkeypatch.setattr(Lang, "_current_language", "en_US")
+    monkeypatch.setattr(lang, "_current_language", "en_US")
     monkeypatch.setattr(
         Lang,
         "_translations",

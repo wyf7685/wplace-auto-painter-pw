@@ -25,6 +25,7 @@ from app.gui.config.help_hint import HelpHintButton
 from app.gui.config.persistence import SaveResult
 from app.gui.config.session import ConfigEditSession
 from app.i18n import Lang, tr
+from app.schemas import PurchaseMaxChargeConfig
 
 
 @pytest.fixture
@@ -215,10 +216,43 @@ def test_purchase_parameters_focus_invalid_child_then_save_zero(
     assert _save(editor).success
     payload = json.loads(editor.config_file.read_text(encoding="utf-8"))
     saved = payload["users"][0]["auto_purchase"]
-    if field == "target_max":
-        assert saved[field] is None
-    else:
-        assert saved[field] == 0
+    assert saved[field] == 0
+    assert not editor.has_unsaved_changes()
+
+
+@pytest.mark.parametrize("target", [None, 0, 450])
+def test_unchanged_purchase_target_survives_save_and_reload(
+    config_editor: tuple[QApplication, ConfigEditorWidget], target: int | None
+) -> None:
+    _, editor = config_editor
+    editor.templates_dir.mkdir()
+    _image(editor.templates_dir / "template.png")
+    raw = {
+        "browser": "chromium",
+        "users": [
+            {
+                "identifier": "purchase-user",
+                "credentials": {"token": "redacted-test-token"},
+                "template": {"file_id": "template", "coords": {"tlx": 1, "tly": 2, "pxx": 3, "pxy": 4}},
+                "auto_purchase": {"type": "max_charges", "target_max": target, "retain_droplets": 0},
+            },
+        ],
+    }
+    editor.config_file.write_text(json.dumps(raw), encoding="utf-8")
+    editor.reload_from_disk()
+    purchase = cast("PurchaseAdapter", editor.user_detail_card.adapters[("auto_purchase",)])
+    expected_text = "" if target is None else str(target)
+    assert purchase.target.text() == expected_text
+    assert not editor.has_unsaved_changes()
+
+    assert _save(editor).success
+
+    saved = Config.model_validate_json(editor.config_file.read_text(encoding="utf-8"))
+    assert isinstance(saved.users[0].auto_purchase, PurchaseMaxChargeConfig)
+    assert saved.users[0].auto_purchase.target_max == target
+    assert not editor.has_unsaved_changes()
+    editor.reload_from_disk()
+    assert purchase.target.text() == expected_text
     assert not editor.has_unsaved_changes()
 
 

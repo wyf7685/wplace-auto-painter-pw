@@ -170,7 +170,7 @@ def test_purchase_mode_switch_preserves_inactive_branch_values() -> None:
 
 @pytest.mark.parametrize(
     ("target", "expected"),
-    [(None, None), ("", None), (" ", None), ("0", None), (0, None), (" 0 ", None), ("450", 450), (450, 450)],
+    [(None, None), ("", None), (" ", None), ("0", 0), (0, 0), (" 0 ", 0), ("450", 450), (450, 450)],
 )
 def test_purchase_target_normalization_preserves_raw_draft(target: RawValue, expected: int | None) -> None:
     session = ConfigEditSession(_raw(_user("target-user")))
