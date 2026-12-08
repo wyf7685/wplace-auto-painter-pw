@@ -13,3 +13,4 @@ wheels/
 /logs
 
 /test*.py
+.vscode/settings.json
