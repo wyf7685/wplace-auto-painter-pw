@@ -393,6 +393,66 @@ def test_removing_middle_user_preserves_other_drafts(
     assert editor.session.get_user(last.key).fields[("identifier",)] == "last"
 
 
+@pytest.mark.parametrize("action", ["rename", "remove"])
+@pytest.mark.parametrize("count", [2, 3])
+def test_identifier_conflicts_refresh_related_users_without_discarding_other_errors(
+    config_editor: tuple[QApplication, ConfigEditorWidget],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    action: str,
+    count: int,
+) -> None:
+    app, editor = config_editor
+    keys = [editor.session.users[0].key]
+    keys.extend(editor.session.add_user().key for _ in range(count - 1))
+    for key in keys:
+        editor.select_user(key)
+        _valid_user(editor, tmp_path)
+        editor.user_detail_card.set_value(("identifier",), "duplicate")
+    other = editor.session.add_user()
+    editor.select_user(other.key)
+    _valid_user(editor, tmp_path)
+    editor.user_detail_card.set_value(("identifier",), "")
+    editor.user_detail_card.set_value(("selected_area",), "invalid")
+
+    result = _save(editor)
+    assert not result.success
+    other_issues = tuple(issue for issue in result.issues if issue.user_key == other.key)
+    assert {issue.path for issue in other_issues} == {("identifier",), ("selected_area",)}
+
+    editor.select_user(keys[0])
+    if action == "rename":
+        editor.user_detail_card.set_value(("identifier",), "renamed")
+    else:
+        monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.StandardButton.Yes)
+        editor.remove_user_btn.click()
+    app.processEvents()
+
+    expected_conflicts = set(keys[1:]) if count > 2 else set()
+    assert {issue.user_key for issue in editor._issues if issue.user_key in keys} == expected_conflicts
+    assert tuple(issue for issue in editor._issues if issue.user_key == other.key) == other_issues
+    for index, user in enumerate(editor.session.users):
+        assert editor.users_list.item(index).text().startswith("! ") is (
+            user.key in expected_conflicts or user.key == other.key
+        )
+    editor.select_user(other.key)
+    form = editor.user_detail_card
+    assert form.value(("identifier",)) == ""
+    assert form.value(("selected_area",)) == "invalid"
+    visible_errors = [label.text() for label in form.findChildren(BodyLabel) if label.isVisible()]
+    assert all(issue.message in visible_errors for issue in other_issues)
+
+    form.set_value(("identifier",), "other")
+    form.set_value(("selected_area",), "")
+    if expected_conflicts:
+        editor.select_user(keys[1])
+        editor.user_detail_card.set_value(("identifier",), "second-name")
+    assert not editor._issues
+    assert not editor.error_summary.isVisible()
+    assert _save(editor).success
+    assert not editor.has_unsaved_changes()
+
+
 def test_unknown_enum_is_preserved_and_reported(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
     _, editor = config_editor
     editor.config_file.write_text(json.dumps({"users": [{"paint_input_mode": "future-mode"}]}), encoding="utf-8")
@@ -405,12 +465,29 @@ def test_unknown_enum_is_preserved_and_reported(config_editor: tuple[QApplicatio
     assert form.value(("paint_input_mode",)) == "future-mode"
 
 
-def test_corrupt_config_is_read_only_until_reload(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
-    _, editor = config_editor
+@pytest.mark.parametrize("show_message", [False, True])
+@pytest.mark.parametrize("with_callback", [False, True])
+def test_corrupt_config_is_read_only_until_reload(
+    config_editor: tuple[QApplication, ConfigEditorWidget], show_message: bool, with_callback: bool
+) -> None:
+    app, editor = config_editor
     editor.config_file.write_text("{", encoding="utf-8")
     editor.reload_from_disk()
     assert not editor.editing_host.isEnabled()
-    assert not _save(editor).success
+    finished: list[SaveResult] = []
+    callbacks: list[SaveResult] = []
+    editor.save_finished.connect(finished.append)
+    editor.request_save(callbacks.append if with_callback else None, show_message=show_message)
+    app.processEvents()
+    assert len(finished) == 1
+    assert not finished[0].success
+    assert finished[0].error == tr("config.load.read_failed")
+    assert callbacks == (finished if with_callback else [])
+    assert not editor.is_saving
+    bars = editor.findChildren(editor_module.InfoBar)
+    assert bool(bars) is show_message
+    if show_message:
+        assert bars[-1].duration < 0
     assert editor.config_file.read_text(encoding="utf-8") == "{"
     editor.config_file.unlink()
     editor.reload_from_disk()
@@ -474,8 +551,14 @@ def test_model_errors_preserve_drafts_and_allow_corrected_save(
     assert not editor.has_unsaved_changes()
 
 
+@pytest.mark.parametrize("show_message", [False, True])
+@pytest.mark.parametrize("with_callback", [False, True])
 def test_save_keeps_event_loop_responsive_and_rejects_duplicate_request(
-    config_editor: tuple[QApplication, ConfigEditorWidget], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    config_editor: tuple[QApplication, ConfigEditorWidget],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    show_message: bool,
+    with_callback: bool,
 ) -> None:
     _, editor = config_editor
     _valid_user(editor, tmp_path)
@@ -490,23 +573,34 @@ def test_save_keeps_event_loop_responsive_and_rejects_duplicate_request(
     monkeypatch.setattr(editor_module, "save_session", held_save)
     results: list[SaveResult] = []
     ticks: list[bool] = []
+    finished: list[SaveResult] = []
+    editor.save_finished.connect(finished.append)
     try:
         editor.request_save(results.append, show_message=False)
         assert entered.wait(5)
+        active_thread = editor._thread
         QTimer.singleShot(0, lambda: ticks.append(True))
         QTest.qWait(10)
         assert ticks == [True]
         assert not editor.editing_host.isEnabled()
         duplicate: list[SaveResult] = []
-        editor.request_save(duplicate.append)
-        assert duplicate
-        assert duplicate[0].error == tr("config.save.busy")
+        editor.request_save(duplicate.append if with_callback else None, show_message=show_message)
+        assert len(finished) == 1
+        assert not finished[0].success
+        assert finished[0].error == tr("config.save.busy")
+        assert duplicate == (finished if with_callback else [])
+        assert editor._thread is active_thread
+        assert editor.is_saving
+        assert not editor.editing_host.isEnabled()
+        assert bool(editor.findChildren(editor_module.InfoBar)) is show_message
         assert not results
     finally:
         release.set()
         editor.finish_pending_save()
-    assert results
+    assert len(results) == 1
     assert results[0].success
+    assert len(finished) == 2
+    assert finished[1] == results[0]
     assert editor.editing_host.isEnabled()
 
 

@@ -1,6 +1,6 @@
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import ValidationError
 
@@ -16,6 +16,7 @@ class ValidationIssue:
     user_key: str | None
     path: FieldPath
     message: str
+    code: Literal["identifier_duplicate"] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,13 +161,28 @@ def _append_model_issues(
         issues.append(ValidationIssue(user_key=user_key, path=path, message=friendly_message))
 
 
+def duplicate_identifier_issues(session: ConfigEditSession) -> tuple[ValidationIssue, ...]:
+    """Check related names without decoding unrelated draft fields."""
+    identifiers: dict[str, list[str]] = defaultdict(list)
+    for user in session.users:
+        value = user.fields.get(("identifier",))
+        if isinstance(value, str) and (identifier := value.strip()):
+            identifiers[identifier].append(user.key)
+
+    issues: list[ValidationIssue] = []
+    for identifier, keys in identifiers.items():
+        if len(keys) > 1:
+            message = tr("config.validation.identifier_duplicate", identifier=identifier)
+            issues.extend(ValidationIssue(key, ("identifier",), message, code="identifier_duplicate") for key in keys)
+    return tuple(issues)
+
+
 def validate_session(session: ConfigEditSession) -> ValidationResult:
     """Decode every registered field, then apply the Pydantic model constraints."""
     issues: list[ValidationIssue] = []
     conversion_failures: set[tuple[str | None, FieldPath]] = set()
     config_payload: dict[str, Any] = {}
     user_payloads: list[dict[str, Any]] = []
-    identifiers: dict[str, list[tuple[str, int]]] = defaultdict(list)
 
     for spec in GLOBAL_FIELDS:
         raw = session.globals.get(spec.path, spec.default)
@@ -208,32 +224,19 @@ def validate_session(session: ConfigEditSession) -> ValidationResult:
                 )
                 value = _fallback(spec, index)
 
-            if (
-                spec.path == ("identifier",)
-                and (user.key, spec.path) not in conversion_failures
-                and isinstance(value, str)
-                and value.strip()
-            ):
-                identifiers[value.strip()].append((user.key, index))
             if spec.persisted:
                 _set_path(payload, spec.path, value)
 
         user_payloads.append(payload)
 
-    duplicate_identifiers_found = False
-    for identifier, occurrences in identifiers.items():
-        if len(occurrences) < 2:
-            continue
-        duplicate_identifiers_found = True
-        message = tr("config.validation.identifier_duplicate", identifier=identifier)
-        for user_key, _ in occurrences:
-            issues.append(ValidationIssue(user_key=user_key, path=("identifier",), message=message))
+    duplicate_issues = duplicate_identifier_issues(session)
+    issues.extend(duplicate_issues)
 
     config_payload["users"] = user_payloads
     try:
         config = Config.model_validate(config_payload)
     except ValidationError as error:
-        _append_model_issues(session, error, issues, conversion_failures, duplicate_identifiers_found)
+        _append_model_issues(session, error, issues, conversion_failures, bool(duplicate_issues))
         config = None
 
     if issues:

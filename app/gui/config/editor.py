@@ -18,7 +18,7 @@ from .help_hint import HelpHintButton
 from .persistence import SaveResult, save_session
 from .session import ConfigEditSession
 from .user_detail_card import UserDetailCard
-from .validation import ValidationIssue
+from .validation import ValidationIssue, duplicate_identifier_issues
 
 
 class _SaveThread(QThread):
@@ -199,8 +199,16 @@ class ConfigEditorWidget(QWidget):
             issue for issue in self._issues if not (issue.user_key == key and issue.path[: len(path)] == path)
         )
         if path == ("identifier",):
+            self._refresh_identifier_issues()
+            self._show_current_issues()
             self._refresh_users()
         self._refresh_status()
+
+    def _refresh_identifier_issues(self) -> None:
+        if any(issue.code == "identifier_duplicate" for issue in self._issues):
+            self._issues = tuple(issue for issue in self._issues if issue.code != "identifier_duplicate")
+            self._issues += duplicate_identifier_issues(self.session)
+            self._issue_index = 0
 
     def _add_user(self) -> None:
         user = self.session.add_user()
@@ -227,6 +235,7 @@ class ConfigEditorWidget(QWidget):
             return
         self.session.remove_user(key)
         self._issues = tuple(issue for issue in self._issues if issue.user_key != key)
+        self._refresh_identifier_issues()
         if self.session.selected_key is not None:
             self.select_user(self.session.selected_key)
 
@@ -282,6 +291,9 @@ class ConfigEditorWidget(QWidget):
         if self.is_saving or self._load_error:
             message = self._load_error or tr("config.save.busy")
             result = SaveResult((ValidationIssue(None, (), message),))
+            if show_message:
+                InfoBar.error(tr("config.save.failed.title"), message, **self.infobar_options(duration=-1))
+            self.save_finished.emit(result)
             if callback:
                 callback(result)
             return
