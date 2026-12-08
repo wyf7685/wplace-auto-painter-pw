@@ -1,4 +1,3 @@
-from collections import deque
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -82,42 +81,54 @@ def test_find_patch_version_rejects_missing_or_malformed_sources(tmp_path: Path,
 
 
 @pytest.fixture
-def retry_delays(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+def retry_delays(monkeypatch: pytest.MonkeyPatch, resolver_clock: SimpleNamespace) -> list[float]:
     delays: list[float] = []
 
     async def sleep(delay: float) -> None:
         delays.append(delay)
+        resolver_clock.now += delay
         await anyio.lowlevel.checkpoint()
 
     monkeypatch.setattr(resolver.anyio, "sleep", sleep)
     return delays
 
 
+@pytest.mark.parametrize("healthy_duration", [0.0, 0.5, 2.0])
 @pytest.mark.parametrize("failures", [1, 3])
-def test_download_worker_retries_at_queue_tail(
-    monkeypatch: pytest.MonkeyPatch, failures: int, retry_delays: list[float]
+def test_download_worker_runs_ready_chunks_before_waiting_for_retries(
+    monkeypatch: pytest.MonkeyPatch,
+    failures: int,
+    healthy_duration: float,
+    retry_delays: list[float],
+    resolver_clock: SimpleNamespace,
 ) -> None:
     downloader = ChunkDownloader(max_workers=1)
-    calls: list[str] = []
+    calls: list[tuple[str, float]] = []
     completed: list[str] = []
     attempts = 0
 
     async def download(chunk_name: str) -> None:
         nonlocal attempts
-        calls.append(chunk_name)
+        calls.append((chunk_name, resolver_clock.now))
         if chunk_name == "chunks/retry.js":
             attempts += 1
             if attempts <= failures:
                 raise OSError("temporary download failure")
+        else:
+            resolver_clock.now += healthy_duration
         completed.append(chunk_name)
 
     monkeypatch.setattr(downloader, "download_chunk", download)
-    queue = deque([("chunks/retry.js", 0), ("chunks/healthy.js", 0)])
+    queue = [(0.0, "chunks/retry.js", 0), (1.0, "chunks/healthy.js", 0)]
     anyio.run(downloader.download_worker, queue)
 
-    assert calls == ["chunks/retry.js", "chunks/healthy.js"] + ["chunks/retry.js"] * failures
+    assert calls[:2] == [("chunks/retry.js", 100.0), ("chunks/healthy.js", 100.0)]
+    assert calls[2:] == [("chunks/retry.js", 100.0 + max(1.0, healthy_duration) + index) for index in range(failures)]
     assert completed == ["chunks/healthy.js", "chunks/retry.js"]
-    assert retry_delays == [1] * failures
+    expected_delays = [1.0] * (failures - 1)
+    if healthy_duration < 1:
+        expected_delays.insert(0, 1.0 - healthy_duration)
+    assert retry_delays == expected_delays
 
 
 def test_download_worker_raises_last_error_after_retry_limit(
@@ -137,7 +148,7 @@ def test_download_worker_raises_last_error_after_retry_limit(
         completed.append(chunk_name)
 
     monkeypatch.setattr(downloader, "download_chunk", download)
-    queue = deque([("chunks/broken.js", 0), ("chunks/healthy.js", 0)])
+    queue = [(0.0, "chunks/broken.js", 0), (1.0, "chunks/healthy.js", 0)]
     with pytest.raises(OSError, match="attempt 3") as exc_info:
         anyio.run(downloader.download_worker, queue)
 
@@ -184,13 +195,14 @@ def test_prepare_chunks_retries_after_other_workers_exit(
     assert retry_delays == [1]
 
 
+@pytest.mark.usefixtures("resolver_clock")
 @pytest.mark.parametrize("cancel_during_retry", [False, True])
 def test_download_worker_does_not_retry_cancellation(
     monkeypatch: pytest.MonkeyPatch, cancel_during_retry: bool
 ) -> None:
     downloader = ChunkDownloader(max_workers=1)
     calls: list[str] = []
-    queue = deque([("chunks/cancel.js", 0), ("chunks/healthy.js", 0)])
+    queue = [(0.0, "chunks/cancel.js", 0), (200.0, "chunks/healthy.js", 0)]
 
     async def run() -> None:
         with anyio.CancelScope() as scope:
@@ -216,7 +228,7 @@ def test_download_worker_does_not_retry_cancellation(
     anyio.run(run)
 
     assert calls == ["chunks/cancel.js"]
-    assert list(queue) == [("chunks/healthy.js", 0)]
+    assert queue == [(200.0, "chunks/healthy.js", 0)]
 
 
 def test_prepare_chunks_saves_completed_etags_when_cancelled(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -301,7 +313,20 @@ def isolated_downloader(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Chun
 
 @pytest.mark.parametrize(
     ("status", "header", "attempts", "delay"),
-    [(403, None, 1, 60), (429, "120", 1, 120), (429, None, 1, 60), (503, "120", 1, 120), (500, None, 4, 60)],
+    [
+        (403, None, 1, 60),
+        (429, "120", 1, 120),
+        (429, None, 1, 60),
+        (503, "120", 1, 120),
+        (302, "120", 1, 120),
+        (404, "120", 1, 120),
+        (500, "120", 1, 120),
+        (502, "120", 1, 120),
+        (500, "", 1, 60),
+        (500, "invalid", 1, 60),
+        (500, None, 4, 60),
+        (503, None, 4, 60),
+    ],
 )
 def test_chunk_http_failures_preserve_shared_backoff(
     monkeypatch: pytest.MonkeyPatch,

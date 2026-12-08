@@ -3,8 +3,8 @@ import re
 from dataclasses import dataclass
 lazy import math
 lazy import time
-lazy from collections import deque
 lazy from email.utils import parsedate_to_datetime
+lazy from heapq import heapify, heappop, heappush
 lazy from pathlib import Path
 
 from pydantic import BaseModel
@@ -261,10 +261,13 @@ class ChunkDownloader:
         finally:
             temp_path.unlink(missing_ok=True)
 
-    async def download_worker(self, queue: deque[tuple[str, int]]) -> None:
-        """Drain the shared FIFO queue, returning retryable failures to its tail."""
+    async def download_worker(self, queue: list[tuple[float, str, int]]) -> None:
+        """Process ready chunks before waiting for scheduled retries."""
         while queue:
-            chunk_name, retries = queue.popleft()
+            ready_at, chunk_name, retries = heappop(queue)
+            delay = ready_at - time.monotonic()
+            if delay > 0:
+                await anyio.sleep(delay)
             try:
                 await self.download_chunk(chunk_name)
             except ResolveTemporarilyUnavailable:
@@ -275,7 +278,7 @@ class ChunkDownloader:
                 if isinstance(exc, httpx2.HTTPStatusError):
                     status = exc.response.status_code
                     retry_after = exc.response.headers.get("retry-after")
-                    if status in {401, 403, 429} or (status == 503 and retry_after is not None):
+                    if retry_after is not None or status in {401, 403, 429}:
                         raise _temporarily_unavailable(chunk_name, status=status, retry_after=retry_after) from exc
                 retries += 1
                 if retries > MAX_CHUNK_RETRIES:
@@ -289,8 +292,7 @@ class ChunkDownloader:
                     f"Requeuing JS chunk <i><c>{escape_tag(chunk_name)}</></> "
                     f"(retry {retries}/{MAX_CHUNK_RETRIES}): {escape_tag(repr(exc))}"
                 )
-                await anyio.sleep(CHUNK_RETRY_DELAY)
-                queue.append((chunk_name, retries))
+                heappush(queue, (time.monotonic() + CHUNK_RETRY_DELAY, chunk_name, retries))
 
     async def prepare_chunks(self, chunk_names: set[str]) -> Chunks:
         CHUNKS_DIR.mkdir(parents=True, exist_ok=True)
@@ -300,7 +302,8 @@ class ChunkDownloader:
             del self.etags[chunk_name]
             CHUNKS_DIR.joinpath(chunk_name).unlink(missing_ok=True)
 
-        queue = deque((chunk_name, 0) for chunk_name in chunk_names)
+        queue = [(0.0, chunk_name, 0) for chunk_name in chunk_names]
+        heapify(queue)
         try:
             async with (
                 httpx2.AsyncClient(proxy=Config.load().proxy, timeout=30) as self._client,
