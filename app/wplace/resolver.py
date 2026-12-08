@@ -250,6 +250,9 @@ class ChunkDownloader:
         chunk_names = await cls.find_chunk_names()
         # Target eight chunks per worker, bounded to keep download concurrency predictable.
         max_workers = max(4, min(64, (len(chunk_names) + 7) // 8))
+        logger.opt(colors=True).debug(
+            f"Downloading <y>{len(chunk_names)}</> JS chunks with <y>{max_workers}</> workers"
+        )
         self = cls(max_workers=max_workers)
         return await self.prepare_chunks(chunk_names)
 
