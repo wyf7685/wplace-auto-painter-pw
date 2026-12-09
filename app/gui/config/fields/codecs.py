@@ -1,23 +1,22 @@
 import dataclasses
 lazy from copy import deepcopy
-lazy from typing import cast
+
+from pydantic import TypeAdapter, ValidationError
 
 from app.schemas import WplacePixelCoords
 
 from .types import FieldKind, FieldValueError, RawValue
 lazy from .spec import FieldSpec
 
-COORDS_FIELD_NAMES = tuple([field.name for field in dataclasses.fields(WplacePixelCoords)])
+COORDS_ADAPTER = TypeAdapter(WplacePixelCoords)
 
 
 def _coordinates_text(value: dict[str, RawValue]) -> str | None:
-    if set(value) != set(COORDS_FIELD_NAMES):
+    try:
+        coords = COORDS_ADAPTER.validate_python(value)
+    except ValidationError:
         return None
-    numbers = tuple(value[name] for name in COORDS_FIELD_NAMES)
-    if any(not isinstance(number, int) or isinstance(number, bool) for number in numbers):
-        return None
-    numbers = cast("tuple[int, int, int, int]", numbers)
-    return WplacePixelCoords(*numbers).to_blue_marble_str()
+    return coords.to_blue_marble_str()
 
 
 def _integer_draft(value: RawValue) -> RawValue:

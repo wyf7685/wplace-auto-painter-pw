@@ -86,6 +86,29 @@ def test_loaded_user_missing_optional_fields_uses_model_defaults() -> None:
     assert result.config == config_module.Config.model_validate(raw)
 
 
+@pytest.mark.parametrize(
+    ("coords", "expected"),
+    [
+        ({"tlx": "1", "tly": "2", "pxx": "3", "pxy": "4"}, "(Tl X: 1, Tl Y: 2, Px X: 3, Px Y: 4)"),
+        ({"tlx": 1, "tly": 2, "pxx": 3}, {"tlx": 1, "tly": 2, "pxx": 3}),
+        (
+            {"tlx": 1, "tly": 2, "pxx": "invalid", "pxy": 4},
+            {"tlx": 1, "tly": 2, "pxx": "invalid", "pxy": 4},
+        ),
+    ],
+)
+def test_loaded_coordinates_preserve_invalid_drafts(coords: RawValue, expected: RawValue) -> None:
+    raw_user = _user("coordinate-user")
+    template = raw_user["template"]
+    assert isinstance(template, dict)
+    template["coords"] = coords
+
+    session = ConfigEditSession(_raw(raw_user))
+
+    assert session.get_user("user-1").fields[("template", "coords")] == expected
+    assert not session.has_unsaved_changes()
+
+
 def test_invalid_coordinates_and_area_survive_user_switching() -> None:
     session = ConfigEditSession(_raw(_user("first"), _user("second")))
     session.set_value("user-1", ("template", "coords"), "not a coordinate")
