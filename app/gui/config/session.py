@@ -11,7 +11,7 @@ from .fields import (
     default_user_fields,
 )
 
-_MISSING = object()
+_MISSING = sentinel("missing")
 
 
 @dataclass(slots=True)
