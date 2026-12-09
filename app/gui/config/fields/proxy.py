@@ -12,18 +12,18 @@ class ModelField:
     info: FieldInfo
 
 
-class _ModelProxy:
+class ModelProxy:
     __slots__ = ("_model", "_path")
 
     def __init__(self, model: type[BaseModel], path: tuple[str, ...] = ()) -> None:
         self._model = model
         self._path = path
 
-    def __getattr__(self, name: str) -> _ModelProxy:
-        return _ModelProxy(self._model, (*self._path, name))
+    def __getattr__(self, name: str) -> ModelProxy:
+        return ModelProxy(self._model, (*self._path, name))
 
-    def __getitem__(self, _index: int) -> _ModelProxy:
-        return _ModelProxy(self._model, (*self._path, ""))
+    def __getitem__(self, _index: int) -> ModelProxy:
+        return ModelProxy(self._model, (*self._path, ""))
 
     def _resolve(self) -> ModelField:
         path = self._path
@@ -49,11 +49,11 @@ class _ModelProxy:
 
 def model_proxy[Model: BaseModel](model: type[Model]) -> Model:
     """Provide model-typed navigation only for passing selections to retrieve_field()."""
-    return cast("Model", _ModelProxy(model))
+    return cast("Model", ModelProxy(model))
 
 
 def retrieve_field(selector: object) -> ModelField:
     """Resolve metadata without instantiating models; list indices do not enter the path."""
-    if not isinstance(selector, _ModelProxy):
+    if not isinstance(selector, ModelProxy):
         raise TypeError("Expected a model field selector")
     return selector._resolve()  # noqa: SLF001

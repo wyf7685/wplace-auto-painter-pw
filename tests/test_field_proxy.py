@@ -2,7 +2,7 @@ import pytest
 from pydantic import BaseModel, Field
 
 from app.config import Config
-from app.gui.config.field_proxy import model_proxy, retrieve_field
+from app.gui.config.fields.proxy import model_proxy, retrieve_field
 from app.schemas import UserConfig, WplaceCredentials
 
 
