@@ -11,9 +11,8 @@ lazy import time
 lazy import types
 lazy from collections.abc import Callable, Coroutine, Generator
 
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, field_validator
 lazy import anyio
-lazy from tzlocal import get_localzone
 
 from app.log import escape_tag, logger
 
@@ -201,26 +200,34 @@ class _TokenPayload(BaseModel):
     exp: int
     iat: int
 
+    @field_validator("exp", "iat")
+    @classmethod
+    def validate_timestamp(cls, value: int) -> int:
+        try:
+            dt.datetime.fromtimestamp(value, dt.UTC)
+        except (OverflowError, OSError, ValueError) as error:
+            raise ValueError("timestamp must be representable as a UTC datetime") from error
+        return value
+
     @property
     def expires_at(self) -> dt.datetime:
-        return dt.datetime.fromtimestamp(self.exp, dt.UTC).astimezone(get_localzone()).replace(tzinfo=None)
+        return dt.datetime.fromtimestamp(self.exp, dt.UTC)
 
 
 def is_token_expired(token: str, ahead_secs: int = 60) -> bool:
-    parts = token.split(".")
-    if len(parts) != 3:
-        return True
-
-    payload = parts[1]
-    if rem := len(payload) % 4:
-        payload += "=" * (4 - rem)
-
     try:
+        parts = token.split(".")
+        if len(parts) != 3:
+            return True
+
+        payload = parts[1]
+        if rem := len(payload) % 4:
+            payload += "=" * (4 - rem)
+
         payload = _TokenPayload.model_validate_json(base64.urlsafe_b64decode(payload).decode())
+        return (payload.expires_at - dt.datetime.now(dt.UTC)).total_seconds() < ahead_secs
     except Exception:
         return True
-
-    return (payload.expires_at - dt.datetime.now()).total_seconds() < ahead_secs
 
 
 class SecretStrEncoder(JSONEncoder):

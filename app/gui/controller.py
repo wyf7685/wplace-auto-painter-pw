@@ -1,4 +1,5 @@
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from time import perf_counter
 from typing import NoReturn, override
@@ -16,6 +17,7 @@ lazy from app.i18n import tr
 lazy from app.log import logger
 lazy from app.version import get_version_display
 
+lazy from .config.persistence import SaveResult
 lazy from .logging import LogBridge
 lazy from .main_window import MainWindow
 lazy from .runtime import TaskRuntime
@@ -64,6 +66,8 @@ class Controller:
         self._ready_file = ready_file
         self._tray_hint_shown = False
         self._update_exit_preapproved = False
+        self._pending_action: str | None = None
+        self._confirmation_dialog: QMessageBox | None = None
         self._exit_source = "event_loop"
         self._startup_paint_filter: _StartupPaintFilter | None = None
 
@@ -289,14 +293,29 @@ class Controller:
                 self._install_update()
 
     def _install_update(self) -> None:
-        if not self._confirm_unsaved_changes():
+        if self._configuration_action_busy():
+            self._show_configuration_busy()
             self.updater.emit_current_state()
             return
 
-        self._update_exit_preapproved = True
-        self.updater.install()
-        if self.updater.state != "applying":
-            self._update_exit_preapproved = False
+        self._pending_action = "update"
+
+        def finish_confirmation(accepted: bool) -> None:
+            if self._pending_action != "update":
+                return
+            self._pending_action = None
+            if not accepted:
+                self.updater.emit_current_state()
+                return
+
+            self._update_exit_preapproved = True
+            try:
+                self.updater.install()
+            finally:
+                if self.updater.state != "applying":
+                    self._update_exit_preapproved = False
+
+        self._confirm_unsaved_changes(finish_confirmation)
 
     def handle_config_error(self, exc: ConfigError) -> None:
         logger.opt(exception=exc).error(
@@ -320,31 +339,43 @@ class Controller:
         )
 
     def start_runtime(self) -> None:
-        result = self.window.config_editor.save_to_disk(show_message=False)
-        if not result.success:
-            if not self.window.isVisible():
-                self.window.show_main_window()
-            self.window.goto_config_page()
-            InfoBar.warning(
-                tr("controller.invalid_config.title"),
-                result.error or tr("controller.invalid_config.content"),
-                orient=Qt.Orientation.Horizontal,
-                position=InfoBarPosition.TOP,
-                duration=-1,
-                parent=self.window,
-            )
-            self.window.config_editor.focus_save_error(result)
+        if self._configuration_action_busy():
+            self._show_configuration_busy()
             return
-        if not self.runtime.start():
-            InfoBar.info(
-                tr("controller.runtime.title"),
-                tr("controller.runtime.already_running"),
-                orient=Qt.Orientation.Horizontal,
-                position=InfoBarPosition.TOP,
-                duration=5000,
-                parent=self.window,
-            )
-        self.window.goto_logs_page()
+
+        self._pending_action = "start"
+        editor = self.window.config_editor
+
+        def finish_save(result: SaveResult) -> None:
+            if self._pending_action != "start":
+                return
+            self._pending_action = None
+            if not result.success:
+                if not self.window.isVisible():
+                    self.window.show_main_window()
+                self.window.goto_config_page()
+                InfoBar.warning(
+                    tr("controller.invalid_config.title"),
+                    result.error or tr("controller.invalid_config.content"),
+                    orient=Qt.Orientation.Horizontal,
+                    position=InfoBarPosition.TOP,
+                    duration=-1,
+                    parent=self.window,
+                )
+                editor.focus_save_error(result)
+                return
+            if not self.runtime.start():
+                InfoBar.info(
+                    tr("controller.runtime.title"),
+                    tr("controller.runtime.already_running"),
+                    orient=Qt.Orientation.Horizontal,
+                    position=InfoBarPosition.TOP,
+                    duration=5000,
+                    parent=self.window,
+                )
+            self.window.goto_logs_page()
+
+        editor.request_save(finish_save, show_message=False)
 
     def stop_runtime(self) -> None:
         if not self.runtime.is_running:
@@ -354,12 +385,33 @@ class Controller:
         self.runtime.stop()
 
     def save_config(self) -> None:
-        self.window.config_editor.save_to_disk(show_message=True)
+        if self._configuration_action_busy():
+            self._show_configuration_busy()
+            return
+        self.window.config_editor.request_save(show_message=True)
 
-    def _confirm_unsaved_changes(self) -> bool:
+    def _configuration_action_busy(self) -> bool:
+        pending_action = getattr(self, "_pending_action", None)
+        editor = getattr(getattr(self, "window", None), "config_editor", None)
+        return pending_action is not None or (editor is not None and editor.is_saving)
+
+    def _show_configuration_busy(self) -> None:
+        if not self.window.isVisible():
+            self.window.show_main_window()
+        InfoBar.info(
+            tr("config.unsaved.title"),
+            tr("config.save.busy"),
+            orient=Qt.Orientation.Horizontal,
+            position=InfoBarPosition.TOP,
+            duration=5000,
+            parent=self.window,
+        )
+
+    def _confirm_unsaved_changes(self, callback: Callable[[bool], None]) -> None:
         editor = self.window.config_editor
         if not editor.has_unsaved_changes():
-            return True
+            callback(True)
+            return
 
         self.window.show_main_window()
         self.window.goto_config_page()
@@ -377,24 +429,60 @@ class Controller:
             dialog.addButton(button).setText(tr(key))
         dialog.setDefaultButton(QMessageBox.StandardButton.Save)
         dialog.setEscapeButton(QMessageBox.StandardButton.Cancel)
-        choice = dialog.exec()
-        if choice == QMessageBox.StandardButton.Cancel:
-            return False
-        if choice == QMessageBox.StandardButton.Save:
-            result = editor.save_to_disk(show_message=True)
-            if not result.success:
-                editor.focus_save_error(result)
-                return False
-        return True
+        self._confirmation_dialog = dialog
+
+        def finish_dialog(_result: int) -> None:
+            if self._confirmation_dialog is not dialog:
+                return
+            self._confirmation_dialog = None
+            clicked_button = dialog.clickedButton()
+            choice = (
+                dialog.standardButton(clicked_button)
+                if clicked_button is not None
+                else QMessageBox.StandardButton.Cancel
+            )
+            dialog.deleteLater()
+            if choice == QMessageBox.StandardButton.Save:
+
+                def finish_save(result: SaveResult) -> None:
+                    if not result.success:
+                        editor.focus_save_error(result)
+                    callback(result.success)
+
+                editor.request_save(finish_save, show_message=True)
+            else:
+                callback(choice == QMessageBox.StandardButton.Discard)
+
+        dialog.finished.connect(finish_dialog)
+        dialog.open()
 
     def exit_app(self, *, source: str = "application") -> None:
         logger.info("GUI exit requested; source={}, update_preapproved={}", source, self._update_exit_preapproved)
-        if self._update_exit_preapproved:
+        if self._configuration_action_busy():
             self._update_exit_preapproved = False
-        elif not self._confirm_unsaved_changes():
-            logger.info("GUI exit blocked by unsaved configuration; source={}", source)
+            logger.info("GUI exit blocked by configuration operation; source={}", source)
+            self._show_configuration_busy()
             return
 
+        if self._update_exit_preapproved:
+            self._update_exit_preapproved = False
+            self._accept_exit(source)
+            return
+
+        self._pending_action = "exit"
+
+        def finish_confirmation(accepted: bool) -> None:
+            if self._pending_action != "exit":
+                return
+            self._pending_action = None
+            if not accepted:
+                logger.info("GUI exit blocked by unsaved configuration; source={}", source)
+                return
+            self._accept_exit(source)
+
+        self._confirm_unsaved_changes(finish_confirmation)
+
+    def _accept_exit(self, source: str) -> None:
         self._exit_source = source
         logger.info("GUI exit accepted; source={}; stopping runtime and quitting application", source)
         self.runtime.stop()

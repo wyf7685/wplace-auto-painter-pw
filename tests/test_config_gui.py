@@ -1,216 +1,633 @@
+import json
 import os
+import threading
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import cast
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtWidgets import QApplication, QFileDialog, QVBoxLayout, QWidget
+from PySide6.QtCore import QEventLoop, Qt, QTimer
+from PySide6.QtGui import QImage
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+from qfluentwidgets import BodyLabel, ComboBox, LineEdit
 
 import app.gui.config.editor as editor_module
-import app.gui.controller as controller_module
+from app.config import Config
+from app.const import assets
+from app.gui.config.adapters import PurchaseAdapter
 from app.gui.config.editor import ConfigEditorWidget
-from app.gui.controller import Controller
-from app.i18n import tr
+from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, FieldPath
+from app.gui.config.form import ConfigForm
+from app.gui.config.help_hint import HelpHintButton
+from app.gui.config.persistence import SaveResult
+from app.gui.config.session import ConfigEditSession
+from app.i18n import Lang, tr
+from app.schemas import PurchaseMaxChargeConfig
 
 
 @pytest.fixture
-def config_editor(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> Iterator[tuple[QApplication, ConfigEditorWidget]]:
-    monkeypatch.setattr(editor_module, "CONFIG_FILE", tmp_path / "config.json")
-    monkeypatch.setattr(editor_module, "TEMPLATES_DIR", tmp_path / "templates")
-
-    app_instance = QApplication.instance()
-    app = app_instance if isinstance(app_instance, QApplication) else QApplication([])
-    editor = ConfigEditorWidget()
+def config_editor(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[tuple[QApplication, ConfigEditorWidget]]:
+    monkeypatch.setattr(Config, "_cache", None)
+    app = QApplication.instance() or QApplication([])
+    assert isinstance(app, QApplication)
+    editor = ConfigEditorWidget(config_file=tmp_path / "config.json", templates_dir=tmp_path / "templates")
+    editor.resize(960, 650)
     editor.show()
     app.processEvents()
     try:
         yield app, editor
     finally:
+        editor.finish_pending_save()
         editor.close()
         editor.deleteLater()
         app.processEvents()
 
 
+def _image(path: Path) -> None:
+    image = QImage(20, 20, QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.red)
+    assert image.save(str(path))
+
+
+def _valid_user(editor: ConfigEditorWidget, tmp_path: Path) -> Path:
+    path = tmp_path / "source.png"
+    _image(path)
+    form = editor.user_detail_card
+    form.set_value(("credentials", "token"), "redacted-test-token")
+    form.set_value(("template", "coords"), "1,2,3,4")
+    form.set_value(("template", "file_id"), "template")
+    form.set_value(("_template_source",), str(path))
+    return path
+
+
+def _save(editor: ConfigEditorWidget, *, show_message: bool = False) -> SaveResult:
+    results: list[SaveResult] = []
+    loop = QEventLoop()
+    timer = QTimer(loop)
+    timer.setSingleShot(True)
+    timer.timeout.connect(loop.quit)
+
+    def completed(result: SaveResult) -> None:
+        results.append(result)
+        loop.quit()
+
+    editor.request_save(completed, show_message=show_message)
+    timer.start(10000)
+    if not results:
+        loop.exec()
+    timer.stop()
+    assert results, "Configuration save did not finish"
+    return results[0]
+
+
 def test_browse_template_source_fills_only_empty_file_id(
-    config_editor: tuple[QApplication, ConfigEditorWidget],
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+    config_editor: tuple[QApplication, ConfigEditorWidget], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _, editor = config_editor
-    card = editor.user_detail_card
-    selected_path = tmp_path / "neuroFACE.png"
-    selected_path.write_bytes(b"template")
-
-    monkeypatch.setattr(
-        QFileDialog,
-        "getOpenFileName",
-        lambda *_args, **_kwargs: (str(selected_path), ""),
-    )
-
-    card.file_id_edit.clear()
-    card.template_source_btn.click()
-    assert card.template_source_edit.text() == str(selected_path)
-    assert card.file_id_edit.text() == "neuroFACE"
-
-    card.file_id_edit.setText("custom-template")
-    card.template_source_btn.click()
-    assert card.file_id_edit.text() == "custom-template"
+    path = tmp_path / "chosen.png"
+    _image(path)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_args, **_kwargs: (str(path), ""))
+    form = editor.user_detail_card
+    button = form.adapters[("_template_source",)].action_button
+    assert button is not None
+    button.click()
+    assert form.value(("_template_source",)) == str(path)
+    assert form.value(("template", "file_id")) == "chosen"
+    form.set_value(("template", "file_id"), "custom")
+    button.click()
+    assert form.value(("template", "file_id")) == "custom"
 
 
-def test_save_derives_file_id_from_manually_entered_source(
-    config_editor: tuple[QApplication, ConfigEditorWidget],
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+def test_nondefault_paint_mode_survives_switch_save_and_reload(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path
 ) -> None:
     _, editor = config_editor
-    card = editor.user_detail_card
-    selected_path = tmp_path / "neuroFACE.png"
-    selected_path.write_bytes(b"template")
-
-    card.identifier_edit.setText("issue-12-user")
-    card.token_edit.setPlainText("redacted-token")
-    card.file_id_edit.clear()
-    card.template_source_edit.setText(str(selected_path))
-
-    monkeypatch.setattr(editor_module, "export_config_schema", lambda: None)
-    monkeypatch.setattr(editor_module.Config, "save", lambda _self: None)
-
-    result = editor.save_to_disk(show_message=False)
-
-    assert result.success
-    assert card.file_id_edit.text() == "neuroFACE"
-    assert (tmp_path / "templates" / "neuroFACE.png").read_bytes() == b"template"
-    assert card.template_source_edit.text() == ""
-
-    selected_path.unlink()
-    assert editor.save_to_disk(show_message=False).success
+    source = _valid_user(editor, tmp_path)
+    first = editor.session.users[0].key
+    mode = cast("ComboBox", editor.user_detail_card.adapters[("paint_input_mode",)].control)
+    mode.setCurrentIndex(2)
+    second = editor.session.add_user()
+    editor.select_user(second.key)
+    _valid_user(editor, tmp_path)
+    editor.select_user(first)
+    assert editor.user_detail_card.value(("paint_input_mode",)) == "space_drag_retrace"
+    assert _save(editor).success
+    assert not editor.has_unsaved_changes()
+    assert editor.user_detail_card.value(("_template_source",)) == ""
+    source.unlink()
+    assert _save(editor).success
+    payload = json.loads(editor.config_file.read_text(encoding="utf-8"))
+    assert payload["users"][0]["paint_input_mode"] == "space_drag_retrace"
+    editor.reload_from_disk()
+    editor.select_user(editor.session.users[0].key)
+    assert editor.user_detail_card.value(("paint_input_mode",)) == "space_drag_retrace"
 
 
-def test_save_validation_error_remains_until_closed(
+def test_invalid_draft_switches_users_and_dirty_query_is_pure(
     config_editor: tuple[QApplication, ConfigEditorWidget],
+) -> None:
+    _, editor = config_editor
+    first = editor.session.users[0].key
+    editor.user_detail_card.set_value(("selected_area",), "1,2,")
+    editor.user_detail_card.set_value(("template", "coords"), "half entered")
+    second = editor.session.add_user()
+    editor.select_user(second.key)
+    editor.select_user(first)
+    assert editor.user_detail_card.value(("selected_area",)) == "1,2,"
+    assert editor.user_detail_card.value(("template", "coords")) == "half entered"
+    before = editor.session.snapshot()
+    assert editor.has_unsaved_changes()
+    assert editor.user_detail_card.value(("selected_area",)) == before.get_user(first).fields[("selected_area",)]
+
+
+def test_edit_then_revert_restores_clean_state(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
+    _, editor = config_editor
+    control = cast("LineEdit", editor.user_detail_card.adapters[("identifier",)].control)
+    original = control.text()
+    control.setText("changed")
+    assert editor.has_unsaved_changes()
+    control.setText(original)
+    assert not editor.has_unsaved_changes()
+
+
+def test_purchase_branch_inputs_survive_mode_and_user_switches(
+    config_editor: tuple[QApplication, ConfigEditorWidget],
+) -> None:
+    _, editor = config_editor
+    first = editor.session.users[0].key
+    purchase = cast("PurchaseAdapter", editor.user_detail_card.adapters[("auto_purchase",)])
+    assert [purchase.mode.itemText(index) for index in range(purchase.mode.count())] == [
+        tr("config.choice.auto_purchase.none"),
+        tr("config.choice.auto_purchase.max_charges"),
+        tr("config.choice.auto_purchase.charges"),
+    ]
+    purchase.mode.setCurrentIndex(1)
+    purchase.target.setText("123")
+    purchase.retain.setText("456")
+    purchase.mode.setCurrentIndex(2)
+    purchase.mode.setCurrentIndex(0)
+    second = editor.session.add_user()
+    editor.select_user(second.key)
+    editor.select_user(first)
+    purchase.mode.setCurrentIndex(1)
+    assert purchase.target.text() == "123"
+    assert purchase.retain.text() == "456"
+
+
+@pytest.mark.parametrize("language", ["zh_CN", "en_US"])
+@pytest.mark.parametrize("invalid", ["-1", "not-a-number"])
+@pytest.mark.parametrize(
+    ("mode_index", "field"),
+    [(1, "target_max"), (1, "retain_droplets"), (2, "retain_droplets")],
+)
+def test_purchase_parameters_focus_invalid_child_then_save_zero(
+    config_editor: tuple[QApplication, ConfigEditorWidget],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    language: str,
+    invalid: str,
+    mode_index: int,
+    field: str,
 ) -> None:
     app, editor = config_editor
-    card = editor.user_detail_card
-    card.identifier_edit.setText("issue-12-user")
-    card.token_edit.setPlainText("redacted-token")
-    card.file_id_edit.clear()
-    card.template_source_edit.clear()
+    monkeypatch.setattr(Lang, "_current_language", language)
+    _valid_user(editor, tmp_path)
+    purchase = cast("PurchaseAdapter", editor.user_detail_card.adapters[("auto_purchase",)])
+    purchase.mode.setCurrentIndex(mode_index)
+    control = purchase.target if field == "target_max" else purchase.retain
+    control.setText(invalid)
 
-    result = editor.save_to_disk(show_message=True)
+    result = _save(editor, show_message=True)
     app.processEvents()
 
-    expected_error = tr("config.validation.template_file_id_empty", identifier="issue-12-user")
-    info_bars = editor.findChildren(editor_module.InfoBar)
     assert not result.success
-    assert len(info_bars) == 1
-    assert info_bars[0].contentLabel.text() == expected_error
-    assert info_bars[0].duration < 0
+    assert [issue.path for issue in result.issues] == [("auto_purchase", field)]
+    issue = result.issues[0]
+    label = tr(f"config.fields.users.auto_purchase.{field}.label")
+    key = "nonnegative_integer" if invalid == "-1" else "integer_required"
+    assert issue.message == tr("config.validation." + key, field=label)
+    visible_errors = [label.text() for label in editor.user_detail_card.findChildren(BodyLabel) if label.isVisible()]
+    assert issue.message in visible_errors
+    assert control.text() == invalid
+    assert QApplication.focusWidget() is control
+    assert editor.has_unsaved_changes()
+    assert not editor.config_file.exists()
+
+    control.setText("0")
+    assert not editor._issues
+    assert _save(editor).success
+    payload = json.loads(editor.config_file.read_text(encoding="utf-8"))
+    saved = payload["users"][0]["auto_purchase"]
+    assert saved[field] == 0
+    assert not editor.has_unsaved_changes()
 
 
-def test_start_shows_persistent_file_id_error_and_focuses_field(
-    config_editor: tuple[QApplication, ConfigEditorWidget],
+@pytest.mark.parametrize(
+    ("path", "corrected"),
+    [(("identifier",), "repaired-user"), (("template", "coords"), "1,2,3,4")],
+)
+def test_loaded_user_missing_required_field_blocks_save_until_corrected(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path, path: FieldPath, corrected: str
 ) -> None:
     app, editor = config_editor
-    card = editor.user_detail_card
-    card.identifier_edit.setText("issue-12-user")
-    card.token_edit.setPlainText("redacted-token")
-    card.file_id_edit.clear()
-    card.template_source_edit.clear()
+    _valid_user(editor, tmp_path)
+    assert _save(editor).success
+    raw = json.loads(editor.config_file.read_text(encoding="utf-8"))
+    parent = raw["users"][0]
+    for part in path[:-1]:
+        parent = parent[part]
+    del parent[path[-1]]
+    original = json.dumps(raw)
+    editor.config_file.write_text(original, encoding="utf-8")
+    editor.reload_from_disk()
+    form = editor.user_detail_card
+    control = cast("LineEdit", form.adapters[path].control)
+    assert control.text() == ""
+    assert not editor.has_unsaved_changes()
 
-    class WindowStub(QWidget):
-        def __init__(self) -> None:
-            super().__init__()
-            self.config_editor = editor
-            self.config_page_selected = False
-            layout = QVBoxLayout(self)
-            layout.addWidget(editor)
+    result = _save(editor, show_message=True)
+    app.processEvents()
 
-        def goto_config_page(self) -> None:
-            self.config_page_selected = True
+    assert not result.success
+    assert [issue.path for issue in result.issues] == [path]
+    assert result.issues[0].message in [label.text() for label in form.findChildren(BodyLabel) if label.isVisible()]
+    assert QApplication.focusWidget() is control
+    assert editor.config_file.read_text(encoding="utf-8") == original
 
-        def goto_logs_page(self) -> None:
-            raise AssertionError("Logs page must not open when configuration is invalid")
-
-    class RuntimeStub:
-        def start(self) -> bool:
-            raise AssertionError("Runtime must not start when configuration is invalid")
-
-    window = WindowStub()
-    window.show()
-    controller: Any = object.__new__(Controller)
-    controller.window = window
-    controller.runtime = RuntimeStub()
-
-    try:
-        Controller.start_runtime(controller)
-        app.processEvents()
-
-        expected_error = tr("config.validation.template_file_id_empty", identifier="issue-12-user")
-        info_bars = window.findChildren(controller_module.InfoBar)
-        assert len(info_bars) == 1
-        assert info_bars[0].contentLabel.text() == expected_error
-        assert info_bars[0].duration < 0
-        assert window.config_page_selected
-        assert QApplication.focusWidget() is card.file_id_edit
-    finally:
-        editor.setParent(None)
-        window.close()
-        window.deleteLater()
-        app.processEvents()
+    control.setText(corrected)
+    assert _save(editor).success
+    saved = Config.model_validate_json(editor.config_file.read_text(encoding="utf-8")).users[0]
+    if path == ("identifier",):
+        assert saved.identifier == corrected
+    else:
+        assert saved.template.coords.as_tuple() == (1, 2, 3, 4)
+    assert not editor.has_unsaved_changes()
 
 
-def test_selected_area_validation_targets_field(
+@pytest.mark.parametrize("target", [None, 0, 450])
+def test_unchanged_purchase_target_survives_save_and_reload(
+    config_editor: tuple[QApplication, ConfigEditorWidget], target: int | None
+) -> None:
+    _, editor = config_editor
+    editor.templates_dir.mkdir()
+    _image(editor.templates_dir / "template.png")
+    raw = {
+        "browser": "chromium",
+        "users": [
+            {
+                "identifier": "purchase-user",
+                "credentials": {"token": "redacted-test-token"},
+                "template": {"file_id": "template", "coords": {"tlx": 1, "tly": 2, "pxx": 3, "pxy": 4}},
+                "auto_purchase": {"type": "max_charges", "target_max": target, "retain_droplets": 0},
+            },
+        ],
+    }
+    editor.config_file.write_text(json.dumps(raw), encoding="utf-8")
+    editor.reload_from_disk()
+    purchase = cast("PurchaseAdapter", editor.user_detail_card.adapters[("auto_purchase",)])
+    expected_text = "" if target is None else str(target)
+    assert purchase.target.text() == expected_text
+    assert not editor.has_unsaved_changes()
+
+    assert _save(editor).success
+
+    saved = Config.model_validate_json(editor.config_file.read_text(encoding="utf-8"))
+    assert isinstance(saved.users[0].auto_purchase, PurchaseMaxChargeConfig)
+    assert saved.users[0].auto_purchase.target_max == target
+    assert not editor.has_unsaved_changes()
+    editor.reload_from_disk()
+    assert purchase.target.text() == expected_text
+    assert not editor.has_unsaved_changes()
+
+
+def test_next_purchase_error_focuses_each_invalid_parameter(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path
+) -> None:
+    app, editor = config_editor
+    _valid_user(editor, tmp_path)
+    purchase = cast("PurchaseAdapter", editor.user_detail_card.adapters[("auto_purchase",)])
+    purchase.mode.setCurrentIndex(1)
+    purchase.target.setText("-1")
+    purchase.retain.setText("-2")
+
+    result = _save(editor, show_message=True)
+    app.processEvents()
+
+    assert [issue.path for issue in result.issues] == [
+        ("auto_purchase", "target_max"),
+        ("auto_purchase", "retain_droplets"),
+    ]
+    assert QApplication.focusWidget() is purchase.target
+    editor.error_button.click()
+    app.processEvents()
+    assert QApplication.focusWidget() is purchase.retain
+    assert purchase.target.text() == "-1"
+    assert purchase.retain.text() == "-2"
+
+
+@pytest.mark.parametrize("language", ["zh_CN", "en_US"])
+@pytest.mark.parametrize(
+    ("field", "invalid", "valid", "message_key"),
+    [
+        ("min_paint_charges", "0", "30", "positive_integer"),
+        ("max_paint_charges", "0", "30", "positive_integer"),
+        ("max_paint_charges", "10", "30", "max_charges_too_low"),
+    ],
+)
+def test_charge_errors_focus_field_and_allow_corrected_save(
+    config_editor: tuple[QApplication, ConfigEditorWidget],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    language: str,
+    field: str,
+    invalid: str,
+    valid: str,
+    message_key: str,
+) -> None:
+    app, editor = config_editor
+    monkeypatch.setattr(Lang, "_current_language", language)
+    _valid_user(editor, tmp_path)
+    form = editor.user_detail_card
+    control = cast("LineEdit", form.adapters[(field,)].control)
+    control.setText(invalid)
+
+    result = _save(editor, show_message=True)
+    app.processEvents()
+
+    assert not result.success
+    assert [issue.path for issue in result.issues] == [(field,)]
+    message = tr(
+        "config.validation." + message_key,
+        field=tr(f"config.fields.users.{field}.label"),
+        identifier="user-1",
+    )
+    assert result.issues[0].message == message
+    assert message in [label.text() for label in form.findChildren(BodyLabel) if label.isVisible()]
+    assert QApplication.focusWidget() is control
+    assert form.scroll_area.verticalScrollBar().value() > 0
+    assert control.text() == invalid
+    assert not editor.config_file.exists()
+
+    control.setText(valid)
+    assert not editor._issues
+    assert _save(editor).success
+    assert not editor.has_unsaved_changes()
+
+
+def test_removing_middle_user_preserves_other_drafts(
+    config_editor: tuple[QApplication, ConfigEditorWidget], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, editor = config_editor
+    first = editor.session.users[0].key
+    editor.user_detail_card.set_value(("identifier",), "first")
+    middle = editor.session.add_user()
+    last = editor.session.add_user()
+    editor.select_user(last.key)
+    editor.user_detail_card.set_value(("identifier",), "last")
+    editor.select_user(middle.key)
+    editor.user_detail_card.set_value(("identifier",), "removed")
+    monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.StandardButton.Yes)
+    editor.remove_user_btn.click()
+    assert [user.key for user in editor.session.users] == [first, last.key]
+    assert editor.session.get_user(first).fields[("identifier",)] == "first"
+    assert editor.session.get_user(last.key).fields[("identifier",)] == "last"
+
+
+@pytest.mark.parametrize("action", ["rename", "remove"])
+@pytest.mark.parametrize("count", [2, 3])
+def test_identifier_conflicts_refresh_related_users_without_discarding_other_errors(
     config_editor: tuple[QApplication, ConfigEditorWidget],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    action: str,
+    count: int,
 ) -> None:
-    _, editor = config_editor
-    card = editor.user_detail_card
-    selected_path = tmp_path / "template.png"
-    selected_path.write_bytes(b"template")
+    app, editor = config_editor
+    keys = [editor.session.users[0].key]
+    keys.extend(editor.session.add_user().key for _ in range(count - 1))
+    for key in keys:
+        editor.select_user(key)
+        _valid_user(editor, tmp_path)
+        editor.user_detail_card.set_value(("identifier",), "duplicate")
+    other = editor.session.add_user()
+    editor.select_user(other.key)
+    _valid_user(editor, tmp_path)
+    editor.user_detail_card.set_value(("identifier",), "")
+    editor.user_detail_card.set_value(("selected_area",), "invalid")
 
-    card.identifier_edit.setText("area-user")
-    card.token_edit.setPlainText("redacted-token")
-    card.file_id_edit.setText("area-template")
-    card.coords_edit.setText("1,2,3,4")
-    card.template_source_edit.setText(str(selected_path))
-    card.selected_area_edit.setText("-1,0,4,5")
-
-    monkeypatch.setattr(editor_module, "export_config_schema", lambda: None)
-    monkeypatch.setattr(editor_module.Config, "save", lambda _self: None)
-
-    result = editor.save_to_disk(show_message=False)
-
+    result = _save(editor)
     assert not result.success
-    assert result.user_index == 0
-    assert result.field == "selected_area"
-    assert result.error == tr("config.validation.selected_area_origin", identifier="area-user")
+    other_issues = tuple(issue for issue in result.issues if issue.user_key == other.key)
+    assert {issue.path for issue in other_issues} == {("identifier",), ("selected_area",)}
 
+    editor.select_user(keys[0])
+    if action == "rename":
+        editor.user_detail_card.set_value(("identifier",), "renamed")
+    else:
+        monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.StandardButton.Yes)
+        editor.remove_user_btn.click()
+    app.processEvents()
 
-def test_editor_tracks_unsaved_widget_changes(
-    config_editor: tuple[QApplication, ConfigEditorWidget],
-) -> None:
-    _, editor = config_editor
+    expected_conflicts = set(keys[1:]) if count > 2 else set()
+    assert {issue.user_key for issue in editor._issues if issue.user_key in keys} == expected_conflicts
+    assert tuple(issue for issue in editor._issues if issue.user_key == other.key) == other_issues
+    for index, user in enumerate(editor.session.users):
+        assert editor.users_list.item(index).text().startswith("! ") is (
+            user.key in expected_conflicts or user.key == other.key
+        )
+    editor.select_user(other.key)
+    form = editor.user_detail_card
+    assert form.value(("identifier",)) == ""
+    assert form.value(("selected_area",)) == "invalid"
+    visible_errors = [label.text() for label in form.findChildren(BodyLabel) if label.isVisible()]
+    assert all(issue.message in visible_errors for issue in other_issues)
 
+    form.set_value(("identifier",), "other")
+    form.set_value(("selected_area",), "")
+    if expected_conflicts:
+        editor.select_user(keys[1])
+        editor.user_detail_card.set_value(("identifier",), "second-name")
+    assert not editor._issues
+    assert not editor.error_summary.isVisible()
+    assert _save(editor).success
     assert not editor.has_unsaved_changes()
-    editor.user_detail_card.identifier_edit.setText("changed-user")
-    assert editor.has_unsaved_changes()
 
 
-def test_empty_identifier_is_unsaved_and_rejected(
+def test_unknown_enum_is_preserved_and_reported(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
+    _, editor = config_editor
+    editor.config_file.write_text(json.dumps({"users": [{"paint_input_mode": "future-mode"}]}), encoding="utf-8")
+    editor.reload_from_disk()
+    form = editor.user_detail_card
+    assert form.value(("paint_input_mode",)) == "future-mode"
+    result = _save(editor)
+    assert not result.success
+    assert any(issue.path == ("paint_input_mode",) for issue in result.issues)
+    assert form.value(("paint_input_mode",)) == "future-mode"
+
+
+@pytest.mark.parametrize(("show_message", "with_callback"), [(False, True), (True, False)])
+def test_corrupt_config_is_read_only_until_reload(
+    config_editor: tuple[QApplication, ConfigEditorWidget], show_message: bool, with_callback: bool
+) -> None:
+    app, editor = config_editor
+    editor.config_file.write_text("{", encoding="utf-8")
+    editor.reload_from_disk()
+    assert not editor.editing_host.isEnabled()
+    finished: list[SaveResult] = []
+    callbacks: list[SaveResult] = []
+    editor.save_finished.connect(finished.append)
+    editor.request_save(callbacks.append if with_callback else None, show_message=show_message)
+    app.processEvents()
+    assert len(finished) == 1
+    assert not finished[0].success
+    assert finished[0].error == tr("config.load.read_failed")
+    assert callbacks == (finished if with_callback else [])
+    assert not editor.is_saving
+    bars = editor.findChildren(editor_module.InfoBar)
+    assert bool(bars) is show_message
+    if show_message:
+        assert bars[-1].duration < 0
+    assert editor.config_file.read_text(encoding="utf-8") == "{"
+    editor.config_file.unlink()
+    editor.reload_from_disk()
+    assert editor.editing_host.isEnabled()
+
+
+def test_validation_error_is_persistent_and_focuses_owning_field(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path
+) -> None:
+    app, editor = config_editor
+    _valid_user(editor, tmp_path)
+    editor.user_detail_card.set_value(("selected_area",), "invalid")
+    result = _save(editor, show_message=True)
+    app.processEvents()
+    assert not result.success
+    assert result.issues[0].path == ("selected_area",)
+    bars = editor.findChildren(editor_module.InfoBar)
+    assert bars
+    assert bars[-1].duration < 0
+    assert QApplication.focusWidget() is editor.user_detail_card.adapters[("selected_area",)].control
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid", "valid", "message_key"),
+    [
+        (("credentials", "token"), " \t ", "redacted-test-token", "config.validation.token_empty"),
+        (("template", "file_id"), "../escape", "template", "config.validation.template_file_id_invalid"),
+        (("template", "coords"), "2048,0,0,0", "1,2,3,4", "config.validation.template_coords_invalid"),
+    ],
+)
+def test_model_errors_preserve_drafts_and_allow_corrected_save(
     config_editor: tuple[QApplication, ConfigEditorWidget],
+    tmp_path: Path,
+    field: tuple[str, ...],
+    invalid: str,
+    valid: str,
+    message_key: str,
+) -> None:
+    app, editor = config_editor
+    _valid_user(editor, tmp_path)
+    form = editor.user_detail_card
+    form.set_value(field, invalid)
+
+    result = _save(editor, show_message=True)
+    app.processEvents()
+
+    assert not result.success
+    assert [issue.path for issue in result.issues] == [field]
+    identifier = str(editor.session.users[0].fields[("identifier",)])
+    assert result.issues[0].message == tr(message_key, identifier=identifier)
+    visible_errors = [label.text() for label in form.findChildren(BodyLabel) if label.isVisible()]
+    assert result.issues[0].message in visible_errors
+    assert form.value(field) == invalid
+    assert editor.has_unsaved_changes()
+    assert not editor.config_file.exists()
+    assert not (tmp_path / "templates").exists()
+
+    form.set_value(field, valid)
+    assert _save(editor).success
+    assert editor.config_file.is_file()
+    assert not editor.has_unsaved_changes()
+
+
+@pytest.mark.parametrize(("show_message", "with_callback"), [(False, True), (True, False)])
+def test_save_keeps_event_loop_responsive_and_rejects_duplicate_request(
+    config_editor: tuple[QApplication, ConfigEditorWidget],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    show_message: bool,
+    with_callback: bool,
 ) -> None:
     _, editor = config_editor
-    editor.user_detail_card.identifier_edit.clear()
+    _valid_user(editor, tmp_path)
+    entered, release = threading.Event(), threading.Event()
+    real_save = editor_module.save_session
 
-    assert editor.has_unsaved_changes()
+    def held_save(session: ConfigEditSession, *, config_file: Path, templates_dir: Path) -> SaveResult:
+        entered.set()
+        assert release.wait(5)
+        return real_save(session, config_file=config_file, templates_dir=templates_dir)
 
-    result = editor.save_to_disk(show_message=False)
-    assert not result.success
-    assert result.field == "identifier"
-    assert result.error == tr("config.validation.identifier_empty")
+    monkeypatch.setattr(editor_module, "save_session", held_save)
+    results: list[SaveResult] = []
+    ticks: list[bool] = []
+    finished: list[SaveResult] = []
+    editor.save_finished.connect(finished.append)
+    try:
+        editor.request_save(results.append, show_message=False)
+        assert entered.wait(5)
+        active_thread = editor._thread
+        QTimer.singleShot(0, lambda: ticks.append(True))
+        QTest.qWait(10)
+        assert ticks == [True]
+        assert not editor.editing_host.isEnabled()
+        duplicate: list[SaveResult] = []
+        editor.request_save(duplicate.append if with_callback else None, show_message=show_message)
+        assert len(finished) == 1
+        assert not finished[0].success
+        assert finished[0].error == tr("config.save.busy")
+        assert duplicate == (finished if with_callback else [])
+        assert editor._thread is active_thread
+        assert editor.is_saving
+        assert not editor.editing_host.isEnabled()
+        assert bool(editor.findChildren(editor_module.InfoBar)) is show_message
+        assert not results
+    finally:
+        release.set()
+        editor.finish_pending_save()
+    assert len(results) == 1
+    assert results[0].success
+    assert len(finished) == 2
+    assert finished[1] == results[0]
+    assert editor.editing_host.isEnabled()
+
+
+@pytest.mark.parametrize("fallback", [True, False])
+def test_optional_field_text_uses_fallback_or_stays_absent(
+    config_editor: tuple[QApplication, ConfigEditorWidget], monkeypatch: pytest.MonkeyPatch, fallback: bool
+) -> None:
+    app, editor = config_editor
+    spec = GLOBAL_FIELD_BY_PATH[("proxy",)]
+    tables = {
+        code: json.loads((assets.locales / f"{code}.json").read_text(encoding="utf-8")) for code in ("zh_CN", "en_US")
+    }
+    for key in (spec.help_key, spec.placeholder_key):
+        tables["en_US"].pop(key)
+        if not fallback:
+            tables["zh_CN"].pop(key)
+    monkeypatch.setattr(Lang, "_current_language", "en_US")
+    monkeypatch.setattr(Lang, "_translations", tables)
+    form = ConfigForm((spec,), editor)
+    try:
+        control = cast("LineEdit", form.adapters[spec.path].control)
+        assert control.placeholderText() == (tables["zh_CN"][spec.placeholder_key] if fallback else "")
+        hints = form.findChildren(HelpHintButton)
+        assert [hint.help_key for hint in hints] == ([spec.help_key] if fallback else [])
+        if fallback:
+            assert hints[0].accessibleDescription() == tables["zh_CN"][spec.help_key]
+    finally:
+        form.deleteLater()
+        app.processEvents()

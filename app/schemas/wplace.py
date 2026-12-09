@@ -4,7 +4,7 @@ import math
 import re
 from datetime import UTC, datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 lazy from bot7685_ext.wplace.consts import FREE_COLORS, PAID_COLORS
 
 
@@ -15,9 +15,9 @@ def alias_generator(name: str) -> str:
 class Charges(BaseModel):
     model_config = ConfigDict(frozen=True, alias_generator=alias_generator)
 
-    cooldown_ms: int
-    count: float
-    max: int
+    cooldown_ms: int = Field(ge=0)
+    count: float = Field(ge=0, allow_inf_nan=False)
+    max: int = Field(ge=0)
 
     def remaining_secs(self) -> float:
         """Seconds until charges are fully replenished."""
@@ -32,14 +32,14 @@ class WplaceUserInfo(BaseModel):
     model_config = ConfigDict(frozen=True, extra="ignore", alias_generator=alias_generator)
 
     charges: Charges
-    droplets: int
+    droplets: int = Field(ge=0)
     extra_colors_bitmap: int
     flags_bitmap: str
     id: int
-    level: float
+    level: float = Field(ge=0, allow_inf_nan=False)
     name: str
-    pixels_painted: int
-    timeout_until: datetime  # in UTC
+    pixels_painted: int = Field(ge=0)
+    timeout_until: AwareDatetime
 
     def next_level_pixels(self) -> int:
         return math.ceil(math.pow(math.floor(self.level) * math.pow(30, 0.65), (1 / 0.65)) - self.pixels_painted)

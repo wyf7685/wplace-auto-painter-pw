@@ -1,4 +1,3 @@
-import json
 import os
 import subprocess
 import sys
@@ -11,7 +10,6 @@ import loguru
 import pytest
 from PySide6.QtWidgets import QApplication
 
-import app.gui.config.editor as editor_module
 import app.gui.logging.log_viewer as log_viewer_module
 import app.gui.state as state_module
 from app.gui.logging import AnsiLogViewer, LogEntry
@@ -72,45 +70,6 @@ def test_corrupt_gui_state_logs_failure_and_restores_defaults(
     assert "ValidationError" in str(message)
 
 
-def test_rejected_user_switch_logs_chained_failure_and_preserves_draft(
-    qt_app: QApplication,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    captured_logs: list[loguru.Message],
-) -> None:
-    config_file = tmp_path / "config.json"
-    config_file.write_text(
-        json.dumps({"users": [{"identifier": "first-user"}, {"identifier": "second-user"}]}),
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(editor_module, "CONFIG_FILE", config_file)
-    editor = editor_module.ConfigEditorWidget()
-    try:
-        editor.user_detail_card.selected_area_edit.setText("invalid-area")
-        editor.users_list.setCurrentRow(1)
-        qt_app.processEvents()
-
-        assert editor.users_list.currentRow() == 0
-        assert editor.user_detail_card.identifier_edit.text() == "first-user"
-        assert editor.user_detail_card.selected_area_edit.text() == "invalid-area"
-        assert len(captured_logs) == 1
-        message = captured_logs[0]
-        assert str(config_file) in message.record["message"]
-        assert "previous_user_row=0" in message.record["message"]
-        assert "requested_user_row=1" in message.record["message"]
-        exception = message.record["exception"]
-        assert exception is not None
-        assert exception.traceback is not None
-        assert exception.value is not None
-        assert isinstance(exception.value.__cause__, ValueError)
-        assert "ValueError" in str(message)
-        assert "_ConfigFieldError" in str(message)
-    finally:
-        editor.close()
-        editor.deleteLater()
-        qt_app.processEvents()
-
-
 def test_default_file_sink_keeps_gui_traceback_without_credentials(tmp_path: Path) -> None:
     script = """
 import sys
@@ -129,13 +88,16 @@ constants.TEMPLATES_DIR.mkdir()
 (constants.TEMPLATES_DIR / "template.png").write_bytes(b"template")
 editor = editor_module.ConfigEditorWidget()
 card = editor.user_detail_card
-card.token_edit.setPlainText("private-test-token")
-card.cf_clearance_edit.setPlainText("private-test-cookie")
-card.file_id_edit.setText("template")
-editor.proxy_edit.setText("http://private-test-user:private-test-password@localhost:8080")
-editor.browser_cb.addItem("invalid-browser")
-editor.browser_cb.setCurrentIndex(editor.browser_cb.count() - 1)
-result = editor.save_to_disk(show_message=False)
+card.set_value(("credentials", "token"), "private-test-token")
+card.set_value(("credentials", "cf_clearance"), "private-test-cookie")
+card.set_value(("template", "file_id"), "template")
+card.set_value(("template", "coords"), "0,0,0,0")
+editor.global_form.set_value(("proxy",), "http://private-test-user:private-test-password@localhost:8080")
+editor.global_form.set_value(("browser",), "invalid-browser")
+results = []
+editor.request_save(results.append, show_message=False)
+editor.finish_pending_save()
+result = results[0]
 assert not result.success
 assert not constants.CONFIG_FILE.exists()
 constants.CONFIG_FILE.write_text('{"users": [{"credentials": {"token": "private-load-token"}}]}')
@@ -158,7 +120,6 @@ editor.close()
     output = log_files[0].read_text(encoding="utf-8")
     assert "Traceback (most recent call last)" in output
     assert "ValidationError" in output
-    assert "save_to_disk" in output
     assert str(tmp_path / "config.json") in output
     for secret in (
         "private-test-token",

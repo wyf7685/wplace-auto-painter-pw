@@ -3,12 +3,46 @@ from pathlib import Path
 import anyio
 import pytest
 from bot7685_ext.wplace import compose_tiles
+from pydantic import ValidationError
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QImage
 
 import app.schemas.template as template_module
 import app.wplace.template as diff_module
 from app.schemas import TemplateConfig, WplacePixelCoords
+
+
+@pytest.mark.parametrize(
+    "file_id",
+    [".", "..", "../escape", r"..\escape", "/absolute", r"C:\absolute", "name:stream", "name\0suffix"],
+)
+def test_template_rejects_unsafe_file_ids(file_id: str) -> None:
+    with pytest.raises(ValidationError) as error:
+        TemplateConfig(file_id=file_id, coords=WplacePixelCoords(0, 0, 0, 0))
+
+    assert any(item["loc"] == ("file_id",) for item in error.value.errors(include_input=False))
+
+
+@pytest.mark.parametrize(
+    "coords",
+    [
+        WplacePixelCoords(2048, 0, 0, 0),
+        {"tlx": 2048, "tly": 0, "pxx": 0, "pxy": 0},
+    ],
+)
+def test_template_rejects_out_of_range_coordinate_inputs(coords: WplacePixelCoords | dict[str, int]) -> None:
+    with pytest.raises(ValidationError) as error:
+        TemplateConfig.model_validate({"file_id": "fixture", "coords": coords})
+
+    assert any(item["loc"] == ("coords",) for item in error.value.errors(include_input=False))
+
+
+@pytest.mark.parametrize("values", [(0, 0, 0, 0), (2047, 2047, 999, 999)])
+def test_template_accepts_coordinate_boundaries_and_plain_file_ids(values: tuple[int, int, int, int]) -> None:
+    template = TemplateConfig(file_id=" fixture with.dots ", coords=WplacePixelCoords(*values))
+
+    assert template.coords.as_tuple() == values
+    assert template.file.name == "fixture with.dots.png"
 
 
 @pytest.fixture

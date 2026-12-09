@@ -27,6 +27,11 @@ def _load_language(language: LanguageCode) -> Translations:
     return {key: value for key, value in loaded.items() if isinstance(key, str) and isinstance(value, str)}
 
 
+def field_text_key(path: tuple[str, ...], part: Literal["label", "help", "placeholder"]) -> str:
+    """Use canonical config paths, without list indices, for field text."""
+    return f"config.fields.{'.'.join(path)}.{part}"
+
+
 class Lang:
     _translations: ClassVar[dict[LanguageCode, Translations]] = {}
     _current_language: LanguageCode = _DEFAULT_LANGUAGE
@@ -63,6 +68,13 @@ class Lang:
         self._ensure_loaded(target)
         self._current_language = target
         return self._current_language
+
+    def has_translation(self, key: str) -> bool:
+        """Use the same language fallback as translate(), without returning the key."""
+        return bool(
+            self._get_translations(self._current_language).get(key)
+            or self._get_translations(_DEFAULT_LANGUAGE).get(key)
+        )
 
     def translate(self, key: str, **kwargs: object) -> str:
         text = self._ensure_key(key)

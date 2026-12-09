@@ -1,0 +1,265 @@
+import pytest
+
+import app.config as config_module
+from app.gui.config.fields import FieldPath, RawValue
+from app.gui.config.session import ConfigEditSession
+from app.gui.config.validation import validate_session
+from app.schemas import PurchaseChargeConfig, PurchaseMaxChargeConfig, WplaceCredentials
+
+
+def _user(identifier: str, *, token: str = "cookie-value") -> dict[str, RawValue]:  # noqa: S107
+    return {
+        "identifier": identifier,
+        "credentials": {"token": token, "cf_clearance": "clearance-value"},
+        "template": {
+            "file_id": f"template-{identifier}",
+            "coords": {"tlx": 1, "tly": 2, "pxx": 3, "pxy": 4},
+        },
+        "preferred_colors": [],
+        "selected_area": [5, 6, 7, 8],
+        "auto_purchase": {
+            "type": "max_charges",
+            "target_max": 450,
+            "retain_droplets": 1250,
+        },
+        "paint_input_mode": "space_drag_retrace",
+        "min_paint_charges": 17,
+        "max_paint_charges": 70,
+    }
+
+
+def _raw(*users: dict[str, RawValue]) -> dict[str, RawValue]:
+    return {
+        "browser": "firefox",
+        "proxy": "http://127.0.0.1:8080",
+        "log_level": "INFO",
+        "check_update": False,
+        "disable_notifications": True,
+        "language": "en_US",
+        "users": list(users),
+    }
+
+
+@pytest.mark.parametrize(
+    ("missing", "expected"),
+    [
+        (("identifier",), (("identifier",),)),
+        (("template", "coords"), (("template", "coords"),)),
+        (("credentials", "token"), (("credentials", "token"),)),
+        (("template", "file_id"), (("template", "file_id"),)),
+        (("credentials",), (("credentials", "token"),)),
+        (("template",), (("template", "file_id"), ("template", "coords"))),
+    ],
+)
+def test_loaded_user_missing_required_fields_remains_invalid(
+    missing: FieldPath, expected: tuple[FieldPath, ...]
+) -> None:
+    raw_user = _user("existing-user")
+    parent = raw_user
+    for part in missing[:-1]:
+        child = parent[part]
+        assert isinstance(child, dict)
+        parent = child
+    del parent[missing[-1]]
+
+    session = ConfigEditSession(_raw(raw_user))
+    result = validate_session(session)
+
+    assert not result.success
+    assert result.config is None
+    assert {issue.path for issue in result.issues} == set(expected)
+    assert all(session.users[0].fields[path] == "" for path in expected)
+    assert not session.has_unsaved_changes()
+
+
+def test_loaded_user_missing_optional_fields_uses_model_defaults() -> None:
+    raw_user: dict[str, RawValue] = {
+        "identifier": "existing-user",
+        "credentials": {"token": "cookie-value"},
+        "template": {"file_id": "template", "coords": {"tlx": 1, "tly": 2, "pxx": 3, "pxy": 4}},
+    }
+    raw = _raw(raw_user)
+
+    result = validate_session(ConfigEditSession(raw))
+
+    assert result.success
+    assert result.config == config_module.Config.model_validate(raw)
+
+
+@pytest.mark.parametrize(
+    ("coords", "expected"),
+    [
+        ({"tlx": "1", "tly": "2", "pxx": "3", "pxy": "4"}, "(Tl X: 1, Tl Y: 2, Px X: 3, Px Y: 4)"),
+        ({"tlx": 1, "tly": 2, "pxx": 3}, {"tlx": 1, "tly": 2, "pxx": 3}),
+        (
+            {"tlx": 1, "tly": 2, "pxx": "invalid", "pxy": 4},
+            {"tlx": 1, "tly": 2, "pxx": "invalid", "pxy": 4},
+        ),
+    ],
+)
+def test_loaded_coordinates_preserve_invalid_drafts(coords: RawValue, expected: RawValue) -> None:
+    raw_user = _user("coordinate-user")
+    template = raw_user["template"]
+    assert isinstance(template, dict)
+    template["coords"] = coords
+
+    session = ConfigEditSession(_raw(raw_user))
+
+    assert session.get_user("user-1").fields[("template", "coords")] == expected
+    assert not session.has_unsaved_changes()
+
+
+def test_invalid_coordinates_and_area_survive_user_switching() -> None:
+    session = ConfigEditSession(_raw(_user("first"), _user("second")))
+    session.set_value("user-1", ("template", "coords"), "not a coordinate")
+    session.set_value("user-1", ("selected_area",), "1,2,nope,4")
+    session.selected_key = "user-2"
+
+    assert session.selected_key == "user-2"
+    assert session.get_user("user-1").fields[("template", "coords")] == "not a coordinate"
+    assert session.get_user("user-1").fields[("selected_area",)] == "1,2,nope,4"
+
+    result = validate_session(session)
+    assert not result.success
+    assert {(issue.user_key, issue.path) for issue in result.issues} >= {
+        ("user-1", ("template", "coords")),
+        ("user-1", ("selected_area",)),
+    }
+
+
+def test_session_snapshot_is_isolated_from_edits() -> None:
+    session = ConfigEditSession(_raw(_user("snapshot-user")))
+    snapshot = session.snapshot()
+    snapshot.set_value("user-1", ("identifier",), "snapshot-only")
+
+    assert session.get_user("user-1").fields[("identifier",)] == "snapshot-user"
+    assert not session.has_unsaved_changes()
+    assert snapshot.has_unsaved_changes()
+
+
+def test_user_removal_keeps_selection_safe_and_new_keys_stable() -> None:
+    session = ConfigEditSession(_raw(_user("one"), _user("two")))
+    session.selected_key = "user-2"
+    session.remove_user("user-2")
+
+    assert [user.key for user in session.users] == ["user-1"]
+    assert session.selected_key == "user-1"
+    added = session.add_user()
+    assert added.key == "user-3"
+    assert session.selected_key == "user-3"
+    assert added.fields[("identifier",)] == "user-1"
+
+    session.remove_user("user-1")
+    assert session.selected_key == "user-3"
+    with pytest.raises(ValueError, match="at least one user must remain"):
+        session.remove_user("user-3")
+
+
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [("", None), ("0", 0), ("450", 450)],
+)
+def test_purchase_target_normalization_preserves_raw_draft(target: RawValue, expected: int | None) -> None:
+    session = ConfigEditSession(_raw(_user("target-user")))
+    purchase: dict[str, RawValue] = {"type": "max_charges", "target_max": target, "retain_droplets": "1250"}
+    session.set_value("user-1", ("auto_purchase",), purchase)
+
+    result = validate_session(session)
+
+    assert result.success
+    assert result.config is not None
+    saved = result.config.users[0].auto_purchase
+    assert isinstance(saved, PurchaseMaxChargeConfig)
+    assert saved.target_max == expected
+    assert saved.retain_droplets == 1250
+    assert session.get_user("user-1").fields[("auto_purchase",)] == purchase
+
+
+def test_negative_purchase_target_reports_field_error_without_discarding_draft() -> None:
+    session = ConfigEditSession(_raw(_user("target-user")))
+    purchase: dict[str, RawValue] = {"type": "max_charges", "target_max": "-1", "retain_droplets": "1250"}
+    session.set_value("user-1", ("auto_purchase",), purchase)
+
+    result = validate_session(session)
+
+    assert not result.success
+    assert result.config is None
+    assert [(issue.user_key, issue.path) for issue in result.issues] == [("user-1", ("auto_purchase", "target_max"))]
+    assert session.get_user("user-1").fields[("auto_purchase",)] == purchase
+
+
+@pytest.mark.parametrize("mode", ["max_charges", "charges"])
+def test_negative_retained_droplets_reports_field_error_without_discarding_draft(mode: str) -> None:
+    session = ConfigEditSession(_raw(_user("purchase-user")))
+    purchase: dict[str, RawValue] = {"type": mode, "target_max": "450", "retain_droplets": "-1"}
+    session.set_value("user-1", ("auto_purchase",), purchase)
+
+    result = validate_session(session)
+
+    assert not result.success
+    assert result.config is None
+    assert [(issue.user_key, issue.path) for issue in result.issues] == [
+        ("user-1", ("auto_purchase", "retain_droplets"))
+    ]
+    assert session.get_user("user-1").fields[("auto_purchase",)] == purchase
+
+
+@pytest.mark.parametrize("value", ["placeholder-cookie", " placeholder-cookie "])
+def test_credentials_preserve_nonblank_cookie_values(value: str) -> None:
+    credentials = WplaceCredentials(token=value)
+
+    assert credentials.to_pw_cookies()[0]["value"] == value
+
+
+@pytest.mark.parametrize("mode", ["none", "charges"])
+def test_inactive_purchase_target_does_not_block_saving(mode: str) -> None:
+    session = ConfigEditSession(_raw(_user("target-user")))
+    purchase: dict[str, RawValue] = {"type": mode, "target_max": "-1", "retain_droplets": "1250"}
+    session.set_value("user-1", ("auto_purchase",), purchase)
+
+    result = validate_session(session)
+
+    assert result.success
+    assert result.config is not None
+    saved = result.config.users[0].auto_purchase
+    if mode == "none":
+        assert saved is None
+    else:
+        assert isinstance(saved, PurchaseChargeConfig)
+        assert saved.retain_droplets == 1250
+    assert session.get_user("user-1").fields[("auto_purchase",)] == purchase
+
+
+def test_empty_token_is_rejected_without_token_content_in_issues() -> None:
+    raw_user = _user("token-user", token="")
+    session = ConfigEditSession(_raw(raw_user))
+    result = validate_session(session)
+
+    assert not result.success
+    assert [(issue.user_key, issue.path) for issue in result.issues] == [("user-1", ("credentials", "token"))]
+    assert all("cookie-value" not in issue.message for issue in result.issues)
+    assert all("clearance-value" not in issue.message for issue in result.issues)
+
+
+def test_invalid_token_payload_is_not_echoed() -> None:
+    raw_user = _user("token-user")
+    credentials = raw_user["credentials"]
+    assert isinstance(credentials, dict)
+    credentials["token"] = {"value": "private-token-value"}
+    session = ConfigEditSession(_raw(raw_user))
+    result = validate_session(session)
+
+    assert not result.success
+    assert any(issue.path == ("credentials", "token") for issue in result.issues)
+    assert all("private-token-value" not in issue.message for issue in result.issues)
+
+
+def test_duplicate_identifiers_report_each_stable_user_key() -> None:
+    session = ConfigEditSession(_raw(_user("duplicate"), _user(" duplicate ")))
+
+    result = validate_session(session)
+
+    assert not result.success
+    duplicate_issues = [issue for issue in result.issues if issue.path == ("identifier",)]
+    assert {issue.user_key for issue in duplicate_issues} == {"user-1", "user-2"}
+    assert all("duplicate" in issue.message.lower() for issue in duplicate_issues)
