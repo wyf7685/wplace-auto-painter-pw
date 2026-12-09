@@ -18,6 +18,7 @@ lazy from urllib.parse import urlparse
 
 lazy from playwright._impl._driver import compute_driver_executable, get_driver_env
 
+from app.utils import with_semaphore
 lazy from app.log import escape_tag, logger
 lazy from app.utils import subprocess_options
 
@@ -102,7 +103,7 @@ async def read_stream(
     if stream is None:
         return ""
 
-    output = []  # 存储读取到的文本内容
+    output = []
 
     while True:
         try:
@@ -131,6 +132,7 @@ async def read_stream(
     return "\n".join(output)
 
 
+@with_semaphore(1)
 async def install_playwright_browser(browser: str, timeout: float = 300.0) -> bool:  # noqa: ASYNC109
     """Install *browser* via ``playwright install --with-deps``.
 
