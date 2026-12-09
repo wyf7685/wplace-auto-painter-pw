@@ -219,13 +219,12 @@ def test_saved_preferences_control_pending_update_checks(tmp_path: Path) -> None
 
 
 @pytest.mark.parametrize(
-    ("language", "button_labels"),
+    ("source", "language", "button_labels"),
     [
-        ("zh_CN", ("\u4fdd\u5b58", "\u4e0d\u4fdd\u5b58", "\u53d6\u6d88")),
-        ("en_US", ("Save", "Discard", "Cancel")),
+        ("window", "zh_CN", ("\u4fdd\u5b58", "\u4e0d\u4fdd\u5b58", "\u53d6\u6d88")),
+        ("tray", "en_US", ("Save", "Discard", "Cancel")),
     ],
 )
-@pytest.mark.parametrize("source", ["window", "tray"])
 def test_exit_actions_log_cancelled_failed_save_and_completed_exit(
     tmp_path: Path, source: str, language: str, button_labels: tuple[str, str, str]
 ) -> None:

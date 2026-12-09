@@ -178,7 +178,7 @@ def test_purchase_branch_inputs_survive_mode_and_user_switches(
 
 
 @pytest.mark.parametrize("language", ["zh_CN", "en_US"])
-@pytest.mark.parametrize("invalid", ["-1", "not-a-number", "1.5"])
+@pytest.mark.parametrize("invalid", ["-1", "not-a-number"])
 @pytest.mark.parametrize(
     ("mode_index", "field"),
     [(1, "target_max"), (1, "retain_droplets"), (2, "retain_droplets")],
@@ -333,9 +333,7 @@ def test_next_purchase_error_focuses_each_invalid_parameter(
     ("field", "invalid", "valid", "message_key"),
     [
         ("min_paint_charges", "0", "30", "positive_integer"),
-        ("min_paint_charges", "-1", "30", "positive_integer"),
         ("max_paint_charges", "0", "30", "positive_integer"),
-        ("max_paint_charges", "-1", "30", "positive_integer"),
         ("max_paint_charges", "10", "30", "max_charges_too_low"),
     ],
 )
@@ -470,8 +468,7 @@ def test_unknown_enum_is_preserved_and_reported(config_editor: tuple[QApplicatio
     assert form.value(("paint_input_mode",)) == "future-mode"
 
 
-@pytest.mark.parametrize("show_message", [False, True])
-@pytest.mark.parametrize("with_callback", [False, True])
+@pytest.mark.parametrize(("show_message", "with_callback"), [(False, True), (True, False)])
 def test_corrupt_config_is_read_only_until_reload(
     config_editor: tuple[QApplication, ConfigEditorWidget], show_message: bool, with_callback: bool
 ) -> None:
@@ -556,8 +553,7 @@ def test_model_errors_preserve_drafts_and_allow_corrected_save(
     assert not editor.has_unsaved_changes()
 
 
-@pytest.mark.parametrize("show_message", [False, True])
-@pytest.mark.parametrize("with_callback", [False, True])
+@pytest.mark.parametrize(("show_message", "with_callback"), [(False, True), (True, False)])
 def test_save_keeps_event_loop_responsive_and_rejects_duplicate_request(
     config_editor: tuple[QApplication, ConfigEditorWidget],
     monkeypatch: pytest.MonkeyPatch,

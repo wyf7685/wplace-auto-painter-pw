@@ -82,7 +82,7 @@ def test_post_purchase_reports_cloudflare_challenge() -> None:
         run_post_purchase({"status": 403, "body": "challenge", "cfMitigated": "challenge"})
 
 
-@pytest.mark.parametrize(("target", "expected_amount"), [(None, 10), (0, 0), (104, 0), (105, 1), (450, 10)])
+@pytest.mark.parametrize(("target", "expected_amount"), [(None, 100), (0, 0), (104, 0), (105, 1), (450, 70)])
 def test_max_charge_purchase_respects_target(
     monkeypatch: pytest.MonkeyPatch, target: int | None, expected_amount: int
 ) -> None:
@@ -95,7 +95,7 @@ def test_max_charge_purchase_respects_target(
     user_info = WplaceUserInfo.model_validate(
         {
             "charges": {"cooldownMs": 2_000, "count": 30, "max": 100},
-            "droplets": 5_000,
+            "droplets": 50_000,
             "extraColorsBitmap": 0,
             "flagsBitmap": "",
             "id": 123,

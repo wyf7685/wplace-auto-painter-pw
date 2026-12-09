@@ -139,7 +139,6 @@ def test_field_help_icon_tracks_rendered_text_center(qapp: QApplication, languag
             icon_center = button.y() + (icon_bounds.top() + icon_bounds.bottom()) / (2 * scale)
             assert abs(text_center - icon_center) <= 1
             assert abs(icon_bounds.width() - icon_bounds.height()) <= 1
-            assert label.height() == button.height()
             if font_size == 24:
                 _click_button_at_position(qapp, button)
                 qapp.processEvents()

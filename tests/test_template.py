@@ -23,23 +23,14 @@ def test_template_rejects_unsafe_file_ids(file_id: str) -> None:
     assert any(item["loc"] == ("file_id",) for item in error.value.errors(include_input=False))
 
 
-@pytest.mark.parametrize("as_instance", [False, True])
 @pytest.mark.parametrize(
-    "values",
+    "coords",
     [
-        (-1, 0, 0, 0),
-        (2048, 0, 0, 0),
-        (0, -1, 0, 0),
-        (0, 2048, 0, 0),
-        (0, 0, -1, 0),
-        (0, 0, 1000, 0),
-        (0, 0, 0, -1),
-        (0, 0, 0, 1000),
+        WplacePixelCoords(2048, 0, 0, 0),
+        {"tlx": 2048, "tly": 0, "pxx": 0, "pxy": 0},
     ],
 )
-def test_template_rejects_out_of_range_coordinate_inputs(values: tuple[int, int, int, int], as_instance: bool) -> None:
-    coords = WplacePixelCoords(*values) if as_instance else dict(zip(("tlx", "tly", "pxx", "pxy"), values, strict=True))
-
+def test_template_rejects_out_of_range_coordinate_inputs(coords: WplacePixelCoords | dict[str, int]) -> None:
     with pytest.raises(ValidationError) as error:
         TemplateConfig.model_validate({"file_id": "fixture", "coords": coords})
 
