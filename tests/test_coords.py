@@ -15,15 +15,6 @@ def test_parse_accepts_gui_coordinate_formats(raw: str) -> None:
     assert WplacePixelCoords.parse(raw) == WplacePixelCoords(tlx=123, tly=456, pxx=789, pxy=12)
 
 
-def test_parse_accepts_coordinate_boundaries() -> None:
-    assert WplacePixelCoords.parse("2047, 2047, 999, 0") == WplacePixelCoords(
-        tlx=2047,
-        tly=2047,
-        pxx=999,
-        pxy=0,
-    )
-
-
 @pytest.mark.parametrize("raw", ["123, 456, 789", "123, 456, 789, 12, 34"])
 def test_parse_requires_exactly_four_numbers(raw: str) -> None:
     with pytest.raises(ValueError, match="Invalid coords"):

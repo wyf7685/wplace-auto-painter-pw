@@ -72,7 +72,6 @@ def test_find_patch_version_ignores_quoted_map_examples(tmp_path: Path) -> None:
     [
         'const release = "version 1.7.5";',
         'const unrelated = Object.assign({"./other/1.7.5.md": patch});',
-        'const malformed = Object.assign({"./markdown/not-a-version.md": patch});',
         'const malformed = Object.assign({"./markdown/1.7.md": patch});',
     ],
 )

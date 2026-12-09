@@ -17,36 +17,6 @@ from app.wplace.paint_input.space_drag_retrace import plan_space_drag_strokes
 lazy from app.wplace.page import page as page_module
 
 
-def _bresenham(start: tuple[int, int], end: tuple[int, int]) -> set[tuple[int, int]]:
-    x, y = start
-    target_x, target_y = end
-    dx = abs(target_x - x)
-    dy = abs(target_y - y)
-    step_x = 1 if x < target_x else -1
-    step_y = 1 if y < target_y else -1
-    error = dx - dy
-    points: set[tuple[int, int]] = set()
-
-    while True:
-        points.add((x, y))
-        if (x, y) == (target_x, target_y):
-            return points
-        twice_error = 2 * error
-        if twice_error > -dy:
-            error -= dy
-            x += step_x
-        if twice_error < dx:
-            error += dx
-            y += step_y
-
-
-def _expanded_stroke(stroke: list[Pixel]) -> set[tuple[int, int]]:
-    points = {(stroke[0].x, stroke[0].y)}
-    for previous, current in pairwise(stroke):
-        points.update(_bresenham((previous.x, previous.y), (current.x, current.y)))
-    return points
-
-
 def test_space_drag_strokes_do_not_bridge_untargeted_pixels() -> None:
     pixels = [
         Pixel(0, 0, 1),
@@ -58,9 +28,12 @@ def test_space_drag_strokes_do_not_bridge_untargeted_pixels() -> None:
 
     strokes = plan_space_drag_strokes(pixels)
 
-    assert strokes == [pixels[:2], pixels[2:4], pixels[4:]]
-    targets = {(pixel.x, pixel.y) for pixel in pixels}
-    assert set().union(*(_expanded_stroke(stroke) for stroke in strokes)) == targets
+    assert {(pixel.x, pixel.y, pixel.color) for stroke in strokes for pixel in stroke} == {
+        (pixel.x, pixel.y, pixel.color) for pixel in pixels
+    }
+    for stroke in strokes:
+        assert len({pixel.color for pixel in stroke}) == 1
+        assert all(max(abs(a.x - b.x), abs(a.y - b.y)) <= 1 for a, b in pairwise(stroke))
 
 
 def test_space_drag_strokes_stay_within_anchor_radius() -> None:

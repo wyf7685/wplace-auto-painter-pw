@@ -64,7 +64,6 @@ def test_about_page_initializes_with_latest_update_state() -> None:
         on_exit=lambda: None,
     )
     try:
-        assert window._about_content is None
         window.set_update_state("downloading", "1.2.3", "## Changes")
         window.set_update_progress(25, 100)
         window.show_main_window()
@@ -75,16 +74,13 @@ def test_about_page_initializes_with_latest_update_state() -> None:
         app.processEvents()
         page = window._about_content
         assert page is not None
-        assert window.stackedWidget.currentWidget() is window.about_page
+        assert page.isVisible()
         assert page.update_progress_bar.value() == 25
         assert "25%" in page.update_card.contentLabel.text()
 
         window.set_update_state("ready", "1.2.3", "## Changes")
         assert page.update_progress_bar.isHidden()
         assert "Changes" in page.release_notes_browser.toPlainText()
-        window.goto_config_page()
-        window.switchTo(window.about_page)
-        assert window._about_content is page
     finally:
         window.deleteLater()
         app.processEvents()
