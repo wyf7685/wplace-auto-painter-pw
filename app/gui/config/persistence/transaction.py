@@ -1,4 +1,8 @@
-"""Own template staging, installation, cleanup, and compensating rollback."""
+"""Back up directory entries without dereferencing their final component.
+
+Backups live beside targets, preserving relative symlink destinations. Recovery
+checks backup entries even when a move takes effect before reporting failure.
+"""
 
 from dataclasses import dataclass
 lazy import os
@@ -55,6 +59,10 @@ def _discard_temporary(paths: Iterable[Path]) -> None:
             path.unlink(missing_ok=True)
 
 
+def _entry_exists(path: Path) -> bool:
+    return path.exists() or path.is_symlink()
+
+
 @dataclass(slots=True)
 class TemplateChange:
     template: TemplatePlan
@@ -101,13 +109,16 @@ class TemplateTransaction:
         for change in self.changes:
             template = change.template
             try:
-                if template.target.exists() or template.target.is_symlink():
+                if _entry_exists(template.target):
+                    if template.target.is_dir() and not template.target.is_symlink():
+                        raise IsADirectoryError(f"Template target is a directory: {template.target}")
                     change.backup = _write_temp(
-                        self.directory,
-                        prefix=f".{template.file_id}.",
-                        suffix=".backup",
-                        data=template.target.read_bytes(),
+                        self.directory, prefix=f".{template.file_id}.", suffix=".backup", data=b""
                     )
+                    change.backup.unlink()
+                    # Record before moving: the move can succeed and then raise.
+                    change.attempted = True
+                    template.target.replace(change.backup)
                 # Replacement can take effect before reporting failure.
                 change.attempted = True
                 change.stage.replace(template.target)
@@ -121,7 +132,7 @@ class TemplateTransaction:
                 continue
             target, backup = change.template.target, change.backup
             try:
-                if backup is not None:
+                if backup is not None and _entry_exists(backup):
                     backup.replace(target)
                     change.backup = None
                 elif not change.stage.exists():

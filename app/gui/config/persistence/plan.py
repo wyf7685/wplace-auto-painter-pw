@@ -21,7 +21,8 @@ def _source_for(user: UserDraft) -> str:
 
 
 def _target_identity(templates_dir: Path, file_id: str) -> str:
-    return os.path.normcase(str((templates_dir / f"{file_id}.png").resolve()))
+    # Installation replaces the final directory entry, not its symlink referent.
+    return os.path.normcase(str(templates_dir.resolve() / f"{file_id}.png"))
 
 
 def image_dimensions(data: bytes) -> tuple[int, int] | None:

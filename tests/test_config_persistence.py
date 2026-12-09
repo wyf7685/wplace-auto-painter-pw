@@ -438,3 +438,225 @@ def test_later_import_failure_rolls_back_all_attempted_targets(
     assert config_file.read_bytes() == b"old config"
     assert Config._cache is cached
     assert sorted(path.name for path in templates_dir.iterdir()) == ["first.png"]
+
+
+def _symlink_to(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Creating symbolic links requires Windows privileges.")
+        raise
+
+
+@pytest.mark.parametrize("reverse_users", [False, True])
+def test_link_and_referent_accept_independent_imports(tmp_path: Path, reverse_users: bool) -> None:
+    templates_dir = tmp_path / "templates"
+    templates_dir.mkdir()
+    actual = templates_dir / "actual.png"
+    alias = templates_dir / "alias.png"
+    actual.write_bytes(_png(1, 1))
+    _symlink_to(alias, Path(actual.name))
+    alias_source = tmp_path / "alias-source.png"
+    actual_source = tmp_path / "actual-source.png"
+    alias_image, actual_image = _png(2, 2), _png(3, 3)
+    alias_source.write_bytes(alias_image)
+    actual_source.write_bytes(actual_image)
+    session = _session(file_id="alias", source=alias_source, selected_area=(1, 0, 1, 1))
+    second = session.add_user()
+    session.set_value(second.key, ("identifier",), "actual-user")
+    session.set_value(second.key, ("credentials", "token"), "not-a-real-token")
+    session.set_value(second.key, ("template", "file_id"), "actual")
+    session.set_value(second.key, ("_template_source",), str(actual_source))
+    session.set_value(second.key, ("selected_area",), "2,0,1,1")
+    if reverse_users:
+        session.users.reverse()
+    config_file = tmp_path / "config.json"
+
+    result = _save(session, config_file, templates_dir)
+
+    assert result.success
+    assert not alias.is_symlink()
+    assert alias.read_bytes() == alias_image
+    assert actual.read_bytes() == actual_image
+    saved = json.loads(config_file.read_text("utf-8"))
+    assert {user["template"]["file_id"]: user["selected_area"] for user in saved["users"]} == {
+        "alias": [1, 0, 1, 1],
+        "actual": [2, 0, 1, 1],
+    }
+    assert sorted(path.name for path in templates_dir.iterdir()) == ["actual.png", "alias.png"]
+
+
+@pytest.mark.parametrize("reverse_users", [False, True])
+def test_link_import_does_not_supply_referent_selection_dimensions(tmp_path: Path, reverse_users: bool) -> None:
+    templates_dir = tmp_path / "templates"
+    templates_dir.mkdir()
+    actual = templates_dir / "actual.png"
+    alias = templates_dir / "alias.png"
+    original = _png(1, 1)
+    actual.write_bytes(original)
+    _symlink_to(alias, Path(actual.name))
+    source = tmp_path / "source.png"
+    source.write_bytes(_png(2, 2))
+    session = _session(file_id="alias", source=source)
+    second = session.add_user()
+    session.set_value(second.key, ("identifier",), "actual-user")
+    session.set_value(second.key, ("credentials", "token"), "not-a-real-token")
+    session.set_value(second.key, ("template", "file_id"), "actual")
+    session.set_value(second.key, ("selected_area",), "1,0,1,1")
+    if reverse_users:
+        session.users.reverse()
+    config_file = tmp_path / "config.json"
+
+    result = _save(session, config_file, templates_dir)
+
+    assert [(issue.user_key, issue.path) for issue in result.issues] == [(second.key, ("selected_area",))]
+    assert alias.is_symlink()
+    assert alias.readlink() == Path(actual.name)
+    assert actual.read_bytes() == original
+    assert not config_file.exists()
+
+
+@pytest.mark.parametrize("entry_kind", ["file", "symlink", "dangling_symlink"])
+@pytest.mark.parametrize(
+    ("failure_phase", "after_effect"),
+    [("backup", False), ("backup", True), ("install", False), ("install", True), ("config", False)],
+)
+def test_failed_save_restores_original_directory_entry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    entry_kind: str,
+    failure_phase: str,
+    after_effect: bool,
+) -> None:
+    templates_dir = tmp_path / "templates"
+    templates_dir.mkdir()
+    target = templates_dir / "shared.png"
+    referent = tmp_path / "original.png"
+    original = _png(1, 1)
+    link_target = Path("..") / referent.name
+    if entry_kind == "file":
+        target.write_bytes(original)
+    else:
+        if entry_kind == "symlink":
+            referent.write_bytes(original)
+        _symlink_to(target, link_target)
+    source = tmp_path / "source.png"
+    source.write_bytes(_png(2, 2))
+    session = _session(file_id="shared", source=source)
+    cached = validate_session(session).config
+    assert cached is not None
+    monkeypatch.setattr(Config, "_cache", cached)
+    config_file = tmp_path / "config.json"
+    config_file.write_bytes(b"old config")
+    replace = config_module.os.replace
+
+    def fail_operation(source_path: str | Path, destination: str | Path) -> None:
+        source_path, destination = Path(source_path), Path(destination)
+        should_fail = (
+            (failure_phase == "backup" and source_path == target and destination.suffix == ".backup")
+            or (failure_phase == "install" and source_path.suffix == ".stage" and destination == target)
+            or (failure_phase == "config" and destination == config_file)
+        )
+        if should_fail:
+            if after_effect:
+                replace(source_path, destination)
+            raise OSError(f"{failure_phase} operation failed")
+        replace(source_path, destination)
+
+    monkeypatch.setattr(config_module.os, "replace", fail_operation)
+
+    result = _save(session, config_file, templates_dir)
+
+    assert not result.success
+    assert f"{failure_phase} operation failed" in result.issues[0].message
+    if entry_kind == "file":
+        assert not target.is_symlink()
+        assert target.read_bytes() == original
+    else:
+        assert target.is_symlink()
+        assert target.readlink() == link_target
+        if entry_kind == "symlink":
+            assert referent.read_bytes() == original
+        else:
+            assert not referent.exists()
+            assert not target.exists()
+    assert config_file.read_bytes() == b"old config"
+    assert Config._cache is cached
+    assert sorted(path.name for path in templates_dir.iterdir()) == ["shared.png"]
+
+
+@pytest.mark.parametrize("dangling", [False, True])
+def test_failed_link_restore_preserves_original_link_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dangling: bool
+) -> None:
+    templates_dir = tmp_path / "templates"
+    templates_dir.mkdir()
+    target = templates_dir / "shared.png"
+    referent = tmp_path / "original.png"
+    original = _png(1, 1)
+    if not dangling:
+        referent.write_bytes(original)
+    link_target = Path("..") / referent.name
+    _symlink_to(target, link_target)
+    source = tmp_path / "source.png"
+    replacement = _png(2, 2)
+    source.write_bytes(replacement)
+    session = _session(file_id="shared", source=source)
+    cached = validate_session(session).config
+    assert cached is not None
+    monkeypatch.setattr(Config, "_cache", cached)
+    config_file = tmp_path / "config.json"
+    config_file.write_bytes(b"old config")
+    replace = config_module.os.replace
+
+    def fail_commit_and_restore(source_path: str | Path, destination: str | Path) -> None:
+        if Path(destination) == config_file:
+            raise OSError("config commit refused")
+        if Path(source_path).suffix == ".backup" and Path(destination) == target:
+            raise OSError("link restoration refused")
+        replace(source_path, destination)
+
+    monkeypatch.setattr(config_module.os, "replace", fail_commit_and_restore)
+
+    result = _save(session, config_file, templates_dir)
+
+    assert not result.success
+    assert "link restoration refused" in result.issues[0].message
+    backups = [path for path in templates_dir.iterdir() if path.suffix == ".backup"]
+    assert len(backups) == 1
+    assert backups[0].is_symlink()
+    assert backups[0].readlink() == link_target
+    assert str(backups[0]) in result.issues[0].message
+    assert not target.is_symlink()
+    assert target.read_bytes() == replacement
+    if not dangling:
+        assert referent.read_bytes() == original
+    else:
+        assert not referent.exists()
+    assert config_file.read_bytes() == b"old config"
+    assert Config._cache is cached
+
+
+def test_import_does_not_move_existing_template_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    templates_dir = tmp_path / "templates"
+    target = templates_dir / "shared.png"
+    target.mkdir(parents=True)
+    marker = target / "user-file"
+    marker.write_bytes(b"keep")
+    source = tmp_path / "source.png"
+    source.write_bytes(_png())
+    config_file = tmp_path / "config.json"
+
+    session = _session(file_id="shared", source=source)
+    cached = validate_session(session).config
+    assert cached is not None
+    monkeypatch.setattr(Config, "_cache", cached)
+
+    result = _save(session, config_file, templates_dir)
+
+    assert not result.success
+    assert target.is_dir()
+    assert marker.read_bytes() == b"keep"
+    assert not config_file.exists()
+    assert sorted(path.name for path in templates_dir.iterdir()) == ["shared.png"]
