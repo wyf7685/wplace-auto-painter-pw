@@ -3,7 +3,7 @@ from typing import override
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import QVBoxLayout, QWidget
-from qfluentwidgets import BodyLabel, ElevatedCardWidget, SmoothScrollArea, StrongBodyLabel
+from qfluentwidgets import BodyLabel, SimpleCardWidget, SmoothScrollArea, StrongBodyLabel
 
 from app.i18n import tr
 
@@ -41,7 +41,7 @@ class ConfigForm(QWidget):
         groups: dict[FieldGroup, QVBoxLayout] = {}
         for spec in specs:
             if spec.group not in groups:
-                card = ElevatedCardWidget(host)
+                card = SimpleCardWidget(host)
                 layout = QVBoxLayout(card)
                 layout.setContentsMargins(16, 14, 16, 14)
                 layout.setSpacing(8)
