@@ -23,7 +23,7 @@ class Config(BaseModel):
 
     users: list[UserConfig] = Field(description="List of user configurations")
     browser: Literal["chromium", "firefox", "webkit", "chrome", "msedge"] = Field(
-        description="Playwright browser type to use"
+        default="chromium", description="Playwright browser type to use"
     )
     proxy: str | None = Field(default=None, description="Optional proxy server URL to access wplace")
     log_level: Literal["TRACE", "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = Field(

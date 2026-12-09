@@ -7,7 +7,7 @@ from qfluentwidgets import BodyLabel, SimpleCardWidget, SmoothScrollArea, Strong
 
 from app.i18n import tr
 
-from .adapters import FieldAdapter, create_adapter
+from .adapters import FieldAdapter
 from .fields import FieldGroup, FieldPath, FieldSpec, RawValue
 from .help_hint import help_field_label
 from .validation import ValidationIssue
@@ -50,13 +50,13 @@ class ConfigForm(QWidget):
                 groups_layout.addWidget(card)
             layout = groups[spec.group]
             label = help_field_label(spec.label_key, spec.help_key, host)
-            adapter = create_adapter(spec, host)
+            adapter = FieldAdapter.of(spec, host)
             error = BodyLabel()
             error.setWordWrap(True)
             error.setTextFormat(Qt.TextFormat.PlainText)
             error.setVisible(False)
-            layout.addWidget(label)
             layout.addWidget(adapter)
+            layout.addWidget(label)
             layout.addWidget(error)
             layout.addSpacing(6)
             self.adapters[spec.path] = adapter

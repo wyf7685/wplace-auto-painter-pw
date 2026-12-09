@@ -159,6 +159,11 @@ def test_purchase_branch_inputs_survive_mode_and_user_switches(
     _, editor = config_editor
     first = editor.session.users[0].key
     purchase = cast("PurchaseAdapter", editor.user_detail_card.adapters[("auto_purchase",)])
+    assert [purchase.mode.itemText(index) for index in range(purchase.mode.count())] == [
+        tr("config.choice.auto_purchase.none"),
+        tr("config.choice.auto_purchase.max_charges"),
+        tr("config.choice.auto_purchase.charges"),
+    ]
     purchase.mode.setCurrentIndex(1)
     purchase.target.setText("123")
     purchase.retain.setText("456")

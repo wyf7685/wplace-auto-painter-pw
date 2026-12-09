@@ -1,16 +1,19 @@
+from annotationlib import Format
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from types import NoneType
-from typing import Literal, get_args
+from typing import TYPE_CHECKING, Literal, LiteralString, TypeAliasType, get_args, overload
 
-from bot7685_ext.wplace.consts import ALL_COLORS
-lazy from pydantic import BaseModel
+from bot7685_ext.wplace.consts import ALL_COLORS, ColorName
+lazy from pydantic import BaseModel, SecretStr
 lazy from pydantic.fields import FieldInfo
 
 from app.config import Config
 from app.i18n import field_text_key
-from app.schemas import TemplateConfig, UserConfig, WplaceCredentials, WplacePixelCoords
+from app.schemas import UserConfig
+lazy from app.schemas import TemplateConfig, WplaceCredentials, WplacePixelCoords
+lazy from app.schemas.user import PurchaseConfig
 
 from .field_proxy import model_proxy, retrieve_field
 
@@ -57,6 +60,9 @@ class FieldKind(StrEnum):
 @dataclass(frozen=True, slots=True)
 class FieldSpec:
     """One editable model leaf and its UI-facing raw/config codecs.
+
+    ``choices`` contains model values; ``choice_labels`` contains display translation
+    keys in the same order. Translation keys must never be serialized as values.
 
     ``default`` is an isolated raw-draft value. ``to_draft`` decodes the JSON/model
     representation without discarding malformed values; ``to_config`` encodes a
@@ -112,8 +118,17 @@ def _field_is_nullable(info: FieldInfo) -> bool:
 
 
 def _union_model_literals(info: FieldInfo, literal_field: str) -> tuple[str, ...]:
-    variants = (item for item in get_args(info.annotation) if isinstance(item, type) and issubclass(item, BaseModel))
-    return tuple(value for variant in variants for value in get_args(variant.model_fields[literal_field].annotation))
+    pending: list[object] = [info.annotation]
+    values: list[str] = []
+    while pending:
+        annotation = pending.pop()
+        if isinstance(annotation, TypeAliasType):
+            pending.append(annotation.evaluate_value(Format.VALUE))
+        elif isinstance(annotation, type) and issubclass(annotation, BaseModel):
+            values.extend(get_args(annotation.model_fields[literal_field].annotation))
+        else:
+            pending.extend(reversed(get_args(annotation)))
+    return tuple(values)
 
 
 def _coordinates_text(value: dict[str, RawValue]) -> str | None:
@@ -282,6 +297,82 @@ def _to_config(spec: FieldSpec, raw: RawValue) -> RawValue:
             raise ValueError(f"Unsupported field kind: {spec.kind}")
 
 
+_GENERATED = sentinel("generated")
+
+if TYPE_CHECKING:
+
+    @overload
+    def _model_field(
+        selector: LiteralString,
+        *,
+        group: FieldGroup,
+        kind: Literal[FieldKind.ENUM],
+        default: LiteralString | None = None,
+    ) -> FieldSpec: ...
+    @overload
+    def _model_field(
+        selector: str | None,
+        *,
+        group: FieldGroup,
+        kind: Literal[FieldKind.TEXT],
+        default: str | None = None,
+    ) -> FieldSpec: ...
+    @overload
+    def _model_field(
+        selector: SecretStr | None,
+        *,
+        group: FieldGroup,
+        kind: Literal[FieldKind.MULTILINE],
+        default: str | None = None,
+    ) -> FieldSpec: ...
+    @overload
+    def _model_field(
+        selector: bool,
+        *,
+        group: FieldGroup,
+        kind: Literal[FieldKind.BOOL],
+        default: bool | None = None,
+    ) -> FieldSpec: ...
+    @overload
+    def _model_field(
+        selector: int | None,
+        *,
+        group: FieldGroup,
+        kind: Literal[FieldKind.INT, FieldKind.OPTIONAL_INT],
+        default: int | None = None,
+    ) -> FieldSpec: ...
+    @overload
+    def _model_field(
+        selector: WplacePixelCoords,
+        *,
+        group: FieldGroup,
+        kind: Literal[FieldKind.COORDS],
+        default: str | None = None,
+    ) -> FieldSpec: ...
+    @overload
+    def _model_field(
+        selector: tuple[int, int, int, int] | None,
+        *,
+        group: FieldGroup,
+        kind: Literal[FieldKind.AREA],
+    ) -> FieldSpec: ...
+    @overload
+    def _model_field(
+        selector: list[ColorName],
+        *,
+        group: FieldGroup,
+        kind: Literal[FieldKind.COLORS],
+        choices: tuple[str, ...] = (),
+    ) -> FieldSpec: ...
+    @overload
+    def _model_field(
+        selector: PurchaseConfig | None,
+        *,
+        group: FieldGroup,
+        kind: Literal[FieldKind.PURCHASE],
+    ) -> FieldSpec: ...
+
+
 def _model_field(
     selector: object,
     *,
@@ -289,7 +380,6 @@ def _model_field(
     kind: FieldKind,
     default: RawValue = None,
     choices: tuple[str, ...] = (),
-    choice_prefix: str | None = None,
 ) -> FieldSpec:
     reference = retrieve_field(selector)
     if reference.model is Config:
@@ -298,17 +388,20 @@ def _model_field(
         scope = "user"
     else:
         raise ValueError("Config fields must be selected from Config or UserConfig")
-    if kind == FieldKind.ENUM:
-        choices = get_args(reference.info.annotation)
-    elif kind == FieldKind.PURCHASE:
-        choices = ("none", *_union_model_literals(reference.info, "type"))
+    choice_labels = choices
+    if kind in {FieldKind.ENUM, FieldKind.PURCHASE}:
+        if kind == FieldKind.ENUM:
+            choices = get_args(reference.info.annotation)
+        else:
+            choices = ("none", *_union_model_literals(reference.info, "type"))
+        choice_labels = tuple(f"config.choice.{reference.path[-1]}.{choice.lower()}" for choice in choices)
     return FieldSpec(
         path=reference.path,
         scope=scope,
         group=group,
         kind=kind,
         choices=choices,
-        choice_labels=tuple(f"{choice_prefix}.{choice.lower()}" for choice in choices) if choice_prefix else choices,
+        choice_labels=choice_labels,
         nullable=_field_is_nullable(reference.info),
         required=reference.info.is_required(),
         _default=_model_draft_default(reference.info, kind) if default is None else default,
@@ -322,8 +415,6 @@ GLOBAL_FIELDS: tuple[FieldSpec, ...] = (
         _CONFIG.browser,
         group=FieldGroup.NETWORK,
         kind=FieldKind.ENUM,
-        default="chromium",
-        choice_prefix="config.choice.browser",
     ),
     _model_field(
         _CONFIG.proxy,
@@ -334,13 +425,11 @@ GLOBAL_FIELDS: tuple[FieldSpec, ...] = (
         _CONFIG.log_level,
         group=FieldGroup.APPLICATION,
         kind=FieldKind.ENUM,
-        choice_prefix="config.choice.log_level",
     ),
     _model_field(
         _CONFIG.language,
         group=FieldGroup.APPLICATION,
         kind=FieldKind.ENUM,
-        choice_prefix="language",
     ),
     _model_field(
         _CONFIG.check_update,
@@ -408,7 +497,6 @@ USER_FIELDS: tuple[FieldSpec, ...] = (
         _USER.paint_input_mode,
         group=FieldGroup.PAINTING,
         kind=FieldKind.ENUM,
-        choice_prefix="config.paint_input_mode",
     ),
     _model_field(
         _USER.min_paint_charges,
@@ -424,7 +512,6 @@ USER_FIELDS: tuple[FieldSpec, ...] = (
         _USER.auto_purchase,
         group=FieldGroup.PURCHASE,
         kind=FieldKind.PURCHASE,
-        choice_prefix="config.auto_purchase",
     ),
 )
 

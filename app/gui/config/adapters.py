@@ -1,5 +1,5 @@
 from copy import deepcopy
-from typing import cast, override
+from typing import ClassVar, cast, override
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QFormLayout, QHBoxLayout, QVBoxLayout, QWidget
@@ -18,6 +18,19 @@ def display_text(value: RawValue) -> str:
 
 class FieldAdapter(QWidget):
     """Keep the exact raw value until the user actually edits the control."""
+
+    _adapter_registry: ClassVar[dict[FieldKind, type[FieldAdapter]]] = {}
+    kind: ClassVar[FieldKind | None] = None
+
+    @override
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        super().__init_subclass__(**kwargs)
+        if cls.kind is not None:
+            cls._adapter_registry[cls.kind] = cls
+
+    @classmethod
+    def of(cls, spec: FieldSpec, parent: QWidget | None = None) -> FieldAdapter:
+        return cls._adapter_registry.get(spec.kind, FieldAdapter)(spec, parent)
 
     changed = Signal(object)
     action_requested = Signal()
@@ -108,6 +121,9 @@ class FieldAdapter(QWidget):
 class PurchaseAdapter(FieldAdapter):
     """A single field owns purchase mode and its retained branch inputs."""
 
+    kind = FieldKind.PURCHASE
+
+    @override
     def __init__(self, spec: FieldSpec, parent: QWidget | None = None) -> None:
         QWidget.__init__(self, parent)
         self.spec = spec
@@ -149,6 +165,7 @@ class PurchaseAdapter(FieldAdapter):
             return self.retain
         return self.mode
 
+    @override
     def set_value(self, value: RawValue) -> None:
         self._loading = True
         try:
@@ -184,6 +201,9 @@ class PurchaseAdapter(FieldAdapter):
 
 
 class ColorsAdapter(FieldAdapter):
+    kind = FieldKind.COLORS
+
+    @override
     def __init__(self, spec: FieldSpec, parent: QWidget | None = None) -> None:
         QWidget.__init__(self, parent)
         self.spec = spec
@@ -200,6 +220,7 @@ class ColorsAdapter(FieldAdapter):
         self.control = self.action_button
         self.setFocusProxy(self.action_button)
 
+    @override
     def set_value(self, value: RawValue) -> None:
         self._raw = deepcopy(value)
         if isinstance(value, list):
@@ -226,11 +247,3 @@ class ColorsAdapter(FieldAdapter):
             self.set_value(value)
             self.changed.emit(self.value())
         dialog.deleteLater()
-
-
-def create_adapter(spec: FieldSpec, parent: QWidget) -> FieldAdapter:
-    if spec.kind == FieldKind.PURCHASE:
-        return PurchaseAdapter(spec, parent)
-    if spec.kind == FieldKind.COLORS:
-        return ColorsAdapter(spec, parent)
-    return FieldAdapter(spec, parent)

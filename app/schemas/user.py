@@ -50,6 +50,9 @@ class PurchaseChargeConfig(BaseModel):
     retain_droplets: int = Field(default=0, ge=0)
 
 
+type PurchaseConfig = PurchaseMaxChargeConfig | PurchaseChargeConfig
+
+
 class UserConfig(BaseModel):
     identifier: str = Field(description="User identifier, for logging purposes")
     credentials: WplaceCredentials = Field(description="Wplace authentication credentials")
@@ -62,7 +65,7 @@ class UserConfig(BaseModel):
         default=None,
         description="Optional selected area on the template image as (x, y, w, h)",
     )
-    auto_purchase: PurchaseMaxChargeConfig | PurchaseChargeConfig | None = Field(
+    auto_purchase: PurchaseConfig | None = Field(
         default=None,
         discriminator="type",
         description="Optional automatic charge purchasing configuration",
