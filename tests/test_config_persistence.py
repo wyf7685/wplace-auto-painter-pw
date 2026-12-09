@@ -12,6 +12,7 @@ import app.gui.config.persistence as persistence_module
 from app.config import Config
 from app.gui.config.persistence import SaveResult, save_session
 from app.gui.config.session import ConfigEditSession
+from app.gui.config.validation import validate_session
 
 
 @pytest.fixture(autouse=True)
@@ -354,3 +355,86 @@ def test_schema_export_is_scoped_to_normal_config_path(
 
     assert app_result.success
     assert exports == [True]
+
+
+@pytest.mark.parametrize("selection_x", [1, 2])
+def test_shared_template_uses_later_import_for_each_users_selection(tmp_path: Path, selection_x: int) -> None:
+    source = tmp_path / "source.png"
+    image = _png(2, 2)
+    source.write_bytes(image)
+    templates_dir = tmp_path / "templates"
+    templates_dir.mkdir()
+    target = templates_dir / "shared.png"
+    original = b"invalid old image"
+    target.write_bytes(original)
+    config_file = tmp_path / "config.json"
+    session = _session(file_id="shared", selected_area=(selection_x, 0, 1, 1))
+    importer = session.add_user()
+    session.set_value(importer.key, ("identifier",), "import-user")
+    session.set_value(importer.key, ("credentials", "token"), "not-a-real-token")
+    session.set_value(importer.key, ("template", "file_id"), "shared")
+    session.set_value(importer.key, ("_template_source",), str(source))
+    session.set_value(importer.key, ("selected_area",), "0,0,1,1")
+
+    result = _save(session, config_file, templates_dir)
+
+    if selection_x == 1:
+        assert result.success
+        assert target.read_bytes() == image
+        saved = json.loads(config_file.read_text("utf-8"))
+        assert [user["selected_area"] for user in saved["users"]] == [[1, 0, 1, 1], [0, 0, 1, 1]]
+    else:
+        assert not result.success
+        assert [(issue.user_key, issue.path) for issue in result.issues] == [(session.users[0].key, ("selected_area",))]
+        assert target.read_bytes() == original
+        assert not config_file.exists()
+    assert sorted(path.name for path in templates_dir.iterdir()) == ["shared.png"]
+
+
+@pytest.mark.parametrize("replace_before_failure", [False, True])
+def test_later_import_failure_rolls_back_all_attempted_targets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replace_before_failure: bool
+) -> None:
+    first_source = tmp_path / "first-source.png"
+    second_source = tmp_path / "second-source.png"
+    first_source.write_bytes(_png(color=(1, 2, 3, 255)))
+    second_source.write_bytes(_png(color=(4, 5, 6, 255)))
+    templates_dir = tmp_path / "templates"
+    templates_dir.mkdir()
+    first_target = templates_dir / "first.png"
+    second_target = templates_dir / "second.png"
+    original = b"original first template"
+    first_target.write_bytes(original)
+    config_file = tmp_path / "config.json"
+    config_file.write_bytes(b"old config")
+    session = _session(file_id="first", source=first_source)
+    second = session.add_user()
+    session.set_value(second.key, ("identifier",), "second-user")
+    session.set_value(second.key, ("credentials", "token"), "not-a-real-token")
+    session.set_value(second.key, ("template", "file_id"), "second")
+    session.set_value(second.key, ("_template_source",), str(second_source))
+    cached = validate_session(session).config
+    assert cached is not None
+    monkeypatch.setattr(Config, "_cache", cached)
+    replace = config_module.os.replace
+
+    def fail_second_install(source_path: str | Path, destination: str | Path) -> None:
+        if Path(destination) == second_target and Path(source_path).suffix == ".stage":
+            if replace_before_failure:
+                replace(source_path, destination)
+            raise OSError("second template replacement failed")
+        replace(source_path, destination)
+
+    monkeypatch.setattr(config_module.os, "replace", fail_second_install)
+
+    result = _save(session, config_file, templates_dir)
+
+    assert not result.success
+    assert result.issues[0].user_key == second.key
+    assert result.issues[0].path == ("template", "file_id")
+    assert "second template replacement failed" in result.issues[0].message
+    assert first_target.read_bytes() == original
+    assert not second_target.exists()
+    assert config_file.read_bytes() == b"old config"
+    assert Config._cache is cached
+    assert sorted(path.name for path in templates_dir.iterdir()) == ["first.png"]
