@@ -45,7 +45,7 @@ class FieldKind(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class FieldMetadata:
-    kind: FieldKind
+    kind: FieldKind | None = None
     draft_default: RawValue | DRAFT_DEFAULT_UNSET = DRAFT_DEFAULT_UNSET
     choices: tuple[str, ...] = ()
     trim: bool = True

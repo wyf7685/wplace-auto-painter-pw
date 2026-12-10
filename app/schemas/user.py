@@ -57,7 +57,7 @@ type PurchaseConfig = PurchaseMaxChargeConfig | PurchaseChargeConfig
 
 
 class UserConfig(BaseModel):
-    identifier: Annotated[str, FieldMetadata(FieldKind.TEXT, draft_default="user-1")] = Field(
+    identifier: Annotated[str, FieldMetadata(draft_default="user-1")] = Field(
         description="User identifier, for logging purposes"
     )
     credentials: WplaceCredentials = Field(description="Wplace authentication credentials")
@@ -75,16 +75,16 @@ class UserConfig(BaseModel):
         discriminator="type",
         description="Optional automatic charge purchasing configuration",
     )
-    paint_input_mode: Annotated[Literal["click", "space_drag", "space_drag_retrace"], FieldKind.ENUM] = Field(
+    paint_input_mode: Literal["click", "space_drag", "space_drag_retrace"] = Field(
         default="click",
         description="Browser input method used to queue pixels before submission",
     )
-    min_paint_charges: Annotated[int, FieldKind.INT] = Field(
+    min_paint_charges: int = Field(
         default=30,
         gt=0,
         description="Minimum number of charges required to start painting",
     )
-    max_paint_charges: Annotated[int | None, FieldKind.OPTIONAL_INT] = Field(
+    max_paint_charges: int | None = Field(
         default=None,
         gt=0,
         description="Maximum number of charges to use for single paint loop, null means no limit",

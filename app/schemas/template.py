@@ -11,7 +11,7 @@ lazy from .coords import WplacePixelCoords
 
 
 class TemplateConfig(BaseModel):
-    file_id: Annotated[str, FieldMetadata(FieldKind.TEXT, draft_default="")] = Field(
+    file_id: Annotated[str, FieldMetadata(draft_default="")] = Field(
         description="Template image file name without extension"
     )
     coords: Annotated[

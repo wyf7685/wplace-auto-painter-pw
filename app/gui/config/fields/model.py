@@ -1,6 +1,7 @@
 from annotationlib import Format
+from dataclasses import replace
 from types import NoneType
-from typing import TypeAliasType, get_args
+from typing import Literal, TypeAliasType, cast, get_args, get_origin
 
 lazy from pydantic import BaseModel
 lazy from pydantic.fields import FieldInfo
@@ -41,7 +42,26 @@ def _model_draft_default(info: FieldInfo, kind: FieldKind) -> RawValue:
     return draft_value(kind, value)
 
 
+def _infer_field_kind(reference: ModelField) -> FieldKind:
+    annotation = reference.info.annotation
+    if annotation is bool:
+        return FieldKind.BOOL
+    if annotation is int:
+        return FieldKind.INT
+    if annotation == int | None:
+        return FieldKind.OPTIONAL_INT
+    if annotation in (str, str | None):
+        return FieldKind.TEXT
+    if get_origin(annotation) is Literal and all(isinstance(choice, str) for choice in get_args(annotation)):
+        return FieldKind.ENUM
+    raise ValueError(
+        f"Model field {'.'.join(reference.path)!r} cannot infer FieldKind from {annotation!r}; "
+        "specify FieldKind or FieldMetadata.kind"
+    )
+
+
 def _field_metadata(reference: ModelField) -> FieldMetadata:
+    """Return metadata with a concrete kind, preserving explicit editing options."""
     metadata: FieldMetadata | None = None
     for item in reference.info.metadata:
         if isinstance(item, (FieldKind, FieldMetadata)):
@@ -51,7 +71,9 @@ def _field_metadata(reference: ModelField) -> FieldMetadata:
                 )
             metadata = FieldMetadata(item) if isinstance(item, FieldKind) else item
     if metadata is None:
-        raise ValueError(f"Model field {'.'.join(reference.path)!r} is missing FieldKind or FieldMetadata")
+        return FieldMetadata(_infer_field_kind(reference))
+    if metadata.kind is None:
+        return replace(metadata, kind=_infer_field_kind(reference))
     return metadata
 
 
@@ -66,7 +88,7 @@ def model_field(selector: object, *, group: FieldGroup) -> FieldSpec:
         raise ValueError("Config fields must be selected from Config or UserConfig")
 
     metadata = _field_metadata(reference)
-    kind = metadata.kind
+    kind = cast("FieldKind", metadata.kind)
     choice_labels = choices = metadata.choices
     if kind in {FieldKind.ENUM, FieldKind.PURCHASE}:
         if kind == FieldKind.ENUM:
