@@ -2,14 +2,15 @@ import json
 import os
 import threading
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QEventLoop, Qt, QTimer
-from PySide6.QtGui import QImage
+from PySide6.QtCore import QEvent, QEventLoop, Qt, QTimer
+from PySide6.QtGui import QFocusEvent, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 from qfluentwidgets import BodyLabel, ComboBox, LineEdit
@@ -629,6 +630,39 @@ def test_optional_field_text_uses_fallback_or_stays_absent(
         assert [hint.help_key for hint in hints] == ([spec.help_key] if fallback else [])
         if fallback:
             assert hints[0].accessibleDescription() == tables["zh_CN"][spec.help_key]
+    finally:
+        form.deleteLater()
+        app.processEvents()
+
+
+def test_nullable_text_default_stays_valid_before_and_after_editing(
+    config_editor: tuple[QApplication, ConfigEditorWidget],
+) -> None:
+    app, editor = config_editor
+    spec = replace(GLOBAL_FIELD_BY_PATH[("proxy",)], _default=None)
+    form = ConfigForm((spec,), editor)
+    try:
+        form.bind({spec.path: spec.default})
+        form.show()
+        app.processEvents()
+        control = cast("LineEdit", form.adapters[spec.path].control)
+        assert control.isVisible()
+        assert control.text() == ""
+        assert form.value(spec.path) is None
+
+        def check_value(expected: str | None) -> None:
+            QApplication.sendEvent(control, QFocusEvent(QEvent.Type.FocusOut))
+            assert form._errors[spec.path].isHidden()
+            assert spec.to_config(form.value(spec.path)) == expected
+
+        check_value(None)
+        for raw, expected in [("edited", "edited"), ("", None), ("   ", None)]:
+            control.setText(raw)
+            check_value(expected)
+
+        form.bind({spec.path: spec.to_draft(None)})
+        assert form.value(spec.path) == ""
+        check_value(None)
     finally:
         form.deleteLater()
         app.processEvents()

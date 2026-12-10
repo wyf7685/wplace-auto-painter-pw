@@ -35,6 +35,21 @@ def test_draft_default_distinguishes_omission_from_explicit_none(
     assert spec.default == (None if explicit_none else "model-default")
     assert Example().value == "model-default"
     assert spec.to_config("") is None
+    assert spec.to_config(spec.default) == spec.default
+    assert Example.model_validate({"value": spec.to_config(spec.default)}).value == spec.default
+
+
+@pytest.mark.parametrize("kind", [FieldKind.TEXT, FieldKind.MULTILINE, FieldKind.SOURCE])
+@pytest.mark.parametrize("nullable", [False, True])
+@pytest.mark.parametrize("raw", [None, False, 0, [], {}])
+def test_text_codecs_only_accept_none_for_nullable_fields(kind: FieldKind, nullable: bool, raw: RawValue) -> None:
+    spec = FieldSpec(path=("proxy",), group=FieldGroup.NETWORK, kind=kind, scope="global", nullable=nullable)
+
+    if raw is None and nullable:
+        assert spec.to_config(raw) is None
+    else:
+        with pytest.raises(TypeError, match="Expected text"):
+            spec.to_config(raw)
 
 
 @pytest.mark.parametrize(

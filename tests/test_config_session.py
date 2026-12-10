@@ -41,6 +41,30 @@ def _raw(*users: dict[str, RawValue]) -> dict[str, RawValue]:
 
 
 @pytest.mark.parametrize(
+    ("user_key", "path"),
+    [(None, ("proxy",)), ("user-1", ("credentials", "cf_clearance"))],
+)
+@pytest.mark.parametrize(("raw", "expected"), [(None, None), ("", None), ("   ", None), ("  edited  ", "edited")])
+def test_nullable_text_drafts_validate_without_changing_raw_values(
+    user_key: str | None, path: FieldPath, raw: RawValue, expected: str | None
+) -> None:
+    session = ConfigEditSession(_raw(_user("nullable-user")))
+    session.set_value(user_key, path, raw)
+
+    result = validate_session(session)
+
+    assert result.success
+    assert result.config is not None
+    if user_key is None:
+        assert result.config.proxy == expected
+        assert session.globals[path] == raw
+    else:
+        saved = result.config.users[0].credentials.cf_clearance
+        assert (saved.get_secret_value() if saved is not None else None) == expected
+        assert session.get_user(user_key).fields[path] == raw
+
+
+@pytest.mark.parametrize(
     ("missing", "expected"),
     [
         (("identifier",), (("identifier",),)),

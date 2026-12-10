@@ -134,6 +134,8 @@ def _purchase_config(raw: RawValue) -> RawValue:
 def to_config(spec: FieldSpec, raw: RawValue) -> RawValue:
     match spec.kind:
         case FieldKind.TEXT | FieldKind.MULTILINE | FieldKind.SOURCE:
+            if raw is None and spec.nullable:
+                return None
             text = _require_text(raw)
             if spec.trim:
                 text = text.strip()
