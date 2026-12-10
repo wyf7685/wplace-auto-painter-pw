@@ -1,5 +1,5 @@
-import builtins
 lazy import argparse
+lazy import builtins
 lazy import contextlib
 lazy import sys
 lazy from pathlib import Path
@@ -14,10 +14,6 @@ lazy from app.i18n import lang
 lazy from app.version import get_version_display
 lazy from app.wplace import run_painter
 
-# qfluentwidgets.common.config has a print statement, suppress it
-# also, we never use print in this application, just disable it globally
-setattr(builtins, "print", lambda *_args, **_kwargs: None)  # noqa: B010
-
 
 def _parse_args() -> tuple[argparse.Namespace, list[str]]:
     parser = argparse.ArgumentParser(add_help=False)
@@ -28,6 +24,10 @@ def _parse_args() -> tuple[argparse.Namespace, list[str]]:
 
 
 def main(startup_marks: list[tuple[str, float]] | None = None) -> None:
+    # qfluentwidgets.common.config has a print statement, suppress it
+    # also, we never use print in this application, just disable it globally
+    setattr(builtins, "print", lambda *_args, **_kwargs: None)  # noqa: B010
+
     if startup_marks is None:
         startup_marks = [("python_entry", perf_counter())]
 
