@@ -3,7 +3,6 @@ import datetime as dt
 import json
 from collections.abc import Callable
 from types import SimpleNamespace
-from typing import Self
 
 import pytest
 
@@ -36,7 +35,7 @@ def freeze_utc_clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[dt.datetime],
 
         class FrozenDateTime(dt.datetime):
             @classmethod
-            def now(cls, tz: dt.tzinfo | None = None) -> Self:
+            def now(cls, tz: dt.tzinfo | None = None) -> dt.datetime:
                 assert tz is dt.UTC
                 return cls.fromtimestamp(now.timestamp(), tz)
 
