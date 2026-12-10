@@ -253,6 +253,9 @@ def test_metadata_does_not_change_persisted_values_or_json_schema(metadata: Fiel
     assert annotated_schema == plain_schema
     assert AnnotatedModel().model_dump() == Plain().model_dump()
 
+    data = {"value": " edited value "}
+    assert AnnotatedModel.model_validate(data).model_dump() == Plain.model_validate(data).model_dump() == data
+
 
 def test_registry_covers_all_editable_model_fields() -> None:
     expected_globals = {(name,) for name in Config.model_fields if name != "users"}
