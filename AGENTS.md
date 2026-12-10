@@ -1,22 +1,18 @@
 # AGENTS.md
 
-## Project and Scope
+## 项目与范围
 
-Python 3.15 application using Playwright, AnyIO, Pydantic v2, PySide6, and [`bot7685-ext`](https://github.com/wyf7685/bot7685-ext). Preserve existing module boundaries and avoid unrelated refactoring.
+Python 3.15 应用：用 Playwright 驱动真实浏览器自动绘制 WPlace 像素画，PySide6 提供 GUI，另有 `--no-gui` 无头入口。依赖见 `pyproject.toml`（AnyIO、Pydantic v2、[`bot7685-ext`](https://github.com/wyf7685/bot7685-ext)）。
 
-- `main.py`, `app/__main__.py`: CLI, startup order, and GUI/headless dispatch.
-- `app/wplace/`: painting, template diffs, purchases, and page automation; `paint_input/`: painting input modes.
-- `app/browser/`: proxies, persistent contexts, Playwright lifecycle, and idle shutdown.
-- `app/gui/`: Qt lifecycle, configuration drafts, runtime state, and update UI.
-- `app/config.py`, `app/schemas/`: cached configuration and data models; `app/assets/`: injected scripts and bilingual resources.
-- `app/update/`, `app/update_helper.py`, `app/version.py`: update validation, activation, rollback, and version protocols.
-- `scripts/release.py`, `build.spec`, `updater.spec`: releases and packaging; `tests/`: permanent tests.
+- 入口 `main.py` → `app/__main__.py`；绘制与页面自动化在 `app/wplace/`，GUI 在 `app/gui/`，浏览器生命周期在 `app/browser/`，更新在 `app/update/`。
+- 保持现有模块边界，避免无关重构。
+- 站点 DOM、压缩 JS、API、坐标投影、时序与反爬行为是外部契约：改动需要针对性测试或实测证据。
+- 禁止用真实账号绘制或购买，除非用户明确要求。
+- `data/`、`logs/`、`.local/`、`build/`、`dist/`、`release/` 是运行时或生成数据，不提交；不提交凭据、浏览器配置、模板、下载块或暂存更新；保留用户本地数据与无关改动。
 
-WPlace DOM, minified JavaScript, APIs, coordinate projection, timing, and anti-bot behavior are external contracts. Changes require focused tests or concrete smoke evidence. Never paint or purchase with real accounts unless explicitly requested by the user.
+## 命令
 
-## Commands
-
-Run from the repository root. Use `uv`; the project is not installed as a Python package.
+在仓库根目录用 `uv` 运行：
 
 ```bash
 uv sync
@@ -32,80 +28,71 @@ uv run poe build
 uv run poe release package --bundle-dir dist/wplace-auto-painter --platform windows-x86_64 --output-dir release
 ```
 
-- `check` runs lint and tests; `build` runs checks, builds the standalone updater, then builds the onedir application.
-- `test` uses pytest-xdist with automatic worker detection capped at four processes. Run `uv run python -m pytest -q tests` for serial debugging.
-- The Linux platform is `linux-x86_64`; Linux Qt tests require `libegl1`. CI uses `uv sync --frozen`.
-- `scripts/check_resolver.py` runs the live, anonymous resolver check with isolated placeholder configuration and fresh chunks. Each run writes reports and logs under `data/resolver-check/run-*`; it never paints or purchases.
-- `.github/workflows/resolver-check.yml` runs daily at 02:17 UTC, on pushes to `master` that change the resolver, probe script, or workflow, and through manual dispatch. Every run installs Chromium and its system dependencies. Failed probes upload only reports, logs, and JS sources for seven days.
-- Run `uv run ruff check --fix .` or `uv run ruff format .` only when applying fixes; avoid unrelated formatting.
+- 串行调试：`uv run python -m pytest -q tests`。
+- `scripts/check_resolver.py` 匿名探活 resolver，产物写入 `data/resolver-check/run-*`，从不绘制或购买。
+- 仅在应用修复时运行 `uv run ruff check --fix .` 或 `uv run ruff format .`，避免无关格式化。
 
-## Code and Data Conventions
+## 代码与数据约定
 
-- Ruff: 120 columns, double quotes, spaces, and LF. Add precise type annotations; `ty` checks all platforms, so isolate platform-specific imports.
-- Keep identifiers, comments, docstrings, and source text in English. Use `tr()` for GUI text and synchronize keys in `zh_CN` and `en_US`.
-- Keep `README.md` and `AGENTS.md` in English. Update `README.md` only when the user explicitly requests it; routine code or documentation synchronization does not authorize README changes.
-- Use `pathlib.Path` for filesystem operations and Pydantic v2 for persisted or external structured data. Reuse existing models, exceptions, and lifecycle helpers.
-- Use `app.log.logger` / `logger_wrapper` for application logs. Preserve tracebacks and useful context, escape untrusted Loguru markup, and never expose credentials. Preserve configuration `hide_input_in_errors=True` and logging `diagnose=False`.
-- Preserve lazy imports that protect startup order and first-paint performance. `--version` must not initialize the GUI or runtime services; keep expensive work off the Qt main thread.
-- `data/`, `logs/`, `.local/`, caches, `build/`, `dist/`, and `release/` are runtime or generated data. Never commit credentials, browser profiles, templates, downloaded chunks, or staged updates. Preserve local user data and unrelated changes.
-- `data/.config.schema.json` is generated from `Config`; edit the model instead. Update `uv.lock` only when dependency metadata changes, together with `pyproject.toml`.
-- Permanent tests belong in `tests/`; root `test*.py` files are ignored scratch scripts. Do not reformat minified injected JavaScript.
+- 标识符、注释、文档字符串和源码文本用英文；GUI 文本用 `tr()`，`zh_CN` 与 `en_US` 的 key 同步。`README.md` 用英文，且只在用户明确要求时更新。
+- `ty` 按全平台检查（`ty.toml`），平台相关导入必须隔离。
+- 复用现有模型、异常与生命周期辅助函数；持久化或外部结构化数据用 Pydantic v2。
+- 应用日志用 `app.log.logger` / `logger_wrapper`：保留 traceback 与上下文，转义不可信的 Loguru markup，不泄露凭据；保留配置 `hide_input_in_errors=True` 与日志 `diagnose=False`。
+- 保留保护启动顺序与首帧性能的 lazy import；`--version` 不得初始化 GUI 或运行时服务；耗时工作不得放在 Qt 主线程。
+- `data/.config.schema.json` 由 `Config` 生成，改模型而不是改产物；依赖元数据变化时同时更新 `pyproject.toml` 与 `uv.lock`。
 
-## Runtime Contracts
+## 运行时契约
 
-### Concurrency and Painting
+### 并发与绘制
 
-- Prefer AnyIO for orchestration. Use raw `asyncio` only for Playwright callbacks, loop identity, and primitives that must be loop-bound.
-- Browsers, contexts, pages, task groups, and background operations need explicit owners and cleanup paths. Shield required asynchronous cleanup against cancellation.
-- Use the public context managers in `app/browser/manager.py` to preserve per-event-loop Playwright ownership, usage counting, and idle shutdown.
-- `setup_paint()` runs one painter per user with staggered starts. A fresh browser context paints a small first batch to absorb the initial Cloudflare challenge. A single-user failure must neither stop other users nor directly mark the entire GUI runtime as failed.
-- `CLAIMED_COLORS` acquisition must be atomic and non-blocking; release claims on success, error, and cancellation. Invalidate cached user info after painting or purchasing.
-- Preserve selected-area fallback and minimum retry delays; no-op or blocked cycles must not busy-spin.
-- Keep `paint_input_mode` models, GUI drafts/options, dispatch, translations, and tests synchronized. Retracing paths may revisit pixels, but charge accounting and submission use the original target pixels.
-- `CANVAS_ZOOM` and `CANVAS_PX_PER_PIXEL` are one calibrated contract. Re-measure against the live site if either changes.
-- Finish each map-drag segment at its exact target, flush pending animation frames, then hold the pointer still with the left button down for 200–250 ms before release. MapLibre samples rendered movement over 160 ms; post-release waits do not prevent inertial displacement. Release the button on failure and cancellation.
-- Keep `Painter.paint_pixels` script data, `app/assets/js/paint_btn.js`, and `WplacePage` console topics synchronized. Batch completion requires `submit-success`, not merely successful individual responses.
-- `resolve_js()` returns ordered painter, worker, and season module references plus the latest numeric markdown patch version. Pass that version in `script_data` and initialize `last_seen_patch_version` and `last_shown_patch_version` synchronously before WPlace startup.
-- `WplacePage.create()` waits for the paint opener; `PaintPanel.open()` waits for the submit bridge after opening the panel. Bind the bridge to the visible panel-submit control, reuse its node across expanded/minimized layouts, and retain one submission guard per page payload. Scope icon-only Close lookups to the paint panel or opened modal.
-- Keep `.local/paint_btn.ts` and `app/assets/js/paint_btn.js` synchronized. Regenerate the asset with `npx esbuild .local/paint_btn.ts --bundle --minify --outfile=app/assets/js/paint_btn.js`.
-- Preserve distinct handling for expired tokens, policy blocks, challenges, verification, account timeouts, and generic failures. Purchases run inside the browser context without an explicit `Content-Type` header (see `tests/test_purchase.py`).
-- The resolver inspects unstable minified bundles; never assume symbol names are stable.
-- Painter retries use monotonic `RetryableError.retry_at` deadlines. Preserve the latest deadline across exception groups and close the user context before waiting. Recoverable errors must not fail accounts; `PaintFinished` takes precedence over them, while other `ShouldQuit` exceptions propagate.
-- Share resolver cooldown metadata, not exceptions: skip discovery and downloads until expiry, then refresh once for concurrent callers. Honor `Retry-After` seconds or aware HTTP dates, defaulting to 60 seconds with a one-second minimum. HTTP 401/403/429 and HTTP errors carrying `Retry-After` defer immediately; other transport/HTTP failures defer after bounded retries. Discovery failures share the cooldown; parsing failures retain `ResolveFailed`, and cancellation must not create backoff.
-- Limit dependency-graph evaluation, including fetches and body reads, to 30 seconds. Close the discovery context before reporting a timeout.
-- Chunk retries must not block ready work: requeue ordinary failures with a one-second delay, at most three retries. Exhausted transport/HTTP errors remain recoverable with the latest failure as cause; other errors propagate. Cancellation must not retry; shield persistence of completed ETags.
-- ETag metadata is disposable: warn with traceback on read, validation, serialization, or write failures, preserving download outcomes and cancellation. Successful downloads rebuild invalid metadata. Prune metadata and obsolete `*/*.js` files independently against discovered chunk names; never use ETag keys as deletion paths.
+- 异步编排用 AnyIO；仅 Playwright 回调、事件循环标识和必须绑定循环的原语用 `asyncio`。浏览器、上下文、页面、任务组与后台操作都需要明确的所有者和清理路径，必要的异步清理要 shield 取消。
+- 只通过 `app/browser/manager.py` 的公开上下文管理器访问 Playwright，按事件循环的归属、使用计数与空闲关停都依赖它。
+- `setup_paint()` 为每个用户启动一个 painter 并错峰启动；新浏览器上下文的第一个周期只画一小批，用来吸收 Cloudflare 的首次提交挑战。
+- 单用户失败只结束该用户的循环并通过 `on_user_failed` 单独上报，其他用户继续；全部循环结束后，只要任一用户失败，`run_painter()` 返回 `False`，GUI 运行时状态为 `error`（`tests/test_paint_input.py` 已固化）。
+- 颜色认领必须原子且非阻塞：已被占用的颜色直接跳过，成功、异常、取消都在 `finally` 中释放。绘制或购买后使缓存的用户信息失效。
+- 保留选区回退；重试与受阻周期都要有最小等待，空转或受阻的周期不得忙等。
+- `paint_input_mode`、GUI 选项、分发表、翻译与测试必须同步。回溯路径可以重复经过像素，但计费与提交只使用原始目标像素。
+- `Painter.paint_pixels` 的 `script_data`、`app/assets/js/paint_btn.js` 与 `WplacePage` 的 console 主题必须同步；批次完成以 `submit-success` 为准，单条成功响应不算。
+- `resolve_js()` 返回有序的 painter、worker、season 模块引用和最新的数字 markdown 补丁版本；版本通过 `script_data` 传入，注入脚本在任何站点脚本前同步写入 `last_seen_patch_version` 与 `last_shown_patch_version`。
+- `WplacePage.create()` 等待绘制入口；`PaintPanel.open()` 打开面板后等待提交桥。桥绑定到可见的面板提交控件，展开/收起布局复用同一节点，每个页面 payload 一个提交守卫；图标式 Close 查找限定在绘制面板或已打开的 modal 内。
+- `.local/paint_btn.ts` 与 `app/assets/js/paint_btn.js` 必须同步，用 `npx esbuild .local/paint_btn.ts --bundle --minify --outfile=app/assets/js/paint_btn.js` 重新生成。
+- 区分处理 token 过期、策略拦截、挑战、验证、账号超时与一般失败；购买在浏览器上下文内发起，且不显式设置 `Content-Type`（见 `tests/test_purchase.py`）。
+- resolver 解析的是不稳定的压缩产物，不得假设符号名稳定。
+- 绘制重试使用单调的 `RetryableError.retry_at` 截止时间：跨异常组保留最新截止时间，等待前先关闭用户上下文。可恢复错误不得判用户失败；`PaintFinished` 优先于可恢复错误，其他 `ShouldQuit` 异常继续传播。
+- resolver 共享冷却元数据而非异常：到期前跳过发现与下载，并发调用只刷新一次。支持 `Retry-After` 秒数或带时区的 HTTP 日期；HTTP 401/403/429 及携带 `Retry-After` 的 HTTP 错误立即延期，其他传输/HTTP 失败在有界重试后延期。发现阶段的传输/HTTP 失败共享冷却，解析失败与空依赖图抛 `ResolveFailed`，取消不得产生退避。
+- 依赖图求值（含抓取与响应体读取）限时 30 s，报告超时前先关闭发现上下文。
+- 分块重试不得阻塞已就绪的下载：普通失败延迟 1 s 重新入队，最多 3 次；耗尽重试的传输/HTTP 错误仍可恢复并以最后一次失败为 cause，其他错误直接传播；取消不重试；已完成 ETag 的持久化要 shield。
+- ETag 元数据可丢弃：读取、校验、序列化或写入失败时带 traceback 警告，但不改变下载结果与取消语义；成功下载重建失效元数据；元数据与过期的 `*/*.js` 分别按发现的 chunk 名清理，不得用 ETag key 作为删除路径。
 
-### Templates, Configuration, and GUI
+### 模板、配置与 GUI
 
-- Template image processing uses the `bot7685-ext` byte interfaces. Selected areas are `(x, y, width, height)`, clipped to template bounds, and rejected when there is no overlap. Painting coordinates, diff pixels, and previews must use the same crop.
-- WPlace coordinate endpoints are inclusive: the final coordinate is the origin offset by `(width - 1, height - 1)`. `WplacePixelCoords` is immutable; validate configured origins without restricting internal offset arithmetic.
-- `Config.load()` is cached. Save through the atomic `Config.save()` path to synchronize configuration, log-level, and proxy caches. Declare GUI fields in `app/gui/config/fields/registry.py` using typed `model_proxy()` selectors; keep models, adapters, serialization, both locales, and tests synchronized.
-- Validate credentials and template IDs in the shared models for both GUI and headless paths. Reject blank tokens and unsafe file names on every platform; preserve nonblank cookie values.
-- `ConfigEditSession` owns raw drafts and stable user keys. Switching users and checking dirty state must preserve invalid input without parsing or widget mutation. Existing users' missing required fields stay empty; only new users receive creation defaults.
-- Route validation issues through canonical model-relative paths to localized messages and the invalid child control. Renaming or deleting users must refresh duplicate-identifier issues without clearing unrelated errors or drafts.
-- Field text keys are `config.fields.<config-path>.<label|help|placeholder>`; user paths start with `users`, retain nested segments, and omit list indices. Labels are required in both locales; optional text uses language fallback without exposing missing keys.
-- Purchase targets preserve `None` and zero through GUI save/reload: only an empty target becomes `None` (unbounded); zero stops capacity purchases. Preserve inactive purchase-branch drafts.
-- Configuration saves validate all users and images before staging, restore templates on commit failure, and retain backups if rollback fails. The GUI owns its save thread; start, exit, and update installation wait for successful saving or explicit discard. Failed saves and cancelled confirmations block the operation; corrupt configuration files remain read-only until reloaded successfully.
-- Every `request_save()` result, including busy/read-error rejection, emits `save_finished` and invokes its optional callback. Rejections honor `show_message` without replacing the active save's state.
-- Qt list and selection changes may emit signals synchronously; preserve model/draft state before mutating widgets. Workers communicate with the GUI through signals and never mutate widgets directly.
-- GUI logging captures TRACE and above independently of `Config.log_level`. Pass immutable `LogEntry` objects through Qt signals, preserving ANSI text and numeric severity; do not retain Loguru records or exception objects in GUI history.
-- GUI log records carry monotonically increasing per-bridge sequences. Subscribe with `LogBridge.connect_receiver()` on the GUI thread before replay, use locked buffer snapshots, and deduplicate in the viewer. Preserve sequences across sink restarts.
-- Clearing a log viewer records `LogBridge.latest_sequence()` as its cutoff and rejects earlier queued records. Pass the real bridge watermark provider through `MainWindow` to `AnsiLogViewer`; the last consumed event alone does not cover pending Qt deliveries.
-- The log viewer filters whole records by minimum severity and keeps a 5000-text-block history budget. Evict complete records; keep the newest oversized record under the document's display limit. Clearing logs must discard visible and hidden history; disabling auto-scroll must preserve the scroll position when refiltering.
+- 模板处理走 `bot7685-ext` 字节接口；选区为 `(x, y, width, height)`，裁剪到模板边界，无重叠即拒绝；绘制坐标、diff 像素与预览必须使用同一裁剪。
+- WPlace 坐标端点包含式：末坐标是原点偏移 `(width - 1, height - 1)`。`WplacePixelCoords` 不可变；校验配置原点时不得限制内部偏移算术。
+- `Config.load()` 有缓存；保存只走原子的 `Config.save()`，它会同步配置、日志级别与代理缓存。GUI 字段在 `app/gui/config/fields/registry.py` 用带类型的 `model_proxy()` 声明；模型、适配器、序列化、两种语言与测试保持同步。
+- 凭据与模板 ID 在共享模型中校验（GUI 与无头同路径）：拒绝空 token 与不安全文件名（所有平台），保留非空 cookie 值。
+- `ConfigEditSession` 持有原始草稿与稳定的用户 key：切换用户和检查脏状态时保留非法输入，不解析、不改控件。既有用户缺失的必填字段保持为空，只有新用户获得创建默认值。
+- 校验问题经规范化的模型相对路径映射到本地化消息与出错的子控件；重命名或删除用户只刷新重复标识问题，不清除无关错误与草稿。
+- 字段文本 key 为 `config.fields.<config-path>.<label|help|placeholder>`；用户路径以 `users` 开头、保留嵌套段、省略列表下标。两种语言都必须有 label；可选文本走语言回退，不暴露缺失 key。
+- 购买目标经 GUI 保存/重载保留 `None` 与零：只有空目标变成 `None`（不限量），零表示停止容量购买；保留未激活购买分支的草稿。
+- 保存前校验全部用户与图片再暂存；提交失败恢复模板，回滚失败保留备份。GUI 拥有保存线程；启动、退出与安装更新都要等待保存成功或明确丢弃。保存失败与被取消的确认会阻止操作；损坏的配置文件在成功重载前保持只读。
+- 任何 `request_save()` 结果（含 busy/读取错误拒绝）都发出 `save_finished` 并调用回调；拒绝按 `show_message` 提示，且不覆盖进行中保存的状态。
+- Qt 列表与选择变化可能同步发信号：改控件前先保存模型/草稿状态。worker 通过信号与 GUI 通信，不得直接改控件。
+- GUI 日志独立于 `Config.log_level` 捕获 TRACE 及以上；通过 Qt 信号传递不可变 `LogEntry`，保留 ANSI 文本与数字级别；GUI 历史不保留 Loguru record 或异常对象。
+- GUI 日志记录携带每桥单调递增的序列号；在 GUI 线程用 `LogBridge.connect_receiver()` 先订阅后重放，缓冲区快照加锁，查看器按序列号去重；sink 重启后序列继续。
+- 清空日志时以 `LogBridge.latest_sequence()` 为 cutoff 并拒绝更早的排队记录；真实水位线提供者经 `MainWindow` 传给 `AnsiLogViewer`，只凭最后消费的事件覆盖不到排队中的 Qt 投递。
+- 查看器按最低级别整条过滤；历史预算按文本块计数，淘汰完整记录，最新超大记录保留在文档上限内；清空日志同时丢弃可见与隐藏历史；关闭自动滚动后重过滤必须保持滚动位置。
 
-### Updates and Releases
+### 更新与发布
 
-- Release/package version, tag, commit, platform, executable, and updater protocol must agree. `pyproject.toml` is the version source; tags must be `v<project-version>` and their commits reachable from `master`.
-- Downloads require exact size and SHA-256 verification. Extraction must reject traversal, absolute paths, invalid separators, links, non-file tar entries, unsupported formats, and excessive expansion.
-- Package manifests manage only top-level application entries, never `data` / `logs` or unmanaged entries. Back up before activation and roll back if launch or readiness fails.
-- `app/update_helper.py` builds independently and must not import the main application or third-party libraries. Self-update is frozen-build-only. Review `UPDATER_PROTOCOL` for incompatible protocol or schema changes.
-- Use `uv run poe release` for releases. `publish-release` requires `gh`, `curl`, and `GH_TOKEN`; it reuses drafts, rejects already-published releases, and publishes only after every asset passes size, SHA-256, and upload-state verification.
-- Release archives use an onedir layout and exclude `data/` and `logs/`. Windows and Linux builds prune Qt modules, plugins, and translations; check the platform-specific exclusion lists in `build.spec` when introducing Qt features or image formats. Linux pruning also removes collected top-level Qt library symlinks and preserves XCB, Wayland, and desktop input-method plugins.
+- 发布/包版本、tag、commit、平台、可执行文件名与 updater 协议必须一致。`pyproject.toml` 是版本源；tag 必须是 `v<project-version>` 且提交可从 `master` 到达。
+- 下载必须校验大小与 SHA-256；解压必须拒绝路径穿越、绝对路径、非法分隔符、链接、非文件 tar 条目、不支持的格式与过度膨胀。
+- 包 manifest 只管理顶层应用条目，不包含 `data` / `logs` 或非受管条目；激活前备份，启动或就绪检查失败则回滚。
+- `app/update_helper.py` 独立构建，不得导入主应用或第三方库；自更新仅在冻结构建可用；协议或 schema 不兼容时审阅 `UPDATER_PROTOCOL`。
+- 使用 `uv run poe release` 发布：`publish-release` 需要 `gh`、`curl` 与 `GH_TOKEN`，复用草稿、拒绝已发布版本，并在每个 asset 通过校验后才发布。
+- 发布包为 onedir 布局；Windows 与 Linux 构建会裁剪 Qt 模块、插件与翻译；引入 Qt 特性或图片格式时检查 `build.spec` 的平台排除列表。
 
-## Verification and Delivery
+## 验证与交付
 
-- For code changes, run the narrowest relevant tests, then `uv run poe check`. For documentation-only changes, verify the corresponding code and commands.
-- Keep tests deterministic and isolated from real accounts, credentials, browsers, networks, and GitHub releases. Mock browser, network, and process boundaries.
-- Updater changes require success, rollback, and malicious-input coverage in `tests/test_update.py`. GUI changes require actual surface verification; state logic may use offscreen Qt. Packaging changes require both updater and application builds plus a packaged `--version` smoke test.
-- Synchronize affected callers, models, GUI, translations, tests, packaging metadata, and documentation, subject to the explicit-request requirement for `README.md`. Use Conventional Commits with a concise Chinese description.
+- 代码改动先跑最相关的测试，再跑 `uv run poe check`；文档改动核对对应的代码与命令。
+- updater 改动需要 `tests/test_update.py` 覆盖成功、回滚与恶意输入；GUI 改动需要实际界面验证（状态逻辑可用离屏 Qt）；打包改动需要 `poe build-all` 测试构建，外加打包后的 `--version` 测试。
+- 同步受影响的调用方、模型、GUI、翻译、测试与打包元数据。提交信息用 Conventional Commits，中文简述。
