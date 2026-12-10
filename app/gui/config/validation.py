@@ -1,4 +1,5 @@
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -6,9 +7,10 @@ from pydantic import ValidationError
 
 from app.config import Config
 from app.i18n import tr
-from app.schemas.fields import FieldKind, FieldPath, FieldValueError, RawValue
+from app.schemas.fields import FieldKind, FieldPath, RawValue
 
-from .fields import GLOBAL_FIELDS, USER_FIELDS, FieldSpec
+from .fields import GLOBAL_FIELD_BY_PATH, USER_FIELD_BY_PATH, FieldSpec
+from .fields.codecs import FieldValueError
 from .session import ConfigEditSession, UserDraft
 
 
@@ -52,7 +54,7 @@ def _set_path(target: dict[str, Any], path: FieldPath, value: RawValue) -> None:
     parent[path[-1]] = value
 
 
-def _field_for_location(specs: tuple[FieldSpec, ...], location: tuple[Any, ...]) -> FieldSpec | None:
+def _field_for_location(specs: Iterable[FieldSpec], location: tuple[Any, ...]) -> FieldSpec | None:
     parts = tuple(str(part) for part in location)
     candidates = [spec for spec in specs if len(spec.path) <= len(parts) and parts[: len(spec.path)] == spec.path]
     return max(candidates, key=lambda spec: len(spec.path), default=None)
@@ -129,7 +131,7 @@ def _append_model_issues(
         message = str(error_item.get("msg") or tr("config.validation.invalid_value", detail=""))
         user_key: str | None = None
         relative: tuple[str, ...] = ()
-        specs = GLOBAL_FIELDS
+        specs = GLOBAL_FIELD_BY_PATH.values()
 
         if len(location) >= 2 and location[0] == "users" and isinstance(location[1], int):
             index = location[1]
@@ -137,7 +139,7 @@ def _append_model_issues(
                 continue
             user_key = session.users[index].key
             relative = tuple(str(part) for part in location[2:])
-            specs = USER_FIELDS
+            specs = USER_FIELD_BY_PATH.values()
         else:
             relative = tuple(str(part) for part in location)
 
@@ -185,7 +187,7 @@ def validate_session(session: ConfigEditSession) -> ValidationResult:
     config_payload: dict[str, Any] = {}
     user_payloads: list[dict[str, Any]] = []
 
-    for spec in GLOBAL_FIELDS:
+    for spec in GLOBAL_FIELD_BY_PATH.values():
         raw = session.globals.get(spec.path, spec.default)
         try:
             value = spec.to_config(raw)
@@ -204,7 +206,7 @@ def validate_session(session: ConfigEditSession) -> ValidationResult:
     for index, user in enumerate(session.users):
         identifier = _display_identifier(user, index)
         payload: dict[str, Any] = {}
-        for spec in USER_FIELDS:
+        for spec in USER_FIELD_BY_PATH.values():
             raw = _read_user_field(user, spec)
             try:
                 value = spec.to_config(raw)

@@ -13,7 +13,7 @@ from app.i18n import lang, tr
 from app.log import logger
 from app.schemas.fields import FieldPath, RawValue
 
-from .fields import GLOBAL_FIELDS
+from .fields import GLOBAL_FIELD_GROUPS
 from .form import ConfigForm
 from .help_hint import HelpHintButton
 from .persistence import SaveResult, save_session
@@ -102,7 +102,7 @@ class ConfigEditorWidget(QWidget):
         nav.addWidget(self.add_user_btn)
         nav.addWidget(self.remove_user_btn)
         self.editing_host.addWidget(navigation)
-        self.global_form = ConfigForm(GLOBAL_FIELDS)
+        self.global_form = ConfigForm(GLOBAL_FIELD_GROUPS)
         self.user_detail_card = UserDetailCard(self.templates_dir)
         self.global_form.field_changed.connect(lambda path, value: self._field_changed(None, path, value))
         self.user_detail_card.field_changed.connect(self._user_field_changed)

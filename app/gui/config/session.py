@@ -4,7 +4,7 @@ from typing import cast
 
 from app.schemas.fields import FieldPath, RawValue
 
-from .fields import GLOBAL_FIELDS, USER_FIELDS, default_globals, default_user_fields
+from .fields import GLOBAL_FIELD_BY_PATH, USER_FIELD_BY_PATH, default_globals, default_user_fields
 
 _MISSING = sentinel("missing")
 
@@ -24,7 +24,7 @@ class ConfigEditSession:
             raise TypeError("raw config must be a mapping")
 
         self.globals: dict[FieldPath, RawValue] = default_globals()
-        for spec in GLOBAL_FIELDS:
+        for spec in GLOBAL_FIELD_BY_PATH.values():
             if spec.path[0] in raw_config:
                 self.globals[spec.path] = spec.to_draft(raw_config[spec.path[0]])
 
@@ -40,8 +40,8 @@ class ConfigEditSession:
         for index, raw_user in enumerate(raw_user_list, start=1):
             if not isinstance(raw_user, dict):
                 raise TypeError("each raw user must be a mapping")
-            fields = {spec.path: "" if spec.required else spec.default for spec in USER_FIELDS}
-            for spec in USER_FIELDS:
+            fields = {path: "" if spec.required else spec.default for path, spec in USER_FIELD_BY_PATH.items()}
+            for spec in USER_FIELD_BY_PATH.values():
                 value = _read_path(raw_user, spec.path)
                 if value is not _MISSING:
                     fields[spec.path] = spec.to_draft(cast("RawValue", value))
@@ -62,12 +62,12 @@ class ConfigEditSession:
 
     def set_value(self, user_key: str | None, path: FieldPath, value: RawValue) -> None:
         if user_key is None:
-            if path not in {spec.path for spec in GLOBAL_FIELDS}:
+            if path not in GLOBAL_FIELD_BY_PATH:
                 raise KeyError(path)
             self.globals[path] = deepcopy(value)
             return
 
-        if path not in {spec.path for spec in USER_FIELDS}:
+        if path not in USER_FIELD_BY_PATH:
             raise KeyError(path)
         self.get_user(user_key).fields[path] = deepcopy(value)
 

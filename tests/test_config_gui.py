@@ -20,7 +20,7 @@ from app.config import Config
 from app.const import assets
 from app.gui.config.adapters import PurchaseAdapter
 from app.gui.config.editor import ConfigEditorWidget
-from app.gui.config.fields import GLOBAL_FIELD_BY_PATH
+from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, FieldGroup
 from app.gui.config.form import ConfigForm
 from app.gui.config.help_hint import HelpHintButton
 from app.gui.config.persistence import SaveResult
@@ -622,7 +622,7 @@ def test_optional_field_text_uses_fallback_or_stays_absent(
             tables["zh_CN"].pop(key)
     monkeypatch.setattr(Lang, "_current_language", "en_US")
     monkeypatch.setattr(Lang, "_translations", tables)
-    form = ConfigForm((spec,), editor)
+    form = ConfigForm({FieldGroup.NETWORK: (spec,)}, editor)
     try:
         control = cast("LineEdit", form.adapters[spec.path].control)
         assert control.placeholderText() == (tables["zh_CN"][spec.placeholder_key] if fallback else "")
@@ -640,7 +640,7 @@ def test_nullable_text_default_stays_valid_before_and_after_editing(
 ) -> None:
     app, editor = config_editor
     spec = replace(GLOBAL_FIELD_BY_PATH[("proxy",)], _default=None)
-    form = ConfigForm((spec,), editor)
+    form = ConfigForm({FieldGroup.NETWORK: (spec,)}, editor)
     try:
         form.bind({spec.path: spec.default})
         form.show()

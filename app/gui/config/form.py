@@ -6,10 +6,10 @@ from PySide6.QtWidgets import QVBoxLayout, QWidget
 from qfluentwidgets import BodyLabel, SimpleCardWidget, SmoothScrollArea, StrongBodyLabel
 
 from app.i18n import tr
-from app.schemas.fields import FieldGroup, FieldPath, RawValue
+from app.schemas.fields import FieldPath, RawValue
 
 from .adapters import FieldAdapter
-from .fields import FieldSpec
+from .fields import FieldGroup, FieldSpec
 from .help_hint import help_field_label
 from .validation import ValidationIssue
 
@@ -20,9 +20,8 @@ class ConfigForm(QWidget):
     field_changed = Signal(object, object)
     action_requested = Signal(object)
 
-    def __init__(self, specs: tuple[FieldSpec, ...], parent: QWidget | None = None) -> None:
+    def __init__(self, groups: Mapping[FieldGroup, tuple[FieldSpec, ...]], parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.specs = specs
         self.adapters: dict[FieldPath, FieldAdapter] = {}
         self._errors: dict[FieldPath, BodyLabel] = {}
         self._loading = False
@@ -39,33 +38,30 @@ class ConfigForm(QWidget):
         groups_layout = QVBoxLayout(host)
         groups_layout.setContentsMargins(4, 4, 12, 4)
         groups_layout.setSpacing(12)
-        groups: dict[FieldGroup, QVBoxLayout] = {}
-        for spec in specs:
-            if spec.group not in groups:
-                card = SimpleCardWidget(host)
-                layout = QVBoxLayout(card)
-                layout.setContentsMargins(16, 14, 16, 14)
-                layout.setSpacing(8)
-                layout.addWidget(StrongBodyLabel(tr("config.group." + spec.group)))
-                groups[spec.group] = layout
-                groups_layout.addWidget(card)
-            layout = groups[spec.group]
-            label = help_field_label(spec.label_key, spec.help_key, host)
-            adapter = FieldAdapter.of(spec, host)
-            error = BodyLabel()
-            error.setWordWrap(True)
-            error.setTextFormat(Qt.TextFormat.PlainText)
-            error.setVisible(False)
-            layout.addWidget(adapter)
-            layout.addWidget(label)
-            layout.addWidget(error)
-            layout.addSpacing(6)
-            self.adapters[spec.path] = adapter
-            self._errors[spec.path] = error
-            adapter.changed.connect(lambda value, path=spec.path: self._changed(path, value))
-            adapter.action_requested.connect(lambda path=spec.path: self.action_requested.emit(path))
-            adapter.control.installEventFilter(self)
-            self._control_paths[adapter.control] = spec.path
+        for group, specs in groups.items():
+            card = SimpleCardWidget(host)
+            layout = QVBoxLayout(card)
+            layout.setContentsMargins(16, 14, 16, 14)
+            layout.setSpacing(8)
+            layout.addWidget(StrongBodyLabel(tr("config.group." + group)))
+            groups_layout.addWidget(card)
+            for spec in specs:
+                label = help_field_label(spec.label_key, spec.help_key, host)
+                adapter = FieldAdapter.of(spec, host)
+                error = BodyLabel()
+                error.setWordWrap(True)
+                error.setTextFormat(Qt.TextFormat.PlainText)
+                error.setVisible(False)
+                layout.addWidget(adapter)
+                layout.addWidget(label)
+                layout.addWidget(error)
+                layout.addSpacing(6)
+                self.adapters[spec.path] = adapter
+                self._errors[spec.path] = error
+                adapter.changed.connect(lambda value, path=spec.path: self._changed(path, value))
+                adapter.action_requested.connect(lambda path=spec.path: self.action_requested.emit(path))
+                adapter.control.installEventFilter(self)
+                self._control_paths[adapter.control] = spec.path
         groups_layout.addStretch()
         self.scroll_area.setWidget(host)
         root.addWidget(self.scroll_area)

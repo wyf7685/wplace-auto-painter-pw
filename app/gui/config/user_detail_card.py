@@ -9,7 +9,7 @@ from app.i18n import tr
 from app.schemas.fields import FieldPath
 
 from .area_editor_dialog import AreaEditorDialog
-from .fields import USER_FIELDS
+from .fields import USER_FIELD_GROUPS
 from .form import ConfigForm
 
 
@@ -17,7 +17,7 @@ class UserDetailCard(ConfigForm):
     """User-specific actions around an otherwise declarative form."""
 
     def __init__(self, templates_dir: Path, parent: QWidget | None = None) -> None:
-        super().__init__(USER_FIELDS, parent)
+        super().__init__(USER_FIELD_GROUPS, parent)
         self._templates_dir = templates_dir
         self.action_requested.connect(self._handle_action)
 

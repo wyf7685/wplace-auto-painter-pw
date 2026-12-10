@@ -1,57 +1,82 @@
+from enum import StrEnum
+
 from app.config import Config
 from app.schemas import UserConfig
-from app.schemas.fields import FieldGroup, FieldKind, FieldPath, RawValue
+from app.schemas.fields import FieldKind, FieldPath, RawValue
 
 from .model import model_field
 from .proxy import model_proxy
 from .spec import FieldSpec
 
+
+class FieldGroup(StrEnum):
+    """Rendered configuration group; registry sequence drives form layout."""
+
+    NETWORK = "network"
+    APPLICATION = "application"
+    NOTIFICATIONS = "notifications"
+    ACCOUNT = "account"
+    TEMPLATE = "template"
+    PAINTING = "painting"
+    PURCHASE = "purchase"
+
+
 _CONFIG = model_proxy(Config)
 _USER = model_proxy(UserConfig)
-GLOBAL_FIELDS: tuple[FieldSpec, ...] = (
-    model_field(_CONFIG.browser, group=FieldGroup.NETWORK),
-    model_field(_CONFIG.proxy, group=FieldGroup.NETWORK),
-    model_field(_CONFIG.log_level, group=FieldGroup.APPLICATION),
-    model_field(_CONFIG.language, group=FieldGroup.APPLICATION),
-    model_field(_CONFIG.check_update, group=FieldGroup.NOTIFICATIONS),
-    model_field(_CONFIG.disable_notifications, group=FieldGroup.NOTIFICATIONS),
-)
-
-USER_FIELDS: tuple[FieldSpec, ...] = (
-    model_field(_USER.identifier, group=FieldGroup.ACCOUNT),
-    model_field(_USER.credentials.token, group=FieldGroup.ACCOUNT),
-    model_field(_USER.credentials.cf_clearance, group=FieldGroup.ACCOUNT),
-    model_field(_USER.template.file_id, group=FieldGroup.TEMPLATE),
-    model_field(_USER.template.coords, group=FieldGroup.TEMPLATE),
-    FieldSpec(
-        path=("_template_source",),
-        scope="user",
-        group=FieldGroup.TEMPLATE,
-        kind=FieldKind.SOURCE,
-        nullable=True,
-        persisted=False,
-        _default="",
+GLOBAL_FIELD_GROUPS: dict[FieldGroup, tuple[FieldSpec, ...]] = {
+    FieldGroup.NETWORK: (
+        model_field(_CONFIG.browser),
+        model_field(_CONFIG.proxy),
     ),
-    model_field(_USER.selected_area, group=FieldGroup.TEMPLATE),
-    model_field(_USER.preferred_colors, group=FieldGroup.PAINTING),
-    model_field(_USER.paint_input_mode, group=FieldGroup.PAINTING),
-    model_field(_USER.min_paint_charges, group=FieldGroup.PAINTING),
-    model_field(_USER.max_paint_charges, group=FieldGroup.PAINTING),
-    model_field(_USER.auto_purchase, group=FieldGroup.PURCHASE),
-)
+    FieldGroup.APPLICATION: (
+        model_field(_CONFIG.log_level),
+        model_field(_CONFIG.language),
+    ),
+    FieldGroup.NOTIFICATIONS: (
+        model_field(_CONFIG.check_update),
+        model_field(_CONFIG.disable_notifications),
+    ),
+}
 
-GLOBAL_FIELD_BY_PATH = {spec.path: spec for spec in GLOBAL_FIELDS}
-USER_FIELD_BY_PATH = {spec.path: spec for spec in USER_FIELDS}
-FIELD_BY_PATH = GLOBAL_FIELD_BY_PATH | USER_FIELD_BY_PATH
+USER_FIELD_GROUPS: dict[FieldGroup, tuple[FieldSpec, ...]] = {
+    FieldGroup.ACCOUNT: (
+        model_field(_USER.identifier),
+        model_field(_USER.credentials.token),
+        model_field(_USER.credentials.cf_clearance),
+    ),
+    FieldGroup.TEMPLATE: (
+        model_field(_USER.template.file_id),
+        model_field(_USER.template.coords),
+        FieldSpec(
+            path=("_template_source",),
+            scope="user",
+            kind=FieldKind.SOURCE,
+            nullable=True,
+            persisted=False,
+            _default="",
+        ),
+        model_field(_USER.selected_area),
+    ),
+    FieldGroup.PAINTING: (
+        model_field(_USER.preferred_colors),
+        model_field(_USER.paint_input_mode),
+        model_field(_USER.min_paint_charges),
+        model_field(_USER.max_paint_charges),
+    ),
+    FieldGroup.PURCHASE: (model_field(_USER.auto_purchase),),
+}
+
+GLOBAL_FIELD_BY_PATH = {spec.path: spec for specs in GLOBAL_FIELD_GROUPS.values() for spec in specs}
+USER_FIELD_BY_PATH = {spec.path: spec for specs in USER_FIELD_GROUPS.values() for spec in specs}
 
 
 def default_globals() -> dict[FieldPath, RawValue]:
     """Return an isolated mapping of global field paths to raw defaults."""
-    return {spec.path: spec.default for spec in GLOBAL_FIELDS}
+    return {path: spec.default for path, spec in GLOBAL_FIELD_BY_PATH.items()}
 
 
 def default_user_fields(identifier: str = "user-1") -> dict[FieldPath, RawValue]:
     """Return isolated raw defaults for a user, optionally setting its identifier."""
-    fields = {spec.path: spec.default for spec in USER_FIELDS}
+    fields = {path: spec.default for path, spec in USER_FIELD_BY_PATH.items()}
     fields[("identifier",)] = identifier
     return fields

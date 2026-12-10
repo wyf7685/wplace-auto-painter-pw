@@ -8,15 +8,20 @@ from pydantic.fields import FieldInfo
 from app.config import Config
 from app.gui.config.fields.model import model_field
 from app.gui.config.fields.proxy import model_proxy, retrieve_field
-from app.gui.config.fields.registry import GLOBAL_FIELDS, USER_FIELDS
+from app.gui.config.fields.registry import (
+    GLOBAL_FIELD_BY_PATH,
+    GLOBAL_FIELD_GROUPS,
+    USER_FIELD_BY_PATH,
+    USER_FIELD_GROUPS,
+)
 from app.gui.config.fields.spec import FieldSpec
 from app.schemas import PurchaseConfig, TemplateConfig, UserConfig, WplaceCredentials, WplacePixelCoords
-from app.schemas.fields import DRAFT_DEFAULT_UNSET, FieldGroup, FieldKind, FieldMetadata, RawValue
+from app.schemas.fields import DRAFT_DEFAULT_UNSET, FieldKind, FieldMetadata, RawValue
 
 
 def _compile(monkeypatch: pytest.MonkeyPatch, model: type[BaseModel]) -> FieldSpec:
     monkeypatch.setitem(Config.model_fields, "proxy", model.model_fields["value"])
-    return model_field(model_proxy(Config).proxy, group=FieldGroup.NETWORK)
+    return model_field(model_proxy(Config).proxy)
 
 
 @pytest.mark.parametrize("explicit_none", [False, True])
@@ -43,7 +48,7 @@ def test_draft_default_distinguishes_omission_from_explicit_none(
 @pytest.mark.parametrize("nullable", [False, True])
 @pytest.mark.parametrize("raw", [None, False, 0, [], {}])
 def test_text_codecs_only_accept_none_for_nullable_fields(kind: FieldKind, nullable: bool, raw: RawValue) -> None:
-    spec = FieldSpec(path=("proxy",), group=FieldGroup.NETWORK, kind=kind, scope="global", nullable=nullable)
+    spec = FieldSpec(path=("proxy",), kind=kind, scope="global", nullable=nullable)
 
     if raw is None and nullable:
         assert spec.to_config(raw) is None
@@ -165,7 +170,7 @@ def test_kind_shorthand_uses_model_defaults_and_default_text_codec(
     "spec",
     [
         pytest.param(spec, id=".".join(spec.translation_path))
-        for spec in (*GLOBAL_FIELDS, *USER_FIELDS)
+        for spec in (*GLOBAL_FIELD_BY_PATH.values(), *USER_FIELD_BY_PATH.values())
         if spec.persisted
     ],
 )
@@ -282,22 +287,24 @@ def test_registry_covers_all_editable_model_fields() -> None:
     expected_users.update(("credentials", name) for name in WplaceCredentials.model_fields)
     expected_users.update(("template", name) for name in TemplateConfig.model_fields)
 
-    assert {spec.path for spec in GLOBAL_FIELDS if spec.persisted} == expected_globals
-    assert {spec.path for spec in USER_FIELDS if spec.persisted} == expected_users
+    assert {spec.path for spec in GLOBAL_FIELD_BY_PATH.values() if spec.persisted} == expected_globals
+    assert {spec.path for spec in USER_FIELD_BY_PATH.values() if spec.persisted} == expected_users
 
 
 def test_registry_has_unique_paths_and_only_the_template_source_is_transient() -> None:
-    all_specs = (*GLOBAL_FIELDS, *USER_FIELDS)
+    all_specs = [
+        spec for groups in (GLOBAL_FIELD_GROUPS, USER_FIELD_GROUPS) for specs in groups.values() for spec in specs
+    ]
 
     assert len({spec.path for spec in all_specs}) == len(all_specs)
-    assert all(spec.persisted for spec in GLOBAL_FIELDS)
-    assert {spec.path for spec in USER_FIELDS if not spec.persisted} == {("_template_source",)}
+    assert all(spec.persisted for spec in GLOBAL_FIELD_BY_PATH.values())
+    assert {spec.path for spec in USER_FIELD_BY_PATH.values() if not spec.persisted} == {("_template_source",)}
 
 
 def test_registry_choices_have_matching_labels_and_preserve_palette_order() -> None:
-    for spec in (*GLOBAL_FIELDS, *USER_FIELDS):
+    for spec in (*GLOBAL_FIELD_BY_PATH.values(), *USER_FIELD_BY_PATH.values()):
         assert len(spec.choices) == len(spec.choice_labels)
-    colors = next(spec for spec in USER_FIELDS if spec.kind is FieldKind.COLORS)
+    colors = next(spec for spec in USER_FIELD_BY_PATH.values() if spec.kind is FieldKind.COLORS)
 
     assert colors.choices == tuple(ALL_COLORS)
     assert colors.to_config([colors.choices[-1], colors.choices[0]]) == [colors.choices[-1], colors.choices[0]]

@@ -8,7 +8,7 @@ lazy from pydantic.fields import FieldInfo
 
 from app.config import Config
 from app.schemas import UserConfig
-from app.schemas.fields import DRAFT_DEFAULT_UNSET, FieldGroup, FieldKind, FieldMetadata, RawValue
+from app.schemas.fields import DRAFT_DEFAULT_UNSET, FieldKind, FieldMetadata, RawValue
 
 from .codecs import TEXT_KINDS, draft_value
 from .proxy import ModelField, retrieve_field
@@ -77,8 +77,8 @@ def _field_metadata(reference: ModelField) -> FieldMetadata:
     return metadata
 
 
-def model_field(selector: object, *, group: FieldGroup) -> FieldSpec:
-    """Compile model editing metadata with its registry-owned GUI placement."""
+def model_field(selector: object) -> FieldSpec:
+    """Compile shared model editing metadata into a GUI field specification."""
     reference = retrieve_field(selector)
     if reference.model is Config:
         scope = "global"
@@ -102,7 +102,6 @@ def model_field(selector: object, *, group: FieldGroup) -> FieldSpec:
     return FieldSpec(
         path=reference.path,
         scope=scope,
-        group=group,
         kind=kind,
         choices=choices,
         choice_labels=choice_labels,

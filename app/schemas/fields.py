@@ -7,26 +7,6 @@ type RawValue = str | int | float | bool | list[RawValue] | dict[str, RawValue] 
 DRAFT_DEFAULT_UNSET = sentinel("DRAFT_DEFAULT_UNSET")
 
 
-class FieldValueError(ValueError):
-    """Retain the relative field path when decoding a composite draft fails."""
-
-    def __init__(self, path: FieldPath, message: str) -> None:
-        super().__init__(message)
-        self.path = path
-
-
-class FieldGroup(StrEnum):
-    """Rendered configuration group; registry sequence drives form layout."""
-
-    NETWORK = "network"
-    APPLICATION = "application"
-    NOTIFICATIONS = "notifications"
-    ACCOUNT = "account"
-    TEMPLATE = "template"
-    PAINTING = "painting"
-    PURCHASE = "purchase"
-
-
 class FieldKind(StrEnum):
     """Raw/config codec selected for a field."""
 

@@ -4,11 +4,19 @@ lazy from copy import deepcopy
 from pydantic import TypeAdapter, ValidationError
 
 from app.schemas import WplacePixelCoords
-from app.schemas.fields import FieldKind, FieldValueError, RawValue
+from app.schemas.fields import FieldKind, FieldPath, RawValue
 
 lazy from .spec import FieldSpec
 
 COORDS_ADAPTER = TypeAdapter(WplacePixelCoords)
+
+
+class FieldValueError(ValueError):
+    """Retain the relative field path when decoding a composite draft fails."""
+
+    def __init__(self, path: FieldPath, message: str) -> None:
+        super().__init__(message)
+        self.path = path
 
 
 def _coordinates_text(value: dict[str, RawValue]) -> str | None:

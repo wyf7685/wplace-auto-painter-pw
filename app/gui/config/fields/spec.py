@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from app.i18n import field_text_key
-from app.schemas.fields import FieldGroup, FieldKind, FieldPath, RawValue
+from app.schemas.fields import FieldKind, FieldPath, RawValue
 
 from .codecs import to_config, to_draft
 
@@ -21,7 +21,6 @@ class FieldSpec:
     """
 
     path: FieldPath
-    group: FieldGroup
     kind: FieldKind
     scope: Literal["global", "user"]
     choices: tuple[str, ...] = ()
