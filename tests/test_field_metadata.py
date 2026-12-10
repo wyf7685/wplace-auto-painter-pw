@@ -181,8 +181,10 @@ def test_registered_editor_kind_matches_model_annotation(spec: FieldSpec) -> Non
             compatible = annotation in (SecretStr, SecretStr | None)
         case FieldKind.BOOL:
             compatible = annotation is bool
-        case FieldKind.INT | FieldKind.OPTIONAL_INT:
-            compatible = annotation in (int, int | None)
+        case FieldKind.INT:
+            compatible = annotation is int
+        case FieldKind.OPTIONAL_INT:
+            compatible = annotation == int | None
         case FieldKind.ENUM:
             compatible = get_origin(annotation) is Literal and all(
                 isinstance(choice, str) for choice in get_args(annotation)
