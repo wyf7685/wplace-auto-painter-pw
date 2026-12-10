@@ -1,19 +1,18 @@
 from annotationlib import Format
+from dataclasses import replace
 from types import NoneType
-from typing import TYPE_CHECKING, Literal, LiteralString, TypeAliasType, get_args, overload
+from typing import Literal, TypeAliasType, cast, get_args, get_origin
 
-lazy from bot7685_ext.wplace.consts import ColorName
-lazy from pydantic import BaseModel, SecretStr
+lazy from pydantic import BaseModel
 lazy from pydantic.fields import FieldInfo
 
 from app.config import Config
 from app.schemas import UserConfig
-lazy from app.schemas import PurchaseConfig, WplacePixelCoords
+from app.schemas.fields import DRAFT_DEFAULT_UNSET, FieldGroup, FieldKind, FieldMetadata, RawValue
 
 from .codecs import TEXT_KINDS, draft_value
-from .proxy import retrieve_field
+from .proxy import ModelField, retrieve_field
 from .spec import FieldSpec
-from .types import FieldGroup, FieldKind, RawValue
 
 
 def _field_is_nullable(info: FieldInfo) -> bool:
@@ -43,88 +42,43 @@ def _model_draft_default(info: FieldInfo, kind: FieldKind) -> RawValue:
     return draft_value(kind, value)
 
 
-if TYPE_CHECKING:
-
-    @overload
-    def model_field[S: LiteralString](
-        selector: S,
-        *,
-        group: FieldGroup,
-        kind: Literal[FieldKind.ENUM],
-        default: S | None = None,
-    ) -> FieldSpec: ...
-    @overload
-    def model_field(
-        selector: str | None,
-        *,
-        group: FieldGroup,
-        kind: Literal[FieldKind.TEXT],
-        default: str | None = None,
-    ) -> FieldSpec: ...
-    @overload
-    def model_field(
-        selector: SecretStr | None,
-        *,
-        group: FieldGroup,
-        kind: Literal[FieldKind.MULTILINE],
-        default: str | None = None,
-    ) -> FieldSpec: ...
-    @overload
-    def model_field(
-        selector: bool,
-        *,
-        group: FieldGroup,
-        kind: Literal[FieldKind.BOOL],
-        default: bool | None = None,
-    ) -> FieldSpec: ...
-    @overload
-    def model_field(
-        selector: int | None,
-        *,
-        group: FieldGroup,
-        kind: Literal[FieldKind.INT, FieldKind.OPTIONAL_INT],
-        default: int | None = None,
-    ) -> FieldSpec: ...
-    @overload
-    def model_field(
-        selector: WplacePixelCoords,
-        *,
-        group: FieldGroup,
-        kind: Literal[FieldKind.COORDS],
-        default: str | None = None,
-    ) -> FieldSpec: ...
-    @overload
-    def model_field(
-        selector: tuple[int, int, int, int] | None,
-        *,
-        group: FieldGroup,
-        kind: Literal[FieldKind.AREA],
-    ) -> FieldSpec: ...
-    @overload
-    def model_field(
-        selector: list[ColorName],
-        *,
-        group: FieldGroup,
-        kind: Literal[FieldKind.COLORS],
-        choices: tuple[str, ...] = (),
-    ) -> FieldSpec: ...
-    @overload
-    def model_field(
-        selector: PurchaseConfig | None,
-        *,
-        group: FieldGroup,
-        kind: Literal[FieldKind.PURCHASE],
-    ) -> FieldSpec: ...
+def _infer_field_kind(reference: ModelField) -> FieldKind:
+    annotation = reference.info.annotation
+    if annotation is bool:
+        return FieldKind.BOOL
+    if annotation is int:
+        return FieldKind.INT
+    if annotation == int | None:
+        return FieldKind.OPTIONAL_INT
+    if annotation in (str, str | None):
+        return FieldKind.TEXT
+    if get_origin(annotation) is Literal and all(isinstance(choice, str) for choice in get_args(annotation)):
+        return FieldKind.ENUM
+    raise ValueError(
+        f"Model field {'.'.join(reference.path)!r} cannot infer FieldKind from {annotation!r}; "
+        "specify FieldKind or FieldMetadata.kind"
+    )
 
 
-def model_field(
-    selector: object,
-    *,
-    group: FieldGroup,
-    kind: FieldKind,
-    default: RawValue = None,
-    choices: tuple[str, ...] = (),
-) -> FieldSpec:
+def _field_metadata(reference: ModelField) -> FieldMetadata:
+    """Return metadata with a concrete kind, preserving explicit editing options."""
+    metadata: FieldMetadata | None = None
+    for item in reference.info.metadata:
+        if isinstance(item, (FieldKind, FieldMetadata)):
+            if metadata is not None:
+                raise ValueError(
+                    f"Model field {'.'.join(reference.path)!r} has multiple FieldKind/FieldMetadata entries"
+                )
+            metadata = FieldMetadata(item) if isinstance(item, FieldKind) else item
+    if metadata is None:
+        return FieldMetadata(_infer_field_kind(reference))
+    if metadata.kind is None:
+        return replace(metadata, kind=_infer_field_kind(reference))
+    return metadata
+
+
+def model_field(selector: object, *, group: FieldGroup) -> FieldSpec:
+    """Compile model editing metadata with its registry-owned GUI placement."""
     reference = retrieve_field(selector)
     if reference.model is Config:
         scope = "global"
@@ -132,13 +86,19 @@ def model_field(
         scope = "user"
     else:
         raise ValueError("Config fields must be selected from Config or UserConfig")
-    choice_labels = choices
+
+    metadata = _field_metadata(reference)
+    kind = cast("FieldKind", metadata.kind)
+    choice_labels = choices = metadata.choices
     if kind in {FieldKind.ENUM, FieldKind.PURCHASE}:
         if kind == FieldKind.ENUM:
             choices = get_args(reference.info.annotation)
         else:
             choices = ("none", *_union_model_literals(reference.info, "type"))
         choice_labels = tuple(f"config.choice.{reference.path[-1]}.{choice.lower()}" for choice in choices)
+    default = metadata.draft_default
+    if default is DRAFT_DEFAULT_UNSET:
+        default = _model_draft_default(reference.info, kind)
     return FieldSpec(
         path=reference.path,
         scope=scope,
@@ -148,5 +108,6 @@ def model_field(
         choice_labels=choice_labels,
         nullable=_field_is_nullable(reference.info),
         required=reference.info.is_required(),
-        _default=_model_draft_default(reference.info, kind) if default is None else default,
+        trim=metadata.trim,
+        _default=default,
     )

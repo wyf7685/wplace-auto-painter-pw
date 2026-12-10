@@ -11,8 +11,9 @@ from qfluentwidgets import BodyLabel, InfoBar, InfoBarPosition, ListWidget, Prim
 from app.const import CONFIG_FILE, TEMPLATES_DIR
 from app.i18n import lang, tr
 from app.log import logger
+from app.schemas.fields import FieldPath, RawValue
 
-from .fields import GLOBAL_FIELDS, FieldPath, RawValue
+from .fields import GLOBAL_FIELDS
 from .form import ConfigForm
 from .help_hint import HelpHintButton
 from .persistence import SaveResult, save_session

@@ -2,14 +2,9 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import cast
 
-from .fields import (
-    GLOBAL_FIELDS,
-    USER_FIELDS,
-    FieldPath,
-    RawValue,
-    default_globals,
-    default_user_fields,
-)
+from app.schemas.fields import FieldPath, RawValue
+
+from .fields import GLOBAL_FIELDS, USER_FIELDS, default_globals, default_user_fields
 
 _MISSING = sentinel("missing")
 

@@ -6,8 +6,9 @@ from PySide6.QtWidgets import QFormLayout, QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import BodyLabel, CheckBox, ComboBox, LineEdit, MessageBoxBase, PushButton, TextEdit
 
 from app.i18n import lang, tr
+from app.schemas.fields import FieldKind, FieldPath, RawValue
 
-from .fields import FieldKind, FieldPath, FieldSpec, RawValue
+from .fields import FieldSpec
 from .help_hint import help_field_label
 from .preferred_colors import PreferredColorsEditor
 

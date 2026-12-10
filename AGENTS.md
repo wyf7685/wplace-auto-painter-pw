@@ -68,8 +68,11 @@ uv run poe release package --bundle-dir dist/wplace-auto-painter --platform wind
 
 - 模板处理走 `bot7685-ext` 字节接口；选区为 `(x, y, width, height)`，裁剪到模板边界，无重叠即拒绝；绘制坐标、diff 像素与预览必须使用同一裁剪。
 - WPlace 坐标端点包含式：末坐标是原点偏移 `(width - 1, height - 1)`。`WplacePixelCoords` 不可变；校验配置原点时不得限制内部偏移算术。
-- `Config.load()` 有缓存；保存只走原子的 `Config.save()`，它会同步配置、日志级别与代理缓存。GUI 字段在 `app/gui/config/fields/registry.py` 用带类型的 `model_proxy()` 声明；模型、适配器、序列化、两种语言与测试保持同步。
-- 凭据与模板 ID 在共享模型中校验（GUI 与无头同路径）：拒绝空 token 与不安全文件名（所有平台），保留非空 cookie 值。
+- `Config.load()` 有缓存；保存只走原子的 `Config.save()`，它会同步配置、日志级别与代理缓存。
+- 公共字段类型、`FieldKind`、`FieldMetadata` 定义在 `app/schemas/fields.py`；编辑语义用共享模型字段上的 `Annotated` 声明，共享模型不得依赖 GUI。`app/gui/config/fields/registry.py` 只用 `model_proxy()` 声明分组与顺序，`model_field()` 从模型编译 `FieldSpec`；模型、适配器、序列化、两种语言与测试保持同步。
+- 基础类型自动推导 kind：`bool`、`int`、`int | None`、`str` / `str | None`、纯字符串 `Literal` 分别对应 `BOOL`、`INT`、`OPTIONAL_INT`、`TEXT`、`ENUM`；`FieldMetadata.kind=None` 表示推导，显式 `FieldKind` 或 `FieldMetadata.kind` 优先。`MULTILINE`、`SOURCE`、`COORDS`、`AREA`、`COLORS`、`PURCHASE` 等编辑方式须显式声明；无法推导时报含字段路径的错误，不回退为文本框；同一字段重复声明编辑元数据报错。
+- `FieldMetadata.draft_default` 用内置 `sentinel()` 创建的 `DRAFT_DEFAULT_UNSET` 区分未指定与显式 `None`；必填字段须提供创建草稿默认值，且不改变模型必填性、持久化值或 JSON Schema。字段覆盖率、kind 与模型类型的兼容性、路径唯一性与选项标签对齐由 `tests/test_field_metadata.py` 保证，不在运行时重复检查。
+- 可空文本字段接受 `None` 草稿；空白输入规范化为 `None`，修剪策略来自 `FieldMetadata.trim`。凭据与模板 ID 仍在共享模型中校验（GUI 与无头同路径）：拒绝空 token 与不安全文件名（所有平台），保留非空 cookie 值。
 - `ConfigEditSession` 持有原始草稿与稳定的用户 key：切换用户和检查脏状态时保留非法输入，不解析、不改控件。既有用户缺失的必填字段保持为空，只有新用户获得创建默认值。
 - 校验问题经规范化的模型相对路径映射到本地化消息与出错的子控件；重命名或删除用户只刷新重复标识问题，不清除无关错误与草稿。
 - 字段文本 key 为 `config.fields.<config-path>.<label|help|placeholder>`；用户路径以 `users` 开头、保留嵌套段、省略列表下标。两种语言都必须有 label；可选文本走语言回退，不暴露缺失 key。

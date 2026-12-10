@@ -1,9 +1,10 @@
-lazy from typing import Literal
+lazy from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, SecretStr, ValidationInfo, field_validator
-lazy from bot7685_ext.wplace.consts import COLORS_ID, ColorName
+lazy from bot7685_ext.wplace.consts import ALL_COLORS, COLORS_ID, ColorName
 lazy from playwright._impl._api_structures import SetCookieParam
 
+from .fields import FieldKind, FieldMetadata
 lazy from .template import TemplateConfig
 
 
@@ -20,8 +21,10 @@ def _construct_pw_cookie(name: str, value: str) -> SetCookieParam:
 
 
 class WplaceCredentials(BaseModel):
-    token: SecretStr = Field(description="WPlace cookie 'j' value")
-    cf_clearance: SecretStr | None = Field(
+    token: Annotated[SecretStr, FieldMetadata(FieldKind.MULTILINE, draft_default="")] = Field(
+        description="WPlace cookie 'j' value"
+    )
+    cf_clearance: Annotated[SecretStr | None, FieldKind.MULTILINE] = Field(
         default=None, description="WPlace cookie 'cf_clearance' value, could be null if not needed"
     )
 
@@ -54,18 +57,20 @@ type PurchaseConfig = PurchaseMaxChargeConfig | PurchaseChargeConfig
 
 
 class UserConfig(BaseModel):
-    identifier: str = Field(description="User identifier, for logging purposes")
+    identifier: Annotated[str, FieldMetadata(draft_default="user-1")] = Field(
+        description="User identifier, for logging purposes"
+    )
     credentials: WplaceCredentials = Field(description="Wplace authentication credentials")
     template: TemplateConfig = Field(description="Template configuration")
-    preferred_colors: list[ColorName] = Field(
+    preferred_colors: Annotated[list[ColorName], FieldMetadata(FieldKind.COLORS, choices=tuple(ALL_COLORS))] = Field(
         default_factory=list,
         description="List of preferred color names to use when painting, in order of preference",
     )
-    selected_area: tuple[int, int, int, int] | None = Field(
+    selected_area: Annotated[tuple[int, int, int, int] | None, FieldKind.AREA] = Field(
         default=None,
         description="Optional selected area on the template image as (x, y, w, h)",
     )
-    auto_purchase: PurchaseConfig | None = Field(
+    auto_purchase: Annotated[PurchaseConfig | None, FieldKind.PURCHASE] = Field(
         default=None,
         discriminator="type",
         description="Optional automatic charge purchasing configuration",

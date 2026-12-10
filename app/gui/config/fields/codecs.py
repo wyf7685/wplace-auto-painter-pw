@@ -4,8 +4,8 @@ lazy from copy import deepcopy
 from pydantic import TypeAdapter, ValidationError
 
 from app.schemas import WplacePixelCoords
+from app.schemas.fields import FieldKind, FieldValueError, RawValue
 
-from .types import FieldKind, FieldValueError, RawValue
 lazy from .spec import FieldSpec
 
 COORDS_ADAPTER = TypeAdapter(WplacePixelCoords)
@@ -134,6 +134,8 @@ def _purchase_config(raw: RawValue) -> RawValue:
 def to_config(spec: FieldSpec, raw: RawValue) -> RawValue:
     match spec.kind:
         case FieldKind.TEXT | FieldKind.MULTILINE | FieldKind.SOURCE:
+            if raw is None and spec.nullable:
+                return None
             text = _require_text(raw)
             if spec.trim:
                 text = text.strip()
