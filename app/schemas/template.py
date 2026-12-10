@@ -1,3 +1,4 @@
+from typing import Annotated
 lazy from pathlib import Path, PureWindowsPath
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -5,12 +6,18 @@ lazy from bot7685_ext.wplace import template_dimensions
 
 lazy from app.const import TEMPLATES_DIR
 
+from .fields import FieldKind, FieldMetadata
 lazy from .coords import WplacePixelCoords
 
 
 class TemplateConfig(BaseModel):
-    file_id: str = Field(description="Template image file name without extension")
-    coords: WplacePixelCoords = Field(description="Top-left pixel coordinates of the template on the canvas")
+    file_id: Annotated[str, FieldMetadata(FieldKind.TEXT, draft_default="")] = Field(
+        description="Template image file name without extension"
+    )
+    coords: Annotated[
+        WplacePixelCoords,
+        FieldMetadata(FieldKind.COORDS, draft_default="(Tl X: 0, Tl Y: 0, Px X: 0, Px Y: 0)"),
+    ] = Field(description="Top-left pixel coordinates of the template on the canvas")
 
     @field_validator("file_id")
     @classmethod

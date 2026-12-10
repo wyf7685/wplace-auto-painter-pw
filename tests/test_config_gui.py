@@ -19,13 +19,14 @@ from app.config import Config
 from app.const import assets
 from app.gui.config.adapters import PurchaseAdapter
 from app.gui.config.editor import ConfigEditorWidget
-from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, FieldPath
+from app.gui.config.fields import GLOBAL_FIELD_BY_PATH
 from app.gui.config.form import ConfigForm
 from app.gui.config.help_hint import HelpHintButton
 from app.gui.config.persistence import SaveResult
 from app.gui.config.session import ConfigEditSession
 from app.i18n import Lang, tr
 from app.schemas import PurchaseMaxChargeConfig
+from app.schemas.fields import FieldPath
 
 
 @pytest.fixture

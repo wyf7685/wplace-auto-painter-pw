@@ -6,8 +6,9 @@ from pydantic import ValidationError
 
 from app.config import Config
 from app.i18n import tr
+from app.schemas.fields import FieldKind, FieldPath, FieldValueError, RawValue
 
-from .fields import GLOBAL_FIELDS, USER_FIELDS, FieldKind, FieldPath, FieldSpec, FieldValueError, RawValue
+from .fields import GLOBAL_FIELDS, USER_FIELDS, FieldSpec
 from .session import ConfigEditSession, UserDraft
 
 

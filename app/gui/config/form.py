@@ -6,9 +6,10 @@ from PySide6.QtWidgets import QVBoxLayout, QWidget
 from qfluentwidgets import BodyLabel, SimpleCardWidget, SmoothScrollArea, StrongBodyLabel
 
 from app.i18n import tr
+from app.schemas.fields import FieldGroup, FieldPath, RawValue
 
 from .adapters import FieldAdapter
-from .fields import FieldGroup, FieldPath, FieldSpec, RawValue
+from .fields import FieldSpec
 from .help_hint import help_field_label
 from .validation import ValidationIssue
 

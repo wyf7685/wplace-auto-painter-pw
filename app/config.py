@@ -1,4 +1,4 @@
-from typing import ClassVar, Literal
+from typing import Annotated, ClassVar, Literal
 lazy import contextlib
 lazy import json
 lazy import os
@@ -9,6 +9,7 @@ lazy from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.schemas import UserConfig
+from app.schemas.fields import FieldKind
 lazy from app.browser.manager import proxy_settings
 lazy from app.const import CONFIG_FILE, CONFIG_SCHEMA_FILE
 lazy from app.exception import ConfigNotFound, ConfigParseFailed, NoUsersConfigured, UserTemplateInvalid
@@ -22,19 +23,23 @@ class Config(BaseModel):
     _cache: ClassVar[Config | None] = None
 
     users: list[UserConfig] = Field(description="List of user configurations")
-    browser: Literal["chromium", "firefox", "webkit", "chrome", "msedge"] = Field(
-        default="chromium", description="Playwright browser type to use"
+    browser: Annotated[
+        Literal["chromium", "firefox", "webkit", "chrome", "msedge"],
+        FieldKind.ENUM,
+    ] = Field(default="chromium", description="Playwright browser type to use")
+    proxy: Annotated[str | None, FieldKind.TEXT] = Field(
+        default=None, description="Optional proxy server URL to access wplace"
     )
-    proxy: str | None = Field(default=None, description="Optional proxy server URL to access wplace")
-    log_level: Literal["TRACE", "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = Field(
-        default="DEBUG", description="Logging level for console"
-    )
-    check_update: bool = Field(default=True, description="Whether to check for updates")
-    disable_notifications: bool = Field(
+    log_level: Annotated[
+        Literal["TRACE", "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
+        FieldKind.ENUM,
+    ] = Field(default="DEBUG", description="Logging level for console")
+    check_update: Annotated[bool, FieldKind.BOOL] = Field(default=True, description="Whether to check for updates")
+    disable_notifications: Annotated[bool, FieldKind.BOOL] = Field(
         default=False,
         description="Whether to disable desktop notifications (not recommended)",
     )
-    language: Literal["zh_CN", "en_US"] = Field(
+    language: Annotated[Literal["zh_CN", "en_US"], FieldKind.ENUM] = Field(
         default="zh_CN",
         description="Application language code",
     )

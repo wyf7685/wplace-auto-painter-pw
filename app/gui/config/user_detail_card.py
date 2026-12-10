@@ -6,9 +6,10 @@ from PySide6.QtWidgets import QFileDialog, QWidget
 from qfluentwidgets import InfoBar, InfoBarPosition
 
 from app.i18n import tr
+from app.schemas.fields import FieldPath
 
 from .area_editor_dialog import AreaEditorDialog
-from .fields import USER_FIELDS, FieldPath
+from .fields import USER_FIELDS
 from .form import ConfigForm
 
 

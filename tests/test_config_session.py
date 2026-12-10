@@ -1,10 +1,10 @@
 import pytest
 
 import app.config as config_module
-from app.gui.config.fields import FieldPath, RawValue
 from app.gui.config.session import ConfigEditSession
 from app.gui.config.validation import validate_session
 from app.schemas import PurchaseChargeConfig, PurchaseMaxChargeConfig, WplaceCredentials
+from app.schemas.fields import FieldPath, RawValue
 
 
 def _user(identifier: str, *, token: str = "cookie-value") -> dict[str, RawValue]:  # noqa: S107

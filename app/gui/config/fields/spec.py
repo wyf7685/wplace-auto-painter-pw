@@ -3,9 +3,9 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from app.i18n import field_text_key
+from app.schemas.fields import FieldGroup, FieldKind, FieldPath, RawValue
 
 from .codecs import to_config, to_draft
-from .types import FieldGroup, FieldKind, FieldPath, RawValue
 
 
 @dataclass(frozen=True, slots=True)

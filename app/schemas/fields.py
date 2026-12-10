@@ -1,7 +1,10 @@
+from dataclasses import dataclass
 from enum import StrEnum
 
 type FieldPath = tuple[str, ...]
 type RawValue = str | int | float | bool | list[RawValue] | dict[str, RawValue] | None
+
+DRAFT_DEFAULT_UNSET = sentinel("DRAFT_DEFAULT_UNSET")
 
 
 class FieldValueError(ValueError):
@@ -13,7 +16,7 @@ class FieldValueError(ValueError):
 
 
 class FieldGroup(StrEnum):
-    """Rendered configuration group; declaration order drives form layout."""
+    """Rendered configuration group; registry sequence drives form layout."""
 
     NETWORK = "network"
     APPLICATION = "application"
@@ -38,3 +41,11 @@ class FieldKind(StrEnum):
     AREA = "area"
     COLORS = "colors"
     PURCHASE = "purchase"
+
+
+@dataclass(frozen=True, slots=True)
+class FieldMetadata:
+    kind: FieldKind
+    draft_default: RawValue | DRAFT_DEFAULT_UNSET = DRAFT_DEFAULT_UNSET
+    choices: tuple[str, ...] = ()
+    trim: bool = True
