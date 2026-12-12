@@ -14,15 +14,11 @@ class ConfigError(AppException):
     """Exception raised for errors in the configuration."""
 
 
-class ConfigNotFound(FileNotFoundError, ConfigError):
-    """Exception raised when the configuration file is not found."""
-
-
-class ConfigParseFailed(AppException):
+class ConfigParseFailed(ConfigError):
     """Exception raised when parsing the configuration fails."""
 
 
-class UserConfigError(AppException):
+class UserConfigError(ConfigError):
     """Exception raised for errors in user configuration."""
 
 

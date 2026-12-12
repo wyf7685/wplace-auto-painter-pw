@@ -21,20 +21,20 @@ root = Path(sys.argv[1])
 scenario = sys.argv[2]
 const.DATA_DIR = root / "user-data"
 const.LOGS_DIR = root / "user-logs"
-const.CONFIG_FILE = const.DATA_DIR / "config.json"
+const.USERS_CONFIG_FILE = const.DATA_DIR / "users.json"
 const.DATA_DIR.mkdir()
-const.CONFIG_FILE.write_text("private-account-config", encoding="utf-8")
+const.USERS_CONFIG_FILE.write_text("private-account-config", encoding="utf-8")
 old_chunks = const.DATA_DIR / "js_chunks" / "chunks"
 old_chunks.mkdir(parents=True)
 old_chunks.joinpath("stale.js").write_text("stale source", encoding="utf-8")
 
 async def resolve_js():
-    from app.config import Config
+    from app.config import GlobalConfig, UsersConfig
     from app.browser.const import PLAYWRIGHT_BROWSERS_PATH
-    config = Config.load()
+    config = GlobalConfig.load()
     assert config.browser == "chromium"
     assert config.proxy is None
-    assert config.users[0].credentials.token.get_secret_value() == "unused-resolver-check-token"
+    assert not UsersConfig.load().users
     assert PLAYWRIGHT_BROWSERS_PATH == root / "user-data" / "playwright-browsers"
     assert not const.DATA_DIR.joinpath("js_chunks", "chunks", "stale.js").exists()
     chunks = const.DATA_DIR / "js_chunks" / "chunks"
@@ -105,7 +105,7 @@ def test_resolver_check_isolates_accounts_and_preserves_diagnostics(
         check=False,
     )
     assert process.returncode == exit_code, process.stdout + process.stderr
-    assert tmp_path.joinpath("user-data", "config.json").read_text("utf-8") == "private-account-config"
+    assert tmp_path.joinpath("user-data", "users.json").read_text("utf-8") == "private-account-config"
     assert tmp_path.joinpath("user-data", "js_chunks", "chunks", "stale.js").read_text("utf-8") == "stale source"
     assert not tmp_path.joinpath("user-logs").exists()
     [run_dir] = tmp_path.joinpath("diagnostics").glob("run-*")
@@ -114,7 +114,8 @@ def test_resolver_check_isolates_accounts_and_preserves_diagnostics(
     assert report["downloaded_chunks"] == [{"path": "js_chunks/chunks/current.js", "size": 14}]
     assert report["elapsed_seconds"] >= 0
     assert run_dir.joinpath("js_chunks", "chunks", "current.js").read_text("utf-8") == "current source"
-    assert not run_dir.joinpath("config.json").exists()
+    assert not run_dir.joinpath("users.json").exists()
+    assert not run_dir.joinpath("global.json").exists()
     summary = summary_path.read_text("utf-8")
     assert json.loads(summary.split("```json\n")[1].split("```")[0]) == report
     if scenario == "grouped-failure":

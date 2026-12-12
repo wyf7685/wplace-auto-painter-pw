@@ -1,6 +1,6 @@
 from enum import StrEnum
 
-from app.config import Config
+from app.config import GlobalConfig
 from app.schemas import UserConfig
 from app.schemas.fields import FieldKind, FieldPath, RawValue
 
@@ -21,7 +21,7 @@ class FieldGroup(StrEnum):
     PURCHASE = "purchase"
 
 
-_CONFIG = model_proxy(Config)
+_CONFIG = model_proxy(GlobalConfig)
 _USER = model_proxy(UserConfig)
 GLOBAL_FIELD_GROUPS: dict[FieldGroup, tuple[FieldSpec, ...]] = {
     FieldGroup.NETWORK: (

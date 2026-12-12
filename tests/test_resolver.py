@@ -313,7 +313,7 @@ def _mock_chunk_transport(
 def isolated_downloader(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ChunkDownloader:
     monkeypatch.setattr(resolver, "CHUNKS_DIR", tmp_path)
     monkeypatch.setattr(resolver, "CHUNK_ETAG_FILE", tmp_path / "etag.json")
-    monkeypatch.setattr(resolver.Config, "load", lambda: SimpleNamespace(proxy=None))
+    monkeypatch.setattr(resolver.GlobalConfig, "load", lambda: SimpleNamespace(proxy=None))
     return ChunkDownloader(max_workers=1)
 
 

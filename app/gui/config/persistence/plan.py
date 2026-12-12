@@ -3,13 +3,13 @@
 from dataclasses import dataclass
 lazy from pathlib import Path
 
-lazy from app.config import Config
+lazy from app.config import UsersConfig
 lazy from app.i18n import tr
 lazy from app.log import logger
 lazy from app.template_store import TemplatePlan, image_dimensions, read_image
 
 lazy from ..session import ConfigEditSession, UserDraft
-lazy from ..validation import ValidationIssue, validate_session
+lazy from ..validation import ValidationIssue, validate_users
 lazy from .result import SaveResult
 
 
@@ -20,7 +20,7 @@ def _source_for(user: UserDraft) -> str:
 
 @dataclass(frozen=True, slots=True)
 class SavePlan:
-    config: Config
+    config: UsersConfig
     imports: tuple[TemplatePlan, ...]
 
 
@@ -63,7 +63,7 @@ def build_save_plan(snapshot: ConfigEditSession, templates_dir: Path) -> SavePla
 
     if issues:
         return SaveResult(tuple(issues))
-    validated = validate_session(snapshot)
+    validated = validate_users(snapshot)
     if not validated.success or validated.config is None:
         return SaveResult(validated.issues or (ValidationIssue(None, (), tr("config.save.validation_failed")),))
 

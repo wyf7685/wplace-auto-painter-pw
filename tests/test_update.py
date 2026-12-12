@@ -27,9 +27,9 @@ def test_update_proxy_does_not_migrate_legacy_config(tmp_path: Path, monkeypatch
     }
     original = json.dumps({"proxy": proxy, "users": [user]})
     path.write_text(original, encoding="utf-8")
-    monkeypatch.setattr(config_module, "CONFIG_FILE", path)
+    monkeypatch.setattr(config_module, "GLOBAL_CONFIG_FILE", path)
     monkeypatch.setattr(config_module, "TEMPLATES_DIR", tmp_path)
-    monkeypatch.setattr(config_module.Config, "_cache", None)
+    monkeypatch.setattr(config_module.GlobalConfig, "_cache", None)
     assert _proxy_from_config() == proxy
     assert path.read_text("utf-8") == original
 

@@ -20,7 +20,7 @@ from app.const import DATA_DIR
 from app.exception import ResolveFailed
 from app.utils import flatten_exception_group, with_semaphore
 lazy from app.browser import get_browser
-lazy from app.config import Config
+lazy from app.config import GlobalConfig
 lazy from app.exception import ResolveTemporarilyUnavailable
 lazy from app.log import escape_tag, logger
 
@@ -368,7 +368,7 @@ class ChunkDownloader:
         heapify(queue)
         try:
             async with (
-                httpx2.AsyncClient(proxy=Config.load().proxy, timeout=30) as self._client,
+                httpx2.AsyncClient(proxy=GlobalConfig.load().proxy, timeout=30) as self._client,
                 anyio.create_task_group() as tg,
             ):
                 for _ in range(self.max_workers):

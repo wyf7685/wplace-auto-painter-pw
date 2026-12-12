@@ -2,7 +2,7 @@ from collections.abc import Callable
 
 import pytest
 
-from app.gui.config.persistence import SaveResult
+from app.gui.config.persistence import SaveResult, SaveScope
 from app.gui.config.validation import ValidationIssue
 from app.gui.configuration_actions import ConfigurationActions, Confirmation
 
@@ -14,6 +14,7 @@ class Editor:
         self.dirty = False
         self.reject = False
         self.requests = 0
+        self.scope: SaveScope | None = None
         self.callback: Callable[[SaveResult], None] | None = None
 
     @property
@@ -23,10 +24,11 @@ class Editor:
     def has_unsaved_changes(self) -> bool:
         return self.dirty
 
-    def request_save(self, callback: Callable[[SaveResult], None], *, show_message: bool) -> None:
+    def request_save(self, callback: Callable[[SaveResult], None], *, show_message: bool, scope: SaveScope) -> None:
         del show_message
         assert not self.is_saving
         self.requests += 1
+        self.scope = scope
         if self.reject:
             callback(FAILURE)
         else:
@@ -107,6 +109,7 @@ def test_save_blocks_conflicting_actions_without_queuing(manual: bool) -> None:
     s.actions.exit("tray")
     s.actions.install_update()
     assert s.editor.requests == 1
+    assert s.editor.scope == ("all" if manual else "start")
     assert s.effects == ["busy", "busy", "busy", "busy", "refresh"]
     s.effects.clear()
     s.editor.complete(SaveResult())
@@ -135,6 +138,7 @@ def test_exit_keeps_original_source_until_save_succeeds() -> None:
     s.actions.exit("window")
     s.actions.exit("tray")
     s.choose("save")
+    assert s.editor.scope == "all"
     assert s.effects == ["busy"]
     s.editor.complete(FAILURE)
     assert s.effects == ["busy"]
@@ -159,6 +163,7 @@ def test_update_waits_for_successful_save_and_restarts_once() -> None:
     assert s.effects == ["refresh"]
     s.actions.install_update()
     s.choose("save")
+    assert s.editor.scope == "all"
     s.editor.complete(FAILURE)
     assert s.effects == ["refresh", "refresh"]
     s.effects.clear()

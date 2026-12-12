@@ -5,7 +5,7 @@ import pytest
 
 import app.config as config_module
 from app.gui.config.session import ConfigEditSession
-from app.gui.config.validation import validate_session
+from app.gui.config.validation import validate_globals, validate_users
 from app.schemas import PurchaseChargeConfig, PurchaseMaxChargeConfig, WplaceCredentials
 from app.schemas.fields import FieldPath, RawValue
 
@@ -47,7 +47,7 @@ def test_incomplete_legacy_draft_is_not_rewritten(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
     contents = json.dumps({"users": [{"template": {"file_id": "legacy"}}]})
     path.write_text(contents, encoding="utf-8")
-    draft = ConfigEditSession(config_module.read_config_document(path))
+    draft = ConfigEditSession(config_module.read_users_document(path))
     assert draft.users[0].fields[("template", "alias")] == "legacy"
     assert path.read_text(encoding="utf-8") == contents
 
@@ -56,7 +56,7 @@ def test_incomplete_legacy_draft_is_not_rewritten(tmp_path: Path) -> None:
 def test_alias_is_display_only(value: str, expected: str | None) -> None:
     session = ConfigEditSession(_raw(_user("old")))
     session.set_value("user-1", ("template", "alias"), value)
-    result = validate_session(session)
+    result = validate_users(session)
     assert result.config is not None
     template = result.config.users[0].template
     assert template.alias == expected
@@ -74,15 +74,15 @@ def test_nullable_text_drafts_validate_without_changing_raw_values(
     session = ConfigEditSession(_raw(_user("nullable-user")))
     session.set_value(user_key, path, raw)
 
-    result = validate_session(session)
-
-    assert result.success
-    assert result.config is not None
     if user_key is None:
-        assert result.config.proxy == expected
+        settings = validate_globals(session).config
+        assert settings is not None
+        assert settings.proxy == expected
         assert session.globals[path] == raw
     else:
-        saved = result.config.users[0].credentials.cf_clearance
+        users = validate_users(session).config
+        assert users is not None
+        saved = users.users[0].credentials.cf_clearance
         assert (saved.get_secret_value() if saved is not None else None) == expected
         assert session.get_user(user_key).fields[path] == raw
 
@@ -110,7 +110,7 @@ def test_loaded_user_missing_required_fields_remains_invalid(
     del parent[missing[-1]]
 
     session = ConfigEditSession(_raw(raw_user))
-    result = validate_session(session)
+    result = validate_users(session)
 
     assert not result.success
     assert result.config is None
@@ -127,10 +127,10 @@ def test_loaded_user_missing_optional_fields_uses_model_defaults() -> None:
     }
     raw = _raw(raw_user)
 
-    result = validate_session(ConfigEditSession(raw))
+    result = validate_users(ConfigEditSession(raw))
 
     assert result.success
-    assert result.config == config_module.Config.model_validate(raw)
+    assert result.config == config_module.UsersConfig.model_validate(raw)
 
 
 @pytest.mark.parametrize(
@@ -165,7 +165,7 @@ def test_invalid_coordinates_and_area_survive_user_switching() -> None:
     assert session.get_user("user-1").fields[("template", "coords")] == "not a coordinate"
     assert session.get_user("user-1").fields[("selected_area",)] == "1,2,nope,4"
 
-    result = validate_session(session)
+    result = validate_users(session)
     assert not result.success
     assert {(issue.user_key, issue.path) for issue in result.issues} >= {
         ("user-1", ("template", "coords")),
@@ -197,8 +197,9 @@ def test_user_removal_keeps_selection_safe_and_new_keys_stable() -> None:
 
     session.remove_user(first)
     assert session.selected_key == added.key
-    with pytest.raises(ValueError, match="at least one user must remain"):
-        session.remove_user(added.key)
+    session.remove_user(added.key)
+    assert session.selected_key is None
+    assert validate_users(session).success
 
 
 @pytest.mark.parametrize(
@@ -210,7 +211,7 @@ def test_purchase_target_normalization_preserves_raw_draft(target: RawValue, exp
     purchase: dict[str, RawValue] = {"type": "max_charges", "target_max": target, "retain_droplets": "1250"}
     session.set_value("user-1", ("auto_purchase",), purchase)
 
-    result = validate_session(session)
+    result = validate_users(session)
 
     assert result.success
     assert result.config is not None
@@ -226,7 +227,7 @@ def test_negative_purchase_target_reports_field_error_without_discarding_draft()
     purchase: dict[str, RawValue] = {"type": "max_charges", "target_max": "-1", "retain_droplets": "1250"}
     session.set_value("user-1", ("auto_purchase",), purchase)
 
-    result = validate_session(session)
+    result = validate_users(session)
 
     assert not result.success
     assert result.config is None
@@ -240,7 +241,7 @@ def test_negative_retained_droplets_reports_field_error_without_discarding_draft
     purchase: dict[str, RawValue] = {"type": mode, "target_max": "450", "retain_droplets": "-1"}
     session.set_value("user-1", ("auto_purchase",), purchase)
 
-    result = validate_session(session)
+    result = validate_users(session)
 
     assert not result.success
     assert result.config is None
@@ -263,7 +264,7 @@ def test_inactive_purchase_target_does_not_block_saving(mode: str) -> None:
     purchase: dict[str, RawValue] = {"type": mode, "target_max": "-1", "retain_droplets": "1250"}
     session.set_value("user-1", ("auto_purchase",), purchase)
 
-    result = validate_session(session)
+    result = validate_users(session)
 
     assert result.success
     assert result.config is not None
@@ -279,7 +280,7 @@ def test_inactive_purchase_target_does_not_block_saving(mode: str) -> None:
 def test_empty_token_is_rejected_without_token_content_in_issues() -> None:
     raw_user = _user("token-user", token="")
     session = ConfigEditSession(_raw(raw_user))
-    result = validate_session(session)
+    result = validate_users(session)
 
     assert not result.success
     assert [(issue.user_key, issue.path) for issue in result.issues] == [("user-1", ("credentials", "token"))]
@@ -292,7 +293,7 @@ def test_invalid_token_payload_is_not_echoed() -> None:
     assert isinstance(credentials, dict)
     credentials["token"] = {"value": "private-token-value"}
     session = ConfigEditSession(_raw(raw_user))
-    result = validate_session(session)
+    result = validate_users(session)
 
     assert not result.success
     assert any(issue.path == ("credentials", "token") for issue in result.issues)
@@ -302,7 +303,7 @@ def test_invalid_token_payload_is_not_echoed() -> None:
 def test_duplicate_identifiers_report_each_stable_user_key() -> None:
     session = ConfigEditSession(_raw(_user("duplicate"), _user(" duplicate ")))
 
-    result = validate_session(session)
+    result = validate_users(session)
 
     assert not result.success
     duplicate_issues = [issue for issue in result.issues if issue.path == ("identifier",)]
@@ -323,9 +324,9 @@ def test_correcting_numeric_boolean_requires_save(number: int, flag: bool) -> No
     raw = _raw(_user("existing"))
     raw["check_update"] = number
     session = ConfigEditSession(raw)
-    assert not validate_session(session).success
+    assert not validate_globals(session).success
     session.set_value(None, ("check_update",), flag)
-    assert validate_session(session).success
+    assert validate_globals(session).success
     assert session.has_unsaved_changes()
     session.set_value(None, ("check_update",), number)
     assert not session.has_unsaved_changes()
@@ -335,12 +336,12 @@ def test_integral_area_numbers_round_trip_without_truncating_fractions() -> None
     user = _user("existing")
     user["selected_area"] = [1.0, 2.0, 3.0, 4.0]
     session = ConfigEditSession(_raw(user))
-    config = validate_session(session).config
+    config = validate_users(session).config
     assert config is not None
     assert config.users[0].selected_area == (1, 2, 3, 4)
     assert not session.has_unsaved_changes()
     user["selected_area"] = [1.5, 2, 3, 4]
-    result = validate_session(ConfigEditSession(_raw(user)))
+    result = validate_users(ConfigEditSession(_raw(user)))
     assert [issue.path for issue in result.issues] == [("selected_area",)]
 
 
@@ -352,4 +353,4 @@ def test_invalid_minimum_skips_only_charge_comparison(maximum: str, invalid: boo
     expected = [("min_paint_charges",)]
     if invalid:
         expected.append(("max_paint_charges",))
-    assert [issue.path for issue in validate_session(session).issues] == expected
+    assert [issue.path for issue in validate_users(session).issues] == expected

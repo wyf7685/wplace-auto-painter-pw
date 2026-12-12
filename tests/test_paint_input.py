@@ -48,7 +48,7 @@ def test_space_drag_strokes_stay_within_anchor_radius() -> None:
 def test_setup_paint_distinguishes_completion_from_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     user = cast("Any", SimpleNamespace(identifier="test-user"))
     monkeypatch.setattr(
-        paint_module.Config,
+        paint_module.UsersConfig,
         "load",
         staticmethod(lambda: SimpleNamespace(users=[user])),
     )
@@ -68,7 +68,7 @@ def test_setup_paint_reports_failure_without_stopping_other_users(monkeypatch: p
     failed_user = cast("Any", SimpleNamespace(identifier="failed-user"))
     healthy_user = cast("Any", SimpleNamespace(identifier="healthy-user"))
     monkeypatch.setattr(
-        paint_module.Config,
+        paint_module.UsersConfig,
         "load",
         staticmethod(lambda: SimpleNamespace(users=[failed_user, healthy_user])),
     )
@@ -183,7 +183,7 @@ def test_setup_paint_retries_shared_resolver_block_without_failing_users(monkeyp
     active_contexts: set[str] = set()
     waits: list[float] = []
     failed_users: list[str] = []
-    monkeypatch.setattr(paint_module.Config, "load", lambda: SimpleNamespace(users=users))
+    monkeypatch.setattr(paint_module.UsersConfig, "load", lambda: SimpleNamespace(users=users))
     monkeypatch.setattr(paint_module, "time", SimpleNamespace(monotonic=lambda: 100.0))
 
     @asynccontextmanager

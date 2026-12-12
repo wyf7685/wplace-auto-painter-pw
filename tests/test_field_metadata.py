@@ -4,7 +4,7 @@ import pytest
 from bot7685_ext.wplace.consts import ALL_COLORS, ColorName
 from pydantic import BaseModel, Field, SecretStr, ValidationError, create_model
 
-from app.config import Config
+from app.config import GlobalConfig
 from app.gui.config.fields.model import model_field
 from app.gui.config.fields.proxy import model_proxy, retrieve_field
 from app.gui.config.fields.registry import (
@@ -19,8 +19,8 @@ from app.schemas.fields import DRAFT_DEFAULT_UNSET, FieldKind, FieldMetadata, Ra
 
 
 def _compile(monkeypatch: pytest.MonkeyPatch, model: type[BaseModel]) -> FieldSpec:
-    monkeypatch.setitem(Config.model_fields, "proxy", model.model_fields["value"])
-    return model_field(model_proxy(Config).proxy)
+    monkeypatch.setitem(GlobalConfig.model_fields, "proxy", model.model_fields["value"])
+    return model_field(model_proxy(GlobalConfig).proxy)
 
 
 @pytest.mark.parametrize("explicit_none", [False, True])
@@ -166,7 +166,7 @@ def test_kind_shorthand_uses_model_defaults_and_default_text_codec(
     ],
 )
 def test_registered_editor_kind_matches_model_annotation(spec: FieldSpec) -> None:
-    selector: object = model_proxy(Config) if spec.scope == "global" else model_proxy(UserConfig)
+    selector: object = model_proxy(GlobalConfig) if spec.scope == "global" else model_proxy(UserConfig)
     for part in spec.path:
         selector = getattr(selector, part)
     annotation = retrieve_field(selector).info.annotation
@@ -271,7 +271,7 @@ def test_metadata_does_not_change_persisted_values_or_json_schema(metadata: Fiel
 
 
 def test_registry_covers_all_editable_model_fields() -> None:
-    expected_globals = {(name,) for name in Config.model_fields if name != "users"}
+    expected_globals = {(name,) for name in GlobalConfig.model_fields}
     expected_users: set[tuple[str, ...]] = {
         (name,) for name in UserConfig.model_fields if name not in {"credentials", "template"}
     }
@@ -305,7 +305,7 @@ def test_new_user_color_defaults_are_isolated() -> None:
     from app.gui.config.session import ConfigEditSession
 
     session = ConfigEditSession()
-    colors = session.users[0].fields[("preferred_colors",)]
+    colors = session.add_user().fields[("preferred_colors",)]
     assert isinstance(colors, list)
     colors.append(next(iter(ALL_COLORS)))
     added = session.add_user()

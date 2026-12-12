@@ -5,7 +5,7 @@ lazy import anyio
 lazy import anyio.to_thread
 
 from app.exception import ConfigError
-lazy from app.const import CONFIG_FILE
+lazy from app.const import GLOBAL_CONFIG_FILE
 lazy from app.log import logger
 lazy from app.wplace import run_painter
 
@@ -78,7 +78,7 @@ class TaskRuntime:
         except ConfigError as e:
             logger.exception(
                 "Configuration error occurred in GUI runtime; config_file={!s}, thread={}, stop_requested={}",
-                CONFIG_FILE,
+                GLOBAL_CONFIG_FILE,
                 threading.current_thread().name,
                 self._stop_event.is_set(),
             )

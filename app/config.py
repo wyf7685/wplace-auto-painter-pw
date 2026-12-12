@@ -1,8 +1,6 @@
+from threading import RLock
 from typing import Any, ClassVar, Literal
 lazy import contextlib
-lazy import json
-lazy import os
-lazy import tempfile
 lazy from collections import Counter
 lazy from pathlib import Path
 
@@ -10,9 +8,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.schemas import UserConfig
 lazy from app.browser.manager import proxy_settings
-lazy from app.const import CONFIG_FILE, CONFIG_SCHEMA_FILE, TEMPLATES_DIR
-lazy from app.exception import ConfigNotFound, ConfigParseFailed, NoUsersConfigured, UserTemplateInvalid
+lazy from app.config_storage import read_document, write_document
+lazy from app.const import GLOBAL_CONFIG_FILE, GLOBAL_SCHEMA_FILE, TEMPLATES_DIR, USERS_CONFIG_FILE, USERS_SCHEMA_FILE
+lazy from app.exception import ConfigParseFailed, NoUsersConfigured, UserTemplateInvalid
 lazy from app.log import get_log_level, logger
+lazy from app.schemas.user import WplaceCredentials
 lazy from app.template_store import (
     TemplatePlan,
     TemplateSaveError,
@@ -22,15 +22,15 @@ lazy from app.template_store import (
     prune_orphan_templates,
     read_image,
 )
-lazy from app.utils.func import SecretStrEncoder
+
+users_lock = RLock()
+_global_lock = RLock()
 
 
-class Config(BaseModel):
+class GlobalConfig(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
+    _cache: ClassVar[GlobalConfig | None] = None
 
-    _cache: ClassVar[Config | None] = None
-
-    users: list[UserConfig] = Field(description="List of user configurations")
     browser: Literal["chromium", "firefox", "webkit", "chrome", "msedge"] = Field(
         default="chromium", description="Playwright browser type to use"
     )
@@ -48,11 +48,31 @@ class Config(BaseModel):
         description="Application language code",
     )
 
-    @model_validator(mode="after")
-    def validate_users(self) -> Config:
-        if not self.users:
-            raise ValueError("users cannot be empty")
+    @classmethod
+    def load(cls) -> GlobalConfig:
+        with _global_lock:
+            if cls._cache is None:
+                cls._cache = cls.model_validate(read_global_document(GLOBAL_CONFIG_FILE))
+            return cls._cache
 
+    def save(self, *, path: Path | None = None) -> None:
+        target = GLOBAL_CONFIG_FILE if path is None else path
+        candidate = GlobalConfig.model_validate(self.model_dump())
+        with _global_lock:
+            write_document(target, {"$schema": GLOBAL_SCHEMA_FILE.name} | candidate.model_dump())
+            if target == GLOBAL_CONFIG_FILE:
+                GlobalConfig._cache = candidate
+                get_log_level.cache_clear()
+                proxy_settings.cache_clear()
+
+
+class UsersConfig(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+    _cache: ClassVar[UsersConfig | None] = None
+    users: list[UserConfig] = Field(default_factory=list, description="List of user configurations")
+
+    @model_validator(mode="after")
+    def validate_users(self) -> UsersConfig:
         duplicates = {id for id, cnt in Counter(u.identifier for u in self.users).items() if cnt > 1}
         if duplicates:
             raise ValueError(f"duplicate user identifier(s): {', '.join(sorted(duplicates))}")
@@ -60,63 +80,63 @@ class Config(BaseModel):
         return self
 
     @classmethod
-    def load(cls, *, startup: bool = False) -> Config:
-        if cls._cache is None:
-            document = read_config_document(CONFIG_FILE, startup=startup)
-            cls._cache = cls.model_validate(document, extra="ignore")
-        return cls._cache
-
-    @classmethod
-    def settings(cls) -> Config:
-        # Startup and logging must not trigger (or recursively re-enter) image migration.
-        if cls._cache is not None:
+    def load(cls, *, startup: bool = False) -> UsersConfig:
+        with users_lock:
+            if cls._cache is None or startup:
+                cls._cache = cls.model_validate(read_users_document(USERS_CONFIG_FILE, startup=startup))
             return cls._cache
-        return cls.model_validate_json(CONFIG_FILE.read_bytes(), extra="ignore")
 
     def save(self, *, path: Path | None = None, _migration_document: dict[str, Any] | None = None) -> None:
-        target = CONFIG_FILE if path is None else Path(path)
-        # Migration must preserve unknown fields and the original credential representation.
-        document = _migration_document
-        if document is None:
-            document = {"$schema": CONFIG_SCHEMA_FILE.relative_to(CONFIG_FILE.parent).as_posix()} | self.model_dump()
-        contents = json.dumps(
-            document,
-            indent=2,
-            ensure_ascii=False,
-            cls=SecretStrEncoder,
-        )
-        fd = -1
-        temporary: Path | None = None
+        target = USERS_CONFIG_FILE if path is None else path
+        with users_lock:
+            document = _migration_document
+            if document is None:
+                document = {"$schema": USERS_SCHEMA_FILE.name} | self.model_dump()
+            candidate = UsersConfig.model_validate(document)
+            write_document(target, document)
+            if target == USERS_CONFIG_FILE:
+                UsersConfig._cache = candidate
+
+    @classmethod
+    def update_credentials(
+        cls, identifier: str, credentials: WplaceCredentials, *, expected: WplaceCredentials
+    ) -> bool:
+        # A running painter may outlive edits, deletion or a rename in the GUI.
+        with users_lock:
+            try:
+                document = read_document(USERS_CONFIG_FILE)
+            except FileNotFoundError:
+                return False
+            latest = cls.model_validate(document)
+            for index, user in enumerate(latest.users):
+                if user.identifier == identifier and user.credentials == expected:
+                    document["users"][index]["credentials"].update(credentials.model_dump())
+                    latest.save(_migration_document=document)
+                    return True
+            return False
+
+
+def read_global_document(path: Path) -> dict[str, Any]:
+    with _global_lock:
         try:
-            fd, temporary_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
-            temporary = Path(temporary_name)
-            stream = os.fdopen(fd, "w", encoding="utf-8")
-            fd = -1
-            with stream:
-                stream.write(contents)
-                stream.flush()
-                os.fsync(stream.fileno())
-            temporary.replace(target)
-            temporary = None
-        finally:
-            if fd >= 0:
-                os.close(fd)
-            if temporary is not None:
-                with contextlib.suppress(OSError):
-                    temporary.unlink()
-
-        if _migration_document is not None and target != CONFIG_FILE:
-            return
-        Config._cache = self
-        get_log_level.cache_clear()
-        proxy_settings.cache_clear()
+            return read_document(path)
+        except FileNotFoundError:
+            return {}
 
 
-def read_config_document(path: Path, templates_dir: Path | None = None, *, startup: bool = False) -> dict[str, Any]:
+def read_users_document(path: Path, templates_dir: Path | None = None, *, startup: bool = False) -> dict[str, Any]:
+    with users_lock:
+        try:
+            document = read_document(path)
+        except FileNotFoundError:
+            return {}
+        return _migrate_templates(document, path, templates_dir, startup=startup)
+
+
+def _migrate_templates(
+    document: dict[str, Any], path: Path, templates_dir: Path | None, *, startup: bool
+) -> dict[str, Any]:
     """Copy legacy templates to UUID filenames before switching their references."""
-    document = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(document, dict):
-        raise TypeError("Configuration root must be an object")
     users = document.get("users")
     if not isinstance(users, list):
         return document
@@ -140,7 +160,7 @@ def read_config_document(path: Path, templates_dir: Path | None = None, *, start
 
     if legacy or startup:
         try:
-            config = Config.model_validate(document, extra="ignore")
+            config = UsersConfig.model_validate(document, extra="ignore")
         except ValueError:
             # The editor can repair incomplete drafts; never rewrite them on load.
             return document
@@ -169,7 +189,7 @@ def read_config_document(path: Path, templates_dir: Path | None = None, *, start
             except OSError, TemplateSaveError:
                 logger.opt(exception=True).warning("Template migration failed; config_file={!s}", path)
                 # The replacement may have succeeded before reporting an error.
-                return json.loads(path.read_text(encoding="utf-8"))
+                return read_document(path)
         if startup and config.users:
             referenced = {user.template.file_id for user in config.users}
             if all(is_template_id(name) for name in referenced):
@@ -178,19 +198,21 @@ def read_config_document(path: Path, templates_dir: Path | None = None, *, start
 
 
 def export_config_schema() -> None:
-    with contextlib.suppress(Exception):
-        CONFIG_SCHEMA_FILE.parent.mkdir(parents=True, exist_ok=True)
-        CONFIG_SCHEMA_FILE.write_text(json.dumps(Config.model_json_schema()), encoding="utf-8")
+    for path, model in ((GLOBAL_SCHEMA_FILE, GlobalConfig), (USERS_SCHEMA_FILE, UsersConfig)):
+        with contextlib.suppress(OSError):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            write_document(path, model.model_json_schema())
 
 
-def load_runtime_config(*, startup: bool = False) -> Config:
-    if not CONFIG_FILE.is_file():
-        raise ConfigNotFound(f"Config file not found: {CONFIG_FILE}")
-
+def load_runtime_config(*, startup: bool = False) -> UsersConfig:
     try:
-        return Config.load(startup=startup)
-    except Exception as exc:
-        raise ConfigParseFailed("Failed to load config file") from exc
+        GlobalConfig.load()
+    except (OSError, ValueError, TypeError) as exc:
+        raise ConfigParseFailed(f"Failed to load {GLOBAL_CONFIG_FILE}") from exc
+    try:
+        return UsersConfig.load(startup=startup)
+    except (OSError, ValueError, TypeError) as exc:
+        raise ConfigParseFailed(f"Failed to load {USERS_CONFIG_FILE}") from exc
 
 
 def ensure_config_ready() -> None:

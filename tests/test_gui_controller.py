@@ -14,7 +14,7 @@ from qfluentwidgets import InfoBar
 
 import app.config as config_module
 import app.gui.config.editor as editor_module
-from app.config import Config
+from app.config import GlobalConfig, UsersConfig
 from app.gui.auto_update import AutoUpdateScheduler
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.persistence import SaveResult
@@ -64,11 +64,15 @@ def updater() -> LocalUpdater:
 def controller(
     app: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exits: list[str], updater: LocalUpdater
 ) -> Iterator[Controller]:
-    monkeypatch.setattr(Config, "_cache", None)
+    monkeypatch.setattr(GlobalConfig, "_cache", None)
+    monkeypatch.setattr(UsersConfig, "_cache", None)
+    for module in (config_module, editor_module):
+        monkeypatch.setattr(module, "USERS_CONFIG_FILE", tmp_path / "users.json")
+    monkeypatch.setattr(config_module, "USERS_SCHEMA_FILE", tmp_path / ".users.schema.json")
     monkeypatch.setattr(GUIState, "_instance", GUIState())
-    monkeypatch.setattr(config_module, "CONFIG_FILE", tmp_path / "config.json")
-    monkeypatch.setattr(config_module, "CONFIG_SCHEMA_FILE", tmp_path / ".config.schema.json")
-    monkeypatch.setattr(editor_module, "CONFIG_FILE", tmp_path / "config.json")
+    monkeypatch.setattr(config_module, "GLOBAL_CONFIG_FILE", tmp_path / "config.json")
+    monkeypatch.setattr(config_module, "GLOBAL_SCHEMA_FILE", tmp_path / ".config.schema.json")
+    monkeypatch.setattr(editor_module, "GLOBAL_CONFIG_FILE", tmp_path / "config.json")
     monkeypatch.setattr(editor_module, "TEMPLATES_DIR", tmp_path / "templates")
     controller = Controller(
         icon=QIcon(),
@@ -83,6 +87,8 @@ def controller(
     monkeypatch.setattr(controller.runtime, "start", lambda: pytest.fail("Unexpected painter start"))
     try:
         controller.start()
+        controller.window.config_editor.finish_pending_save()
+        controller.window.config_editor.add_user_btn.click()
         app.processEvents()
         yield controller
     finally:
@@ -142,28 +148,28 @@ def test_only_saved_preferences_change_auto_checks(
     editor.select_globals()
     editor.global_form.set_value(("check_update",), False)
     assert _save_result(editor, save).success
-    assert not Config.load().check_update
+    assert not GlobalConfig.load().check_update
 
     editor.global_form.set_value(("check_update",), True)
     editor.select_user(editor.session.users[0].key)
     editor.user_detail_card.set_value(("credentials", "token"), "")
     assert not _save_result(editor, save).success
     app.processEvents()
-    assert not Config.load().check_update
+    assert not GlobalConfig.load().check_update
     assert updater.checks == [False]
 
     editor.user_detail_card.set_value(("credentials", "token"), "test-token")
     assert _save_result(editor, save).success
     app.processEvents()
-    assert Config.load().check_update
+    assert GlobalConfig.load().check_update
     assert updater.checks == [False, False]
 
 
 def test_corrupt_config_disables_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "config.json"
     path.write_text("{", encoding="utf-8")
-    monkeypatch.setattr(config_module, "CONFIG_FILE", path)
-    monkeypatch.setattr(Config, "_cache", None)
+    monkeypatch.setattr(config_module, "GLOBAL_CONFIG_FILE", path)
+    monkeypatch.setattr(GlobalConfig, "_cache", None)
     assert not Controller._auto_update_check_enabled()
 
 
@@ -250,8 +256,8 @@ def test_failure_notifications_follow_visibility_and_preferences(
     assert "failed-user" in bar.contentLabel.text()
     messages: list[str] = []
     monkeypatch.setattr(controller.tray, "showMessage", lambda _title, text, *_args: messages.append(text))
-    config = Config.model_construct(disable_notifications=True)
-    monkeypatch.setattr(Config, "_cache", config)
+    config = GlobalConfig.model_construct(disable_notifications=True)
+    monkeypatch.setattr(GlobalConfig, "_cache", config)
     controller.window.close()
     controller.runtime.signals.user_failed.emit("hidden-user")
     assert not messages

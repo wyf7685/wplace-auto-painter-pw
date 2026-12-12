@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 
 from app.const import APP_ID, APP_NAME_HUMAN_READABLE, assets
 from app.log import logger
-lazy from app.config import Config
+lazy from app.config import GlobalConfig
 
 if TYPE_CHECKING:
     from windows_toasts import ToastDuration as Duration
@@ -112,7 +112,7 @@ if _WINDOWS_TOASTS_AVAILABLE:
             logger.opt(exception=True).warning("Failed to register AUMID for toast notifications")
             return True
 
-        return Config.load().disable_notifications or _get_notification_setting() != NotificationSetting.ENABLED
+        return GlobalConfig.load().disable_notifications or _get_notification_setting() != NotificationSetting.ENABLED
 
     # ── Public API ─────────────────────────────────────────────────────────────────
 

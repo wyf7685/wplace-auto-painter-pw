@@ -79,7 +79,8 @@ from PySide6.QtWidgets import QApplication
 import app.const as constants
 root = Path(sys.argv[1])
 constants.LOGS_DIR = root / "logs"
-constants.CONFIG_FILE = root / "config.json"
+constants.GLOBAL_CONFIG_FILE = root / "global.json"
+constants.USERS_CONFIG_FILE = root / "users.json"
 constants.TEMPLATES_DIR = root / "templates"
 import app.gui.controller as controller_module
 import app.gui.config.editor as editor_module
@@ -90,6 +91,8 @@ image = QImage(2, 2, QImage.Format.Format_ARGB32)
 image.fill(0)
 assert image.save(str(source))
 editor = editor_module.ConfigEditorWidget()
+editor.finish_pending_save()
+editor.add_user_btn.click()
 card = editor.user_detail_card
 card.set_value(("credentials", "token"), "private-test-token")
 card.set_value(("credentials", "cf_clearance"), "private-test-cookie")
@@ -102,8 +105,11 @@ editor.request_save(results.append, show_message=False)
 editor.finish_pending_save()
 result = results[0]
 assert not result.success
-assert not constants.CONFIG_FILE.exists()
-constants.CONFIG_FILE.write_text('{"users": [{"credentials": {"token": "private-load-token"}}]}')
+assert not constants.GLOBAL_CONFIG_FILE.exists()
+assert not constants.USERS_CONFIG_FILE.exists()
+from app.config import GlobalConfig
+GlobalConfig._cache = None
+constants.GLOBAL_CONFIG_FILE.write_text('{"browser": "private-load-token"}')
 assert not controller_module.Controller._auto_update_check_enabled()
 assert controller_module.Controller._desktop_notifications_enabled()
 logger.complete()
@@ -123,7 +129,7 @@ editor.close()
     output = log_files[0].read_text(encoding="utf-8")
     assert "Traceback (most recent call last)" in output
     assert "ValidationError" in output
-    assert str(tmp_path / "config.json") in output
+    assert str(tmp_path / "global.json") in output
     for secret in (
         "private-test-token",
         "private-test-cookie",
