@@ -20,9 +20,9 @@ def _source_for(user: UserDraft) -> str:
     return value.strip() if isinstance(value, str) and value.strip() else ""
 
 
-def _target_identity(templates_dir: Path, file_id: str) -> str:
+def _target_identity(path: Path) -> str:
     # Installation replaces the final directory entry, not its symlink referent.
-    return os.path.normcase(str(templates_dir.resolve() / f"{file_id}.png"))
+    return os.path.normcase(str(path.parent.resolve() / path.name))
 
 
 def image_dimensions(data: bytes) -> tuple[int, int] | None:
@@ -90,10 +90,11 @@ def build_save_plan(snapshot: ConfigEditSession, templates_dir: Path) -> SavePla
     issues: list[ValidationIssue] = []
     for draft, user, source in zip(snapshot.users, validated.config.users, sources, strict=True):
         file_id = user.template.file_id
-        identity = _target_identity(templates_dir, file_id)
+        target = templates_dir / f"{file_id}.png"
+        identity = _target_identity(target)
         template = templates.get(identity)
         if template is None:
-            template = TemplatePlan(templates_dir / f"{file_id}.png", file_id, draft.key)
+            template = TemplatePlan(target, file_id, draft.key)
             templates[identity] = template
         if user.selected_area is not None:
             selections.append(TemplateSelection(draft.key, template, user.selected_area))
@@ -117,12 +118,36 @@ def build_save_plan(snapshot: ConfigEditSession, templates_dir: Path) -> SavePla
     return SavePlan(validated.config, tuple(templates.values()), tuple(imports), tuple(selections))
 
 
+def _linked_import(path: Path, imports: dict[str, TemplatePlan]) -> TemplatePlan | None:
+    # Stop at the first replaced entry, even if it is itself a symlink today.
+    seen: set[str] = set()
+    while path.is_symlink():
+        path = path.parent / path.readlink()
+        identity = _target_identity(path)
+        if identity in imports:
+            return imports[identity]
+        if identity in seen:
+            raise OSError("Circular template symlink")
+        seen.add(identity)
+    return None
+
+
 def validate_templates(plan: SavePlan) -> tuple[ValidationIssue, ...]:
     issues: list[ValidationIssue] = []
+    imports = {_target_identity(template.target): template for template in plan.imports}
+    aliases: list[tuple[TemplatePlan, TemplatePlan]] = []
     for template in plan.templates:
         image_path = Path(template.source) if template.source else template.target
         issue_path = ("_template_source",) if template.source else ("template", "file_id")
         try:
+            if not template.source and imports:
+                replacement = _linked_import(image_path, imports)
+                if replacement is not None:
+                    aliases.append((template, replacement))
+                    continue
+            if not image_path.is_file():
+                issues.append(ValidationIssue(template.user_key, issue_path, tr("config.save.template_read_failed")))
+                continue
             data = image_path.read_bytes()
         except OSError as exc:
             logger.opt(exception=exc).error(
@@ -137,6 +162,9 @@ def validate_templates(plan: SavePlan) -> tuple[ValidationIssue, ...]:
         template.dimensions = dimensions
         if template.source:
             template.data = data
+
+    for alias, replacement in aliases:
+        alias.dimensions = replacement.dimensions
 
     for selection in plan.selections:
         dimensions = selection.template.dimensions

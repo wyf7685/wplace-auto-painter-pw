@@ -2,7 +2,9 @@ import json
 import re
 from dataclasses import dataclass
 lazy import math
+lazy import posixpath
 lazy import time
+lazy from collections.abc import Iterator
 lazy from email.utils import parsedate_to_datetime
 lazy from heapq import heapify, heappop, heappush
 lazy from pathlib import Path
@@ -15,10 +17,11 @@ lazy from playwright.async_api import Error as PlaywrightError
 lazy from playwright.async_api import Page
 
 from app.const import DATA_DIR
+from app.exception import ResolveFailed
 from app.utils import flatten_exception_group, with_semaphore
 lazy from app.browser import get_browser
 lazy from app.config import Config
-lazy from app.exception import ResolveFailed, ResolveTemporarilyUnavailable
+lazy from app.exception import ResolveTemporarilyUnavailable
 lazy from app.log import escape_tag, logger
 
 CHUNKS_DIR = DATA_DIR / "js_chunks"
@@ -80,13 +83,50 @@ def _temporarily_unavailable(
     return ResolveTemporarilyUnavailable(resource, retry_at=_retry_at(retry_after), status=status)
 
 
+class _UnsafeChunkPath(ResolveFailed):
+    """An unsafe local path cannot be repaired by retrying the download."""
+
+
+def _linked(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
+def _reject_link(path: Path) -> None:
+    if _linked(path):
+        raise _UnsafeChunkPath(f"Refusing linked JS cache path: {path}")
+
+
+def iter_chunk_files(root: Path) -> Iterator[Path]:
+    # Check each directory before descending; a two-component glob follows links.
+    if _linked(root) or not root.is_dir():
+        return
+    for directory in root.iterdir():
+        if _linked(directory) or not directory.is_dir():
+            continue
+        for path in directory.glob("*.js"):
+            if not _linked(path) and path.is_file():
+                yield path
+
+
+def _chunk_path(root: Path, name: str) -> Path:
+    if not re.fullmatch(r"[^/\\:]+/[^/\\:]+\.js", name) or name.partition("/")[0] in {".", ".."}:
+        raise _UnsafeChunkPath(f"Invalid JS chunk path: {name}")
+    path = root / name
+    _reject_link(root)
+    _reject_link(path.parent)
+    _reject_link(path)
+    return path
+
+
 async def load_chunk_etags() -> dict[str, str]:
     try:
+        _reject_link(CHUNK_ETAG_FILE.parent)
+        _reject_link(CHUNK_ETAG_FILE)
         content = await ayafileio.read_text(CHUNK_ETAG_FILE, encoding="utf-8")
         return _CHUNK_ETAGS_ADAPTER.validate_json(content, strict=True)
     except FileNotFoundError:
         return {}
-    except OSError, UnicodeError, ValidationError:
+    except OSError, UnicodeError, ValidationError, _UnsafeChunkPath:
         logger.opt(exception=True).warning(
             "Failed to load JS chunk ETag cache; cache_file={!s}; downloading chunks without cached ETags",
             CHUNK_ETAG_FILE,
@@ -96,6 +136,8 @@ async def load_chunk_etags() -> dict[str, str]:
 
 async def save_chunk_etags(etags: dict[str, str]) -> None:
     try:
+        _reject_link(CHUNK_ETAG_FILE.parent)
+        _reject_link(CHUNK_ETAG_FILE)
         await ayafileio.write_text(CHUNK_ETAG_FILE, json.dumps(etags, indent=2), encoding="utf-8")
     except Exception:
         logger.opt(exception=True).warning(
@@ -106,20 +148,20 @@ async def save_chunk_etags(etags: dict[str, str]) -> None:
 
 class Chunks:
     def __init__(self, root: Path) -> None:
-        self.root = root.resolve()
+        self.root = root.absolute()
         self._cached: dict[str, str] = {}
 
     def read(self, chunk_path: str) -> str:
         if chunk_path in self._cached:
             return self._cached[chunk_path]
 
-        file = self.root / chunk_path
+        file = self.path(chunk_path)
         content = file.read_text(encoding="utf-8")
         self._cached[chunk_path] = content
         return content
 
     def match(self, pattern: re.Pattern[str]) -> tuple[str, re.Match[str]] | None:
-        for file in self.root.glob("*/*.js"):
+        for file in iter_chunk_files(self.root):
             chunk_path = file.relative_to(self.root).as_posix()
             content = self.read(chunk_path)
             if match := pattern.search(content):
@@ -127,7 +169,7 @@ class Chunks:
         return None
 
     def path(self, chunk_path: str) -> Path:
-        return self.root / chunk_path
+        return _chunk_path(self.root, chunk_path)
 
     def url(self, chunk_path: str) -> str:
         return f"https://wplace.live/_app/immutable/{chunk_path}"
@@ -247,7 +289,9 @@ class ChunkDownloader:
         return chunks
 
     async def download_chunk(self, chunk_name: str) -> None:
-        chunk_path = CHUNKS_DIR / chunk_name
+        chunk_path = _chunk_path(CHUNKS_DIR, chunk_name)
+        temp_path = chunk_path.with_name(f".{chunk_path.name}.tmp")
+        _reject_link(temp_path)
         chunk_path.parent.mkdir(parents=True, exist_ok=True)
 
         headers = (
@@ -256,7 +300,6 @@ class ChunkDownloader:
             else {}
         )
         url = f"https://wplace.live/_app/immutable/{chunk_name}"
-        temp_path = chunk_path.with_name(f".{chunk_path.name}.tmp")
 
         try:
             async with self.client.stream("GET", url, headers=headers) as response:
@@ -286,7 +329,7 @@ class ChunkDownloader:
                 await anyio.sleep(delay)
             try:
                 await self.download_chunk(chunk_name)
-            except ResolveTemporarilyUnavailable:
+            except _UnsafeChunkPath, ResolveTemporarilyUnavailable:
                 raise
             except Exception as exc:
                 status = None
@@ -311,13 +354,14 @@ class ChunkDownloader:
                 heappush(queue, (time.monotonic() + CHUNK_RETRY_DELAY, chunk_name, retries))
 
     async def prepare_chunks(self, chunk_names: set[str]) -> Chunks:
+        _reject_link(CHUNKS_DIR)
         CHUNKS_DIR.mkdir(parents=True, exist_ok=True)
         self.etags = await load_chunk_etags()
         for chunk_name in self.etags.keys() - chunk_names:
             del self.etags[chunk_name]
-        for chunk_path in CHUNKS_DIR.glob("*/*.js"):
+        for chunk_path in iter_chunk_files(CHUNKS_DIR):
             chunk_name = chunk_path.relative_to(CHUNKS_DIR).as_posix()
-            if chunk_name not in chunk_names and chunk_path.is_file():
+            if chunk_name not in chunk_names:
                 chunk_path.unlink(missing_ok=True)
 
         queue = [(0.0, chunk_name, 0) for chunk_name in chunk_names]
@@ -374,9 +418,9 @@ def find_paint_fn(chunks: Chunks) -> tuple[str, str]:
 
     source_name = match.group("source")
     source_chunk = match.group("chunk")
-    source_chunk_path = (
-        chunks.path(chunk_path).parent.joinpath(source_chunk).resolve().relative_to(chunks.root).as_posix()
-    )
+    # This is a module URL, not a local filesystem lookup.
+    source_chunk_path = posixpath.normpath(posixpath.join(posixpath.dirname(chunk_path), source_chunk))
+    chunks.path(source_chunk_path)
 
     return source_name, chunks.url(source_chunk_path)
 
@@ -496,7 +540,7 @@ def _object_entries(content: str, opening_brace: int) -> list[str] | None:
 def find_patch_version(chunks: Chunks) -> str:
     versions: list[tuple[tuple[int, int, int], str]] = []
 
-    for file in chunks.root.glob("*/*.js"):
+    for file in iter_chunk_files(chunks.root):
         chunk_path = file.relative_to(chunks.root).as_posix()
         content = chunks.read(chunk_path)
         for match in OBJECT_ASSIGN_OBJECT.finditer(content):

@@ -285,3 +285,48 @@ def test_duplicate_identifiers_report_each_stable_user_key() -> None:
     duplicate_issues = [issue for issue in result.issues if issue.path == ("identifier",)]
     assert {issue.user_key for issue in duplicate_issues} == {"user-1", "user-2"}
     assert all("duplicate" in issue.message.lower() for issue in duplicate_issues)
+
+
+def test_loaded_config_cannot_request_template_import() -> None:
+    user = _user("existing")
+    user["_template_source"] = "unexpected.png"
+    session = ConfigEditSession(_raw(user))
+    assert session.snapshot().users[0].fields[("_template_source",)] == ""
+    assert not session.has_unsaved_changes()
+
+
+@pytest.mark.parametrize(("number", "flag"), [(1, True), (0, False)])
+def test_correcting_numeric_boolean_requires_save(number: int, flag: bool) -> None:
+    raw = _raw(_user("existing"))
+    raw["check_update"] = number
+    session = ConfigEditSession(raw)
+    assert not validate_session(session).success
+    session.set_value(None, ("check_update",), flag)
+    assert validate_session(session).success
+    assert session.has_unsaved_changes()
+    session.set_value(None, ("check_update",), number)
+    assert not session.has_unsaved_changes()
+
+
+def test_integral_area_numbers_round_trip_without_truncating_fractions() -> None:
+    user = _user("existing")
+    user["selected_area"] = [1.0, 2.0, 3.0, 4.0]
+    session = ConfigEditSession(_raw(user))
+    config = validate_session(session).config
+    assert config is not None
+    assert config.users[0].selected_area == (1, 2, 3, 4)
+    assert not session.has_unsaved_changes()
+    user["selected_area"] = [1.5, 2, 3, 4]
+    result = validate_session(ConfigEditSession(_raw(user)))
+    assert [issue.path for issue in result.issues] == [("selected_area",)]
+
+
+@pytest.mark.parametrize(("maximum", "invalid"), [("10", False), ("0", True)])
+def test_invalid_minimum_skips_only_charge_comparison(maximum: str, invalid: bool) -> None:
+    session = ConfigEditSession(_raw(_user("existing")))
+    session.set_value("user-1", ("min_paint_charges",), "abc")
+    session.set_value("user-1", ("max_paint_charges",), maximum)
+    expected = [("min_paint_charges",)]
+    if invalid:
+        expected.append(("max_paint_charges",))
+    assert [issue.path for issue in validate_session(session).issues] == expected

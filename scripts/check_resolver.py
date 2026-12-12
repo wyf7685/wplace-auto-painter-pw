@@ -20,16 +20,31 @@ def write_report(output_dir: Path, report: dict[str, object]) -> None:
             summary.write(f"## Resolver check\n\n```json\n{content}```\n")
 
 
+def _failure_details(exc: Exception) -> dict[str, object]:
+    from app.exception import ResolveTemporarilyUnavailable
+
+    details: dict[str, object] = {"error_type": type(exc).__name__, "error": str(exc)}
+    if isinstance(exc, ResolveTemporarilyUnavailable):
+        details.update(resource=exc.resource, http_status=exc.status)
+    if (cause := exc.__cause__) is not None:
+        details.update(cause_type=type(cause).__name__, cause=str(cause))
+    return details
+
+
 async def check(output_dir: Path) -> int:
     from app.log import logger
+    from app.utils import flatten_exception_group
 
     started = time.monotonic()
     report: dict[str, object] = {"status": "failed"}
     exit_code = 1
+    chunk_files = iter(())
     try:
         from app.browser import create_playwright_context
         from app.config import Config
-        from app.wplace.resolver import resolve_js
+        from app.wplace.resolver import iter_chunk_files, resolve_js
+
+        chunk_files = iter_chunk_files(output_dir / "js_chunks")
 
         # Only browser and proxy settings are consumed; this account is never used.
         config = Config.model_validate(
@@ -55,14 +70,17 @@ async def check(output_dir: Path) -> int:
         logger.info("Resolver check passed: {}", result)
         exit_code = 0
     except Exception as exc:
-        report.update(error_type=type(exc).__name__, error=str(exc))
-        logger.exception("Resolver check failed")
+        failures = [_failure_details(leaf) for leaf in flatten_exception_group(exc)]
+        report.update(failures[0])
+        if isinstance(exc, ExceptionGroup):
+            report["errors"] = failures
+        logger.exception("Resolver check failed: {}: {}", report["error_type"], report["error"])
     finally:
         report["elapsed_seconds"] = round(time.monotonic() - started, 3)
         # List only files from this run; never inspect the application's cached chunks.
         report["downloaded_chunks"] = [
             {"path": path.relative_to(output_dir).as_posix(), "size": path.stat().st_size}
-            for path in sorted(output_dir.joinpath("js_chunks").glob("*/*.js"))
+            for path in sorted(chunk_files)
         ]
         logger.info("Resolver diagnostics: {}", output_dir)
         await logger.complete()

@@ -13,7 +13,7 @@ import os
 import runpy
 import sys
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 
 from app import const
 
@@ -45,16 +45,38 @@ async def resolve_js():
         raise ResolveFailed("service worker wrapper not found")
     if scenario == "download-failure":
         raise OSError("chunk download failed")
+    if scenario == "grouped-failure":
+        from app.exception import ResolveTemporarilyUnavailable
+        from app.wplace import resolver
+        hidden = chunks.parent / "nodes"
+        hidden.mkdir()
+        hidden.joinpath("outside.js").write_bytes(b"not a download")
+        Path.is_junction = lambda path: path == hidden
+        async def download():
+            try:
+                raise OSError("upstream disconnected")
+            except OSError as cause:
+                blocked = ResolveTemporarilyUnavailable("nodes/blocked.js", status=429, retry_at=200)
+                blocked.__cause__ = cause
+                raise ExceptionGroup("workers", [ExceptionGroup("nested", [blocked]), ValueError("bad chunk")])
+        resolver.ChunkDownloader.download = staticmethod(download)
+        return await real_resolve_js()
     return SimpleNamespace(
         modules=(("p", "https://wplace.live/p.js"), ("w", "https://wplace.live/w.js"),
                  ("s", "https://wplace.live/s.js")),
         patch_version="1.10.0",
     )
 
-resolver = ModuleType("app.wplace.resolver")
-resolver.resolve_js = resolve_js
-sys.modules[resolver.__name__] = resolver
 script = runpy.run_path(str(Path.cwd() / "scripts" / "check_resolver.py"))
+check = script["check"]
+async def probe(output_dir):
+    global real_resolve_js
+    from app.wplace import resolver
+    real_resolve_js = resolver.resolve_js
+    resolver.resolve_js = resolve_js
+    return await check(output_dir)
+
+script["main"].__globals__["check"] = probe
 sys.argv = ["check_resolver.py", "--output-dir", str(root / "diagnostics")]
 raise SystemExit(script["main"]())
 """
@@ -62,7 +84,12 @@ raise SystemExit(script["main"]())
 
 @pytest.mark.parametrize(
     ("scenario", "exit_code", "error_type"),
-    [("success", 0, None), ("parse-failure", 1, "ResolveFailed"), ("download-failure", 1, "OSError")],
+    [
+        ("success", 0, None),
+        ("parse-failure", 1, "ResolveFailed"),
+        ("download-failure", 1, "OSError"),
+        ("grouped-failure", 1, "ResolveTemporarilyUnavailable"),
+    ],
 )
 def test_resolver_check_isolates_accounts_and_preserves_diagnostics(
     tmp_path: Path, scenario: str, exit_code: int, error_type: str | None
@@ -88,7 +115,15 @@ def test_resolver_check_isolates_accounts_and_preserves_diagnostics(
     assert report["elapsed_seconds"] >= 0
     assert run_dir.joinpath("js_chunks", "chunks", "current.js").read_text("utf-8") == "current source"
     assert not run_dir.joinpath("config.json").exists()
-    assert report["status"] in summary_path.read_text("utf-8")
+    summary = summary_path.read_text("utf-8")
+    assert json.loads(summary.split("```json\n")[1].split("```")[0]) == report
+    if scenario == "grouped-failure":
+        assert report["resource"] == "nodes/blocked.js"
+        assert report["http_status"] == 429
+        assert report["cause_type"] == "OSError"
+        assert report["cause"] == "upstream disconnected"
+        assert "nodes/blocked.js (HTTP 429)" in report["error"]
+        assert report["errors"][1] == {"error_type": "ValueError", "error": "bad chunk"}
     if error_type is None:
         assert report["patch_version"] == "1.10.0"
         assert report["modules"][1] == ["w", "https://wplace.live/w.js"]

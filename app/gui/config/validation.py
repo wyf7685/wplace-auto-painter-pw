@@ -102,7 +102,7 @@ def _model_message(spec: FieldSpec | None, identifier: str, message: str, path: 
         return tr("config.validation.template_coords_invalid", identifier=identifier)
     if spec.kind == FieldKind.AREA:
         lowered = message.lower()
-        if "origin" in lowered:
+        if "x/y" in lowered:
             return tr("config.validation.selected_area_origin", identifier=identifier)
         if "width/height" in lowered or "width" in lowered or "height" in lowered:
             return tr("config.validation.selected_area_size", identifier=identifier)
@@ -111,6 +111,9 @@ def _model_message(spec: FieldSpec | None, identifier: str, message: str, path: 
 
 
 def _fallback(spec: FieldSpec, user_index: int | None = None) -> RawValue:
+    if spec.path == ("min_paint_charges",):
+        # A failed minimum must stay out of ValidationInfo.data when checking the maximum.
+        return None
     if spec.path == ("identifier",) and user_index is not None:
         return f"__invalid_user_{user_index + 1}__"
     try:

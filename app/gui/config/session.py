@@ -25,7 +25,7 @@ class ConfigEditSession:
 
         self.globals: dict[FieldPath, RawValue] = default_globals()
         for spec in GLOBAL_FIELD_BY_PATH.values():
-            if spec.path[0] in raw_config:
+            if spec.persisted and spec.path[0] in raw_config:
                 self.globals[spec.path] = spec.to_draft(raw_config[spec.path[0]])
 
         raw_users = raw_config.get("users", _MISSING)
@@ -42,6 +42,8 @@ class ConfigEditSession:
                 raise TypeError("each raw user must be a mapping")
             fields = {path: "" if spec.required else spec.default for path, spec in USER_FIELD_BY_PATH.items()}
             for spec in USER_FIELD_BY_PATH.values():
+                if not spec.persisted:
+                    continue
                 value = _read_path(raw_user, spec.path)
                 if value is not _MISSING:
                     fields[spec.path] = spec.to_draft(cast("RawValue", value))
@@ -113,7 +115,13 @@ class ConfigEditSession:
         return snapshot
 
     def has_unsaved_changes(self) -> bool:
-        return self._state() != self._baseline
+        globals_before, users_before = self._baseline
+        if len(self.users) != len(users_before) or not _same_fields(self.globals, globals_before):
+            return True
+        return any(
+            user.key != key or not _same_fields(user.fields, fields)
+            for user, (key, fields) in zip(self.users, users_before, strict=True)
+        )
 
     def accept_saved(self) -> None:
         for user in self.users:
@@ -122,6 +130,19 @@ class ConfigEditSession:
 
     def _state(self) -> tuple[dict[FieldPath, RawValue], tuple[tuple[str, dict[FieldPath, RawValue]], ...]]:
         return deepcopy(self.globals), tuple((user.key, deepcopy(user.fields)) for user in self.users)
+
+
+def _same_fields[K](current: dict[K, RawValue], saved: dict[K, RawValue]) -> bool:
+    return current.keys() == saved.keys() and all(_same_value(value, saved[key]) for key, value in current.items())
+
+
+def _same_value(current: RawValue, saved: RawValue) -> bool:
+    # JSON booleans and numbers can compare equal but have different validation outcomes.
+    if isinstance(current, dict) and isinstance(saved, dict):
+        return _same_fields(current, saved)
+    if isinstance(current, list) and isinstance(saved, list):
+        return len(current) == len(saved) and all(_same_value(a, b) for a, b in zip(current, saved, strict=True))
+    return type(current) is type(saved) and current == saved
 
 
 def _read_path(raw: dict[str, RawValue], path: FieldPath) -> RawValue | object:

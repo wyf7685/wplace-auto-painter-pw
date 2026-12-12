@@ -99,6 +99,40 @@ def test_unreadable_existing_template_blocks_save(tmp_path: Path, image: bytes |
     assert not config_file.exists()
 
 
+@pytest.mark.parametrize("is_source", [False, True])
+@pytest.mark.parametrize("kind", ["directory", "fifo"])
+def test_nonregular_image_rejected_before_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_source: bool, kind: str
+) -> None:
+    templates_dir = tmp_path / "templates"
+    templates_dir.mkdir()
+    target = templates_dir / "existing.png"
+    image = tmp_path / "source.png" if is_source else target
+    if kind == "fifo":
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("Named pipes are unavailable.")
+        os.mkfifo(image)
+    else:
+        image.mkdir()
+    session = _session(file_id="existing", source=image if is_source else None)
+    config_file = tmp_path / "config.json"
+    read_bytes = Path.read_bytes
+
+    def guarded_read(path: Path) -> bytes:
+        if path == image:
+            pytest.fail("Reading a nonregular image could block indefinitely")
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", guarded_read)
+    result = _save(session, config_file, templates_dir)
+
+    expected = ("_template_source",) if is_source else ("template", "file_id")
+    assert [(issue.user_key, issue.path) for issue in result.issues] == [(session.users[0].key, expected)]
+    assert not config_file.exists()
+    if is_source:
+        assert not target.exists()
+
+
 def test_invalid_later_user_does_not_write_earlier_import(tmp_path: Path) -> None:
     source = tmp_path / "first.png"
     source.write_bytes(_png())
@@ -332,6 +366,46 @@ def test_link_and_referent_accept_independent_imports(tmp_path: Path, reverse_us
         "actual": [2, 0, 1, 1],
     }
     assert sorted(path.name for path in templates_dir.iterdir()) == ["actual.png", "alias.png"]
+
+
+@pytest.mark.parametrize("reverse_users", [False, True])
+@pytest.mark.parametrize(("old_width", "new_width"), [(2, 1), (1, 2)])
+def test_unchanged_link_uses_imported_referent_dimensions(
+    tmp_path: Path, reverse_users: bool, old_width: int, new_width: int
+) -> None:
+    templates_dir = tmp_path / "templates"
+    templates_dir.mkdir()
+    actual = templates_dir / "actual.png"
+    alias = templates_dir / "alias.png"
+    original = _png(old_width, 1)
+    actual.write_bytes(original)
+    _symlink_to(alias, Path(actual.name))
+    source = tmp_path / "source.png"
+    replacement = _png(new_width, 1)
+    source.write_bytes(replacement)
+    session = _session(file_id="alias", selected_area=(1, 0, 1, 1))
+    alias_key = session.users[0].key
+    second = session.add_user()
+    session.set_value(second.key, ("identifier",), "actual-user")
+    session.set_value(second.key, ("credentials", "token"), "not-a-real-token")
+    session.set_value(second.key, ("template", "file_id"), "actual")
+    session.set_value(second.key, ("_template_source",), str(source))
+    if reverse_users:
+        session.users.reverse()
+    config_file = tmp_path / "config.json"
+
+    result = _save(session, config_file, templates_dir)
+
+    assert alias.is_symlink()
+    assert alias.readlink() == Path(actual.name)
+    if new_width == 1:
+        assert [(issue.user_key, issue.path) for issue in result.issues] == [(alias_key, ("selected_area",))]
+        assert actual.read_bytes() == original
+        assert not config_file.exists()
+    else:
+        assert result.success
+        assert alias.read_bytes() == replacement
+        assert config_file.exists()
 
 
 @pytest.mark.parametrize("reverse_users", [False, True])

@@ -1,4 +1,5 @@
 import json
+import re
 from collections.abc import AsyncGenerator, Callable, Coroutine
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -425,6 +426,74 @@ def test_prepare_chunks_cleans_disk_independently_of_etag_metadata(
     assert unrelated.read_bytes() == b"keep notes"
     assert outside.read_bytes() == b"keep outside"
     assert json.loads(resolver.CHUNK_ETAG_FILE.read_text(encoding="utf-8")) == {chunk_name: '"fresh-etag"'}
+
+
+@pytest.mark.parametrize("link_kind", ["symlink", "junction"])
+def test_linked_chunk_directory_is_never_traversed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, isolated_downloader: ChunkDownloader, link_kind: str
+) -> None:
+    root = tmp_path / "cache"
+    root.mkdir()
+    monkeypatch.setattr(resolver, "CHUNKS_DIR", root)
+    monkeypatch.setattr(resolver, "CHUNK_ETAG_FILE", root / "etag.json")
+    linked = root / "nodes"
+    outside = tmp_path / "outside"
+    if link_kind == "symlink":
+        outside.mkdir()
+        try:
+            linked.symlink_to(outside, target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"Directory symlinks unavailable: {exc}")
+    else:
+        # Exercise the junction branch even on hosts without Windows reparse points.
+        outside = linked
+        outside.mkdir()
+        monkeypatch.setattr(Path, "is_junction", lambda path: path == linked)
+    source = b'const external=Object.assign({"./markdown/99.0.0.md":patch});'
+    external_file = outside / "external.js"
+    external_file.write_bytes(source)
+    _mock_chunk_transport(monkeypatch, lambda _: httpx2.Response(200, content=b"local"))
+    chunks = anyio.run(isolated_downloader.prepare_chunks, {"chunks/local.js"})
+    assert external_file.read_bytes() == source
+    assert chunks.read("chunks/local.js") == "local"
+    assert chunks.match(re.compile("external")) is None
+    with pytest.raises(ResolveFailed, match="patch version source not found"):
+        find_patch_version(chunks)
+    with pytest.raises(ResolveFailed, match="linked JS cache"):
+        chunks.read("nodes/external.js")
+    with pytest.raises(ExceptionGroup) as failure:
+        anyio.run(isolated_downloader.prepare_chunks, {"nodes/external.js"})
+    (leaf,) = resolver.flatten_exception_group(failure.value)
+    assert isinstance(leaf, ResolveFailed)
+    assert external_file.read_bytes() == source
+
+
+@pytest.mark.parametrize(
+    "linked_name", ["cache", "cache/etag.json", "cache/chunks/.target.js.tmp", "cache/chunks/target.js"]
+)
+def test_linked_cache_paths_do_not_expose_external_data(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, isolated_downloader: ChunkDownloader, linked_name: str
+) -> None:
+    root = tmp_path / "cache"
+    monkeypatch.setattr(resolver, "CHUNKS_DIR", root)
+    monkeypatch.setattr(resolver, "CHUNK_ETAG_FILE", root / "etag.json")
+    linked = tmp_path / linked_name
+    linked.parent.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(Path, "is_junction", lambda path: path == linked)
+    if linked == root:
+        root.mkdir()
+        protected_file = root / "etag.json"
+    else:
+        protected_file = linked
+    original = b'{"chunks/target.js":"external"}'
+    protected_file.write_bytes(original)
+    if linked == root or linked == resolver.CHUNK_ETAG_FILE:
+        assert anyio.run(resolver.load_chunk_etags) == {}
+        anyio.run(resolver.save_chunk_etags, {})
+    if linked != resolver.CHUNK_ETAG_FILE:
+        with pytest.raises(ResolveFailed, match="linked JS cache"):
+            anyio.run(isolated_downloader.download_chunk, "chunks/target.js")
+    assert protected_file.read_bytes() == original
 
 
 @pytest.mark.usefixtures("retry_delays")

@@ -329,6 +329,32 @@ def test_next_purchase_error_focuses_each_invalid_parameter(
     assert purchase.target.text() == "-1"
     assert purchase.retain.text() == "-2"
 
+    purchase.target.setText("0")
+    assert editor._issues == (result.issues[1],)
+    assert editor.error_button.isVisible()
+    purchase.target.setFocus()
+    editor.error_button.click()
+    app.processEvents()
+    assert QApplication.focusWidget() is purchase.retain
+    purchase.retain.setText("0")
+    assert not editor.error_button.isVisible()
+
+
+@pytest.mark.parametrize("language", ["zh_CN", "en_US"])
+def test_negative_area_reports_origin_error(
+    config_editor: tuple[QApplication, ConfigEditorWidget],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    language: str,
+) -> None:
+    _, editor = config_editor
+    monkeypatch.setattr(Lang, "_current_language", language)
+    _valid_user(editor, tmp_path)
+    editor.user_detail_card.set_value(("selected_area",), "-1,0,10,10")
+    result = _save(editor)
+    assert result.error == tr("config.validation.selected_area_origin", identifier="user-1")
+    assert not editor.config_file.exists()
+
 
 @pytest.mark.parametrize("language", ["zh_CN", "en_US"])
 @pytest.mark.parametrize(

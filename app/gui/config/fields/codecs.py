@@ -66,11 +66,17 @@ def draft_value(kind: FieldKind, value: RawValue) -> RawValue:
         if isinstance(value, (list, tuple)) and all(
             isinstance(item, (str, int, float, bool)) or item is None for item in value
         ):
-            return ",".join("" if item is None else str(item) for item in value)
+            return ",".join(_area_component(item) for item in value)
         return deepcopy(value)
     if kind == FieldKind.PURCHASE:
         return _purchase_draft(value)
     return deepcopy(value)
+
+
+def _area_component(value: RawValue) -> str:
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return "" if value is None else str(value)
 
 
 def to_draft(spec: FieldSpec, value: RawValue) -> RawValue:

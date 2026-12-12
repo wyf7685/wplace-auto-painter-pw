@@ -22,6 +22,15 @@ from .user_detail_card import UserDetailCard
 from .validation import ValidationIssue, duplicate_identifier_issues
 
 
+def _unchanged_purchase_issue(issue: ValidationIssue, previous: RawValue, value: RawValue) -> bool:
+    if not isinstance(previous, dict) or not isinstance(value, dict) or len(issue.path) != 2:
+        return False
+    child = issue.path[1]
+    mode = value.get("type")
+    active = mode == "max_charges" or (mode == "charges" and child == "retain_droplets")
+    return active and previous.get(child) == value.get(child)
+
+
 class _SaveThread(QThread):
     def __init__(self, snapshot: ConfigEditSession, config_file: Path, templates_dir: Path, parent: QWidget) -> None:
         super().__init__(parent)
@@ -195,13 +204,26 @@ class ConfigEditorWidget(QWidget):
             self._field_changed(self.session.selected_key, path, value)
 
     def _field_changed(self, key: str | None, path: FieldPath, value: RawValue) -> None:
+        previous = None
+        if self._issues and key is not None and path == ("auto_purchase",):
+            previous = self.session.get_user(key).fields[path]
         self.session.set_value(key, path, value)
-        self._issues = tuple(
-            issue for issue in self._issues if not (issue.user_key == key and issue.path[: len(path)] == path)
-        )
-        if path == ("identifier",):
-            self._refresh_identifier_issues()
+        if self._issues:
+            remaining = tuple(
+                issue
+                for issue in self._issues
+                if issue.user_key != key
+                or issue.path[: len(path)] != path
+                or _unchanged_purchase_issue(issue, previous, value)
+            )
+            changed = len(remaining) != len(self._issues)
+            self._issues = remaining
+            if path == ("identifier",):
+                self._refresh_identifier_issues()
+            if changed or path == ("identifier",):
+                self._refresh_users()
             self._show_current_issues()
+        elif path == ("identifier",):
             self._refresh_users()
         self._refresh_status()
 
