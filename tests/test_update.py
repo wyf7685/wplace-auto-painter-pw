@@ -8,6 +8,7 @@ import httpx2
 import pytest
 
 import app.config as config_module
+import app.config_storage as storage
 from app.update.client import ReleaseClient
 from app.update.model import PackageManifest, UpdateError
 from app.update.service import _extract_archive, _proxy_from_config
@@ -17,21 +18,36 @@ from app.version import BuildInfo
 MANAGED_ENTRIES = ("wplace-auto-painter.exe", "_internal", "package-manifest.json")
 
 
-def test_update_proxy_does_not_migrate_legacy_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    path = tmp_path / "config.json"
+@pytest.mark.parametrize("split", [False, True], ids=["legacy-only", "split-files"])
+def test_update_proxy_does_not_migrate_legacy_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, split: bool
+) -> None:
+    settings = tmp_path / "global.json"
+    users = tmp_path / "users.json"
+    for module in (config_module, storage):
+        monkeypatch.setattr(module, "GLOBAL_CONFIG_FILE", settings)
+        monkeypatch.setattr(module, "USERS_CONFIG_FILE", users)
+    monkeypatch.setattr(config_module, "TEMPLATES_DIR", tmp_path / "templates")
+    monkeypatch.setattr(config_module.GlobalConfig, "_cache", None)
+    monkeypatch.setattr(config_module.UsersConfig, "_cache", None)
+
     proxy = "http://127.0.0.1:8080"
     user = {
         "identifier": "test",
         "credentials": {"token": "test"},
         "template": {"file_id": "legacy", "coords": {"tlx": 1, "tly": 2, "pxx": 3, "pxy": 4}},
     }
-    original = json.dumps({"proxy": proxy, "users": [user]})
-    path.write_text(original, encoding="utf-8")
-    monkeypatch.setattr(config_module, "GLOBAL_CONFIG_FILE", path)
-    monkeypatch.setattr(config_module, "TEMPLATES_DIR", tmp_path)
-    monkeypatch.setattr(config_module.GlobalConfig, "_cache", None)
-    assert _proxy_from_config() == proxy
-    assert path.read_text("utf-8") == original
+    files = {tmp_path / "config.json": json.dumps({"proxy": "http://legacy:8080", "users": [user]})}
+    if split:
+        files[settings] = json.dumps({"proxy": proxy})
+        files[users] = json.dumps({"users": [user]})
+    for path, content in files.items():
+        path.write_text(content, encoding="utf-8")
+
+    assert _proxy_from_config() == (proxy if split else None)
+    assert set(tmp_path.iterdir()) == set(files)
+    for path, content in files.items():
+        assert path.read_text(encoding="utf-8") == content
 
 
 def write_package(root: Path, marker: str) -> None:
