@@ -107,6 +107,7 @@ class AboutPage(SmoothScrollArea):
                 commit_hash,
                 group,
             )
+            commit_card.linkButton.setIcon(FluentIcon.LINK)
             commit_card.contentLabel.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             commit_card.contentLabel.setToolTip(commit_hash)
             commit_card.contentLabel.setFont(self._fixed_font())
@@ -126,6 +127,7 @@ class AboutPage(SmoothScrollArea):
             tr("about.repository.description"),
             group,
         )
+        repository_card.linkButton.setIcon(FluentIcon.LINK)
         self.update_card = PrimaryPushSettingCard(
             tr("update.action.check"),
             FluentIcon.UPDATE,
@@ -147,6 +149,7 @@ class AboutPage(SmoothScrollArea):
             tr("about.releases.description"),
             group,
         )
+        releases_card.linkButton.setIcon(FluentIcon.LINK)
         license_card = SettingCard(
             FluentIcon.CERTIFICATE,
             tr("about.license"),
