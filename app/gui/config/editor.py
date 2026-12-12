@@ -107,7 +107,7 @@ class ConfigEditorWidget(QWidget):
         self._load_errors: dict[_Section, str] = {}
         self.session = ConfigEditSession({"users": []})
         self._build_layout()
-        self.reload_from_disk(startup=True)
+        self._start_load(_SECTIONS, startup=True)
         if app := QApplication.instance():
             app.aboutToQuit.connect(self.finish_pending_save)
 
@@ -129,8 +129,14 @@ class ConfigEditorWidget(QWidget):
         self.save_users_button = PushButton(tr("config.save.users"))
         self.save_global_button.clicked.connect(lambda: self.request_save(scope="global"))
         self.save_users_button.clicked.connect(lambda: self.request_save(scope="users"))
+        self.reload_global_button = PushButton(tr("config.reload.global"))
+        self.reload_users_button = PushButton(tr("config.reload.users"))
+        self.reload_global_button.clicked.connect(lambda: self.reload_from_disk("global"))
+        self.reload_users_button.clicked.connect(lambda: self.reload_from_disk("users"))
         header.addWidget(self.save_global_button)
+        header.addWidget(self.reload_global_button)
         header.addWidget(self.save_users_button)
+        header.addWidget(self.reload_users_button)
         root.addLayout(header)
         self.error_summary = BodyLabel()
         self.error_summary.setWordWrap(True)
@@ -170,15 +176,24 @@ class ConfigEditorWidget(QWidget):
         self.editing_host.setStretchFactor(0, 1)
         self.editing_host.setStretchFactor(1, 4)
         root.addWidget(self.editing_host, 1)
-        self.reload_button = PushButton(tr("config.load.retry"))
-        self.reload_button.clicked.connect(self.reload_from_disk)
-        root.addWidget(self.reload_button)
 
-    def reload_from_disk(self, *, startup: bool = False) -> None:
+    def reload_from_disk(self, section: _Section) -> None:
         if self.is_saving:
             return
-        # A retry must not even read (or migrate) the healthy section.
-        sections = tuple(self._load_errors) or _SECTIONS
+        dirty = self.session.has_global_changes() if section == "global" else self.session.has_users_changes()
+        if dirty:
+            answer = QMessageBox.question(
+                self,
+                tr(f"config.reload.{section}"),
+                tr(f"config.reload.confirm.{section}"),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        self._start_load((section,), startup=False)
+
+    def _start_load(self, sections: tuple[_Section, ...], *, startup: bool) -> None:
         self.editing_host.setEnabled(False)
         self._loader = _LoadThread(self, sections, startup=startup)
         self._loader.finished.connect(self._finish_load)
@@ -211,7 +226,11 @@ class ConfigEditorWidget(QWidget):
         self.global_button.setEnabled("global" not in self._load_errors)
         for widget in (self.users_list, self.user_detail_card, self.add_user_btn):
             widget.setEnabled("users" not in self._load_errors)
-        if self.session.selected_key is not None and "users" not in self._load_errors:
+        if not loader.startup and "users" not in loader.documents:
+            self._refresh_users()
+            self._show_current_issues()
+            self._refresh_status()
+        elif self.session.selected_key is not None and "users" not in self._load_errors:
             self.select_user(self.session.selected_key)
         else:
             self.select_globals()
@@ -345,8 +364,8 @@ class ConfigEditorWidget(QWidget):
         self.remove_user_btn.setEnabled(self.session.selected_key is not None and "users" not in self._load_errors)
         self.save_global_button.setEnabled(not self.is_saving and "global" not in self._load_errors)
         self.save_users_button.setEnabled(not self.is_saving and "users" not in self._load_errors)
-        self.reload_button.setVisible(bool(self._load_errors))
-        self.reload_button.setEnabled(not self.is_saving)
+        self.reload_global_button.setEnabled(not self.is_saving)
+        self.reload_users_button.setEnabled(not self.is_saving)
         status = "saving" if self.is_saving else "modified" if self.has_unsaved_changes() else "saved"
         self.status_label.setText(tr("config.status." + status))
         summary = tr("config.errors.count", count=len(self._issues))

@@ -100,7 +100,7 @@ def _wait_until(ready: Callable[[], bool]) -> None:
 
 
 def _reload(editor: ConfigEditorWidget) -> None:
-    editor.reload_from_disk()
+    editor.reload_users_button.click()
     _wait_until(lambda: not editor.is_saving)
 
 
@@ -740,6 +740,8 @@ def test_save_keeps_event_loop_responsive_and_rejects_duplicate_request(
         QTimer.singleShot(0, lambda: ticks.append(True))
         QTest.qWait(10)
         assert ticks == [True]
+        assert not editor.reload_global_button.isEnabled()
+        assert not editor.reload_users_button.isEnabled()
         assert not editor.editing_host.isEnabled()
         duplicate: list[SaveResult] = []
         editor.request_save(duplicate.append if with_callback else None, show_message=show_message)
@@ -749,6 +751,8 @@ def test_save_keeps_event_loop_responsive_and_rejects_duplicate_request(
         assert duplicate == (finished if with_callback else [])
         assert editor._thread is active_thread
         assert editor.is_saving
+        assert not editor.reload_global_button.isEnabled()
+        assert not editor.reload_users_button.isEnabled()
         assert not editor.editing_host.isEnabled()
         assert bool(editor.findChildren(editor_module.InfoBar)) is show_message
         assert not results
@@ -847,11 +851,13 @@ def test_migration_keeps_editor_responsive(
 
     monkeypatch.setattr(Path, "read_bytes", held_read)
     try:
-        editor.reload_from_disk()
+        editor.reload_users_button.click()
         assert entered.wait(5)
         ticks = []
         QTimer.singleShot(0, lambda: ticks.append(True))
         _wait_until(lambda: bool(ticks))
+        assert not editor.reload_global_button.isEnabled()
+        assert not editor.reload_users_button.isEnabled()
         assert not editor.editing_host.isEnabled()
         results: list[SaveResult] = []
         editor.request_save(results.append, show_message=False)
@@ -950,3 +956,34 @@ def test_save_settings_with_incomplete_user(config_editor: tuple[QApplication, C
     editor.request_save(results.append, scope="start", show_message=False)
     _wait_until(lambda: bool(results))
     assert results[0].error == tr("config.save.no_users")
+
+
+@pytest.mark.parametrize("global_section", [True, False])
+def test_reload_discards_only_confirmed_section(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path, global_section: bool
+) -> None:
+    _, editor = config_editor
+    _valid_user(editor, tmp_path)
+    assert _save(editor).success
+    editor.global_form.set_value(("check_update",), False)
+    editor.user_detail_card.set_value(("identifier",), "draft")
+    button = editor.reload_global_button if global_section else editor.reload_users_button
+    assert button.isVisible()
+    assert button.isEnabled()
+    for answer in (QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes):
+
+        def respond(choice: QMessageBox.StandardButton = answer) -> None:
+            dialog = QApplication.activeModalWidget()
+            assert isinstance(dialog, QMessageBox)
+            dialog.button(choice).click()
+
+        QTimer.singleShot(0, respond)
+        button.click()
+        _wait_until(lambda: not editor.is_saving)
+        if answer == QMessageBox.StandardButton.No:
+            assert editor.session.has_users_changes()
+            assert editor.session.has_global_changes()
+    assert editor.global_form.value(("check_update",)) is global_section
+    assert editor.user_detail_card.value(("identifier",)) == ("draft" if global_section else "user-1")
+    assert editor.session.has_users_changes() is global_section
+    assert editor.session.has_global_changes() is not global_section
