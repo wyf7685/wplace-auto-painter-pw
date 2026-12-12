@@ -176,11 +176,24 @@ def test_invalid_coordinates_and_area_survive_user_switching() -> None:
 def test_session_snapshot_is_isolated_from_edits() -> None:
     session = ConfigEditSession(_raw(_user("snapshot-user")))
     snapshot = session.snapshot()
-    snapshot.set_value("user-1", ("identifier",), "snapshot-only")
+    snapshot.users[0].fields[("identifier",)] = "snapshot-only"
 
     assert session.get_user("user-1").fields[("identifier",)] == "snapshot-user"
     assert not session.has_unsaved_changes()
-    assert snapshot.has_unsaved_changes()
+    assert snapshot.users[0].fields != session.users[0].fields
+
+
+def test_scoped_snapshots_exclude_unrelated_drafts() -> None:
+    session = ConfigEditSession(_raw(_user("existing")))
+    settings = session.snapshot(("global",))
+    assert settings.globals == session.globals
+    assert not settings.users
+    assert not settings.baseline
+    users = session.snapshot(("users",))
+    assert not users.globals
+    assert users.users == session.users
+    users.users[0].fields[("credentials", "token")] = "refreshed"
+    assert users.baseline["user-1"].fields[("credentials", "token")] == "cookie-value"
 
 
 def test_user_removal_keeps_selection_safe_and_new_keys_stable() -> None:

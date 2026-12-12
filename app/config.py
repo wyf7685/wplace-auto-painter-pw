@@ -7,12 +7,12 @@ lazy from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.schemas import UserConfig
+from app.schemas.user import WplaceCredentials
 lazy from app.browser.manager import proxy_settings
 lazy from app.config_storage import read_document, write_document
 lazy from app.const import GLOBAL_CONFIG_FILE, GLOBAL_SCHEMA_FILE, TEMPLATES_DIR, USERS_CONFIG_FILE, USERS_SCHEMA_FILE
 lazy from app.exception import ConfigParseFailed, NoUsersConfigured, UserTemplateInvalid
 lazy from app.log import get_log_level, logger
-lazy from app.schemas.user import WplaceCredentials
 lazy from app.template_store import (
     TemplatePlan,
     TemplateSaveError,
@@ -57,18 +57,18 @@ class GlobalConfig(BaseModel):
 
     def save(self, *, path: Path | None = None) -> None:
         target = GLOBAL_CONFIG_FILE if path is None else path
-        candidate = GlobalConfig.model_validate(self.model_dump())
+        document = {"$schema": GLOBAL_SCHEMA_FILE.name} | self.model_dump()
         with _global_lock:
-            write_document(target, {"$schema": GLOBAL_SCHEMA_FILE.name} | candidate.model_dump())
+            write_document(target, document)
             if target == GLOBAL_CONFIG_FILE:
-                GlobalConfig._cache = candidate
+                GlobalConfig._cache = self.model_copy()
                 get_log_level.cache_clear()
                 proxy_settings.cache_clear()
 
 
 class UsersConfig(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
-    _cache: ClassVar[UsersConfig | None] = None
+    _cache: ClassVar[tuple[UsersConfig, dict[str, Any]] | None] = None
     users: list[UserConfig] = Field(default_factory=list, description="List of user configurations")
 
     @model_validator(mode="after")
@@ -83,36 +83,54 @@ class UsersConfig(BaseModel):
     def load(cls, *, startup: bool = False) -> UsersConfig:
         with users_lock:
             if cls._cache is None or startup:
-                cls._cache = cls.model_validate(read_users_document(USERS_CONFIG_FILE, startup=startup))
-            return cls._cache
+                document = read_users_document(USERS_CONFIG_FILE, startup=startup)
+                cls._cache = cls.model_validate(document), document
+            return cls._cache[0]
 
-    def save(self, *, path: Path | None = None, _migration_document: dict[str, Any] | None = None) -> None:
+    def save(self, *, path: Path | None = None) -> None:
         target = USERS_CONFIG_FILE if path is None else path
         with users_lock:
-            document = _migration_document
-            if document is None:
-                document = {"$schema": USERS_SCHEMA_FILE.name} | self.model_dump()
-            candidate = UsersConfig.model_validate(document)
-            write_document(target, document)
-            if target == USERS_CONFIG_FILE:
-                UsersConfig._cache = candidate
+            document = {"$schema": USERS_SCHEMA_FILE.name} | self.model_dump()
+            self.commit_document(target, document)
+
+    def commit_document(self, path: Path, document: dict[str, Any]) -> None:
+        write_document(path, document)
+        if path == USERS_CONFIG_FILE:
+            UsersConfig._cache = self, document
+
+    @classmethod
+    def committed_credentials(cls, path: Path) -> dict[str, WplaceCredentials]:
+        # Only the active painter can refresh credentials, and it always loads the cache first.
+        with users_lock:
+            if path != USERS_CONFIG_FILE or cls._cache is None:
+                return {}
+            return {user.identifier: user.credentials for user in cls._cache[0].users}
 
     @classmethod
     def update_credentials(
         cls, identifier: str, credentials: WplaceCredentials, *, expected: WplaceCredentials
     ) -> bool:
-        # A running painter may outlive edits, deletion or a rename in the GUI.
         with users_lock:
-            try:
-                document = read_document(USERS_CONFIG_FILE)
-            except FileNotFoundError:
-                return False
-            latest = cls.model_validate(document)
+            if cls._cache is None:
+                cls.load()
+            assert cls._cache is not None
+            latest, document = cls._cache
             for index, user in enumerate(latest.users):
-                if user.identifier == identifier and user.credentials == expected:
-                    document["users"][index]["credentials"].update(credentials.model_dump())
-                    latest.save(_migration_document=document)
-                    return True
+                if user.identifier != identifier:
+                    continue
+                if user.credentials != expected:
+                    return False
+                # Copy only the changed path; keep unknown fields and publish after replace succeeds.
+                values = credentials.model_dump()
+                validated = WplaceCredentials.model_validate(values)
+                users = latest.users.copy()
+                users[index] = user.model_copy(update={"credentials": validated})
+                candidate = latest.model_copy(update={"users": users})
+                rows = document["users"].copy()
+                row = rows[index]
+                rows[index] = row | {"credentials": row["credentials"] | values}
+                candidate.commit_document(USERS_CONFIG_FILE, document | {"users": rows})
+                return True
             return False
 
 
@@ -185,7 +203,7 @@ def _migrate_templates(
         if changed or imports:
             try:
                 with TemplateTransaction(directory).publish(tuple(imports.values()), path):
-                    config.save(path=path, _migration_document=document)
+                    config.commit_document(path, document)
             except OSError, TemplateSaveError:
                 logger.opt(exception=True).warning("Template migration failed; config_file={!s}", path)
                 # The replacement may have succeeded before reporting an error.

@@ -8,7 +8,7 @@ lazy from app.i18n import tr
 lazy from app.log import logger
 lazy from app.template_store import TemplatePlan, image_dimensions, read_image
 
-lazy from ..session import ConfigEditSession, UserDraft
+lazy from ..session import SaveSnapshot, UserDraft
 lazy from ..validation import ValidationIssue, validate_users
 lazy from .result import SaveResult
 
@@ -32,7 +32,7 @@ def _read_image(path: Path, user_key: str) -> bytes | ValidationIssue:
     return ValidationIssue(user_key, ("_template_source",), tr("config.save.template_read_failed"))
 
 
-def build_save_plan(snapshot: ConfigEditSession, templates_dir: Path) -> SavePlan | SaveResult:
+def build_save_plan(snapshot: SaveSnapshot, templates_dir: Path) -> SavePlan | SaveResult:
     sources: dict[Path, bytes] = {}
     imports: list[TemplatePlan] = []
     dimensions: dict[Path, tuple[int, int]] = {}

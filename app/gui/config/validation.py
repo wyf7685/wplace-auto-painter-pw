@@ -11,7 +11,7 @@ from app.schemas.fields import FieldKind, FieldPath, RawValue
 
 from .fields import GLOBAL_FIELD_BY_PATH, USER_FIELD_BY_PATH, FieldSpec
 from .fields.codecs import FieldValueError
-from .session import ConfigEditSession, UserDraft
+from .session import ConfigEditSession, SaveSnapshot, UserDraft
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,7 +127,7 @@ def _editable_path(path: FieldPath) -> FieldPath:
 
 
 def _append_model_issues(
-    session: ConfigEditSession,
+    session: ConfigEditSession | SaveSnapshot,
     error: ValidationError,
     issues: list[ValidationIssue],
     conversion_failures: set[tuple[str | None, FieldPath]],
@@ -171,7 +171,7 @@ def _append_model_issues(
         issues.append(ValidationIssue(user_key=user_key, path=_editable_path(path), message=friendly_message))
 
 
-def duplicate_identifier_issues(session: ConfigEditSession) -> tuple[ValidationIssue, ...]:
+def duplicate_identifier_issues(session: ConfigEditSession | SaveSnapshot) -> tuple[ValidationIssue, ...]:
     """Check related names without decoding unrelated draft fields."""
     identifiers: dict[str, list[str]] = defaultdict(list)
     for user in session.users:
@@ -187,7 +187,7 @@ def duplicate_identifier_issues(session: ConfigEditSession) -> tuple[ValidationI
     return tuple(issues)
 
 
-def validate_globals(session: ConfigEditSession) -> ValidationResult[GlobalConfig]:
+def validate_globals(session: ConfigEditSession | SaveSnapshot) -> ValidationResult[GlobalConfig]:
     issues: list[ValidationIssue] = []
     conversion_failures: set[tuple[str | None, FieldPath]] = set()
     config_payload: dict[str, Any] = {}
@@ -216,7 +216,7 @@ def validate_globals(session: ConfigEditSession) -> ValidationResult[GlobalConfi
     return ValidationResult(None if issues else config, tuple(issues))
 
 
-def validate_users(session: ConfigEditSession) -> ValidationResult[UsersConfig]:
+def validate_users(session: ConfigEditSession | SaveSnapshot) -> ValidationResult[UsersConfig]:
     issues: list[ValidationIssue] = []
     conversion_failures: set[tuple[str | None, FieldPath]] = set()
     user_payloads: list[dict[str, Any]] = []

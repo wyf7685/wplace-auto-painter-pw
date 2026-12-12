@@ -63,7 +63,7 @@ class _LoadThread(QThread):
 class _SaveThread(QThread):
     def __init__(self, parent: ConfigEditorWidget, request: SaveRequest) -> None:
         super().__init__(parent)
-        self.snapshot = parent.session.snapshot()
+        self.snapshot = parent.session.snapshot(request.check)
         self.request = request
         self.global_file = parent.global_file
         self.users_file = parent.users_file

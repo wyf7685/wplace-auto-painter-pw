@@ -1,49 +1,35 @@
 """Three-way merge of editor and runtime credential changes under users_lock."""
 
-lazy import json
 lazy from pathlib import Path
 
+lazy from app.config import UsersConfig
 lazy from app.i18n import tr
 
 lazy from ..fields import USER_FIELD_BY_PATH
-lazy from ..session import ConfigEditSession
+lazy from ..session import SaveSnapshot
 lazy from ..validation import ValidationIssue
 
 
-def merge_credentials(snapshot: ConfigEditSession, users_file: Path) -> tuple[ValidationIssue, ...]:
-    baseline = {user.key: user for user in snapshot.baseline_users()}
-    if not baseline:
+def merge_credentials(snapshot: SaveSnapshot, users_file: Path) -> tuple[ValidationIssue, ...]:
+    if not snapshot.baseline:
         return ()
-
-    # The normal document reader can migrate templates. Preflight must never write.
-    try:
-        document = json.loads(users_file.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return ()
-    if not isinstance(document, dict) or not isinstance(document.get("users", []), list):
-        raise TypeError("Invalid users document")
-    latest = {
-        user["identifier"]: user.get("credentials")
-        for user in document.get("users", [])
-        if isinstance(user, dict) and isinstance(user.get("identifier"), str)
-    }
-
+    latest = UsersConfig.committed_credentials(users_file)
     issues: list[ValidationIssue] = []
     for draft in snapshot.users:
-        previous = baseline.get(draft.key)
+        previous = snapshot.baseline.get(draft.key)
         if previous is None:
             continue
         identifier = previous.fields.get(("identifier",))
         if not isinstance(identifier, str):
             continue
-        credentials = latest.get(identifier)
-        if not isinstance(credentials, dict):
+        credentials = latest.get(identifier.strip())
+        if credentials is None:
             continue
-        for name in ("token", "cf_clearance"):
+        for name, value in (("token", credentials.token), ("cf_clearance", credentials.cf_clearance)):
             path = ("credentials", name)
             before = previous.fields[path]
             current = draft.fields[path]
-            refreshed = USER_FIELD_BY_PATH[path].to_draft(credentials.get(name, ""))
+            refreshed = USER_FIELD_BY_PATH[path].to_draft(value.get_secret_value() if value is not None else None)
             if refreshed in (before, current):
                 continue
             if current == before:

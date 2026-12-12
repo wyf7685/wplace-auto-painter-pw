@@ -25,7 +25,7 @@ from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, FieldGroup
 from app.gui.config.form import ConfigForm
 from app.gui.config.help_hint import HelpHintButton
 from app.gui.config.persistence import SaveResult
-from app.gui.config.session import ConfigEditSession
+from app.gui.config.session import SaveSnapshot
 from app.gui.config.template_preview import TemplatePreview
 from app.i18n import Lang, tr
 from app.schemas import PurchaseMaxChargeConfig
@@ -262,7 +262,7 @@ def test_invalid_draft_switches_users_and_dirty_query_is_pure(
     assert editor.user_detail_card.value(("template", "coords")) == "half entered"
     before = editor.session.snapshot()
     assert editor.has_unsaved_changes()
-    assert editor.user_detail_card.value(("selected_area",)) == before.get_user(first).fields[("selected_area",)]
+    assert editor.user_detail_card.value(("selected_area",)) == before.users[0].fields[("selected_area",)]
 
 
 def test_edit_then_revert_restores_clean_state(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
@@ -715,7 +715,7 @@ def test_save_keeps_event_loop_responsive_and_rejects_duplicate_request(
     real_save = editor_module.save_session
 
     def held_save(
-        session: ConfigEditSession,
+        session: SaveSnapshot,
         *,
         global_file: Path,
         users_file: Path,

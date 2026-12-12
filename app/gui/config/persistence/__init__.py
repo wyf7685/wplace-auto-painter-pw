@@ -8,7 +8,7 @@ lazy from app.log import logger
 lazy from app.template_store import TemplateSaveError, TemplateTransaction
 
 from .result import SaveIntent, SaveRequest, SaveResult
-lazy from ..session import ConfigEditSession
+lazy from ..session import SaveSnapshot
 lazy from ..validation import ValidationIssue, validate_globals
 lazy from .credentials import merge_credentials
 lazy from .plan import build_save_plan
@@ -38,7 +38,7 @@ def _save_failure(exc: Exception, rollback_errors: list[str], config_file: Path,
 
 
 def save_session(
-    snapshot: ConfigEditSession,
+    snapshot: SaveSnapshot,
     *,
     global_file: Path,
     users_file: Path,
@@ -58,10 +58,7 @@ def save_session(
         if request.intent == "start" and not snapshot.users:
             issues.append(ValidationIssue(None, (), tr("config.save.no_users")))
         with users_lock:
-            try:
-                conflicts = merge_credentials(snapshot, users_file)
-            except (OSError, TypeError, ValueError) as exc:
-                return _save_failure(exc, [], users_file, saved)
+            conflicts = merge_credentials(snapshot, users_file)
             if conflicts:
                 return SaveResult((*issues, *conflicts))
             plan = build_save_plan(snapshot, templates_dir)

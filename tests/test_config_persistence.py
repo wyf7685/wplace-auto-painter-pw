@@ -384,7 +384,7 @@ def test_later_import_failure_rolls_back_all_attempted_targets(
     session.set_value(second.key, ("_template_source",), str(second_source))
     cached = validate_users(session).config
     assert cached is not None
-    monkeypatch.setattr(UsersConfig, "_cache", cached)
+    monkeypatch.setattr(UsersConfig, "_cache", (cached, cached.model_dump()))
     link = os.link
 
     def fail_second_install(source_path: str | Path, destination: str | Path) -> None:
@@ -405,7 +405,7 @@ def test_later_import_failure_rolls_back_all_attempted_targets(
     assert first_target.read_bytes() == original
     assert not second_target.exists()
     assert config_file.read_bytes() == b"old config"
-    assert UsersConfig._cache is cached
+    assert UsersConfig.load() is cached
     assert sorted(path.name for path in templates_dir.iterdir()) == ["first.png"]
 
 
@@ -874,3 +874,34 @@ def test_runtime_refresh_merges_or_rejects_stale_credentials(tmp_path: Path, mon
     assert _save(session, users, tmp_path).success
     assert UsersConfig.load().users[0].credentials == updated
     assert not UsersConfig.update_credentials("persist-user", expected, expected=updated)
+
+
+def test_refresh_preserves_unknown_fields_and_only_publishes_successful_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.schemas import WplaceCredentials
+
+    users = tmp_path / "users.json"
+    monkeypatch.setattr(config_module, "USERS_CONFIG_FILE", users)
+    monkeypatch.setattr(config_module, "TEMPLATES_DIR", tmp_path)
+    config = validate_users(_session(file_id=str(uuid4()))).config
+    assert config is not None
+    config.save(path=tmp_path / "seed.json")
+    document = json.loads((tmp_path / "seed.json").read_bytes())
+    document["users"][0]["credentials"]["extension"] = 42
+    users.write_text(json.dumps(document), encoding="utf-8")
+    original = UsersConfig.load().users[0].credentials
+    updated = WplaceCredentials.model_validate({"token": "updated"})
+
+    def fail_write(*_args: object) -> None:
+        raise PermissionError("locked")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(config_module, "write_document", fail_write)
+        with pytest.raises(PermissionError, match="locked"):
+            UsersConfig.update_credentials("persist-user", updated, expected=original)
+    assert UsersConfig.load().users[0].credentials == original
+    assert UsersConfig.update_credentials("persist-user", updated, expected=original)
+    saved = json.loads(users.read_bytes())["users"][0]["credentials"]
+    assert saved["extension"] == 42
+    assert saved["token"] == updated.token.get_secret_value()

@@ -15,6 +15,13 @@ class UserDraft:
     fields: dict[FieldPath, RawValue]
 
 
+@dataclass(slots=True)
+class SaveSnapshot:
+    globals: dict[FieldPath, RawValue]
+    users: list[UserDraft]
+    baseline: dict[str, UserDraft]
+
+
 class ConfigEditSession:
     """Pure editable configuration state with stable user keys and dirty baseline."""
 
@@ -102,16 +109,13 @@ class ConfigEditSession:
         if self.selected_key == key or self.selected_key not in {user.key for user in self.users}:
             self.selected_key = self.users[min(index, len(self.users) - 1)].key if self.users else None
 
-    def snapshot(self) -> ConfigEditSession:
-        """Return a deep, isolated copy, retaining keys, selection, and baseline."""
-        snapshot = object.__new__(ConfigEditSession)
-        snapshot.globals = deepcopy(self.globals)
-        snapshot.users = deepcopy(self.users)
-        snapshot.selected_key = self.selected_key
-        snapshot._next_user_number = self._next_user_number
-        snapshot._saved_globals = self._saved_globals
-        snapshot._saved_users = self._saved_users
-        return snapshot
+    def snapshot(self, sections: tuple[str, ...] = ("global", "users")) -> SaveSnapshot:
+        # Baselines are replaced, never edited. Only drafts need worker-owned copies.
+        return SaveSnapshot(
+            deepcopy(self.globals) if "global" in sections else {},
+            deepcopy(self.users) if "users" in sections else [],
+            {user.key: user for user in self._saved_users} if "users" in sections else {},
+        )
 
     def has_unsaved_changes(self) -> bool:
         return self.has_global_changes() or self.has_users_changes()
@@ -128,19 +132,17 @@ class ConfigEditSession:
             for user, saved in zip(self.users, users_before, strict=True)
         )
 
-    def baseline_users(self) -> list[UserDraft]:
-        return self._saved_users
+    def accept_saved_globals(self, snapshot: SaveSnapshot) -> None:
+        self._saved_globals = snapshot.globals
 
-    def accept_saved_globals(self, snapshot: ConfigEditSession) -> None:
-        self._saved_globals = deepcopy(snapshot.globals)
-
-    def accept_saved_users(self, snapshot: ConfigEditSession) -> None:
+    def accept_saved_users(self, snapshot: SaveSnapshot) -> None:
         for user, saved in zip(self.users, snapshot.users, strict=True):
             user.fields[("template", "file_id")] = saved.fields[("template", "file_id")]
             for name in ("token", "cf_clearance"):
                 user.fields[("credentials", name)] = saved.fields[("credentials", name)]
             user.fields[("_template_source",)] = ""
-        self._saved_users = deepcopy(self.users)
+            saved.fields[("_template_source",)] = ""
+        self._saved_users = snapshot.users
 
 
 def _same_fields[K](current: dict[K, RawValue], saved: dict[K, RawValue]) -> bool:
