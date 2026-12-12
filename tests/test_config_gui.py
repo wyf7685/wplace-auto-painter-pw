@@ -194,6 +194,14 @@ def test_template_preview_tracks_crop_alias_saved_image_and_user(
     blue = QImage(20, 800, QImage.Format.Format_ARGB32)
     blue.fill(Qt.GlobalColor.blue)
     assert blue.save(str(replacement))
+    clear = form.adapters[("_template_source",)].clear_button
+    assert not clear.isEnabled()
+    form.set_value(("_template_source",), str(replacement))
+    assert _preview_image(preview).pixelColor(0, 0).name() == "#0000ff"
+    QTest.mouseClick(clear, Qt.MouseButton.LeftButton)
+    assert not clear.isEnabled()
+    assert not editor.has_unsaved_changes()
+    assert _preview_image(preview).pixelColor(0, 0).name() == "#ff0000"
     form.set_value(("_template_source",), str(replacement))
     form.set_value(("selected_area",), "")
     assert form.value(("template", "alias")) == "Red tile"
