@@ -1,0 +1,37 @@
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from app.const import APP_NAME
+
+ROOT = Path(__file__).resolve().parent.parent
+PROBE = ROOT / "tests" / "helpers" / "gui_startup_probe.py"
+
+
+@pytest.mark.parametrize("ready_writable", [True, False])
+def test_startup_ready_handshake_and_shutdown(tmp_path: Path, ready_writable: bool) -> None:
+    update = tmp_path / "update"
+    if not ready_writable:
+        update.write_text("not a directory", encoding="utf-8")
+    result = subprocess.run(  # noqa: S603 - Fixed local probe and interpreter, no shell.
+        [sys.executable, str(PROBE), str(tmp_path)],
+        cwd=ROOT,
+        env=os.environ | {"QT_QPA_PLATFORM": "offscreen", "PYTHONPATH": str(ROOT)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == (0 if ready_writable else 1), result.stdout + result.stderr
+    data = tmp_path / "data"
+    assert not (data / f".{APP_NAME}.lock").exists()
+    assert not (data / "config.json").exists()
+    assert (data / "gui_state.json").is_file()
+    if ready_writable:
+        assert (update / "ready").read_text(encoding="utf-8") == "ready\n"
+        assert (tmp_path / "check").read_text(encoding="utf-8") == "False"
+    else:
+        assert not (tmp_path / "check").exists()

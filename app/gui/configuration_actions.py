@@ -1,0 +1,129 @@
+from collections.abc import Callable
+from typing import Literal, Protocol
+
+lazy from app.log import logger
+
+lazy from .config.persistence import SaveResult
+
+type Confirmation = Literal["save", "discard", "cancel"]
+type Action = Literal["start", "save", "exit", "update"]
+
+
+class Editor(Protocol):
+    @property
+    def is_saving(self) -> bool: ...
+    def has_unsaved_changes(self) -> bool: ...
+    def request_save(self, callback: Callable[[SaveResult], None], *, show_message: bool) -> None: ...
+
+
+class Runtime(Protocol):
+    @property
+    def is_running(self) -> bool: ...
+    def start(self) -> bool: ...
+    def stop(self) -> None: ...
+
+
+class Updater(Protocol):
+    @property
+    def state(self) -> str: ...
+    def install(self) -> None: ...
+    def emit_current_state(self) -> None: ...
+
+
+class Interaction(Protocol):
+    def confirm_unsaved(self, callback: Callable[[Confirmation], None]) -> None: ...
+    def show_busy(self) -> None: ...
+    def show_update_blocked(self) -> None: ...
+    def show_start_error(self, result: SaveResult) -> None: ...
+    def show_logs(self, started: bool) -> None: ...
+    def accept_exit(self, source: str) -> None: ...
+
+
+class ConfigurationActions:
+    """Serialize user intents across non-blocking prompts and editor saves."""
+
+    def __init__(self, editor: Editor, runtime: Runtime, updater: Updater, interaction: Interaction) -> None:
+        self._editor = editor
+        self._runtime = runtime
+        self._updater = updater
+        self._ui = interaction
+        self._pending: Action | Literal["restart", "exiting"] | None = None
+
+    def start(self) -> None:
+        self._request("start")
+
+    def save(self) -> None:
+        self._request("save")
+
+    def exit(self, source: str) -> None:
+        logger.info("GUI exit requested; source={}, update_preapproved=False", source)
+        self._request("exit", source)
+
+    def install_update(self) -> None:
+        if self._runtime.is_running:
+            self._ui.show_update_blocked()
+            return
+        self._request("update")
+
+    def _request(self, action: Action, source: str = "") -> None:
+        if self._pending is not None or self._editor.is_saving:
+            if action == "exit":
+                logger.info("GUI exit blocked by configuration operation; source={}", source)
+            self._ui.show_busy()
+            if action == "update":
+                self._updater.emit_current_state()
+            return
+
+        # A rejected save can invoke its callback before request_save returns.
+        self._pending = action
+
+        def saved(result: SaveResult) -> None:
+            if action == "start" and not result.success:
+                self._ui.show_start_error(result)
+            self._finish(action, source, result.success)
+
+        def confirmed(choice: Confirmation) -> None:
+            if choice == "save":
+                self._editor.request_save(saved, show_message=action != "start")
+            else:
+                self._finish(action, source, choice == "discard")
+
+        if action in {"start", "save"}:
+            confirmed("save")
+        elif self._editor.has_unsaved_changes():
+            self._ui.confirm_unsaved(confirmed)
+        else:
+            self._finish(action, source, True)
+
+    def _finish(self, action: Action, source: str, accepted: bool) -> None:
+        self._pending = None
+        if not accepted:
+            if action == "exit":
+                logger.info("GUI exit blocked by unsaved configuration; source={}", source)
+            elif action == "update":
+                self._updater.emit_current_state()
+            return
+
+        if action == "start":
+            self._ui.show_logs(self._runtime.start())
+        elif action == "exit":
+            self._accept_exit(source)
+        elif action == "update":
+            # install() may emit restart_requested synchronously on the GUI thread.
+            self._pending = "restart"
+            try:
+                self._updater.install()
+            finally:
+                if self._updater.state != "applying":
+                    self._pending = None
+
+    def restart_for_update(self) -> None:
+        if self._pending == "restart" and self._updater.state == "applying":
+            logger.info("GUI exit requested; source=update_restart, update_preapproved=True")
+            self._accept_exit("update_restart")
+
+    def _accept_exit(self, source: str) -> None:
+        self._pending = "exiting"
+        logger.info("GUI exit accepted; source={}; stopping runtime and quitting application", source)
+        self._runtime.stop()
+        self._ui.accept_exit(source)
