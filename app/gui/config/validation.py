@@ -122,6 +122,10 @@ def _fallback(spec: FieldSpec, user_index: int | None = None) -> RawValue:
         return None
 
 
+def _editable_path(path: FieldPath) -> FieldPath:
+    return ("_template_source",) if path == ("template", "file_id") else path
+
+
 def _append_model_issues(
     session: ConfigEditSession,
     error: ValidationError,
@@ -164,7 +168,7 @@ def _append_model_issues(
             friendly_message = tr("config.validation.invalid_value", detail=message.removeprefix("Value error, "))
         else:
             friendly_message = _model_message(spec, identifier, message, path, str(error_item.get("type", "")))
-        issues.append(ValidationIssue(user_key=user_key, path=path, message=friendly_message))
+        issues.append(ValidationIssue(user_key=user_key, path=_editable_path(path), message=friendly_message))
 
 
 def duplicate_identifier_issues(session: ConfigEditSession) -> tuple[ValidationIssue, ...]:
@@ -224,7 +228,7 @@ def validate_session(session: ConfigEditSession) -> ValidationResult:
                 issues.append(
                     ValidationIssue(
                         user_key=user.key,
-                        path=path,
+                        path=_editable_path(path),
                         message=message,
                     )
                 )

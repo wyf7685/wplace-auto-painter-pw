@@ -1,18 +1,20 @@
-from typing import ClassVar, Literal
+from typing import Any, ClassVar, Literal
 lazy import contextlib
 lazy import json
 lazy import os
 lazy import tempfile
 lazy from collections import Counter
+lazy from hashlib import sha256
 lazy from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.schemas import UserConfig
 lazy from app.browser.manager import proxy_settings
-lazy from app.const import CONFIG_FILE, CONFIG_SCHEMA_FILE
+lazy from app.const import CONFIG_FILE, CONFIG_SCHEMA_FILE, TEMPLATES_DIR
 lazy from app.exception import ConfigNotFound, ConfigParseFailed, NoUsersConfigured, UserTemplateInvalid
 lazy from app.log import get_log_level
+lazy from app.template_store import TemplatePlan, TemplateSaveError, TemplateTransaction, image_dimensions
 lazy from app.utils.func import SecretStrEncoder
 
 
@@ -53,13 +55,17 @@ class Config(BaseModel):
     @classmethod
     def load(cls) -> Config:
         if cls._cache is None:
-            cls._cache = cls.model_validate_json(CONFIG_FILE.read_text("utf-8"), extra="ignore")
+            cls._cache = cls.model_validate(read_config_document(CONFIG_FILE), extra="ignore")
         return cls._cache
 
-    def save(self, *, path: Path | None = None) -> None:
+    def save(self, *, path: Path | None = None, _migration_document: dict[str, Any] | None = None) -> None:
         target = CONFIG_FILE if path is None else Path(path)
+        # Migration must preserve unknown fields and the original credential representation.
+        document = _migration_document
+        if document is None:
+            document = {"$schema": CONFIG_SCHEMA_FILE.relative_to(CONFIG_FILE.parent).as_posix()} | self.model_dump()
         contents = json.dumps(
-            {"$schema": CONFIG_SCHEMA_FILE.relative_to(CONFIG_FILE.parent).as_posix()} | self.model_dump(),
+            document,
             indent=2,
             ensure_ascii=False,
             cls=SecretStrEncoder,
@@ -84,9 +90,82 @@ class Config(BaseModel):
                 with contextlib.suppress(OSError):
                     temporary.unlink()
 
+        if _migration_document is not None and target != CONFIG_FILE:
+            return
         Config._cache = self
         get_log_level.cache_clear()
         proxy_settings.cache_clear()
+
+
+def read_config_document(path: Path, templates_dir: Path | None = None) -> dict[str, Any]:
+    """Publish legacy images by content before switching the configuration references."""
+    document = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(document, dict):
+        raise TypeError("Configuration root must be an object")
+    users = document.get("users")
+    if not isinstance(users, list):
+        return document
+
+    # TODO(v0.4.0): Remove legacy template migration after the v0.3.x compatibility window.
+    directory = TEMPLATES_DIR if templates_dir is None else templates_dir
+    legacy: list[int] = []
+    changed = False
+    for index, user in enumerate(users):
+        template = user.get("template") if isinstance(user, dict) else None
+        if not isinstance(template, dict):
+            continue
+        file_id = template.get("file_id")
+        if not isinstance(file_id, str) or not (name := file_id.strip()):
+            continue
+        hashed = len(name) == 64 and all(char in "0123456789abcdef" for char in name)
+        if not hashed:
+            legacy.append(index)
+        if "alias" not in template:
+            template["alias"] = None if hashed else name
+            changed = True
+
+    if changed or legacy:
+        try:
+            config = Config.model_validate(document, extra="ignore")
+        except ValueError:
+            # The editor can repair incomplete drafts; never rewrite them on load.
+            return document
+        imports: dict[Path, TemplatePlan] = {}
+        migrated: dict[str, str] = {}
+        for index in legacy:
+            user_config = config.users[index]
+            old_id = user_config.template.file_id
+            if old_id not in migrated:
+                source = directory / f"{old_id}.png"
+                try:
+                    if not source.is_file():
+                        continue
+                    data = source.read_bytes()
+                    digest = sha256(data).hexdigest()
+                    target = directory / f"{digest}.png"
+                    if target not in imports:
+                        if image_dimensions(data) is None:
+                            continue
+                        plan = TemplatePlan(target, user_config.identifier, data)
+                        if target.exists(follow_symlinks=False):
+                            if not plan.matches_target():
+                                continue
+                        else:
+                            imports[target] = plan
+                except OSError:
+                    continue
+                migrated[old_id] = digest
+            user_config.template.file_id = migrated[old_id]
+            users[index]["template"]["file_id"] = migrated[old_id]
+
+        if changed or migrated:
+            try:
+                with TemplateTransaction(directory).publish(tuple(imports.values()), path):
+                    config.save(path=path, _migration_document=document)
+            except PermissionError, TemplateSaveError:
+                # Keep the original references usable on read-only installations.
+                return json.loads(path.read_text(encoding="utf-8"))
+    return document
 
 
 def export_config_schema() -> None:

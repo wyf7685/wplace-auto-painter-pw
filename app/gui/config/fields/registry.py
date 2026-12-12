@@ -45,8 +45,6 @@ USER_FIELD_GROUPS: dict[FieldGroup, tuple[FieldSpec, ...]] = {
         model_field(_USER.credentials.cf_clearance),
     ),
     FieldGroup.TEMPLATE: (
-        model_field(_USER.template.file_id),
-        model_field(_USER.template.coords),
         FieldSpec(
             path=("_template_source",),
             scope="user",
@@ -55,6 +53,8 @@ USER_FIELD_GROUPS: dict[FieldGroup, tuple[FieldSpec, ...]] = {
             persisted=False,
             _default="",
         ),
+        model_field(_USER.template.alias),
+        model_field(_USER.template.coords),
         model_field(_USER.selected_area),
     ),
     FieldGroup.PAINTING: (
@@ -68,6 +68,8 @@ USER_FIELD_GROUPS: dict[FieldGroup, tuple[FieldSpec, ...]] = {
 
 GLOBAL_FIELD_BY_PATH = {spec.path: spec for specs in GLOBAL_FIELD_GROUPS.values() for spec in specs}
 USER_FIELD_BY_PATH = {spec.path: spec for specs in USER_FIELD_GROUPS.values() for spec in specs}
+# The importer owns the persisted identifier; only the image picker is editable.
+USER_FIELD_BY_PATH[("template", "file_id")] = model_field(_USER.template.file_id)
 
 
 def default_globals() -> dict[FieldPath, RawValue]:

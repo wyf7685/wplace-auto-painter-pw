@@ -1,16 +1,19 @@
+from collections.abc import Mapping
 from pathlib import Path
-from typing import cast
+from typing import cast, override
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QWidget
 from qfluentwidgets import InfoBar, InfoBarPosition
 
 from app.i18n import tr
-from app.schemas.fields import FieldPath
+from app.schemas.fields import FieldPath, RawValue
+from app.schemas.template import TemplateConfig
 
 from .area_editor_dialog import AreaEditorDialog
-from .fields import USER_FIELD_GROUPS
+from .fields import USER_FIELD_GROUPS, FieldGroup
 from .form import ConfigForm
+from .template_preview import Area, TemplatePreview
 
 
 class UserDetailCard(ConfigForm):
@@ -19,7 +22,58 @@ class UserDetailCard(ConfigForm):
     def __init__(self, templates_dir: Path, parent: QWidget | None = None) -> None:
         super().__init__(USER_FIELD_GROUPS, parent)
         self._templates_dir = templates_dir
+        self._file_id = ""
+        self._source_name = ""
+        self.preview = TemplatePreview(self)
+        self._group_layouts[FieldGroup.TEMPLATE].addRow(self.preview)
+        self.field_changed.connect(self._preview_changed)
         self.action_requested.connect(self._handle_action)
+
+    @override
+    def bind(self, values: Mapping[FieldPath, RawValue]) -> None:
+        raw_id = values.get(("template", "file_id"))
+        self._file_id = raw_id if isinstance(raw_id, str) else ""
+        super().bind(values)
+        self._source_name = Path(str(self.value(("_template_source",)) or "")).stem
+        self._refresh_preview()
+
+    def _image_path(self) -> Path | None:
+        source = str(self.value(("_template_source",)) or "").strip()
+        if source:
+            return Path(source)
+        if not self._file_id:
+            return None
+        try:
+            file_id = TemplateConfig.validate_file_id(self._file_id)
+        except ValueError:
+            return None
+        return self._templates_dir / f"{file_id}.png"
+
+    def _selected_area(self) -> Area | None:
+        adapter = self.adapters[("selected_area",)]
+        parsed = adapter.spec.to_config(adapter.value())
+        return cast("Area", tuple(parsed)) if isinstance(parsed, list) else None
+
+    def _preview_changed(self, path: FieldPath, value: RawValue) -> None:
+        if path in {("_template_source",), ("selected_area",)}:
+            if path == ("_template_source",):
+                previous = self._source_name
+                self._source_name = Path(str(value or "").strip()).stem
+                alias = str(self.value(("template", "alias")) or "").strip()
+                if not alias or alias == previous:
+                    self.set_value(("template", "alias"), self._source_name)
+            self._refresh_preview()
+
+    def _refresh_preview(self) -> None:
+        try:
+            area = self._selected_area()
+        except ValueError, TypeError:
+            self.preview.set_source(None, None, tr("config.validation.selected_area_format"))
+            return
+        if area is not None and (min(area[:2]) < 0 or min(area[2:]) <= 0):
+            self.preview.set_source(None, None, tr("config.template_preview.invalid_area"))
+            return
+        self.preview.set_source(self._image_path(), area)
 
     def _handle_action(self, path: FieldPath) -> None:
         if path == ("_template_source",):
@@ -27,23 +81,16 @@ class UserDetailCard(ConfigForm):
         elif path == ("selected_area",):
             self._open_area_editor()
 
-    def _set_template_source(self, file_path: str) -> None:
-        self.set_value(("_template_source",), file_path)
-        if not str(self.value(("template", "file_id")) or "").strip():
-            self.set_value(("template", "file_id"), Path(file_path).stem)
-
     def _pick_template_source(self) -> None:
         file_path, _ = QFileDialog.getOpenFileName(
             self, tr("config.template_dialog.title"), "", tr("config.template_dialog.filter")
         )
         if file_path:
-            self._set_template_source(file_path)
+            self.set_value(("_template_source",), file_path)
 
     def _open_area_editor(self) -> None:
-        adapter = self.adapters[("selected_area",)]
         try:
-            parsed = adapter.spec.to_config(adapter.value())
-            selected_area = cast("tuple[int, int, int, int]", tuple(parsed)) if isinstance(parsed, list) else None
+            selected_area = self._selected_area()
         except ValueError, TypeError:
             InfoBar.warning(
                 title=tr("config.selected_area.title"),
@@ -56,14 +103,12 @@ class UserDetailCard(ConfigForm):
             )
             return
 
-        source = str(self.value(("_template_source",)) or "").strip()
-        file_id = str(self.value(("template", "file_id")) or "").strip()
-        path = Path(source) if source else self._templates_dir / f"{file_id}.png"
-        image_path = str(path) if path.is_file() else None
+        path = self._image_path()
+        image_path = str(path) if path is not None and path.is_file() else None
         dialog = AreaEditorDialog(self.window(), image_path=image_path, selected_area=selected_area)
         if dialog.exec() == int(dialog.DialogCode.Accepted):
             area = dialog.result_area
             self.set_value(("selected_area",), "" if area is None else ",".join(str(item) for item in area))
-            if dialog.result_image_path and (source or dialog.result_image_path != image_path):
-                self._set_template_source(dialog.result_image_path)
+            if dialog.result_image_path and dialog.result_image_path != image_path:
+                self.set_value(("_template_source",), dialog.result_image_path)
         dialog.deleteLater()

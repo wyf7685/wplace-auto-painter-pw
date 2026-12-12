@@ -123,8 +123,9 @@ class ConfigEditSession:
             for user, (key, fields) in zip(self.users, users_before, strict=True)
         )
 
-    def accept_saved(self) -> None:
-        for user in self.users:
+    def accept_saved(self, snapshot: ConfigEditSession) -> None:
+        for user, saved in zip(self.users, snapshot.users, strict=True):
+            user.fields[("template", "file_id")] = saved.fields[("template", "file_id")]
             user.fields[("_template_source",)] = ""
         self._baseline = self._state()
 

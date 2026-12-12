@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import threading
@@ -60,7 +61,6 @@ def _valid_user(editor: ConfigEditorWidget, tmp_path: Path) -> Path:
     form = editor.user_detail_card
     form.set_value(("credentials", "token"), "redacted-test-token")
     form.set_value(("template", "coords"), "1,2,3,4")
-    form.set_value(("template", "file_id"), "template")
     form.set_value(("_template_source",), str(path))
     return path
 
@@ -97,10 +97,74 @@ def test_browse_template_source_fills_only_empty_file_id(
     assert button is not None
     button.click()
     assert form.value(("_template_source",)) == str(path)
-    assert form.value(("template", "file_id")) == "chosen"
-    form.set_value(("template", "file_id"), "custom")
-    button.click()
-    assert form.value(("template", "file_id")) == "custom"
+    assert ("template", "file_id") not in form.adapters
+    assert not editor.session.users[0].fields[("template", "file_id")]
+    assert form.value(("template", "alias")) == path.stem
+    assert editor.session.users[0].fields[("template", "alias")] == path.stem
+
+
+def test_template_preview_tracks_crop_alias_saved_image_and_user(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path
+) -> None:
+    app, editor = config_editor
+    form = editor.user_detail_card
+    preview = form.preview
+    source = _valid_user(editor, tmp_path)
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    form.set_value(("template", "alias"), "Red tile")
+    form.set_value(("selected_area",), "16,18,12,10")
+    form.scroll_area.ensureWidgetVisible(preview.toggle)
+    app.processEvents()
+    assert preview.image.isVisible()
+
+    def wait_for_image() -> QImage:
+        for _ in range(250):
+            pixmap = preview.image.pixmap()
+            if pixmap is not None and not pixmap.isNull():
+                return pixmap.toImage()
+            QTest.qWait(20)
+        pytest.fail(preview.image.text())
+
+    image = wait_for_image()
+    assert image.width() == image.height() * 2
+    assert image.pixelColor(0, 0).name() == "#ff0000"
+    form.scroll_area.ensureWidgetVisible(preview.image)
+    QTest.qWait(100)
+    assert image.height() <= preview.image.height() <= 200
+    rendered = editor.grab().toImage()
+    center = preview.image.mapTo(editor, preview.image.rect().center())
+    assert rendered.pixelColor(center * rendered.devicePixelRatio()).name() == "#ff0000"
+    assert _save(editor).success
+    source.unlink()
+    saved = json.loads(editor.config_file.read_text(encoding="utf-8"))["users"][0]["template"]
+    assert saved["file_id"] == digest
+    assert saved["alias"] == "Red tile"
+    editor.reload_from_disk()
+    first = editor.session.users[0].key
+    editor.select_user(first)
+    assert not editor.has_unsaved_changes()
+    assert form.value(("template", "alias")) == "Red tile"
+    assert wait_for_image().pixelColor(0, 0).name() == "#ff0000"
+    replacement = tmp_path / "blue.png"
+    blue = QImage(20, 800, QImage.Format.Format_ARGB32)
+    blue.fill(Qt.GlobalColor.blue)
+    assert blue.save(str(replacement))
+    form.set_value(("_template_source",), str(replacement))
+    form.set_value(("selected_area",), "")
+    assert form.value(("template", "alias")) == "Red tile"
+    assert wait_for_image().pixelColor(0, 0).name() == "#0000ff"
+    assert preview.image.height() <= 200
+    form.set_value(("selected_area",), "20,0,1,1")
+    for _ in range(250):
+        if preview.image.text() == tr("config.template_preview.outside"):
+            break
+        QTest.qWait(20)
+    assert preview.image.text() == tr("config.template_preview.outside")
+    editor.select_user(editor.session.add_user().key)
+    assert not form.value(("template", "alias"))
+    assert preview.image.text() == tr("config.template_preview.empty")
+    QTest.mouseClick(preview.toggle, Qt.MouseButton.LeftButton)
+    assert not preview.image.isVisible()
 
 
 def test_nondefault_paint_mode_survives_switch_save_and_reload(
@@ -544,7 +608,6 @@ def test_validation_error_is_persistent_and_focuses_owning_field(
     ("field", "invalid", "valid", "message_key"),
     [
         (("credentials", "token"), " \t ", "redacted-test-token", "config.validation.token_empty"),
-        (("template", "file_id"), "../escape", "template", "config.validation.template_file_id_invalid"),
         (("template", "coords"), "2048,0,0,0", "1,2,3,4", "config.validation.template_coords_invalid"),
     ],
 )

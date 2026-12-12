@@ -1,14 +1,13 @@
 """Build and validate save plans without mutating files."""
 
 from dataclasses import dataclass
-lazy import os
-lazy from pathlib import Path, PureWindowsPath
-
-lazy from bot7685_ext.wplace import template_dimensions
+lazy from hashlib import sha256
+lazy from pathlib import Path
 
 lazy from app.config import Config
 lazy from app.i18n import tr
 lazy from app.log import logger
+lazy from app.template_store import TemplatePlan, image_dimensions
 
 lazy from ..session import ConfigEditSession, UserDraft
 lazy from ..validation import ValidationIssue, validate_session
@@ -20,164 +19,104 @@ def _source_for(user: UserDraft) -> str:
     return value.strip() if isinstance(value, str) and value.strip() else ""
 
 
-def _target_identity(path: Path) -> str:
-    # Installation replaces the final directory entry, not its symlink referent.
-    return os.path.normcase(str(path.parent.resolve() / path.name))
-
-
-def image_dimensions(data: bytes) -> tuple[int, int] | None:
-    try:
-        width, height = template_dimensions(data)
-    except Exception:
-        return None
-    if width <= 0 or height <= 0:
-        return None
-    return width, height
-
-
-@dataclass(slots=True)
-class TemplatePlan:
-    target: Path
-    file_id: str
-    first_user_key: str
-    source: str = ""
-    source_identity: str | None = None
-    import_user_key: str | None = None
-    dimensions: tuple[int, int] | None = None
-    data: bytes | None = None
-
-    @property
-    def user_key(self) -> str:
-        return self.import_user_key if self.import_user_key is not None else self.first_user_key
-
-
-@dataclass(frozen=True, slots=True)
-class TemplateSelection:
-    user_key: str
-    template: TemplatePlan
-    area: tuple[int, int, int, int]
-
-
 @dataclass(frozen=True, slots=True)
 class SavePlan:
-    """Keep first-target, first-import, and user order distinct for deterministic errors."""
-
     config: Config
-    templates: tuple[TemplatePlan, ...]
     imports: tuple[TemplatePlan, ...]
-    selections: tuple[TemplateSelection, ...]
+
+
+def _read_image(path: Path, user_key: str) -> bytes | ValidationIssue:
+    try:
+        if path.is_file():
+            return path.read_bytes()
+    except OSError as exc:
+        logger.opt(exception=exc).error("Failed to read template image; user_key={!r}, path={!s}", user_key, path)
+    return ValidationIssue(user_key, ("_template_source",), tr("config.save.template_read_failed"))
 
 
 def build_save_plan(snapshot: ConfigEditSession, templates_dir: Path) -> SavePlan | SaveResult:
-    sources: list[str] = []
+    # Resolve all imports first: a user without a source may reference a later import.
+    sources: dict[Path, TemplatePlan] = {}
+    imports: dict[Path, TemplatePlan] = {}
+    dimensions: dict[Path, tuple[int, int]] = {}
+    issues: list[ValidationIssue] = []
     for draft in snapshot.users:
         source = _source_for(draft)
-        sources.append(source)
-        if source:
-            raw_file_id = draft.fields.get(("template", "file_id"))
-            if not isinstance(raw_file_id, str) or not raw_file_id.strip():
-                file_id = PureWindowsPath(source).stem
-                if file_id:
-                    draft.fields[("template", "file_id")] = file_id
+        if not source:
+            continue
+        path = Path(source)
+        if path in sources:
+            draft.fields[("template", "file_id")] = sources[path].target.stem
+            continue
+        data = _read_image(path, draft.key)
+        if isinstance(data, ValidationIssue):
+            issues.append(data)
+            continue
+        file_id = sha256(data).hexdigest()
+        target = templates_dir / f"{file_id}.png"
+        previous = imports.get(target)
+        if previous is None:
+            size = image_dimensions(data)
+            if size is None:
+                issues.append(ValidationIssue(draft.key, ("_template_source",), tr("config.save.template_invalid")))
+                continue
+            dimensions[target] = size
+            imports[target] = TemplatePlan(target, draft.key, data)
+        elif previous.data != data:
+            issues.append(ValidationIssue(draft.key, ("_template_source",), tr("config.save.template_import_conflict")))
+            continue
+        sources[path] = imports[target]
+        draft.fields[("template", "file_id")] = file_id
 
+    if issues:
+        return SaveResult(tuple(issues))
     validated = validate_session(snapshot)
     if not validated.success or validated.config is None:
         return SaveResult(validated.issues or (ValidationIssue(None, (), tr("config.save.validation_failed")),))
 
-    templates: dict[str, TemplatePlan] = {}
-    imports: list[TemplatePlan] = []
-    selections: list[TemplateSelection] = []
-    issues: list[ValidationIssue] = []
-    for draft, user, source in zip(snapshot.users, validated.config.users, sources, strict=True):
-        file_id = user.template.file_id
-        target = templates_dir / f"{file_id}.png"
-        identity = _target_identity(target)
-        template = templates.get(identity)
-        if template is None:
-            template = TemplatePlan(target, file_id, draft.key)
-            templates[identity] = template
-        if user.selected_area is not None:
-            selections.append(TemplateSelection(draft.key, template, user.selected_area))
-        if not source:
-            continue
+    pending: list[TemplatePlan] = []
+    for target, template in imports.items():
         try:
-            source_identity = os.path.normcase(str(Path(source).resolve()))
-        except OSError, RuntimeError:
-            source_identity = os.path.normcase(str(Path.cwd() / source))
-        if template.source_identity is not None and template.source_identity != source_identity:
-            issues.append(ValidationIssue(draft.key, ("_template_source",), tr("config.save.template_import_conflict")))
-            continue
-        if template.source_identity is None:
-            template.source = source
-            template.source_identity = source_identity
-            template.import_user_key = draft.key
-            imports.append(template)
-
-    if issues:
-        return SaveResult(tuple(issues))
-    return SavePlan(validated.config, tuple(templates.values()), tuple(imports), tuple(selections))
-
-
-def _linked_import(path: Path, imports: dict[str, TemplatePlan]) -> TemplatePlan | None:
-    # Stop at the first replaced entry, even if it is itself a symlink today.
-    seen: set[str] = set()
-    while path.is_symlink():
-        path = path.parent / path.readlink()
-        identity = _target_identity(path)
-        if identity in imports:
-            return imports[identity]
-        if identity in seen:
-            raise OSError("Circular template symlink")
-        seen.add(identity)
-    return None
-
-
-def validate_templates(plan: SavePlan) -> tuple[ValidationIssue, ...]:
-    issues: list[ValidationIssue] = []
-    imports = {_target_identity(template.target): template for template in plan.imports}
-    aliases: list[tuple[TemplatePlan, TemplatePlan]] = []
-    for template in plan.templates:
-        image_path = Path(template.source) if template.source else template.target
-        issue_path = ("_template_source",) if template.source else ("template", "file_id")
-        try:
-            if not template.source and imports:
-                replacement = _linked_import(image_path, imports)
-                if replacement is not None:
-                    aliases.append((template, replacement))
-                    continue
-            if not image_path.is_file():
-                issues.append(ValidationIssue(template.user_key, issue_path, tr("config.save.template_read_failed")))
-                continue
-            data = image_path.read_bytes()
+            if not target.exists(follow_symlinks=False):
+                pending.append(template)
+            elif not template.matches_target(sources.get(target)):
+                issues.append(
+                    ValidationIssue(
+                        template.import_user_key, ("_template_source",), tr("config.save.template_import_conflict")
+                    )
+                )
         except OSError as exc:
-            logger.opt(exception=exc).error(
-                "Failed to read template image; user_key={!r}, path={!s}", template.user_key, image_path
+            logger.opt(exception=exc).error("Failed to compare template image; path={!s}", target)
+            issues.append(
+                ValidationIssue(template.import_user_key, ("_template_source",), tr("config.save.template_read_failed"))
             )
-            issues.append(ValidationIssue(template.user_key, issue_path, tr("config.save.template_read_failed")))
-            continue
-        dimensions = image_dimensions(data)
-        if dimensions is None:
-            issues.append(ValidationIssue(template.user_key, issue_path, tr("config.save.template_invalid")))
-            continue
-        template.dimensions = dimensions
-        if template.source:
-            template.data = data
 
-    for alias, replacement in aliases:
-        alias.dimensions = replacement.dimensions
-
-    for selection in plan.selections:
-        dimensions = selection.template.dimensions
-        if dimensions is None:
+    for draft, user in zip(snapshot.users, validated.config.users, strict=True):
+        target = templates_dir / f"{user.template.file_id}.png"
+        if target in sources and target not in dimensions:
+            dimensions[target] = dimensions[sources[target].target]
+        if target not in dimensions:
+            data = _read_image(target, draft.key)
+            if isinstance(data, ValidationIssue):
+                issues.append(data)
+                continue
+            size = image_dimensions(data)
+            if size is None:
+                issues.append(ValidationIssue(draft.key, ("_template_source",), tr("config.save.template_invalid")))
+                continue
+            dimensions[target] = size
+        if user.selected_area is None:
             continue
-        x, y, _, _ = selection.area
-        width, height = dimensions
+        x, y, _, _ = user.selected_area
+        width, height = dimensions[target]
         if x >= width or y >= height:
             issues.append(
                 ValidationIssue(
-                    selection.user_key,
+                    draft.key,
                     ("selected_area",),
                     tr("config.save.selected_area_no_overlap", width=width, height=height),
                 )
             )
-    return tuple(issues)
+    if issues:
+        return SaveResult(tuple(issues))
+    return SavePlan(validated.config, tuple(pending))

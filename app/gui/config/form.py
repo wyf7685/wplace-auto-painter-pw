@@ -23,6 +23,7 @@ class ConfigForm(QWidget):
     def __init__(self, groups: Mapping[FieldGroup, tuple[FieldSpec, ...]], parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.adapters: dict[FieldPath, FieldAdapter] = {}
+        self._group_layouts: dict[FieldGroup, QFormLayout] = {}
         self._errors: dict[FieldPath, BodyLabel] = {}
         self._loading = False
         self._control_paths: dict[QObject, FieldPath] = {}
@@ -45,6 +46,7 @@ class ConfigForm(QWidget):
             layout.setSpacing(8)
             layout.addWidget(StrongBodyLabel(tr("config.group." + group)))
             fields_layout = QFormLayout()
+            self._group_layouts[group] = fields_layout
             fields_layout.setContentsMargins(0, 0, 0, 0)
             fields_layout.setHorizontalSpacing(12)
             fields_layout.setVerticalSpacing(8)

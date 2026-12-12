@@ -1,13 +1,13 @@
-import json
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, cast, override
+from typing import Any, override
 
 from PySide6.QtCore import Qt, QThread, Signal, Slot
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QMessageBox, QSplitter, QStackedWidget, QVBoxLayout, QWidget
 from qfluentwidgets import BodyLabel, InfoBar, InfoBarPosition, ListWidget, PrimaryPushButton, PushButton, SubtitleLabel
 
+from app.config import read_config_document
 from app.const import CONFIG_FILE, TEMPLATES_DIR
 from app.i18n import lang, tr
 from app.log import logger
@@ -133,14 +133,12 @@ class ConfigEditorWidget(QWidget):
         self._load_error = None
         try:
             if self.config_file.exists():
-                loaded = json.loads(self.config_file.read_text(encoding="utf-8"))
-                if not isinstance(loaded, dict):
-                    raise ValueError("Configuration root must be an object")
+                loaded = read_config_document(self.config_file, self.templates_dir)
                 if "users" in loaded and (
                     not isinstance(loaded["users"], list) or any(not isinstance(user, dict) for user in loaded["users"])
                 ):
                     raise ValueError("Configuration users must be an array of objects")
-                raw = cast("dict[str, RawValue]", loaded)
+                raw = loaded
         except Exception:
             logger.exception("Failed to read GUI configuration; config_file={!s}", self.config_file)
             self._load_error = tr("config.load.read_failed")
@@ -320,10 +318,6 @@ class ConfigEditorWidget(QWidget):
             if callback:
                 callback(result)
             return
-        for user in self.session.users:
-            source = str(user.fields[("_template_source",)] or "").strip()
-            if source and not str(user.fields[("template", "file_id")] or "").strip():
-                self.session.set_value(user.key, ("template", "file_id"), Path(source).stem)
         self._callback = callback
         self._show_save_message = show_message
         self._thread = _SaveThread(self.session.snapshot(), self.config_file, self.templates_dir, self)
@@ -347,7 +341,7 @@ class ConfigEditorWidget(QWidget):
         self._issues = result.issues
         self._issue_index = 0
         if result.success:
-            self.session.accept_saved()
+            self.session.accept_saved(thread.snapshot)
         self.global_form.bind(self.session.globals)
         if self.session.selected_key is not None:
             self.select_user(self.session.selected_key)

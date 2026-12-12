@@ -1,3 +1,4 @@
+import hashlib
 import os
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -143,6 +144,8 @@ def test_only_saved_preferences_change_auto_checks(
     editor.global_form.set_value(("check_update",), False)
     assert _save_result(editor, save).success
     assert not Config.load().check_update
+    data = (tmp_path / "source.png").read_bytes()
+    assert (editor.templates_dir / f"{hashlib.sha256(data).hexdigest()}.png").read_bytes() == data
 
     editor.global_form.set_value(("check_update",), True)
     editor.select_user(editor.session.users[0].key)
