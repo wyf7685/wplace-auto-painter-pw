@@ -188,12 +188,11 @@ def test_scoped_snapshots_exclude_unrelated_drafts() -> None:
     settings = session.snapshot(("global",))
     assert settings.globals == session.globals
     assert not settings.users
-    assert not settings.baseline
     users = session.snapshot(("users",))
     assert not users.globals
     assert users.users == session.users
     users.users[0].fields[("credentials", "token")] = "refreshed"
-    assert users.baseline["user-1"].fields[("credentials", "token")] == "cookie-value"
+    assert session.users[0].fields[("credentials", "token")] == "cookie-value"
 
 
 def test_user_removal_keeps_selection_safe_and_new_keys_stable() -> None:

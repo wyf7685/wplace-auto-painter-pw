@@ -114,7 +114,7 @@
   "config.save.global": "保存全局设置",
   "config.save.users": "保存用户配置",
   "config.save.no_users": "请先添加用户。",
-  "config.save.credentials_conflict": "凭据已更新，请重新加载后再修改。",
+  "config.runtime.account_locked": "绘制期间无法增删用户、修改用户标识或凭据。其他用户设置保存后将在下次绘制时生效。",
   "config.save.partial": "用户配置已保存，全局设置保存失败。",
   "config.colors.edit": "编辑优先级",
   "config.colors.automatic": "自动选择颜色",

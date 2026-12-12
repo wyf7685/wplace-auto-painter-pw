@@ -4,7 +4,7 @@ from typing import cast, override
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QWidget
-from qfluentwidgets import InfoBar, InfoBarPosition
+from qfluentwidgets import InfoBar, InfoBarPosition, LineEdit, TextEdit
 
 from app.i18n import tr
 from app.schemas.fields import FieldPath, RawValue
@@ -27,6 +27,12 @@ class UserDetailCard(ConfigForm):
         self._group_layouts[FieldGroup.TEMPLATE].addRow(self.preview)
         self.field_changed.connect(self._preview_changed)
         self.action_requested.connect(self._handle_action)
+
+    def set_account_locked(self, locked: bool) -> None:
+        for path, adapter in self.adapters.items():
+            if path[0] in {"identifier", "credentials"}:
+                control = cast("LineEdit | TextEdit", adapter.control)
+                control.setReadOnly(locked)
 
     @override
     def bind(self, values: Mapping[FieldPath, RawValue]) -> None:

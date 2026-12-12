@@ -114,7 +114,7 @@
   "config.save.global": "Save settings",
   "config.save.users": "Save users",
   "config.save.no_users": "Add a user before starting.",
-  "config.save.credentials_conflict": "Credentials changed. Reload before editing them.",
+  "config.runtime.account_locked": "While painting, you cannot add or remove users or edit identifiers or credentials. Other saved user settings apply on the next run.",
   "config.save.partial": "Users saved, but settings could not be saved.",
   "config.colors.edit": "Edit Priority",
   "config.colors.automatic": "Automatic color selection",

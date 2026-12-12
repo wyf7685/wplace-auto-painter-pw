@@ -107,6 +107,7 @@ class MainWindow(FluentWindow):
         super().switchTo(interface)
 
     def set_runtime_state(self, state: str) -> None:
+        self.config_editor.set_runtime_active(state == "running")
         for tool_row in self._tool_rows:
             tool_row.state_changed.emit(state)
 

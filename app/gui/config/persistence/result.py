@@ -14,21 +14,22 @@ type SaveIntent = Literal["global", "users", "all", "start"]
 class SaveRequest:
     intent: SaveIntent
     write: tuple[Section, ...]
+    runtime_active: bool
 
     @property
     def check(self) -> tuple[Section, ...]:
         return ("global", "users") if self.intent == "start" else self.write
 
     @classmethod
-    def resolve(cls, session: ConfigEditSession, intent: SaveIntent) -> SaveRequest:
+    def resolve(cls, session: ConfigEditSession, intent: SaveIntent, *, runtime_active: bool = False) -> SaveRequest:
         if intent in ("global", "users"):
-            return cls(intent, (intent,))
+            return cls(intent, (intent,), runtime_active)
         sections: list[Section] = []
         if session.has_global_changes():
             sections.append("global")
         if session.has_users_changes():
             sections.append("users")
-        return cls(intent, tuple(sections))
+        return cls(intent, tuple(sections), runtime_active)
 
 
 @dataclass(frozen=True)

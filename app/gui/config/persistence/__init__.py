@@ -2,15 +2,14 @@
 
 lazy from pathlib import Path
 
-lazy from app.config import users_lock
+lazy from app.config import UsersConfig, users_lock
 lazy from app.i18n import tr
 lazy from app.log import logger
 lazy from app.template_store import TemplateSaveError, TemplateTransaction
 
 from .result import SaveIntent, SaveRequest, SaveResult
-lazy from ..session import SaveSnapshot
+lazy from ..session import SaveSnapshot, sync_user_credentials
 lazy from ..validation import ValidationIssue, validate_globals
-lazy from .credentials import merge_credentials
 lazy from .plan import build_save_plan
 
 __all__ = ["SaveIntent", "SaveRequest", "SaveResult", "save_session"]
@@ -58,9 +57,8 @@ def save_session(
         if request.intent == "start" and not snapshot.users:
             issues.append(ValidationIssue(None, (), tr("config.save.no_users")))
         with users_lock:
-            conflicts = merge_credentials(snapshot, users_file)
-            if conflicts:
-                return SaveResult((*issues, *conflicts))
+            if request.runtime_active:
+                sync_user_credentials(snapshot.users, UsersConfig.committed_credentials(users_file))
             plan = build_save_plan(snapshot, templates_dir)
             if isinstance(plan, SaveResult):
                 return SaveResult((*issues, *plan.issues))

@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from typing import cast
 
 from app.schemas.fields import FieldPath, RawValue
+lazy from app.schemas import WplaceCredentials
 
 from .fields import GLOBAL_FIELD_BY_PATH, USER_FIELD_BY_PATH, default_globals, default_user_fields
 
@@ -19,7 +20,18 @@ class UserDraft:
 class SaveSnapshot:
     globals: dict[FieldPath, RawValue]
     users: list[UserDraft]
-    baseline: dict[str, UserDraft]
+
+
+def sync_user_credentials(users: list[UserDraft], latest: dict[str, WplaceCredentials]) -> None:
+    for user in users:
+        identifier = user.fields[("identifier",)]
+        if not isinstance(identifier, str) or (credentials := latest.get(identifier.strip())) is None:
+            continue
+        for name, value in (("token", credentials.token), ("cf_clearance", credentials.cf_clearance)):
+            path = ("credentials", name)
+            user.fields[path] = USER_FIELD_BY_PATH[path].to_draft(
+                value.get_secret_value() if value is not None else None
+            )
 
 
 class ConfigEditSession:
@@ -110,11 +122,9 @@ class ConfigEditSession:
             self.selected_key = self.users[min(index, len(self.users) - 1)].key if self.users else None
 
     def snapshot(self, sections: tuple[str, ...] = ("global", "users")) -> SaveSnapshot:
-        # Baselines are replaced, never edited. Only drafts need worker-owned copies.
         return SaveSnapshot(
             deepcopy(self.globals) if "global" in sections else {},
             deepcopy(self.users) if "users" in sections else [],
-            {user.key: user for user in self._saved_users} if "users" in sections else {},
         )
 
     def has_unsaved_changes(self) -> bool:
@@ -131,6 +141,10 @@ class ConfigEditSession:
             user.key != saved.key or not _same_fields(user.fields, saved.fields)
             for user, saved in zip(self.users, users_before, strict=True)
         )
+
+    def sync_credentials(self, latest: dict[str, WplaceCredentials]) -> None:
+        sync_user_credentials(self.users, latest)
+        sync_user_credentials(self._saved_users, latest)
 
     def accept_saved_globals(self, snapshot: SaveSnapshot) -> None:
         self._saved_globals = snapshot.globals

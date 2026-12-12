@@ -855,7 +855,7 @@ def test_partial_save_retries_only_settings(tmp_path: Path) -> None:
     assert json.loads((tmp_path / "global.json").read_bytes())["language"] == "en_US"
 
 
-def test_runtime_refresh_merges_or_rejects_stale_credentials(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_runtime_save_uses_refreshed_credentials_until_stopped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.schemas import WplaceCredentials
 
     users = tmp_path / "users.json"
@@ -867,12 +867,21 @@ def test_runtime_refresh_merges_or_rejects_stale_credentials(tmp_path: Path, mon
     updated = WplaceCredentials.model_validate({"token": "refreshed"})
     assert UsersConfig.update_credentials("persist-user", updated, expected=expected)
     assert not UsersConfig.update_credentials("persist-user", expected, expected=expected)
-    session.set_value("user-1", ("credentials", "token"), "conflicting")
-    assert not _save(session, users, tmp_path).success
-    session.set_value("user-1", ("credentials", "token"), expected.token.get_secret_value())
-    session.set_value("user-1", ("identifier",), "renamed")
-    assert _save(session, users, tmp_path).success
+    session.set_value("user-1", ("min_paint_charges",), "45")
+    result = save_session(
+        session.snapshot(),
+        global_file=tmp_path / "global.json",
+        users_file=users,
+        templates_dir=tmp_path,
+        request=SaveRequest.resolve(session, "users", runtime_active=True),
+    )
+    assert result.success
     assert UsersConfig.load().users[0].credentials == updated
+    assert UsersConfig.load().users[0].min_paint_charges == 45
+    session.set_value("user-1", ("identifier",), "renamed")
+    session.set_value("user-1", ("credentials", "token"), "manual")
+    assert _save(session, users, tmp_path).success
+    assert UsersConfig.load().users[0].credentials.token.get_secret_value() == "manual"
     assert not UsersConfig.update_credentials("persist-user", expected, expected=updated)
 
 

@@ -7,7 +7,7 @@ from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QMessageBox, QSplitter, QStackedWidget, QVBoxLayout, QWidget
 from qfluentwidgets import BodyLabel, InfoBar, InfoBarPosition, ListWidget, PrimaryPushButton, PushButton, SubtitleLabel
 
-from app.config import read_global_document, read_users_document
+from app.config import UsersConfig, read_global_document, read_users_document
 from app.const import GLOBAL_CONFIG_FILE, TEMPLATES_DIR, USERS_CONFIG_FILE
 from app.i18n import lang, tr
 from app.log import logger
@@ -101,6 +101,8 @@ class ConfigEditorWidget(QWidget):
         self._thread: _SaveThread | None = None
         self._loader: _LoadThread | None = None
         self._callback: Callable[[SaveResult], None] | None = None
+        self._runtime_active = False
+        self._sync_pending = False
         self._show_save_message = True
         self._issues: tuple[ValidationIssue, ...] = ()
         self._issue_index = 0
@@ -138,6 +140,10 @@ class ConfigEditorWidget(QWidget):
         header.addWidget(self.save_users_button)
         header.addWidget(self.reload_users_button)
         root.addLayout(header)
+        self.runtime_hint = BodyLabel(tr("config.runtime.account_locked"))
+        self.runtime_hint.setWordWrap(True)
+        self.runtime_hint.hide()
+        root.addWidget(self.runtime_hint)
         self.error_summary = BodyLabel()
         self.error_summary.setWordWrap(True)
         self.error_summary.setTextFormat(Qt.TextFormat.PlainText)
@@ -224,7 +230,7 @@ class ConfigEditorWidget(QWidget):
         self.editing_host.setEnabled(True)
         self.global_form.setEnabled("global" not in self._load_errors)
         self.global_button.setEnabled("global" not in self._load_errors)
-        for widget in (self.users_list, self.user_detail_card, self.add_user_btn):
+        for widget in (self.users_list, self.user_detail_card):
             widget.setEnabled("users" not in self._load_errors)
         if not loader.startup and "users" not in loader.documents:
             self._refresh_users()
@@ -288,6 +294,10 @@ class ConfigEditorWidget(QWidget):
 
     def _user_field_changed(self, path: FieldPath, value: RawValue) -> None:
         if self.session.selected_key is not None:
+            if self._runtime_active and path[0] in {"identifier", "credentials"}:
+                current = self.session.get_user(self.session.selected_key)
+                self.user_detail_card.adapters[path].set_value(current.fields[path])
+                return
             self._field_changed(self.session.selected_key, path, value)
 
     def _field_changed(self, key: str | None, path: FieldPath, value: RawValue) -> None:
@@ -360,8 +370,28 @@ class ConfigEditorWidget(QWidget):
             "parent": self,
         }
 
+    def set_runtime_active(self, active: bool) -> None:
+        if self._runtime_active == active:
+            return
+        self._runtime_active = active
+        # A pending worker may still apply an older snapshot before editing resumes.
+        self._sync_pending = not active
+        self.runtime_hint.setVisible(active)
+        self.user_detail_card.set_account_locked(active)
+        self._refresh_status()
+
     def _refresh_status(self) -> None:
-        self.remove_user_btn.setEnabled(self.session.selected_key is not None and "users" not in self._load_errors)
+        if self._sync_pending and not self.is_saving:
+            self._sync_pending = False
+            self.session.sync_credentials(UsersConfig.committed_credentials(self.users_file))
+            if self.session.selected_key is not None:
+                current = self.session.get_user(self.session.selected_key)
+                for name in ("token", "cf_clearance"):
+                    path = ("credentials", name)
+                    self.user_detail_card.adapters[path].set_value(current.fields[path])
+        editable = not self._runtime_active and "users" not in self._load_errors
+        self.add_user_btn.setEnabled(editable)
+        self.remove_user_btn.setEnabled(editable and self.session.selected_key is not None)
         self.save_global_button.setEnabled(not self.is_saving and "global" not in self._load_errors)
         self.save_users_button.setEnabled(not self.is_saving and "users" not in self._load_errors)
         self.reload_global_button.setEnabled(not self.is_saving)
@@ -411,7 +441,7 @@ class ConfigEditorWidget(QWidget):
         show_message: bool = True,
         scope: SaveIntent = "all",
     ) -> None:
-        request = SaveRequest.resolve(self.session, scope)
+        request = SaveRequest.resolve(self.session, scope, runtime_active=self._runtime_active)
         message = (
             tr("config.save.busy")
             if self.is_saving

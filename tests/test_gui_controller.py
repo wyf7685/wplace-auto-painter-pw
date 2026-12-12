@@ -264,3 +264,66 @@ def test_failure_notifications_follow_visibility_and_preferences(
     config.disable_notifications = False
     controller.runtime.signals.user_failed.emit("hidden-user")
     assert messages == [tr("controller.runtime.user_failed", identifier="hidden-user")]
+
+
+@pytest.mark.parametrize("terminal", ["stopped", "error"])
+def test_runtime_account_lock_preserves_drafts(controller: Controller, tmp_path: Path, terminal: str) -> None:
+    from app.schemas import WplaceCredentials
+
+    editor = controller.window.config_editor
+    _configure(editor, tmp_path)
+    assert _save_result(editor, editor.save_users_button.click).success
+    card = editor.user_detail_card
+    signals = controller.runtime.signals
+    signals.state_changed.emit("running")
+    editor.reload_users_button.click()
+    editor.finish_pending_save()
+    editor.select_globals()
+    editor.select_user(editor.session.users[0].key)
+    assert not editor.add_user_btn.isEnabled()
+    assert not editor.remove_user_btn.isEnabled()
+    assert editor.global_form.isEnabled()
+    assert editor.save_users_button.isEnabled()
+    for path in (("identifier",), ("credentials", "token"), ("credentials", "cf_clearance")):
+        control = card.adapters[path].control
+        before = card.value(path)
+        QTest.keyClicks(control, "blocked")
+        assert card.value(path) == before
+    user = UsersConfig.load().users[0]
+    updated = WplaceCredentials.model_validate({"token": "new-value", "cf_clearance": "new-cookie"})
+    assert UsersConfig.update_credentials(user.identifier, updated, expected=user.credentials)
+    card.set_value(("template", "alias"), "next-run")
+    controller.runtime.stop()
+    assert not editor.add_user_btn.isEnabled()
+    signals.state_changed.emit(terminal)
+    assert editor.add_user_btn.isEnabled()
+    assert editor.remove_user_btn.isEnabled()
+    assert card.value(("credentials", "token")) == "new-value"
+    assert card.value(("credentials", "cf_clearance")) == "new-cookie"
+    assert card.value(("template", "alias")) == "next-run"
+    assert editor.session.has_users_changes()
+    card.set_value(("template", "alias"), user.template.alias or "")
+    assert not editor.session.has_users_changes()
+    QTest.keyClicks(card.adapters[("identifier",)].control, "x")
+    assert editor.session.has_users_changes()
+
+
+def test_stop_with_save_result_in_flight(controller: Controller, tmp_path: Path) -> None:
+    from app.schemas import WplaceCredentials
+
+    editor = controller.window.config_editor
+    _configure(editor, tmp_path)
+    assert _save_result(editor, editor.save_users_button.click).success
+    controller.runtime.signals.state_changed.emit("running")
+    editor.user_detail_card.set_value(("template", "alias"), "next-run")
+    editor.save_users_button.click()
+    worker = editor._thread
+    assert worker is not None
+    assert worker.wait(5000)
+    user = UsersConfig.load().users[0]
+    updated = WplaceCredentials.model_validate({"token": "after-save"})
+    assert UsersConfig.update_credentials(user.identifier, updated, expected=user.credentials)
+    controller.runtime.signals.state_changed.emit("stopped")
+    editor.finish_pending_save()
+    assert editor.user_detail_card.value(("credentials", "token")) == "after-save"
+    assert not editor.has_unsaved_changes()
