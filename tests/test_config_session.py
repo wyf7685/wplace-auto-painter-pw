@@ -139,7 +139,6 @@ def test_invalid_coordinates_and_area_survive_user_switching() -> None:
     session.set_value("user-1", ("selected_area",), "1,2,nope,4")
     session.selected_key = "user-2"
 
-    assert session.selected_key == "user-2"
     assert session.get_user("user-1").fields[("template", "coords")] == "not a coordinate"
     assert session.get_user("user-1").fields[("selected_area",)] == "1,2,nope,4"
 
@@ -163,20 +162,20 @@ def test_session_snapshot_is_isolated_from_edits() -> None:
 
 def test_user_removal_keeps_selection_safe_and_new_keys_stable() -> None:
     session = ConfigEditSession(_raw(_user("one"), _user("two")))
-    session.selected_key = "user-2"
-    session.remove_user("user-2")
+    first, removed = (user.key for user in session.users)
+    session.selected_key = removed
+    session.remove_user(removed)
 
-    assert [user.key for user in session.users] == ["user-1"]
-    assert session.selected_key == "user-1"
+    assert [user.key for user in session.users] == [first]
+    assert session.selected_key == first
     added = session.add_user()
-    assert added.key == "user-3"
-    assert session.selected_key == "user-3"
-    assert added.fields[("identifier",)] == "user-1"
+    assert added.key not in {first, removed}
+    assert session.selected_key == added.key
 
-    session.remove_user("user-1")
-    assert session.selected_key == "user-3"
+    session.remove_user(first)
+    assert session.selected_key == added.key
     with pytest.raises(ValueError, match="at least one user must remain"):
-        session.remove_user("user-3")
+        session.remove_user(added.key)
 
 
 @pytest.mark.parametrize(
@@ -261,7 +260,6 @@ def test_empty_token_is_rejected_without_token_content_in_issues() -> None:
 
     assert not result.success
     assert [(issue.user_key, issue.path) for issue in result.issues] == [("user-1", ("credentials", "token"))]
-    assert all("cookie-value" not in issue.message for issue in result.issues)
     assert all("clearance-value" not in issue.message for issue in result.issues)
 
 

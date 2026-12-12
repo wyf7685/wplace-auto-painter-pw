@@ -191,10 +191,9 @@ def test_prepare_chunks_retries_after_other_workers_exit(
     assert retry_delays == [1]
 
 
-@pytest.mark.usefixtures("resolver_clock")
 @pytest.mark.parametrize("cancel_during_retry", [False, True])
 def test_download_worker_does_not_retry_cancellation(
-    monkeypatch: pytest.MonkeyPatch, cancel_during_retry: bool
+    monkeypatch: pytest.MonkeyPatch, resolver_clock: SimpleNamespace, cancel_during_retry: bool
 ) -> None:
     downloader = ChunkDownloader(max_workers=1)
     calls: list[str] = []
@@ -224,7 +223,14 @@ def test_download_worker_does_not_retry_cancellation(
     anyio.run(run)
 
     assert calls == ["chunks/cancel.js"]
-    assert queue == [(200.0, "chunks/healthy.js", 0)]
+
+    async def resume(chunk_name: str) -> None:
+        calls.append(chunk_name)
+
+    resolver_clock.now = 200.0
+    monkeypatch.setattr(downloader, "download_chunk", resume)
+    anyio.run(downloader.download_worker, queue)
+    assert calls == ["chunks/cancel.js", "chunks/healthy.js"]
 
 
 def test_prepare_chunks_saves_completed_etags_when_cancelled(

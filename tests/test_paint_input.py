@@ -37,9 +37,12 @@ def test_space_drag_strokes_do_not_bridge_untargeted_pixels() -> None:
 
 
 def test_space_drag_strokes_stay_within_anchor_radius() -> None:
-    pixels = [Pixel(x, 0, 1) for x in range(5)]
+    pixels = [Pixel(x, x, 1) for x in range(6)]
 
-    assert plan_space_drag_strokes(pixels, max_radius=2) == [pixels[:3], pixels[3:]]
+    strokes = plan_space_drag_strokes(pixels, max_radius=2)
+
+    assert {(p.x, p.y) for stroke in strokes for p in stroke} == {(p.x, p.y) for p in pixels}
+    assert max(max(abs(p.x - stroke[0].x), abs(p.y - stroke[0].y)) for stroke in strokes for p in stroke) == 2
 
 
 def test_setup_paint_distinguishes_completion_from_failure(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -409,11 +412,12 @@ def test_space_drag_uses_key_hold_around_mouse_movement() -> None:
 
     asyncio.run(_wplace_page(events).paint_space_drag([(0, 0), (1, 0)]))
 
-    assert events[0] == ("mouse_up", "left")
-    assert events[1][0:3] == ("mouse_move", 640.0, 360.0)
-    assert events[2] == ("key_down", "Space")
-    assert events[3][0:3] == ("mouse_move", 648.192, 360.0)
-    assert events[4] == ("key_up", "Space")
+    actions = [event[:3] for event in events]
+    start = actions.index(("mouse_move", 640.0, 360.0))
+    down = actions.index(("key_down", "Space"))
+    end = actions.index(("mouse_move", 648.192, 360.0))
+    up = actions.index(("key_up", "Space"))
+    assert actions.index(("mouse_up", "left")) < start < down < end < up
 
 
 def test_space_drag_releases_space_after_movement_failure() -> None:

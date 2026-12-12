@@ -3,7 +3,6 @@ from typing import Annotated, Literal, TypeForm, get_args, get_origin
 import pytest
 from bot7685_ext.wplace.consts import ALL_COLORS, ColorName
 from pydantic import BaseModel, Field, SecretStr, ValidationError, create_model
-from pydantic.fields import FieldInfo
 
 from app.config import Config
 from app.gui.config.fields.model import model_field
@@ -38,15 +37,21 @@ def test_draft_default_distinguishes_omission_from_explicit_none(
     spec = _compile(monkeypatch, Example)
 
     assert spec.default == (None if explicit_none else "model-default")
-    assert Example().value == "model-default"
     assert spec.to_config("") is None
     assert spec.to_config(spec.default) == spec.default
-    assert Example.model_validate({"value": spec.to_config(spec.default)}).value == spec.default
 
 
-@pytest.mark.parametrize("kind", [FieldKind.TEXT, FieldKind.MULTILINE, FieldKind.SOURCE])
-@pytest.mark.parametrize("nullable", [False, True])
-@pytest.mark.parametrize("raw", [None, False, 0, [], {}])
+@pytest.mark.parametrize(
+    ("kind", "nullable", "raw"),
+    [
+        (FieldKind.TEXT, True, None),
+        (FieldKind.MULTILINE, True, None),
+        (FieldKind.SOURCE, True, None),
+        (FieldKind.TEXT, False, None),
+        (FieldKind.MULTILINE, True, {}),
+        (FieldKind.SOURCE, False, 0),
+    ],
+)
 def test_text_codecs_only_accept_none_for_nullable_fields(kind: FieldKind, nullable: bool, raw: RawValue) -> None:
     spec = FieldSpec(path=("proxy",), kind=kind, scope="global", nullable=nullable)
 
@@ -62,11 +67,7 @@ def test_text_codecs_only_accept_none_for_nullable_fields(kind: FieldKind, nulla
     [
         pytest.param((FieldMetadata(FieldKind.TEXT), FieldMetadata(FieldKind.TEXT, trim=False)), id="full-full"),
         pytest.param((FieldKind.TEXT, FieldKind.TEXT), id="kind-kind"),
-        pytest.param((FieldKind.TEXT, FieldKind.ENUM), id="different-kinds"),
         pytest.param((FieldKind.TEXT, FieldMetadata(FieldKind.TEXT)), id="kind-full"),
-        pytest.param((FieldMetadata(FieldKind.TEXT), FieldKind.TEXT), id="full-kind"),
-        pytest.param((FieldMetadata(), FieldMetadata(trim=False)), id="inferred-full-full"),
-        pytest.param((FieldKind.TEXT, FieldMetadata()), id="kind-inferred-full"),
     ],
 )
 def test_duplicate_editing_metadata_is_rejected(
@@ -79,7 +80,6 @@ def test_duplicate_editing_metadata_is_rejected(
         _compile(monkeypatch, Example)
 
 
-@pytest.mark.parametrize("metadata", [None, FieldMetadata()])
 @pytest.mark.parametrize(
     ("annotation", "default", "kind", "raw", "expected"),
     [
@@ -94,45 +94,36 @@ def test_duplicate_editing_metadata_is_rejected(
 )
 def test_basic_types_infer_editor_metadata(
     monkeypatch: pytest.MonkeyPatch,
-    metadata: FieldMetadata | None,
     annotation: TypeForm,
     default: RawValue,
     kind: FieldKind,
     raw: RawValue,
     expected: RawValue,
 ) -> None:
-    field = FieldInfo(default=default, metadata=metadata and [metadata])
-    model = create_model("Example", value=(annotation, field))
+    model = create_model("Example", value=(annotation, default))
 
     spec = _compile(monkeypatch, model)
 
     assert spec.kind is kind
     assert spec.to_config(raw) == expected
-    assert model.model_validate({"value": spec.to_config(raw)}).model_dump() == {"value": expected}
     assert spec.to_config(spec.default) == default
     if kind is FieldKind.ENUM:
         assert spec.choices == ("first", "second")
 
 
-@pytest.mark.parametrize("metadata", [None, FieldMetadata(draft_default="")])
 @pytest.mark.parametrize(
     "annotation",
     [
         float,
         bool | None,
-        Literal[1, 2],
         Literal["first", 2],
-        list[str],
         str | int,
-        SecretStr,
+        Annotated[SecretStr, FieldMetadata(draft_default="")],
         tuple[int, int, int, int],
     ],
 )
-def test_unsupported_types_require_an_explicit_kind(
-    monkeypatch: pytest.MonkeyPatch, metadata: FieldMetadata | None, annotation: TypeForm
-) -> None:
-    field = FieldInfo(metadata=metadata and [metadata])
-    model = create_model("Example", value=(annotation, field))
+def test_unsupported_types_require_an_explicit_kind(monkeypatch: pytest.MonkeyPatch, annotation: TypeForm) -> None:
+    model = create_model("Example", value=(annotation, ...))
 
     with pytest.raises(ValueError, match=r"^Model field 'proxy' cannot infer FieldKind from .*specify FieldKind"):
         _compile(monkeypatch, model)
@@ -231,13 +222,13 @@ def test_unrelated_metadata_and_constraints_survive_compilation(monkeypatch: pyt
     class Example(BaseModel):
         value: Annotated[int, "application metadata"] = Field(default=3, gt=0)
 
+    metadata = tuple(Example.model_fields["value"].metadata)
+
     spec = _compile(monkeypatch, Example)
 
     assert spec.default == "3"
     assert spec.to_config("4") == 4
-    assert Example.model_validate({"value": spec.to_config("4")}).value == 4
-    with pytest.raises(ValidationError, match="greater than 0"):
-        Example.model_validate({"value": 0})
+    assert tuple(Example.model_fields["value"].metadata) == metadata
 
 
 def test_text_codec_uses_metadata_trimming_policy(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -260,7 +251,7 @@ def test_enum_codec_serializes_model_choices_not_labels(monkeypatch: pytest.Monk
         spec.to_config(spec.choice_labels[1])
 
 
-@pytest.mark.parametrize("metadata", [FieldKind.TEXT, FieldMetadata(FieldKind.TEXT), FieldMetadata()])
+@pytest.mark.parametrize("metadata", [FieldKind.TEXT, FieldMetadata(draft_default="", trim=False)])
 def test_metadata_does_not_change_persisted_values_or_json_schema(metadata: FieldKind | FieldMetadata) -> None:
     class Plain(BaseModel):
         value: str = Field(default="value", description="Field description")

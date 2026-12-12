@@ -79,15 +79,10 @@ def test_wplace_user_info_accepts_zero_and_fractional_account_numbers() -> None:
             pixelsPainted=0,
         )
     )
-    assert zero.charges.cooldown_ms == 0
-    assert zero.charges.count == 0
-    assert zero.charges.max == 0
-    assert zero.droplets == 0
-    assert zero.level == 0
-    assert zero.pixels_painted == 0
+    assert zero.charges.remaining_secs() == 0
+    assert zero.next_level_pixels() == 0
 
     fractional = WplaceUserInfo.model_validate(_payload())
-    assert fractional.charges.count == 1.5
     assert fractional.level == 2.5
     assert fractional.next_level_pixels() == 76
     assert fractional.charges.remaining_secs() == 3

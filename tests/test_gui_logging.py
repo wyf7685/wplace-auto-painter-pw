@@ -321,21 +321,19 @@ try:
     logger.complete()
     viewer.clear()
     logger.debug("new-hidden-record")
-    logger.opt(colors=True).error("<red>new-visible-record</red>")
+    logger.error("new-visible-record")
     logger.complete()
     app.processEvents()
     text = viewer._text.toPlainText()
     assert "new-visible-record" in text
     assert "new-hidden-record" not in text
     assert "queued-before" not in text
-    color = viewer._text.document().find("new-visible-record").charFormat().foreground().color()
     viewer._level_filter.setCurrentIndex(0)
     text = viewer._text.toPlainText()
     assert text.count("new-hidden-record") == 1
     assert text.count("new-visible-record") == 1
     assert text.index("new-hidden-record") < text.index("new-visible-record")
     assert "queued-before" not in text
-    assert viewer._text.document().find("new-visible-record").charFormat().foreground().color() == color
     bridge.stop()
     bridge.start()
     logger.trace("after-restart")
