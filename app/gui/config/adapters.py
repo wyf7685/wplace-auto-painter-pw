@@ -9,7 +9,7 @@ from app.i18n import lang, tr
 from app.schemas.fields import FieldKind, FieldPath, RawValue
 
 from .fields import FieldSpec
-from .help_hint import help_field_label
+from .help_hint import HelpFieldLabel
 from .preferred_colors import PreferredColorsEditor
 
 
@@ -138,10 +138,10 @@ class PurchaseAdapter(FieldAdapter):
             placeholder_key = spec.text_key("placeholder", name)
             if lang.has_translation(placeholder_key):
                 control.setPlaceholderText(tr(placeholder_key))
-        self.target_label = help_field_label(
+        self.target_label = HelpFieldLabel(
             spec.text_key("label", "target_max"), spec.text_key("help", "target_max"), self
         )
-        self.retain_label = help_field_label(
+        self.retain_label = HelpFieldLabel(
             spec.text_key("label", "retain_droplets"), spec.text_key("help", "retain_droplets"), self
         )
         layout = QFormLayout(self)

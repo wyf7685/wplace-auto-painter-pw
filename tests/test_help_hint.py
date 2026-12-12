@@ -15,7 +15,8 @@ from qfluentwidgets import TeachingTip
 
 import app.gui.config.editor as editor_module
 from app.gui.config.editor import ConfigEditorWidget
-from app.gui.config.help_hint import HelpHintButton, _HelpTipView, help_field_label
+from app.gui.config.help_hint import HelpFieldLabel, HelpHintButton
+from app.gui.config.help_hint.tip import HelpTipView
 from app.i18n import lang, tr
 
 
@@ -113,7 +114,7 @@ def test_field_help_icon_tracks_rendered_text_center(qapp: QApplication, languag
     host.setStyleSheet("background: white;")
     try:
         lang.set_language(language)
-        row = help_field_label(
+        row = HelpFieldLabel(
             "config.fields.users.template.file_id.label", "config.fields.users.template.file_id.help", host
         )
         layout = QVBoxLayout(host)
@@ -203,7 +204,7 @@ def test_help_hint_opens_on_hover_and_closes_on_click(qapp: QApplication) -> Non
 
 def test_help_tip_keeps_each_sentence_on_one_line(qapp: QApplication) -> None:
     sentence = "W" * 180
-    view = _HelpTipView(f"{sentence}\nshort")
+    view = HelpTipView(f"{sentence}\nshort")
     label = view.contentLabel
     view.show()
     qapp.processEvents()

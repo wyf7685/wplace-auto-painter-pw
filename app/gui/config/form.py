@@ -10,7 +10,7 @@ from app.schemas.fields import FieldKind, FieldPath, RawValue
 
 from .adapters import FieldAdapter
 from .fields import FieldGroup, FieldSpec
-from .help_hint import help_field_label
+from .help_hint import HelpFieldLabel
 from .validation import ValidationIssue
 
 
@@ -53,7 +53,7 @@ class ConfigForm(QWidget):
             layout.addLayout(fields_layout)
             groups_layout.addWidget(card)
             for spec in specs:
-                label = help_field_label(spec.label_key, spec.help_key, host)
+                label = HelpFieldLabel(spec.label_key, spec.help_key, host)
                 adapter = FieldAdapter.of(spec, host)
                 error = BodyLabel()
                 error.setWordWrap(True)
