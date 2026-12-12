@@ -43,7 +43,7 @@ def main(startup_marks: list[tuple[str, float]] | None = None) -> None:
     startup_marks.append(("config_schema", perf_counter()))
     lang.set_language(None)
     with contextlib.suppress(Exception):
-        lang.set_language(Config.load().language)
+        lang.set_language(Config.settings().language)
     startup_marks.append(("language_and_config", perf_counter()))
     sys.argv[1:] = qt_args
 

@@ -2,15 +2,23 @@
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+lazy import errno
 lazy import os
 lazy import tempfile
 lazy from collections.abc import Generator
 lazy from contextlib import suppress
+lazy from hashlib import sha256
 lazy from pathlib import Path
 
 lazy from bot7685_ext.wplace import template_dimensions
 
 lazy from app.log import logger
+
+
+def read_image(path: Path) -> bytes:
+    if not path.is_file():
+        raise OSError(f"Not a regular template file: {path}")
+    return path.read_bytes()
 
 
 def image_dimensions(data: bytes) -> tuple[int, int] | None:
@@ -28,6 +36,10 @@ class TemplatePlan:
     target: Path
     import_user_key: str
     data: bytes
+
+    @classmethod
+    def from_content(cls, directory: Path, user_key: str, data: bytes) -> TemplatePlan:
+        return cls(directory / f"{sha256(data).hexdigest()}.png", user_key, data)
 
     def matches_target(self, cached: TemplatePlan | None = None) -> bool:
         if not self.target.is_file(follow_symlinks=False):
@@ -85,6 +97,32 @@ class TemplateChange:
     template: TemplatePlan
     stage: Path
     attempted: bool = False
+    fallback_identity: tuple[int, int] | None = None
+
+    def publish(self) -> None:
+        self.attempted = True
+        target = self.template.target
+        try:
+            os.link(self.stage, target)
+        except OSError as exc:
+            unsupported = exc.errno in {errno.ENOTSUP, errno.ENOSYS, errno.EPERM}
+            if not unsupported and getattr(exc, "winerror", 0) not in {1, 50}:
+                raise
+            if os.name == "nt":
+                # Windows rename is create-only; POSIX rename would overwrite a racing writer.
+                self.fallback_identity = _config_identity(self.stage)
+                self.stage.rename(target)
+            else:
+                with target.open("xb") as stream:
+                    stat = os.fstat(stream.fileno())
+                    self.fallback_identity = stat.st_dev, stat.st_ino
+                    stream.write(self.template.data)
+
+    def owns_target(self) -> bool:
+        target = self.template.target
+        if self.fallback_identity is None:
+            return not target.is_symlink() and target.samefile(self.stage)
+        return self.fallback_identity[1] != 0 and _config_identity(target) == self.fallback_identity
 
 
 class TemplateSaveError(Exception):
@@ -95,7 +133,7 @@ class TemplateSaveError(Exception):
 
 
 class TemplateTransaction:
-    """Keep stages until commit so rollback can identify links we created."""
+    """Track ownership until commit so rollback only removes our own publications."""
 
     def __init__(self, directory: Path) -> None:
         self.directory = directory
@@ -141,10 +179,8 @@ class TemplateTransaction:
         for change in self.changes:
             template = change.template
             try:
-                # Atomic create-only publication. Another writer may have won since preflight.
-                change.attempted = True
                 try:
-                    os.link(change.stage, template.target)
+                    change.publish()
                 except FileExistsError:
                     change.attempted = False
                     if not template.matches_target():
@@ -159,7 +195,7 @@ class TemplateTransaction:
                 continue
             target = change.template.target
             try:
-                if not target.is_symlink() and target.samefile(change.stage):
+                if change.owns_target():
                     target.unlink()
             except FileNotFoundError:
                 continue

@@ -1,4 +1,5 @@
 import binascii
+import errno
 import json
 import os
 import struct
@@ -642,3 +643,59 @@ def test_config_failure_rolls_back_only_new_content(tmp_path: Path, monkeypatch:
     assert set(templates_dir.iterdir()) == {reused, legacy}
     assert reused.read_bytes() == image
     assert legacy.read_bytes() == _png(1, 1)
+
+
+@pytest.mark.parametrize("scenario", ["success", "collision", "rollback"])
+def test_import_without_hard_links(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str) -> None:
+    source = tmp_path / "source.png"
+    source.write_bytes(_png())
+    directory = tmp_path / "templates"
+    target = directory / f"{sha256(_png()).hexdigest()}.png"
+    config = tmp_path / "config.json"
+
+    def unsupported(stage: Path, destination: Path) -> None:
+        assert stage.read_bytes() == _png()
+        if scenario == "collision":
+            destination.write_bytes(b"other")
+        raise OSError(errno.ENOTSUP, "Hard links unavailable")
+
+    def fail_replace(source: Path, destination: Path) -> None:
+        assert Path(destination) == config
+        assert Path(source).is_file()
+        raise OSError(errno.ENOSPC, "Disk full")
+
+    monkeypatch.setattr(os, "link", unsupported)
+    if scenario == "rollback":
+        monkeypatch.setattr(os, "replace", fail_replace)
+    result = _save(_session(file_id="", source=source), config, directory)
+    assert result.success == config.exists() == (scenario == "success")
+    if scenario == "rollback":
+        assert not directory.exists()
+    else:
+        assert list(directory.iterdir()) == [target]
+        assert target.read_bytes() == (_png() if scenario == "success" else b"other")
+
+
+@pytest.mark.parametrize("code", [errno.ENOSPC, errno.EROFS])
+def test_migration_failure_keeps_original_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    config = tmp_path / "config.json"
+    legacy = tmp_path / "old.png"
+    legacy.write_bytes(_png())
+    validated = validate_session(_session(file_id="old")).config
+    assert validated is not None
+    validated.save(path=config)
+    original = config.read_bytes()
+    monkeypatch.setattr(config_module, "CONFIG_FILE", config)
+    monkeypatch.setattr(config_module, "TEMPLATES_DIR", tmp_path)
+    monkeypatch.setattr(Config, "_cache", None)
+
+    def fail_replace(source: Path, destination: Path) -> None:
+        assert Path(destination) == config
+        assert Path(source).is_file()
+        raise OSError(code, "Cannot write configuration")
+
+    assert Config.settings().users[0].template.file_id == "old"
+    monkeypatch.setattr(os, "replace", fail_replace)
+    assert Config.load().users[0].template.file_id == "old"
+    assert config.read_bytes() == original
+    assert set(tmp_path.iterdir()) == {config, legacy}

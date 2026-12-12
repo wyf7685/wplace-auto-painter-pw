@@ -88,7 +88,7 @@ class Controller:
     @staticmethod
     def _auto_update_check_enabled() -> bool:
         try:
-            return Config.load().check_update
+            return Config.settings().check_update
         except FileNotFoundError:
             return bool(Config.model_fields["check_update"].default)
         except Exception:
@@ -104,7 +104,7 @@ class Controller:
     @staticmethod
     def _desktop_notifications_enabled() -> bool:
         try:
-            return not Config.load().disable_notifications
+            return not Config.settings().disable_notifications
         except Exception:
             logger.exception(
                 "Failed to read desktop notification setting; config_file={!s}; keeping notifications enabled",

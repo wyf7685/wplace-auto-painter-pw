@@ -1,13 +1,12 @@
 """Build and validate save plans without mutating files."""
 
 from dataclasses import dataclass
-lazy from hashlib import sha256
 lazy from pathlib import Path
 
 lazy from app.config import Config
 lazy from app.i18n import tr
 lazy from app.log import logger
-lazy from app.template_store import TemplatePlan, image_dimensions
+lazy from app.template_store import TemplatePlan, image_dimensions, read_image
 
 lazy from ..session import ConfigEditSession, UserDraft
 lazy from ..validation import ValidationIssue, validate_session
@@ -27,8 +26,7 @@ class SavePlan:
 
 def _read_image(path: Path, user_key: str) -> bytes | ValidationIssue:
     try:
-        if path.is_file():
-            return path.read_bytes()
+        return read_image(path)
     except OSError as exc:
         logger.opt(exception=exc).error("Failed to read template image; user_key={!r}, path={!s}", user_key, path)
     return ValidationIssue(user_key, ("_template_source",), tr("config.save.template_read_failed"))
@@ -52,8 +50,8 @@ def build_save_plan(snapshot: ConfigEditSession, templates_dir: Path) -> SavePla
         if isinstance(data, ValidationIssue):
             issues.append(data)
             continue
-        file_id = sha256(data).hexdigest()
-        target = templates_dir / f"{file_id}.png"
+        plan = TemplatePlan.from_content(templates_dir, draft.key, data)
+        target = plan.target
         previous = imports.get(target)
         if previous is None:
             size = image_dimensions(data)
@@ -61,12 +59,12 @@ def build_save_plan(snapshot: ConfigEditSession, templates_dir: Path) -> SavePla
                 issues.append(ValidationIssue(draft.key, ("_template_source",), tr("config.save.template_invalid")))
                 continue
             dimensions[target] = size
-            imports[target] = TemplatePlan(target, draft.key, data)
+            imports[target] = plan
         elif previous.data != data:
             issues.append(ValidationIssue(draft.key, ("_template_source",), tr("config.save.template_import_conflict")))
             continue
         sources[path] = imports[target]
-        draft.fields[("template", "file_id")] = file_id
+        draft.fields[("template", "file_id")] = target.stem
 
     if issues:
         return SaveResult(tuple(issues))

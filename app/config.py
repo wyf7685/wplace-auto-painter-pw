@@ -4,7 +4,6 @@ lazy import json
 lazy import os
 lazy import tempfile
 lazy from collections import Counter
-lazy from hashlib import sha256
 lazy from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -13,8 +12,8 @@ from app.schemas import UserConfig
 lazy from app.browser.manager import proxy_settings
 lazy from app.const import CONFIG_FILE, CONFIG_SCHEMA_FILE, TEMPLATES_DIR
 lazy from app.exception import ConfigNotFound, ConfigParseFailed, NoUsersConfigured, UserTemplateInvalid
-lazy from app.log import get_log_level
-lazy from app.template_store import TemplatePlan, TemplateSaveError, TemplateTransaction, image_dimensions
+lazy from app.log import get_log_level, logger
+lazy from app.template_store import TemplatePlan, TemplateSaveError, TemplateTransaction, image_dimensions, read_image
 lazy from app.utils.func import SecretStrEncoder
 
 
@@ -57,6 +56,13 @@ class Config(BaseModel):
         if cls._cache is None:
             cls._cache = cls.model_validate(read_config_document(CONFIG_FILE), extra="ignore")
         return cls._cache
+
+    @classmethod
+    def settings(cls) -> Config:
+        # Startup and logging must not trigger (or recursively re-enter) image migration.
+        if cls._cache is not None:
+            return cls._cache
+        return cls.model_validate_json(CONFIG_FILE.read_bytes(), extra="ignore")
 
     def save(self, *, path: Path | None = None, _migration_document: dict[str, Any] | None = None) -> None:
         target = CONFIG_FILE if path is None else Path(path)
@@ -138,23 +144,21 @@ def read_config_document(path: Path, templates_dir: Path | None = None) -> dict[
             if old_id not in migrated:
                 source = directory / f"{old_id}.png"
                 try:
-                    if not source.is_file():
-                        continue
-                    data = source.read_bytes()
-                    digest = sha256(data).hexdigest()
-                    target = directory / f"{digest}.png"
+                    data = read_image(source)
+                    plan = TemplatePlan.from_content(directory, user_config.identifier, data)
+                    target = plan.target
                     if target not in imports:
                         if image_dimensions(data) is None:
                             continue
-                        plan = TemplatePlan(target, user_config.identifier, data)
                         if target.exists(follow_symlinks=False):
                             if not plan.matches_target():
                                 continue
                         else:
                             imports[target] = plan
-                except OSError:
+                except OSError as exc:
+                    logger.opt(exception=exc).warning("Cannot migrate template; source={!s}", source)
                     continue
-                migrated[old_id] = digest
+                migrated[old_id] = target.stem
             user_config.template.file_id = migrated[old_id]
             users[index]["template"]["file_id"] = migrated[old_id]
 
@@ -162,8 +166,9 @@ def read_config_document(path: Path, templates_dir: Path | None = None) -> dict[
             try:
                 with TemplateTransaction(directory).publish(tuple(imports.values()), path):
                     config.save(path=path, _migration_document=document)
-            except PermissionError, TemplateSaveError:
-                # Keep the original references usable on read-only installations.
+            except OSError, TemplateSaveError:
+                logger.opt(exception=True).warning("Template migration failed; config_file={!s}", path)
+                # The replacement may have succeeded before reporting an error.
                 return json.loads(path.read_text(encoding="utf-8"))
     return document
 

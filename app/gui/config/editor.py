@@ -31,6 +31,26 @@ def _unchanged_purchase_issue(issue: ValidationIssue, previous: RawValue, value:
     return active and previous.get(child) == value.get(child)
 
 
+class _LoadThread(QThread):
+    def __init__(self, config_file: Path, templates_dir: Path, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.config_file = config_file
+        self.templates_dir = templates_dir
+        self.document: dict[str, RawValue] | None = None
+
+    @override
+    def run(self) -> None:
+        try:
+            loaded = read_config_document(self.config_file, self.templates_dir)
+            if "users" in loaded and (
+                not isinstance(loaded["users"], list) or any(not isinstance(user, dict) for user in loaded["users"])
+            ):
+                raise ValueError("Configuration users must be an array of objects")
+            self.document = loaded
+        except Exception:
+            logger.exception("Failed to read GUI configuration; config_file={!s}", self.config_file)
+
+
 class _SaveThread(QThread):
     def __init__(self, snapshot: ConfigEditSession, config_file: Path, templates_dir: Path, parent: QWidget) -> None:
         super().__init__(parent)
@@ -59,6 +79,7 @@ class ConfigEditorWidget(QWidget):
         self.config_file = CONFIG_FILE if config_file is None else config_file
         self.templates_dir = TEMPLATES_DIR if templates_dir is None else templates_dir
         self._thread: _SaveThread | None = None
+        self._loader: _LoadThread | None = None
         self._callback: Callable[[SaveResult], None] | None = None
         self._show_save_message = True
         self._issues: tuple[ValidationIssue, ...] = ()
@@ -72,7 +93,8 @@ class ConfigEditorWidget(QWidget):
 
     @property
     def is_saving(self) -> bool:
-        return self._thread is not None
+        # Migration can commit a configuration, so the same action gate must cover both workers.
+        return self._thread is not None or self._loader is not None
 
     def _build_layout(self) -> None:
         root = QVBoxLayout(self)
@@ -129,19 +151,30 @@ class ConfigEditorWidget(QWidget):
     def reload_from_disk(self) -> None:
         if self.is_saving:
             return
-        raw: dict[str, RawValue] | None = None
         self._load_error = None
-        try:
-            if self.config_file.exists():
-                loaded = read_config_document(self.config_file, self.templates_dir)
-                if "users" in loaded and (
-                    not isinstance(loaded["users"], list) or any(not isinstance(user, dict) for user in loaded["users"])
-                ):
-                    raise ValueError("Configuration users must be an array of objects")
-                raw = loaded
-        except Exception:
-            logger.exception("Failed to read GUI configuration; config_file={!s}", self.config_file)
+        if not self.config_file.exists():
+            self._bind_document(None)
+            return
+        self.editing_host.setEnabled(False)
+        self.reload_button.hide()
+        self._loader = _LoadThread(self.config_file, self.templates_dir, self)
+        self._loader.finished.connect(self._finish_load)
+        self._refresh_status()
+        self._loader.start()
+
+    @Slot()
+    def _finish_load(self) -> None:
+        loader = self._loader
+        if loader is None:
+            return
+        loader.wait()
+        self._loader = None
+        loader.deleteLater()
+        if loader.document is None:
             self._load_error = tr("config.load.read_failed")
+        self._bind_document(loader.document)
+
+    def _bind_document(self, raw: dict[str, RawValue] | None) -> None:
         self.session = ConfigEditSession(raw)
         self._issues = ()
         self.global_form.bind(self.session.globals)
@@ -372,6 +405,8 @@ class ConfigEditorWidget(QWidget):
 
     @Slot()
     def finish_pending_save(self) -> None:
+        if self._loader is not None:
+            self._finish_load()
         if self._thread is not None:
             self._thread.wait()
             self._finish_save()

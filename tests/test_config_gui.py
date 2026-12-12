@@ -140,6 +140,7 @@ def test_template_preview_tracks_crop_alias_saved_image_and_user(
     assert saved["file_id"] == digest
     assert saved["alias"] == "Red tile"
     editor.reload_from_disk()
+    editor.finish_pending_save()
     first = editor.session.users[0].key
     editor.select_user(first)
     assert not editor.has_unsaved_changes()
@@ -188,6 +189,7 @@ def test_nondefault_paint_mode_survives_switch_save_and_reload(
     payload = json.loads(editor.config_file.read_text(encoding="utf-8"))
     assert payload["users"][0]["paint_input_mode"] == "space_drag_retrace"
     editor.reload_from_disk()
+    editor.finish_pending_save()
     editor.select_user(editor.session.users[0].key)
     assert editor.user_detail_card.value(("paint_input_mode",)) == "space_drag_retrace"
 
@@ -309,6 +311,7 @@ def test_loaded_user_missing_required_field_blocks_save_until_corrected(
     original = json.dumps(raw)
     editor.config_file.write_text(original, encoding="utf-8")
     editor.reload_from_disk()
+    editor.finish_pending_save()
     form = editor.user_detail_card
     control = cast("LineEdit", form.adapters[path].control)
     assert control.text() == ""
@@ -353,6 +356,7 @@ def test_unchanged_purchase_target_survives_save_and_reload(
     }
     editor.config_file.write_text(json.dumps(raw), encoding="utf-8")
     editor.reload_from_disk()
+    editor.finish_pending_save()
     purchase = cast("PurchaseAdapter", editor.user_detail_card.adapters[("auto_purchase",)])
     expected_text = "" if target is None else str(target)
     assert purchase.target.text() == expected_text
@@ -365,6 +369,7 @@ def test_unchanged_purchase_target_survives_save_and_reload(
     assert saved.users[0].auto_purchase.target_max == target
     assert not editor.has_unsaved_changes()
     editor.reload_from_disk()
+    editor.finish_pending_save()
     assert purchase.target.text() == expected_text
     assert not editor.has_unsaved_changes()
 
@@ -552,6 +557,7 @@ def test_unknown_enum_is_preserved_and_reported(config_editor: tuple[QApplicatio
     _, editor = config_editor
     editor.config_file.write_text(json.dumps({"users": [{"paint_input_mode": "future-mode"}]}), encoding="utf-8")
     editor.reload_from_disk()
+    editor.finish_pending_save()
     form = editor.user_detail_card
     assert form.value(("paint_input_mode",)) == "future-mode"
     result = _save(editor)
@@ -567,6 +573,7 @@ def test_corrupt_config_is_read_only_until_reload(
     app, editor = config_editor
     editor.config_file.write_text("{", encoding="utf-8")
     editor.reload_from_disk()
+    editor.finish_pending_save()
     assert not editor.editing_host.isEnabled()
     finished: list[SaveResult] = []
     callbacks: list[SaveResult] = []
@@ -755,3 +762,121 @@ def test_nullable_text_default_stays_valid_before_and_after_editing(
     finally:
         form.deleteLater()
         app.processEvents()
+
+
+def test_migration_keeps_editor_responsive(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, editor = config_editor
+    source = _valid_user(editor, tmp_path)
+    assert _save(editor).success
+    document = json.loads(editor.config_file.read_text("utf-8"))
+    template = document["users"][0]["template"]
+    digest = template["file_id"]
+    legacy = editor.templates_dir / "old.png"
+    (editor.templates_dir / f"{digest}.png").rename(legacy)
+    template["file_id"] = "old"
+    editor.config_file.write_text(json.dumps(document), encoding="utf-8")
+    entered, release = threading.Event(), threading.Event()
+    read = Path.read_bytes
+
+    def held_read(path: Path) -> bytes:
+        if path == legacy:
+            entered.set()
+            assert release.wait(5)
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", held_read)
+    try:
+        editor.reload_from_disk()
+        assert entered.wait(5)
+        ticks = []
+        QTimer.singleShot(0, lambda: ticks.append(True))
+        QTest.qWait(20)
+        assert ticks
+        assert not editor.editing_host.isEnabled()
+        results: list[SaveResult] = []
+        editor.request_save(results.append, show_message=False)
+        assert results[0].error == tr("config.save.busy")
+    finally:
+        release.set()
+    for _ in range(250):
+        if not editor.is_saving:
+            break
+        QTest.qWait(20)
+    assert editor.editing_host.isEnabled()
+    assert editor.session.users[0].fields[("template", "file_id")] == digest
+    assert (editor.templates_dir / f"{digest}.png").read_bytes() == source.read_bytes()
+
+
+@pytest.mark.parametrize("kind", ["directory", "fifo"])
+def test_preview_rejects_nonregular_files(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    _, editor = config_editor
+    path = tmp_path / "invalid.png"
+    if kind == "fifo":
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("FIFO unavailable")
+        os.mkfifo(path)
+    else:
+        path.mkdir()
+    reads = []
+    read = Path.read_bytes
+
+    def guarded_read(candidate: Path) -> bytes:
+        if candidate == path:
+            reads.append(candidate)
+            return b""
+        return read(candidate)
+
+    monkeypatch.setattr(Path, "read_bytes", guarded_read)
+    preview = editor.user_detail_card.preview
+    preview.set_source(path, None)
+    for _ in range(250):
+        if preview.image.text() == tr("config.save.template_read_failed"):
+            break
+        QTest.qWait(20)
+    assert not reads
+    assert preview.image.text() == tr("config.save.template_read_failed")
+
+
+def test_preview_coalesces_pending_images(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, editor = config_editor
+    preview = editor.user_detail_card.preview
+    paths = [tmp_path / f"{index}.png" for index in range(3)]
+    for path in paths:
+        _image(path)
+    entered, release = threading.Event(), threading.Event()
+    reads = []
+    read = Path.read_bytes
+
+    def held_read(path: Path) -> bytes:
+        if path in paths:
+            reads.append(path)
+            if path == paths[0]:
+                entered.set()
+                assert release.wait(5)
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", held_read)
+    try:
+        preview.set_source(paths[0], None)
+        QTest.qWait(250)
+        assert entered.wait(5)
+        for path in paths[1:]:
+            preview.set_source(path, (0, 0, 10, 5))
+            QTest.qWait(250)
+    finally:
+        release.set()
+    for _ in range(250):
+        pixmap = preview.image.pixmap()
+        if pixmap is not None and not pixmap.isNull():
+            assert pixmap.width() == pixmap.height() * 2
+            break
+        QTest.qWait(20)
+    else:
+        pytest.fail(preview.image.text())
+    assert reads == [paths[0], paths[-1]]

@@ -66,7 +66,7 @@ logger.remove()
 
 @functools.cache
 def get_log_level() -> int:
-    return logger.level(Config.load().log_level).no
+    return logger.level(Config.settings().log_level).no
 
 
 def log_level_filter() -> Callable[[loguru.Record], bool]:

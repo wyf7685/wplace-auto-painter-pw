@@ -9,6 +9,7 @@ lazy import anyio
 lazy from bot7685_ext.wplace import template_dimensions, template_thumbnail_rgba
 
 from app.i18n import tr
+lazy from app.template_store import read_image
 
 type Area = tuple[int, int, int, int]
 
@@ -44,7 +45,7 @@ class _LoadPreview(QRunnable):
     @override
     def run(self) -> None:
         try:
-            image = anyio.run(_thumbnail, self.path.read_bytes(), self.area)
+            image = anyio.run(_thumbnail, read_image(self.path), self.area)
         except OSError:
             self.signals.ready.emit(self.generation, None, "config.save.template_read_failed")
         except Exception:
@@ -71,6 +72,8 @@ class TemplatePreview(QWidget):
         self.image.setMaximumHeight(_MAX_PREVIEW_HEIGHT)
         layout.addWidget(self.image)
         self._generation = 0
+        self._running = False
+        self._pending = False
         self._path: Path | None = None
         self._area: Area | None = None
         self._error = ""
@@ -93,6 +96,7 @@ class TemplatePreview(QWidget):
     def _refresh(self) -> None:
         self._generation += 1
         self._timer.stop()
+        self._pending = False
         self.image.clear()
         self.image.setMinimumHeight(0)
         if not self.toggle.isChecked():
@@ -106,12 +110,20 @@ class TemplatePreview(QWidget):
     def _load(self) -> None:
         if self._path is None:
             return
+        if self._running:
+            self._pending = True
+            return
+        self._running = True
         task = _LoadPreview(self._generation, self._path, self._area)
         task.signals.ready.connect(self._display, Qt.ConnectionType.QueuedConnection)
         QThreadPool.globalInstance().start(task)
 
     @Slot(int, object, str)
     def _display(self, generation: int, image: QImage | None, error_key: str) -> None:
+        self._running = False
+        if self._pending:
+            self._pending = False
+            self._load()
         if generation != self._generation:
             return
         if image is None:
