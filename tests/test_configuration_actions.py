@@ -2,7 +2,7 @@ from collections.abc import Callable
 
 import pytest
 
-from app.gui.config.persistence import SaveResult, SaveScope
+from app.gui.config.persistence import SaveIntent, SaveResult
 from app.gui.config.validation import ValidationIssue
 from app.gui.configuration_actions import ConfigurationActions, Confirmation
 
@@ -14,7 +14,7 @@ class Editor:
         self.dirty = False
         self.reject = False
         self.requests = 0
-        self.scope: SaveScope | None = None
+        self.scope: SaveIntent | None = None
         self.callback: Callable[[SaveResult], None] | None = None
 
     @property
@@ -24,7 +24,7 @@ class Editor:
     def has_unsaved_changes(self) -> bool:
         return self.dirty
 
-    def request_save(self, callback: Callable[[SaveResult], None], *, show_message: bool, scope: SaveScope) -> None:
+    def request_save(self, callback: Callable[[SaveResult], None], *, show_message: bool, scope: SaveIntent) -> None:
         del show_message
         assert not self.is_saving
         self.requests += 1

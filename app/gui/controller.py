@@ -89,8 +89,6 @@ class Controller:
     def _auto_update_check_enabled() -> bool:
         try:
             return GlobalConfig.load().check_update
-        except FileNotFoundError:
-            return bool(GlobalConfig.model_fields["check_update"].default)
         except Exception:
             logger.exception(
                 "Failed to read automatic update setting; config_file={!s}; disabling automatic update checks",

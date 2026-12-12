@@ -3,15 +3,38 @@
 from dataclasses import dataclass
 from typing import Literal
 
+lazy from ..session import ConfigEditSession
 lazy from ..validation import ValidationIssue
 
-type SaveScope = Literal["global", "users", "all", "start"]
+type Section = Literal["global", "users"]
+type SaveIntent = Literal["global", "users", "all", "start"]
+
+
+@dataclass(frozen=True, slots=True)
+class SaveRequest:
+    intent: SaveIntent
+    write: tuple[Section, ...]
+
+    @property
+    def check(self) -> tuple[Section, ...]:
+        return ("global", "users") if self.intent == "start" else self.write
+
+    @classmethod
+    def resolve(cls, session: ConfigEditSession, intent: SaveIntent) -> SaveRequest:
+        if intent in ("global", "users"):
+            return cls(intent, (intent,))
+        sections: list[Section] = []
+        if session.has_global_changes():
+            sections.append("global")
+        if session.has_users_changes():
+            sections.append("users")
+        return cls(intent, tuple(sections))
 
 
 @dataclass(frozen=True)
 class SaveResult:
     issues: tuple[ValidationIssue, ...] = ()
-    saved_scopes: frozenset[Literal["global", "users"]] = frozenset()
+    saved_scopes: frozenset[Section] = frozenset()
 
     @property
     def success(self) -> bool:

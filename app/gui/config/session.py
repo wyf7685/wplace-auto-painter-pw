@@ -23,20 +23,22 @@ class ConfigEditSession:
         if not isinstance(raw_config, dict):
             raise TypeError("raw config must be a mapping")
 
-        self.globals: dict[FieldPath, RawValue] = default_globals()
+        self.replace_globals(raw_config)
+        self.replace_users(raw_config)
+
+    def replace_globals(self, raw_config: dict[str, RawValue]) -> None:
+        self.globals = default_globals()
         for spec in GLOBAL_FIELD_BY_PATH.values():
             if spec.persisted and spec.path[0] in raw_config:
                 self.globals[spec.path] = spec.to_draft(raw_config[spec.path[0]])
 
-        raw_users = raw_config.get("users", _MISSING)
-        if raw_users is _MISSING:
-            raw_user_list: list[RawValue] = []
-        elif isinstance(raw_users, (list, tuple)):
-            raw_user_list = list(raw_users)
-        else:
-            raise TypeError("raw config users must be a list")
+        self._saved_globals = deepcopy(self.globals)
 
-        self.users: list[UserDraft] = []
+    def replace_users(self, raw_config: dict[str, RawValue]) -> None:
+        raw_user_list = raw_config.get("users", [])
+        if not isinstance(raw_user_list, (list, tuple)):
+            raise TypeError("raw config users must be a list")
+        users: list[UserDraft] = []
         for index, raw_user in enumerate(raw_user_list, start=1):
             if not isinstance(raw_user, dict):
                 raise TypeError("each raw user must be a mapping")
@@ -47,11 +49,12 @@ class ConfigEditSession:
                 value = _read_path(raw_user, spec.path)
                 if value is not _MISSING:
                     fields[spec.path] = spec.to_draft(cast("RawValue", value))
-            self.users.append(UserDraft(key=f"user-{index}", fields=fields))
+            users.append(UserDraft(key=f"user-{index}", fields=fields))
 
+        self.users = users
         self.selected_key: str | None = self.users[0].key if self.users else None
         self._next_user_number = len(self.users) + 1
-        self._baseline = self._state()
+        self._saved_users = deepcopy(users)
 
     def get_user(self, key: str) -> UserDraft:
         for user in self.users:
@@ -106,41 +109,30 @@ class ConfigEditSession:
         snapshot.users = deepcopy(self.users)
         snapshot.selected_key = self.selected_key
         snapshot._next_user_number = self._next_user_number
-        snapshot._baseline = deepcopy(self._baseline)
+        snapshot._saved_globals = self._saved_globals
+        snapshot._saved_users = self._saved_users
         return snapshot
 
     def has_unsaved_changes(self) -> bool:
         return self.has_global_changes() or self.has_users_changes()
 
     def has_global_changes(self) -> bool:
-        return not _same_fields(self.globals, self._baseline[0])
+        return not _same_fields(self.globals, self._saved_globals)
 
     def has_users_changes(self) -> bool:
-        users_before = self._baseline[1]
+        users_before = self._saved_users
         if len(self.users) != len(users_before):
             return True
         return any(
-            user.key != key or not _same_fields(user.fields, fields)
-            for user, (key, fields) in zip(self.users, users_before, strict=True)
+            user.key != saved.key or not _same_fields(user.fields, saved.fields)
+            for user, saved in zip(self.users, users_before, strict=True)
         )
 
-    def replace_globals(self, raw: dict[str, RawValue]) -> None:
-        loaded = ConfigEditSession(raw | {"users": []})
-        self.globals = loaded.globals
-        self._baseline = loaded._baseline[0], self._baseline[1]
-
-    def replace_users(self, raw: dict[str, RawValue]) -> None:
-        loaded = ConfigEditSession({"users": raw.get("users", [])})
-        self.users = loaded.users
-        self.selected_key = loaded.selected_key
-        self._next_user_number = loaded._next_user_number
-        self._baseline = self._baseline[0], loaded._baseline[1]
-
     def baseline_users(self) -> list[UserDraft]:
-        return [UserDraft(key, fields) for key, fields in self._baseline[1]]
+        return self._saved_users
 
     def accept_saved_globals(self, snapshot: ConfigEditSession) -> None:
-        self._baseline = deepcopy(snapshot.globals), self._baseline[1]
+        self._saved_globals = deepcopy(snapshot.globals)
 
     def accept_saved_users(self, snapshot: ConfigEditSession) -> None:
         for user, saved in zip(self.users, snapshot.users, strict=True):
@@ -148,10 +140,7 @@ class ConfigEditSession:
             for name in ("token", "cf_clearance"):
                 user.fields[("credentials", name)] = saved.fields[("credentials", name)]
             user.fields[("_template_source",)] = ""
-        self._baseline = self._baseline[0], tuple((user.key, deepcopy(user.fields)) for user in self.users)
-
-    def _state(self) -> tuple[dict[FieldPath, RawValue], tuple[tuple[str, dict[FieldPath, RawValue]], ...]]:
-        return deepcopy(self.globals), tuple((user.key, deepcopy(user.fields)) for user in self.users)
+        self._saved_users = deepcopy(self.users)
 
 
 def _same_fields[K](current: dict[K, RawValue], saved: dict[K, RawValue]) -> bool:

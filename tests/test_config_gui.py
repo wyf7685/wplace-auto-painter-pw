@@ -720,12 +720,12 @@ def test_save_keeps_event_loop_responsive_and_rejects_duplicate_request(
         global_file: Path,
         users_file: Path,
         templates_dir: Path,
-        scope: editor_module.SaveScope,
+        request: editor_module.SaveRequest,
     ) -> SaveResult:
         entered.set()
         assert release.wait(5)
         return real_save(
-            session, global_file=global_file, users_file=users_file, templates_dir=templates_dir, scope=scope
+            session, global_file=global_file, users_file=users_file, templates_dir=templates_dir, request=request
         )
 
     monkeypatch.setattr(editor_module, "save_session", held_save)

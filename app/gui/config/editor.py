@@ -16,7 +16,7 @@ from app.schemas.fields import FieldPath, RawValue
 from .fields import GLOBAL_FIELD_GROUPS
 from .form import ConfigForm
 from .help_hint import HelpHintButton
-from .persistence import SaveResult, SaveScope, save_session
+from .persistence import SaveIntent, SaveRequest, SaveResult, save_session
 from .session import ConfigEditSession
 from .user_detail_card import UserDetailCard
 from .validation import ValidationIssue, duplicate_identifier_issues
@@ -61,10 +61,10 @@ class _LoadThread(QThread):
 
 
 class _SaveThread(QThread):
-    def __init__(self, parent: ConfigEditorWidget, scope: SaveScope) -> None:
+    def __init__(self, parent: ConfigEditorWidget, request: SaveRequest) -> None:
         super().__init__(parent)
         self.snapshot = parent.session.snapshot()
-        self.scope = scope
+        self.request = request
         self.global_file = parent.global_file
         self.users_file = parent.users_file
         self.templates_dir = parent.templates_dir
@@ -78,10 +78,10 @@ class _SaveThread(QThread):
                 global_file=self.global_file,
                 users_file=self.users_file,
                 templates_dir=self.templates_dir,
-                scope=self.scope,
+                request=self.request,
             )
         except Exception:
-            logger.exception("Unexpected configuration save failure; scope={}", self.scope)
+            logger.exception("Unexpected configuration save failure; scope={}", self.request.intent)
             self.result = SaveResult((ValidationIssue(None, (), tr("config.save.unexpected_failure")),))
 
 
@@ -385,34 +385,19 @@ class ConfigEditorWidget(QWidget):
         if result.issues:
             self.focus_issue(result.issues[0])
 
-    def _save_sections(self, scope: SaveScope, snapshot: ConfigEditSession) -> tuple[_Section, ...]:
-        if scope == "start":
-            return _SECTIONS
-        if scope == "all":
-            return tuple(
-                section
-                for section, dirty in (
-                    ("global", snapshot.has_global_changes()),
-                    ("users", snapshot.has_users_changes()),
-                )
-                if dirty
-            )
-        return (scope,)
-
-    def _blocking_error(self, scope: SaveScope) -> str | None:
-        return next(
-            (self._load_errors[key] for key in self._save_sections(scope, self.session) if key in self._load_errors),
-            None,
-        )
-
     def request_save(
         self,
         callback: Callable[[SaveResult], None] | None = None,
         *,
         show_message: bool = True,
-        scope: SaveScope = "all",
+        scope: SaveIntent = "all",
     ) -> None:
-        message = tr("config.save.busy") if self.is_saving else self._blocking_error(scope)
+        request = SaveRequest.resolve(self.session, scope)
+        message = (
+            tr("config.save.busy")
+            if self.is_saving
+            else next((self._load_errors[key] for key in request.check if key in self._load_errors), None)
+        )
         if message:
             result = SaveResult((ValidationIssue(None, (), message),))
             if show_message:
@@ -423,7 +408,7 @@ class ConfigEditorWidget(QWidget):
             return
         self._callback = callback
         self._show_save_message = show_message
-        self._thread = _SaveThread(self, scope)
+        self._thread = _SaveThread(self, request)
         self._thread.finished.connect(self._finish_save)
         self.editing_host.setEnabled(False)
         HelpHintButton.close_tip()
@@ -448,7 +433,7 @@ class ConfigEditorWidget(QWidget):
             self.session.accept_saved_users(thread.snapshot)
             if self.session.selected_key is not None:
                 self.user_detail_card.bind(self.session.get_user(self.session.selected_key).fields)
-        self._retain_other_issues(self._save_sections(thread.scope, thread.snapshot))
+        self._retain_other_issues(thread.request.check)
         self._issues = result.issues + self._issues
         self._refresh_users()
         self._show_current_issues()

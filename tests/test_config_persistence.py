@@ -12,7 +12,7 @@ import pytest
 import app.config as config_module
 import app.template_store as store
 from app.config import GlobalConfig, UsersConfig
-from app.gui.config.persistence import SaveResult, save_session
+from app.gui.config.persistence import SaveRequest, SaveResult, save_session
 from app.gui.config.session import ConfigEditSession
 from app.gui.config.validation import validate_users
 
@@ -59,6 +59,7 @@ def _session(
 def _save(session: ConfigEditSession, config_file: Path, templates_dir: Path) -> SaveResult:
     return save_session(
         session.snapshot(),
+        request=SaveRequest.resolve(session, "all"),
         global_file=config_file.parent / "global.json",
         users_file=config_file,
         templates_dir=templates_dir,
@@ -143,7 +144,11 @@ def test_save_uses_uuid_on_snapshot_only(tmp_path: Path, old_id: str) -> None:
     snapshot = session.snapshot()
 
     result = save_session(
-        snapshot, global_file=tmp_path / "global.json", users_file=config_file, templates_dir=templates_dir
+        snapshot,
+        request=SaveRequest.resolve(session, "all"),
+        global_file=tmp_path / "global.json",
+        users_file=config_file,
+        templates_dir=templates_dir,
     )
 
     assert result.success
@@ -796,8 +801,9 @@ def test_migration_failure_keeps_original_config(tmp_path: Path, monkeypatch: py
     assert set(tmp_path.iterdir()) == {config, legacy}
 
 
-def test_split_recovers_interrupted_write_without_restoring_deleted_users(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("existing", [None, "global.json", "users.json"])
+def test_split_only_writes_missing_sections(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing: str | None
 ) -> None:
     import app.config_storage as storage
 
@@ -808,19 +814,21 @@ def test_split_recovers_interrupted_write_without_restoring_deleted_users(
     legacy.write_text(json.dumps(raw), encoding="utf-8")
     monkeypatch.setattr(storage, "GLOBAL_CONFIG_FILE", settings)
     monkeypatch.setattr(storage, "USERS_CONFIG_FILE", users)
-    users.mkdir()
-    (tmp_path / ".config.split.json").write_text('{"complete": false}', encoding="utf-8")
-    with pytest.raises((IsADirectoryError, PermissionError, FileExistsError)):
-        storage.migrate_legacy_config()
-    assert storage.read_document(settings) == {"language": "en_US", "unknown": 1, "$schema": ".global.schema.json"}
-    users.rmdir()
-    settings.write_text("{}", encoding="utf-8")
+    if existing is not None:
+        (tmp_path / existing).write_text("{}", encoding="utf-8")
     storage.migrate_legacy_config()
-    assert storage.read_document(users)["users"] == raw["users"]
-    assert storage.read_document(settings) == {}
-    users.unlink()
+    assert set(tmp_path.iterdir()) == {settings, users, legacy}
+    if existing == settings.name:
+        assert storage.read_document(settings) == {}
+    else:
+        assert storage.read_document(settings) == {"language": "en_US", "unknown": 1, "$schema": ".global.schema.json"}
+    if existing == users.name:
+        assert storage.read_document(users) == {}
+    else:
+        assert storage.read_document(users)["users"] == raw["users"]
+    users.write_text('{"users": []}', encoding="utf-8")
     storage.migrate_legacy_config()
-    assert not users.exists()
+    assert storage.read_document(users) == {"users": []}
     assert storage.read_document(legacy) == raw
 
 
@@ -831,7 +839,11 @@ def test_partial_save_retries_only_settings(tmp_path: Path) -> None:
     session.set_value(None, ("language",), "en_US")
     snapshot = session.snapshot()
     result = save_session(
-        snapshot, global_file=tmp_path / "absent" / "global.json", users_file=users, templates_dir=tmp_path
+        snapshot,
+        request=SaveRequest.resolve(session, "all"),
+        global_file=tmp_path / "absent" / "global.json",
+        users_file=users,
+        templates_dir=tmp_path,
     )
     assert not result.success
     assert result.saved_scopes == {"users"}

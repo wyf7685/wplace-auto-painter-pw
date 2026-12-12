@@ -18,7 +18,7 @@ def read_document(path: Path) -> dict[str, Any]:
     return document
 
 
-def write_document(target: Path, document: dict[str, Any], *, create_only: bool = False) -> None:
+def write_document(target: Path, document: dict[str, Any]) -> None:
     contents = json.dumps(document, indent=2, ensure_ascii=False, cls=SecretStrEncoder)
     fd = -1
     temporary: Path | None = None
@@ -31,14 +31,8 @@ def write_document(target: Path, document: dict[str, Any], *, create_only: bool 
             stream.write(contents)
             stream.flush()
             os.fsync(stream.fileno())
-        if create_only:
-            if os.name == "nt":
-                temporary.rename(target)
-            else:
-                os.link(temporary, target)
-        else:
-            temporary.replace(target)
-            temporary = None
+        temporary.replace(target)
+        temporary = None
     finally:
         if fd >= 0:
             os.close(fd)
@@ -48,33 +42,19 @@ def write_document(target: Path, document: dict[str, Any], *, create_only: bool 
 
 
 def migrate_legacy_config() -> None:
-    directory = GLOBAL_CONFIG_FILE.parent
-    legacy = directory / "config.json"
-    marker = directory / ".config.split.json"
+    legacy = GLOBAL_CONFIG_FILE.with_name("config.json")
     if not legacy.exists():
         return
-    try:
-        state = read_document(marker)
-    except FileNotFoundError:
-        # Never repopulate an intentionally removed section from an old backup.
-        if GLOBAL_CONFIG_FILE.exists() or USERS_CONFIG_FILE.exists():
-            write_document(marker, {"complete": True})
-            return
-    else:
-        if state["complete"]:
-            return
+    need_global = not GLOBAL_CONFIG_FILE.exists()
+    need_users = not USERS_CONFIG_FILE.exists()
+    if not need_global and not need_users:
+        return
 
+    # Keep the original for rollback and resume a partial split without overwriting edits.
     document = read_document(legacy)
     users = document.pop("users", [])
-    document["$schema"] = GLOBAL_SCHEMA_FILE.name
-    write_document(marker, {"complete": False})
-    for path, section in (
-        (GLOBAL_CONFIG_FILE, document),
-        (USERS_CONFIG_FILE, {"$schema": USERS_SCHEMA_FILE.name, "users": users}),
-    ):
-        try:
-            write_document(path, section, create_only=True)
-        except FileExistsError:
-            # A previous attempt already published this file.
-            read_document(path)
-    write_document(marker, {"complete": True})
+    if need_global:
+        document["$schema"] = GLOBAL_SCHEMA_FILE.name
+        write_document(GLOBAL_CONFIG_FILE, document)
+    if need_users:
+        write_document(USERS_CONFIG_FILE, {"$schema": USERS_SCHEMA_FILE.name, "users": users})
