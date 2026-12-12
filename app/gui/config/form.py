@@ -2,11 +2,11 @@ from collections.abc import Mapping
 from typing import override
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
-from PySide6.QtWidgets import QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFormLayout, QVBoxLayout, QWidget
 from qfluentwidgets import BodyLabel, SimpleCardWidget, SmoothScrollArea, StrongBodyLabel
 
 from app.i18n import tr
-from app.schemas.fields import FieldPath, RawValue
+from app.schemas.fields import FieldKind, FieldPath, RawValue
 
 from .adapters import FieldAdapter
 from .fields import FieldGroup, FieldSpec
@@ -44,6 +44,13 @@ class ConfigForm(QWidget):
             layout.setContentsMargins(16, 14, 16, 14)
             layout.setSpacing(8)
             layout.addWidget(StrongBodyLabel(tr("config.group." + group)))
+            fields_layout = QFormLayout()
+            fields_layout.setContentsMargins(0, 0, 0, 0)
+            fields_layout.setHorizontalSpacing(12)
+            fields_layout.setVerticalSpacing(8)
+            fields_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            fields_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+            layout.addLayout(fields_layout)
             groups_layout.addWidget(card)
             for spec in specs:
                 label = help_field_label(spec.label_key, spec.help_key, host)
@@ -52,10 +59,12 @@ class ConfigForm(QWidget):
                 error.setWordWrap(True)
                 error.setTextFormat(Qt.TextFormat.PlainText)
                 error.setVisible(False)
-                layout.addWidget(adapter)
-                layout.addWidget(label)
-                layout.addWidget(error)
-                layout.addSpacing(6)
+                if spec.kind in {FieldKind.MULTILINE, FieldKind.PURCHASE, FieldKind.COLORS}:
+                    fields_layout.addRow(label)
+                    fields_layout.addRow(adapter)
+                else:
+                    fields_layout.addRow(label, adapter)
+                fields_layout.addRow(error)
                 self.adapters[spec.path] = adapter
                 self._errors[spec.path] = error
                 adapter.changed.connect(lambda value, path=spec.path: self._changed(path, value))
