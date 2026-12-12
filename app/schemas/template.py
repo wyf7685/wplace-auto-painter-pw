@@ -12,8 +12,9 @@ lazy from .coords import WplacePixelCoords
 
 class TemplateConfig(BaseModel):
     file_id: Annotated[str, FieldMetadata(draft_default="")] = Field(
-        description="Template image file name without extension"
+        description="Stored template image identifier, managed by the importer"
     )
+    alias: str | None = Field(default=None, description="Optional display name, independent of the stored image")
     coords: Annotated[
         WplacePixelCoords,
         FieldMetadata(FieldKind.COORDS, draft_default="(Tl X: 0, Tl Y: 0, Px X: 0, Px Y: 0)"),
@@ -60,6 +61,7 @@ class TemplateConfig(BaseModel):
     def crop(self, selected: tuple[int, int, int, int]) -> CroppedTemplateConfig:
         return CroppedTemplateConfig(
             file_id=self.file_id,
+            alias=self.alias,
             coords=self.coords,
             selected=selected,
         )

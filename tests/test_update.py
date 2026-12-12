@@ -1,3 +1,4 @@
+import json
 import tempfile
 import zipfile
 from pathlib import Path
@@ -6,13 +7,31 @@ from unittest.mock import MagicMock, patch
 import httpx2
 import pytest
 
+import app.config as config_module
 from app.update.client import ReleaseClient
 from app.update.model import PackageManifest, UpdateError
-from app.update.service import _extract_archive
+from app.update.service import _extract_archive, _proxy_from_config
 from app.update_helper import UpdatePlan, apply_update
 from app.version import BuildInfo
 
 MANAGED_ENTRIES = ("wplace-auto-painter.exe", "_internal", "package-manifest.json")
+
+
+def test_update_proxy_does_not_migrate_legacy_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "config.json"
+    proxy = "http://127.0.0.1:8080"
+    user = {
+        "identifier": "test",
+        "credentials": {"token": "test"},
+        "template": {"file_id": "legacy", "coords": {"tlx": 1, "tly": 2, "pxx": 3, "pxy": 4}},
+    }
+    original = json.dumps({"proxy": proxy, "users": [user]})
+    path.write_text(original, encoding="utf-8")
+    monkeypatch.setattr(config_module, "CONFIG_FILE", path)
+    monkeypatch.setattr(config_module, "TEMPLATES_DIR", tmp_path)
+    monkeypatch.setattr(config_module.Config, "_cache", None)
+    assert _proxy_from_config() == proxy
+    assert path.read_text("utf-8") == original
 
 
 def write_package(root: Path, marker: str) -> None:

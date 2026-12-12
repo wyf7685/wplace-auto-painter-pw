@@ -1,10 +1,11 @@
 import json
 import os
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import cast
+from uuid import UUID, uuid4
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -25,6 +26,7 @@ from app.gui.config.form import ConfigForm
 from app.gui.config.help_hint import HelpHintButton
 from app.gui.config.persistence import SaveResult
 from app.gui.config.session import ConfigEditSession
+from app.gui.config.template_preview import TemplatePreview
 from app.i18n import Lang, tr
 from app.schemas import PurchaseMaxChargeConfig
 from app.schemas.fields import FieldPath
@@ -60,7 +62,6 @@ def _valid_user(editor: ConfigEditorWidget, tmp_path: Path) -> Path:
     form = editor.user_detail_card
     form.set_value(("credentials", "token"), "redacted-test-token")
     form.set_value(("template", "coords"), "1,2,3,4")
-    form.set_value(("template", "file_id"), "template")
     form.set_value(("_template_source",), str(path))
     return path
 
@@ -85,7 +86,48 @@ def _save(editor: ConfigEditorWidget, *, show_message: bool = False) -> SaveResu
     return results[0]
 
 
-def test_browse_template_source_fills_only_empty_file_id(
+def _wait_until(ready: Callable[[], bool]) -> None:
+    for _ in range(250):
+        if ready():
+            return
+        QTest.qWait(20)
+    pytest.fail(f"Timed out waiting for {ready}")
+
+
+def _reload(editor: ConfigEditorWidget) -> None:
+    editor.reload_from_disk()
+    _wait_until(lambda: not editor.is_saving)
+
+
+def _preview_image(preview: TemplatePreview) -> QImage:
+    for _ in range(250):
+        pixmap = preview.image.pixmap()
+        if pixmap is not None and not pixmap.isNull():
+            return pixmap.toImage()
+        QTest.qWait(20)
+    pytest.fail(preview.image.text())
+
+
+def test_only_initial_load_prunes_templates(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path
+) -> None:
+    _, editor = config_editor
+    _valid_user(editor, tmp_path)
+    assert _save(editor).success
+    orphan = editor.templates_dir / f"{uuid4()}.png"
+    _image(orphan)
+    _reload(editor)
+    assert orphan.exists()
+    restarted = ConfigEditorWidget(config_file=editor.config_file, templates_dir=editor.templates_dir)
+    try:
+        _wait_until(lambda: not restarted.is_saving)
+        assert not orphan.exists()
+    finally:
+        restarted.finish_pending_save()
+        restarted.deleteLater()
+
+
+def test_browse_template_source_fills_only_empty_alias(
     config_editor: tuple[QApplication, ConfigEditorWidget], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _, editor = config_editor
@@ -93,14 +135,85 @@ def test_browse_template_source_fills_only_empty_file_id(
     _image(path)
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_args, **_kwargs: (str(path), ""))
     form = editor.user_detail_card
+    source = form.adapters[("_template_source",)].control
+    assert isinstance(source, LineEdit)
+    assert source.isReadOnly()
+    QTest.keyClicks(source, "manual.png")
+    assert not source.text()
     button = form.adapters[("_template_source",)].action_button
     assert button is not None
     button.click()
     assert form.value(("_template_source",)) == str(path)
-    assert form.value(("template", "file_id")) == "chosen"
-    form.set_value(("template", "file_id"), "custom")
-    button.click()
-    assert form.value(("template", "file_id")) == "custom"
+    assert ("template", "file_id") not in form.adapters
+    assert not editor.session.users[0].fields[("template", "file_id")]
+    assert form.value(("template", "alias")) == path.stem
+    assert editor.session.users[0].fields[("template", "alias")] == path.stem
+    replacement = tmp_path / "replacement.png"
+    _image(replacement)
+    form.set_value(("_template_source",), str(replacement))
+    assert form.value(("template", "alias")) == path.stem
+    form.set_value(("template", "alias"), "  ")
+    form.set_value(("_template_source",), str(path))
+    assert editor.session.users[0].fields[("template", "alias")] == path.stem
+
+
+def test_template_preview_tracks_crop_alias_saved_image_and_user(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path
+) -> None:
+    app, editor = config_editor
+    form = editor.user_detail_card
+    preview = form.preview
+    source = _valid_user(editor, tmp_path)
+    form.set_value(("template", "alias"), "Red tile")
+    form.set_value(("selected_area",), "16,18,12,10")
+    form.scroll_area.ensureWidgetVisible(preview.toggle)
+    app.processEvents()
+    assert preview.image.isVisible()
+
+    image = _preview_image(preview)
+    assert image.width() == image.height() * 2
+    assert image.pixelColor(0, 0).name() == "#ff0000"
+    form.scroll_area.ensureWidgetVisible(preview.image)
+    QTest.qWait(100)
+    assert image.height() <= preview.image.height() <= 200
+    rendered = editor.grab().toImage()
+    center = preview.image.mapTo(editor, preview.image.rect().center())
+    assert rendered.pixelColor(center * rendered.devicePixelRatio()).name() == "#ff0000"
+    assert _save(editor).success
+    source.unlink()
+    saved = json.loads(editor.config_file.read_text(encoding="utf-8"))["users"][0]["template"]
+    assert UUID(saved["file_id"]).version == 4
+    assert saved["alias"] == "Red tile"
+    _reload(editor)
+    first = editor.session.users[0].key
+    editor.select_user(first)
+    assert not editor.has_unsaved_changes()
+    assert form.value(("template", "alias")) == "Red tile"
+    assert _preview_image(preview).pixelColor(0, 0).name() == "#ff0000"
+    replacement = tmp_path / "blue.png"
+    blue = QImage(20, 800, QImage.Format.Format_ARGB32)
+    blue.fill(Qt.GlobalColor.blue)
+    assert blue.save(str(replacement))
+    clear = form.adapters[("_template_source",)].clear_button
+    assert not clear.isEnabled()
+    form.set_value(("_template_source",), str(replacement))
+    assert _preview_image(preview).pixelColor(0, 0).name() == "#0000ff"
+    QTest.mouseClick(clear, Qt.MouseButton.LeftButton)
+    assert not clear.isEnabled()
+    assert not editor.has_unsaved_changes()
+    assert _preview_image(preview).pixelColor(0, 0).name() == "#ff0000"
+    form.set_value(("_template_source",), str(replacement))
+    form.set_value(("selected_area",), "")
+    assert form.value(("template", "alias")) == "Red tile"
+    assert _preview_image(preview).pixelColor(0, 0).name() == "#0000ff"
+    assert preview.image.height() <= 200
+    form.set_value(("selected_area",), "20,0,1,1")
+    _wait_until(lambda: preview.image.text() == tr("config.template_preview.outside"))
+    editor.select_user(editor.session.add_user().key)
+    assert not form.value(("template", "alias"))
+    assert preview.image.text() == tr("config.template_preview.empty")
+    QTest.mouseClick(preview.toggle, Qt.MouseButton.LeftButton)
+    assert not preview.image.isVisible()
 
 
 def test_nondefault_paint_mode_survives_switch_save_and_reload(
@@ -123,7 +236,7 @@ def test_nondefault_paint_mode_survives_switch_save_and_reload(
     assert _save(editor).success
     payload = json.loads(editor.config_file.read_text(encoding="utf-8"))
     assert payload["users"][0]["paint_input_mode"] == "space_drag_retrace"
-    editor.reload_from_disk()
+    _reload(editor)
     editor.select_user(editor.session.users[0].key)
     assert editor.user_detail_card.value(("paint_input_mode",)) == "space_drag_retrace"
 
@@ -244,7 +357,7 @@ def test_loaded_user_missing_required_field_blocks_save_until_corrected(
     del parent[path[-1]]
     original = json.dumps(raw)
     editor.config_file.write_text(original, encoding="utf-8")
-    editor.reload_from_disk()
+    _reload(editor)
     form = editor.user_detail_card
     control = cast("LineEdit", form.adapters[path].control)
     assert control.text() == ""
@@ -288,7 +401,7 @@ def test_unchanged_purchase_target_survives_save_and_reload(
         ],
     }
     editor.config_file.write_text(json.dumps(raw), encoding="utf-8")
-    editor.reload_from_disk()
+    _reload(editor)
     purchase = cast("PurchaseAdapter", editor.user_detail_card.adapters[("auto_purchase",)])
     expected_text = "" if target is None else str(target)
     assert purchase.target.text() == expected_text
@@ -300,7 +413,7 @@ def test_unchanged_purchase_target_survives_save_and_reload(
     assert isinstance(saved.users[0].auto_purchase, PurchaseMaxChargeConfig)
     assert saved.users[0].auto_purchase.target_max == target
     assert not editor.has_unsaved_changes()
-    editor.reload_from_disk()
+    _reload(editor)
     assert purchase.target.text() == expected_text
     assert not editor.has_unsaved_changes()
 
@@ -487,7 +600,7 @@ def test_identifier_conflicts_refresh_related_users_without_discarding_other_err
 def test_unknown_enum_is_preserved_and_reported(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
     _, editor = config_editor
     editor.config_file.write_text(json.dumps({"users": [{"paint_input_mode": "future-mode"}]}), encoding="utf-8")
-    editor.reload_from_disk()
+    _reload(editor)
     form = editor.user_detail_card
     assert form.value(("paint_input_mode",)) == "future-mode"
     result = _save(editor)
@@ -502,7 +615,7 @@ def test_corrupt_config_is_read_only_until_reload(
 ) -> None:
     app, editor = config_editor
     editor.config_file.write_text("{", encoding="utf-8")
-    editor.reload_from_disk()
+    _reload(editor)
     assert not editor.editing_host.isEnabled()
     finished: list[SaveResult] = []
     callbacks: list[SaveResult] = []
@@ -544,7 +657,6 @@ def test_validation_error_is_persistent_and_focuses_owning_field(
     ("field", "invalid", "valid", "message_key"),
     [
         (("credentials", "token"), " \t ", "redacted-test-token", "config.validation.token_empty"),
-        (("template", "file_id"), "../escape", "template", "config.validation.template_file_id_invalid"),
         (("template", "coords"), "2048,0,0,0", "1,2,3,4", "config.validation.template_coords_invalid"),
     ],
 )
@@ -692,3 +804,111 @@ def test_nullable_text_default_stays_valid_before_and_after_editing(
     finally:
         form.deleteLater()
         app.processEvents()
+
+
+def test_migration_keeps_editor_responsive(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, editor = config_editor
+    source = _valid_user(editor, tmp_path)
+    assert _save(editor).success
+    document = json.loads(editor.config_file.read_text("utf-8"))
+    template = document["users"][0]["template"]
+    original_id = template["file_id"]
+    legacy = editor.templates_dir / "old.png"
+    (editor.templates_dir / f"{original_id}.png").rename(legacy)
+    template["file_id"] = "old"
+    editor.config_file.write_text(json.dumps(document), encoding="utf-8")
+    entered, release = threading.Event(), threading.Event()
+    read = Path.read_bytes
+
+    def held_read(path: Path) -> bytes:
+        if path == legacy:
+            entered.set()
+            assert release.wait(5)
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", held_read)
+    try:
+        editor.reload_from_disk()
+        assert entered.wait(5)
+        ticks = []
+        QTimer.singleShot(0, lambda: ticks.append(True))
+        _wait_until(lambda: bool(ticks))
+        assert not editor.editing_host.isEnabled()
+        results: list[SaveResult] = []
+        editor.request_save(results.append, show_message=False)
+        assert results[0].error == tr("config.save.busy")
+    finally:
+        release.set()
+    _wait_until(lambda: not editor.is_saving)
+    assert editor.editing_host.isEnabled()
+    file_id = editor.session.users[0].fields[("template", "file_id")]
+    assert isinstance(file_id, str)
+    assert UUID(file_id).version == 4
+    assert file_id != original_id
+    assert (editor.templates_dir / f"{file_id}.png").read_bytes() == source.read_bytes()
+
+
+@pytest.mark.parametrize("kind", ["directory", "fifo"])
+def test_preview_rejects_nonregular_files(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    _, editor = config_editor
+    path = tmp_path / "invalid.png"
+    if kind == "fifo":
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("FIFO unavailable")
+        os.mkfifo(path)
+    else:
+        path.mkdir()
+    reads = []
+    read = Path.read_bytes
+
+    def guarded_read(candidate: Path) -> bytes:
+        if candidate == path:
+            reads.append(candidate)
+            return b""
+        return read(candidate)
+
+    monkeypatch.setattr(Path, "read_bytes", guarded_read)
+    preview = editor.user_detail_card.preview
+    preview.set_source(path, None)
+    _wait_until(lambda: preview.image.text() == tr("config.save.template_read_failed"))
+    assert not reads
+
+
+def test_preview_coalesces_pending_images(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, editor = config_editor
+    preview = editor.user_detail_card.preview
+    paths = [tmp_path / f"{index}.png" for index in range(3)]
+    for path in paths:
+        _image(path)
+    entered, release = threading.Event(), threading.Event()
+    reads = []
+    read = Path.read_bytes
+
+    def held_read(path: Path) -> bytes:
+        if path in paths:
+            reads.append(path)
+            if path == paths[0]:
+                entered.set()
+                assert release.wait(5)
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", held_read)
+    try:
+        for index, path in enumerate(paths):
+            preview.set_source(path, None if index == 0 else (0, 0, 10, 5))
+            # Deliver each debounce timeout while the first read is still blocked.
+            preview._timer.stop()
+            preview._timer.timeout.emit()
+            if index == 0:
+                assert entered.wait(5)
+    finally:
+        release.set()
+    image = _preview_image(preview)
+    assert image.width() == image.height() * 2
+    assert reads == [paths[0], paths[-1]]

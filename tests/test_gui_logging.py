@@ -74,6 +74,7 @@ def test_default_file_sink_keeps_gui_traceback_without_credentials(tmp_path: Pat
     script = """
 import sys
 from pathlib import Path
+from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 import app.const as constants
 root = Path(sys.argv[1])
@@ -84,13 +85,15 @@ import app.gui.controller as controller_module
 import app.gui.config.editor as editor_module
 from app.log import logger
 app = QApplication([])
-constants.TEMPLATES_DIR.mkdir()
-(constants.TEMPLATES_DIR / "template.png").write_bytes(b"template")
+source = root / "source.png"
+image = QImage(2, 2, QImage.Format.Format_ARGB32)
+image.fill(0)
+assert image.save(str(source))
 editor = editor_module.ConfigEditorWidget()
 card = editor.user_detail_card
 card.set_value(("credentials", "token"), "private-test-token")
 card.set_value(("credentials", "cf_clearance"), "private-test-cookie")
-card.set_value(("template", "file_id"), "template")
+card.set_value(("_template_source",), str(source))
 card.set_value(("template", "coords"), "0,0,0,0")
 editor.global_form.set_value(("proxy",), "http://private-test-user:private-test-password@localhost:8080")
 editor.global_form.set_value(("browser",), "invalid-browser")

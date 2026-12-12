@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+
 import pytest
 
 import app.config as config_module
@@ -40,6 +43,26 @@ def _raw(*users: dict[str, RawValue]) -> dict[str, RawValue]:
     }
 
 
+def test_incomplete_legacy_draft_is_not_rewritten(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    contents = json.dumps({"users": [{"template": {"file_id": "legacy"}}]})
+    path.write_text(contents, encoding="utf-8")
+    draft = ConfigEditSession(config_module.read_config_document(path))
+    assert draft.users[0].fields[("template", "alias")] == "legacy"
+    assert path.read_text(encoding="utf-8") == contents
+
+
+@pytest.mark.parametrize(("value", "expected"), [("  ", None), ("  a/b  ", "a/b")])
+def test_alias_is_display_only(value: str, expected: str | None) -> None:
+    session = ConfigEditSession(_raw(_user("old")))
+    session.set_value("user-1", ("template", "alias"), value)
+    result = validate_session(session)
+    assert result.config is not None
+    template = result.config.users[0].template
+    assert template.alias == expected
+    assert template.file.name == "template-old.png"
+
+
 @pytest.mark.parametrize(
     ("user_key", "path"),
     [(None, ("proxy",)), ("user-1", ("credentials", "cf_clearance"))],
@@ -70,9 +93,9 @@ def test_nullable_text_drafts_validate_without_changing_raw_values(
         (("identifier",), (("identifier",),)),
         (("template", "coords"), (("template", "coords"),)),
         (("credentials", "token"), (("credentials", "token"),)),
-        (("template", "file_id"), (("template", "file_id"),)),
+        (("template", "file_id"), (("_template_source",),)),
         (("credentials",), (("credentials", "token"),)),
-        (("template",), (("template", "file_id"), ("template", "coords"))),
+        (("template",), (("_template_source",), ("template", "coords"))),
     ],
 )
 def test_loaded_user_missing_required_fields_remains_invalid(

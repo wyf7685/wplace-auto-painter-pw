@@ -58,6 +58,8 @@ class FieldAdapter(QWidget):
             control.textChanged.connect(self._text_changed)
         else:
             control = LineEdit()
+            if spec.kind == FieldKind.SOURCE:
+                control.setReadOnly(True)
             control.textChanged.connect(self._text_changed)
         self.control = control
         self.control.setObjectName("configField." + ".".join(spec.path))
@@ -69,6 +71,12 @@ class FieldAdapter(QWidget):
             self.action_button = PushButton(tr(key))
             self.action_button.clicked.connect(self.action_requested)
             layout.addWidget(self.action_button)
+        if spec.kind == FieldKind.SOURCE and isinstance(control, LineEdit):
+            self.clear_button = PushButton(tr("config.template_source.clear"))
+            self.clear_button.setEnabled(False)
+            control.textChanged.connect(lambda text: self.clear_button.setEnabled(bool(text)))
+            self.clear_button.clicked.connect(control.clear)
+            layout.addWidget(self.clear_button)
         self.setFocusProxy(control)
 
     def value(self) -> RawValue:

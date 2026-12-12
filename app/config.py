@@ -1,4 +1,4 @@
-from typing import ClassVar, Literal
+from typing import Any, ClassVar, Literal
 lazy import contextlib
 lazy import json
 lazy import os
@@ -10,9 +10,18 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.schemas import UserConfig
 lazy from app.browser.manager import proxy_settings
-lazy from app.const import CONFIG_FILE, CONFIG_SCHEMA_FILE
+lazy from app.const import CONFIG_FILE, CONFIG_SCHEMA_FILE, TEMPLATES_DIR
 lazy from app.exception import ConfigNotFound, ConfigParseFailed, NoUsersConfigured, UserTemplateInvalid
-lazy from app.log import get_log_level
+lazy from app.log import get_log_level, logger
+lazy from app.template_store import (
+    TemplatePlan,
+    TemplateSaveError,
+    TemplateTransaction,
+    image_dimensions,
+    is_template_id,
+    prune_orphan_templates,
+    read_image,
+)
 lazy from app.utils.func import SecretStrEncoder
 
 
@@ -51,15 +60,27 @@ class Config(BaseModel):
         return self
 
     @classmethod
-    def load(cls) -> Config:
+    def load(cls, *, startup: bool = False) -> Config:
         if cls._cache is None:
-            cls._cache = cls.model_validate_json(CONFIG_FILE.read_text("utf-8"), extra="ignore")
+            document = read_config_document(CONFIG_FILE, startup=startup)
+            cls._cache = cls.model_validate(document, extra="ignore")
         return cls._cache
 
-    def save(self, *, path: Path | None = None) -> None:
+    @classmethod
+    def settings(cls) -> Config:
+        # Startup and logging must not trigger (or recursively re-enter) image migration.
+        if cls._cache is not None:
+            return cls._cache
+        return cls.model_validate_json(CONFIG_FILE.read_bytes(), extra="ignore")
+
+    def save(self, *, path: Path | None = None, _migration_document: dict[str, Any] | None = None) -> None:
         target = CONFIG_FILE if path is None else Path(path)
+        # Migration must preserve unknown fields and the original credential representation.
+        document = _migration_document
+        if document is None:
+            document = {"$schema": CONFIG_SCHEMA_FILE.relative_to(CONFIG_FILE.parent).as_posix()} | self.model_dump()
         contents = json.dumps(
-            {"$schema": CONFIG_SCHEMA_FILE.relative_to(CONFIG_FILE.parent).as_posix()} | self.model_dump(),
+            document,
             indent=2,
             ensure_ascii=False,
             cls=SecretStrEncoder,
@@ -84,9 +105,76 @@ class Config(BaseModel):
                 with contextlib.suppress(OSError):
                     temporary.unlink()
 
+        if _migration_document is not None and target != CONFIG_FILE:
+            return
         Config._cache = self
         get_log_level.cache_clear()
         proxy_settings.cache_clear()
+
+
+def read_config_document(path: Path, templates_dir: Path | None = None, *, startup: bool = False) -> dict[str, Any]:
+    """Copy legacy templates to UUID filenames before switching their references."""
+    document = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(document, dict):
+        raise TypeError("Configuration root must be an object")
+    users = document.get("users")
+    if not isinstance(users, list):
+        return document
+
+    directory = TEMPLATES_DIR if templates_dir is None else templates_dir
+    legacy: list[int] = []
+    changed = False
+    for index, user in enumerate(users):
+        template = user.get("template") if isinstance(user, dict) else None
+        if not isinstance(template, dict):
+            continue
+        file_id = template.get("file_id")
+        if not isinstance(file_id, str) or not (name := file_id.strip()):
+            continue
+        if is_template_id(name):
+            continue
+        legacy.append(index)
+        if "alias" not in template:
+            template["alias"] = name
+            changed = True
+
+    if legacy or startup:
+        try:
+            config = Config.model_validate(document, extra="ignore")
+        except ValueError:
+            # The editor can repair incomplete drafts; never rewrite them on load.
+            return document
+        imports: dict[str, TemplatePlan] = {}
+        for index in legacy:
+            user_config = config.users[index]
+            old_id = user_config.template.file_id
+            if old_id not in imports:
+                source = directory / f"{old_id}.png"
+                try:
+                    data = read_image(source)
+                    if image_dimensions(data) is None:
+                        continue
+                    imports[old_id] = TemplatePlan.from_content(directory, user_config.identifier, data)
+                except OSError as exc:
+                    logger.opt(exception=exc).warning("Cannot migrate template; source={!s}", source)
+                    continue
+            file_id = imports[old_id].target.stem
+            user_config.template.file_id = file_id
+            users[index]["template"]["file_id"] = file_id
+
+        if changed or imports:
+            try:
+                with TemplateTransaction(directory).publish(tuple(imports.values()), path):
+                    config.save(path=path, _migration_document=document)
+            except OSError, TemplateSaveError:
+                logger.opt(exception=True).warning("Template migration failed; config_file={!s}", path)
+                # The replacement may have succeeded before reporting an error.
+                return json.loads(path.read_text(encoding="utf-8"))
+        if startup and config.users:
+            referenced = {user.template.file_id for user in config.users}
+            if all(is_template_id(name) for name in referenced):
+                prune_orphan_templates(directory, referenced)
+    return document
 
 
 def export_config_schema() -> None:
@@ -95,15 +183,18 @@ def export_config_schema() -> None:
         CONFIG_SCHEMA_FILE.write_text(json.dumps(Config.model_json_schema()), encoding="utf-8")
 
 
-def ensure_config_ready() -> None:
+def load_runtime_config(*, startup: bool = False) -> Config:
     if not CONFIG_FILE.is_file():
         raise ConfigNotFound(f"Config file not found: {CONFIG_FILE}")
 
     try:
-        cfg = Config.load()
+        return Config.load(startup=startup)
     except Exception as exc:
         raise ConfigParseFailed("Failed to load config file") from exc
 
+
+def ensure_config_ready() -> None:
+    cfg = load_runtime_config()
     if len(cfg.users) == 0:
         raise NoUsersConfigured("No users configured")
 

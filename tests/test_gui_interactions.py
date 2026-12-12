@@ -115,7 +115,8 @@ def test_empty_image_preview_opens_file_picker_from_config_editor(
         button.click()
 
         assert editor.user_detail_card.value(("_template_source",)) == str(selected_image)
-        assert editor.user_detail_card.value(("template", "file_id")) == "selected"
+        assert ("template", "file_id") not in editor.user_detail_card.adapters
+        assert editor.user_detail_card.value(("template", "alias")) == selected_image.stem
     finally:
         editor.close()
         editor.deleteLater()

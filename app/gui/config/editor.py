@@ -1,13 +1,13 @@
-import json
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, cast, override
+from typing import Any, override
 
 from PySide6.QtCore import Qt, QThread, Signal, Slot
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QMessageBox, QSplitter, QStackedWidget, QVBoxLayout, QWidget
 from qfluentwidgets import BodyLabel, InfoBar, InfoBarPosition, ListWidget, PrimaryPushButton, PushButton, SubtitleLabel
 
+from app.config import read_config_document
 from app.const import CONFIG_FILE, TEMPLATES_DIR
 from app.i18n import lang, tr
 from app.log import logger
@@ -29,6 +29,27 @@ def _unchanged_purchase_issue(issue: ValidationIssue, previous: RawValue, value:
     mode = value.get("type")
     active = mode == "max_charges" or (mode == "charges" and child == "retain_droplets")
     return active and previous.get(child) == value.get(child)
+
+
+class _LoadThread(QThread):
+    def __init__(self, config_file: Path, templates_dir: Path, parent: QWidget, *, startup: bool) -> None:
+        super().__init__(parent)
+        self.config_file = config_file
+        self.templates_dir = templates_dir
+        self.startup = startup
+        self.document: dict[str, RawValue] | None = None
+
+    @override
+    def run(self) -> None:
+        try:
+            loaded = read_config_document(self.config_file, self.templates_dir, startup=self.startup)
+            if "users" in loaded and (
+                not isinstance(loaded["users"], list) or any(not isinstance(user, dict) for user in loaded["users"])
+            ):
+                raise ValueError("Configuration users must be an array of objects")
+            self.document = loaded
+        except Exception:
+            logger.exception("Failed to read GUI configuration; config_file={!s}", self.config_file)
 
 
 class _SaveThread(QThread):
@@ -59,6 +80,7 @@ class ConfigEditorWidget(QWidget):
         self.config_file = CONFIG_FILE if config_file is None else config_file
         self.templates_dir = TEMPLATES_DIR if templates_dir is None else templates_dir
         self._thread: _SaveThread | None = None
+        self._loader: _LoadThread | None = None
         self._callback: Callable[[SaveResult], None] | None = None
         self._show_save_message = True
         self._issues: tuple[ValidationIssue, ...] = ()
@@ -66,13 +88,14 @@ class ConfigEditorWidget(QWidget):
         self._load_error: str | None = None
         self.session = ConfigEditSession()
         self._build_layout()
-        self.reload_from_disk()
+        self.reload_from_disk(startup=True)
         if app := QApplication.instance():
             app.aboutToQuit.connect(self.finish_pending_save)
 
     @property
     def is_saving(self) -> bool:
-        return self._thread is not None
+        # Migration can commit a configuration, so the same action gate must cover both workers.
+        return self._thread is not None or self._loader is not None
 
     def _build_layout(self) -> None:
         root = QVBoxLayout(self)
@@ -126,24 +149,33 @@ class ConfigEditorWidget(QWidget):
         self.reload_button.clicked.connect(self.reload_from_disk)
         root.addWidget(self.reload_button)
 
-    def reload_from_disk(self) -> None:
+    def reload_from_disk(self, *, startup: bool = False) -> None:
         if self.is_saving:
             return
-        raw: dict[str, RawValue] | None = None
         self._load_error = None
-        try:
-            if self.config_file.exists():
-                loaded = json.loads(self.config_file.read_text(encoding="utf-8"))
-                if not isinstance(loaded, dict):
-                    raise ValueError("Configuration root must be an object")
-                if "users" in loaded and (
-                    not isinstance(loaded["users"], list) or any(not isinstance(user, dict) for user in loaded["users"])
-                ):
-                    raise ValueError("Configuration users must be an array of objects")
-                raw = cast("dict[str, RawValue]", loaded)
-        except Exception:
-            logger.exception("Failed to read GUI configuration; config_file={!s}", self.config_file)
+        if not self.config_file.exists():
+            self._bind_document(None)
+            return
+        self.editing_host.setEnabled(False)
+        self.reload_button.hide()
+        self._loader = _LoadThread(self.config_file, self.templates_dir, self, startup=startup)
+        self._loader.finished.connect(self._finish_load)
+        self._refresh_status()
+        self._loader.start()
+
+    @Slot()
+    def _finish_load(self) -> None:
+        loader = self._loader
+        if loader is None:
+            return
+        loader.wait()
+        self._loader = None
+        loader.deleteLater()
+        if loader.document is None:
             self._load_error = tr("config.load.read_failed")
+        self._bind_document(loader.document)
+
+    def _bind_document(self, raw: dict[str, RawValue] | None) -> None:
         self.session = ConfigEditSession(raw)
         self._issues = ()
         self.global_form.bind(self.session.globals)
@@ -320,10 +352,6 @@ class ConfigEditorWidget(QWidget):
             if callback:
                 callback(result)
             return
-        for user in self.session.users:
-            source = str(user.fields[("_template_source",)] or "").strip()
-            if source and not str(user.fields[("template", "file_id")] or "").strip():
-                self.session.set_value(user.key, ("template", "file_id"), Path(source).stem)
         self._callback = callback
         self._show_save_message = show_message
         self._thread = _SaveThread(self.session.snapshot(), self.config_file, self.templates_dir, self)
@@ -347,7 +375,7 @@ class ConfigEditorWidget(QWidget):
         self._issues = result.issues
         self._issue_index = 0
         if result.success:
-            self.session.accept_saved()
+            self.session.accept_saved(thread.snapshot)
         self.global_form.bind(self.session.globals)
         if self.session.selected_key is not None:
             self.select_user(self.session.selected_key)
@@ -378,6 +406,8 @@ class ConfigEditorWidget(QWidget):
 
     @Slot()
     def finish_pending_save(self) -> None:
+        if self._loader is not None:
+            self._finish_load()
         if self._thread is not None:
             self._thread.wait()
             self._finish_save()
