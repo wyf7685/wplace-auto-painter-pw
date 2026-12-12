@@ -58,32 +58,54 @@ def _save(session: ConfigEditSession, config_file: Path, templates_dir: Path) ->
     return save_session(session.snapshot(), config_file=config_file, templates_dir=templates_dir)
 
 
-def test_migrate_shared_legacy_images_preserves_aliases(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("with_images", [True, False])
+def test_migrate_shared_legacy_images_preserves_aliases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_images: bool
+) -> None:
     directory = tmp_path / "images"
     directory.mkdir()
     data = _png()
     digest = sha256(data).hexdigest()
     path = tmp_path / "config.json"
     users = []
+    templates = []
     for name in ("old", "renamed", "cleared"):
-        (directory / f"{name}.png").write_bytes(data)
+        if with_images:
+            (directory / f"{name}.png").write_bytes(data)
         template = {"file_id": name, "coords": {"tlx": 1, "tly": 2, "pxx": 3, "pxy": 4}}
         if name != "old":
             template["alias"] = "Custom" if name == "renamed" else None
+        templates.append(template)
         users.append({"identifier": name, "credentials": {"token": "test"}, "template": template})
-    path.write_text(json.dumps({"users": users}), encoding="utf-8")
+    document = {"users": users, "extension": {"keep": True}}
+    path.write_text(json.dumps(document), encoding="utf-8")
     monkeypatch.setattr(config_module, "CONFIG_FILE", path)
     monkeypatch.setattr(config_module, "TEMPLATES_DIR", directory)
     config = Config.load()
     assert [user.template.alias for user in config.users] == ["old", "Custom", None]
-    assert {user.template.file_id for user in config.users} == {digest}
-    assert (directory / f"{digest}.png").read_bytes() == data
-    assert (directory / "old.png").read_bytes() == data
-    saved = json.loads(path.read_text(encoding="utf-8"))
-    assert {user["template"]["file_id"] for user in saved["users"]} == {digest}
-    assert config_module.read_config_document(path, directory) == saved
+    templates[0]["alias"] = "old"
+    if with_images:
+        for template in templates:
+            template["file_id"] = digest
+        assert (directory / f"{digest}.png").read_bytes() == data
+        assert (directory / "old.png").read_bytes() == data
+    assert [user.template.file_id for user in config.users] == [template["file_id"] for template in templates]
+    assert json.loads(path.read_text(encoding="utf-8")) == document
+    before = path.stat().st_mtime_ns
+    assert config_module.read_config_document(path, directory) == document
+    assert path.stat().st_mtime_ns == before
 
 
+@pytest.fixture(params=[True, False], ids=["link", "fallback"])
+def publication(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    def unsupported(_stage: Path, _destination: Path) -> None:
+        raise OSError(errno.ENOTSUP, "Hard links unavailable")
+
+    if not request.param:
+        monkeypatch.setattr(os, "link", unsupported)
+
+
+@pytest.mark.usefixtures("publication")
 @pytest.mark.parametrize("old_id", ["", "previous"])
 def test_save_uses_content_id_on_snapshot_only(tmp_path: Path, old_id: str) -> None:
     source = tmp_path / "new-template.png"
@@ -200,6 +222,7 @@ def test_selected_area_must_intersect_template_dimensions(tmp_path: Path) -> Non
     assert not config_file.exists()
 
 
+@pytest.mark.usefixtures("publication")
 def test_config_replace_failure_removes_new_template_target(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -208,17 +231,18 @@ def test_config_replace_failure_removes_new_template_target(
     source.write_bytes(_png())
     config_file = tmp_path / "config.json"
     templates_dir = tmp_path / "templates"
-    replace = config_module.os.replace
+    target = templates_dir / f"{sha256(source.read_bytes()).hexdigest()}.png"
 
     def fail_config_replace(source_path: str | Path, destination: str | Path) -> None:
-        if Path(destination) == config_file:
-            raise OSError("config replace blocked")
-        replace(source_path, destination)
+        assert Path(source_path).is_file()
+        assert Path(destination) == config_file
+        assert target.read_bytes() == source.read_bytes()
+        raise OSError("config replace blocked")
 
-    monkeypatch.setattr(config_module.os, "replace", fail_config_replace)
+    monkeypatch.setattr(os, "replace", fail_config_replace)
     result = _save(_session(file_id="new", source=source), config_file, templates_dir)
 
-    assert not result.success
+    assert "config replace blocked" in result.issues[0].message
     assert not config_file.exists()
     assert not templates_dir.exists()
 
@@ -567,6 +591,7 @@ def test_failure_after_config_replace_keeps_referenced_image(
     assert target.read_bytes() == image
 
 
+@pytest.mark.usefixtures("publication")
 def test_collision_during_install_never_overwrites_or_removes_other_image(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -643,37 +668,6 @@ def test_config_failure_rolls_back_only_new_content(tmp_path: Path, monkeypatch:
     assert set(templates_dir.iterdir()) == {reused, legacy}
     assert reused.read_bytes() == image
     assert legacy.read_bytes() == _png(1, 1)
-
-
-@pytest.mark.parametrize("scenario", ["success", "collision", "rollback"])
-def test_import_without_hard_links(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str) -> None:
-    source = tmp_path / "source.png"
-    source.write_bytes(_png())
-    directory = tmp_path / "templates"
-    target = directory / f"{sha256(_png()).hexdigest()}.png"
-    config = tmp_path / "config.json"
-
-    def unsupported(stage: Path, destination: Path) -> None:
-        assert stage.read_bytes() == _png()
-        if scenario == "collision":
-            destination.write_bytes(b"other")
-        raise OSError(errno.ENOTSUP, "Hard links unavailable")
-
-    def fail_replace(source: Path, destination: Path) -> None:
-        assert Path(destination) == config
-        assert Path(source).is_file()
-        raise OSError(errno.ENOSPC, "Disk full")
-
-    monkeypatch.setattr(os, "link", unsupported)
-    if scenario == "rollback":
-        monkeypatch.setattr(os, "replace", fail_replace)
-    result = _save(_session(file_id="", source=source), config, directory)
-    assert result.success == config.exists() == (scenario == "success")
-    if scenario == "rollback":
-        assert not directory.exists()
-    else:
-        assert list(directory.iterdir()) == [target]
-        assert target.read_bytes() == (_png() if scenario == "success" else b"other")
 
 
 @pytest.mark.parametrize("code", [errno.ENOSPC, errno.EROFS])

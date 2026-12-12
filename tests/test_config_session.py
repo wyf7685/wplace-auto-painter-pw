@@ -43,28 +43,6 @@ def _raw(*users: dict[str, RawValue]) -> dict[str, RawValue]:
     }
 
 
-def test_legacy_template_migration_preserves_unknown_fields_and_cleared_aliases(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    path = tmp_path / "config.json"
-    raw = _raw(_user("old"), _user("cleared"))
-    raw["extension"] = {"keep": True}
-    document = json.loads(json.dumps(raw))
-    document["users"][1]["template"]["alias"] = None
-    path.write_text(json.dumps(document), encoding="utf-8")
-    monkeypatch.setattr(config_module, "CONFIG_FILE", path)
-    monkeypatch.setattr(config_module.Config, "_cache", None)
-
-    config = config_module.Config.load()
-    assert config.users[0].template.alias == "template-old"
-    assert config.users[1].template.alias is None
-    document["users"][0]["template"]["alias"] = "template-old"
-    assert json.loads(path.read_text(encoding="utf-8")) == document
-    before = path.stat().st_mtime_ns
-    assert config_module.read_config_document(path) == document
-    assert path.stat().st_mtime_ns == before
-
-
 def test_incomplete_legacy_draft_is_not_rewritten(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
     contents = json.dumps({"users": [{"template": {"file_id": "legacy"}}]})

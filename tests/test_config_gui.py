@@ -2,7 +2,7 @@ import hashlib
 import json
 import os
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import cast
@@ -26,6 +26,7 @@ from app.gui.config.form import ConfigForm
 from app.gui.config.help_hint import HelpHintButton
 from app.gui.config.persistence import SaveResult
 from app.gui.config.session import ConfigEditSession
+from app.gui.config.template_preview import TemplatePreview
 from app.i18n import Lang, tr
 from app.schemas import PurchaseMaxChargeConfig
 from app.schemas.fields import FieldPath
@@ -85,6 +86,28 @@ def _save(editor: ConfigEditorWidget, *, show_message: bool = False) -> SaveResu
     return results[0]
 
 
+def _wait_until(ready: Callable[[], bool]) -> None:
+    for _ in range(250):
+        if ready():
+            return
+        QTest.qWait(20)
+    pytest.fail(f"Timed out waiting for {ready}")
+
+
+def _reload(editor: ConfigEditorWidget) -> None:
+    editor.reload_from_disk()
+    _wait_until(lambda: not editor.is_saving)
+
+
+def _preview_image(preview: TemplatePreview) -> QImage:
+    for _ in range(250):
+        pixmap = preview.image.pixmap()
+        if pixmap is not None and not pixmap.isNull():
+            return pixmap.toImage()
+        QTest.qWait(20)
+    pytest.fail(preview.image.text())
+
+
 def test_browse_template_source_fills_only_empty_file_id(
     config_editor: tuple[QApplication, ConfigEditorWidget], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -117,15 +140,7 @@ def test_template_preview_tracks_crop_alias_saved_image_and_user(
     app.processEvents()
     assert preview.image.isVisible()
 
-    def wait_for_image() -> QImage:
-        for _ in range(250):
-            pixmap = preview.image.pixmap()
-            if pixmap is not None and not pixmap.isNull():
-                return pixmap.toImage()
-            QTest.qWait(20)
-        pytest.fail(preview.image.text())
-
-    image = wait_for_image()
+    image = _preview_image(preview)
     assert image.width() == image.height() * 2
     assert image.pixelColor(0, 0).name() == "#ff0000"
     form.scroll_area.ensureWidgetVisible(preview.image)
@@ -139,13 +154,12 @@ def test_template_preview_tracks_crop_alias_saved_image_and_user(
     saved = json.loads(editor.config_file.read_text(encoding="utf-8"))["users"][0]["template"]
     assert saved["file_id"] == digest
     assert saved["alias"] == "Red tile"
-    editor.reload_from_disk()
-    editor.finish_pending_save()
+    _reload(editor)
     first = editor.session.users[0].key
     editor.select_user(first)
     assert not editor.has_unsaved_changes()
     assert form.value(("template", "alias")) == "Red tile"
-    assert wait_for_image().pixelColor(0, 0).name() == "#ff0000"
+    assert _preview_image(preview).pixelColor(0, 0).name() == "#ff0000"
     replacement = tmp_path / "blue.png"
     blue = QImage(20, 800, QImage.Format.Format_ARGB32)
     blue.fill(Qt.GlobalColor.blue)
@@ -153,14 +167,10 @@ def test_template_preview_tracks_crop_alias_saved_image_and_user(
     form.set_value(("_template_source",), str(replacement))
     form.set_value(("selected_area",), "")
     assert form.value(("template", "alias")) == "Red tile"
-    assert wait_for_image().pixelColor(0, 0).name() == "#0000ff"
+    assert _preview_image(preview).pixelColor(0, 0).name() == "#0000ff"
     assert preview.image.height() <= 200
     form.set_value(("selected_area",), "20,0,1,1")
-    for _ in range(250):
-        if preview.image.text() == tr("config.template_preview.outside"):
-            break
-        QTest.qWait(20)
-    assert preview.image.text() == tr("config.template_preview.outside")
+    _wait_until(lambda: preview.image.text() == tr("config.template_preview.outside"))
     editor.select_user(editor.session.add_user().key)
     assert not form.value(("template", "alias"))
     assert preview.image.text() == tr("config.template_preview.empty")
@@ -188,8 +198,7 @@ def test_nondefault_paint_mode_survives_switch_save_and_reload(
     assert _save(editor).success
     payload = json.loads(editor.config_file.read_text(encoding="utf-8"))
     assert payload["users"][0]["paint_input_mode"] == "space_drag_retrace"
-    editor.reload_from_disk()
-    editor.finish_pending_save()
+    _reload(editor)
     editor.select_user(editor.session.users[0].key)
     assert editor.user_detail_card.value(("paint_input_mode",)) == "space_drag_retrace"
 
@@ -310,8 +319,7 @@ def test_loaded_user_missing_required_field_blocks_save_until_corrected(
     del parent[path[-1]]
     original = json.dumps(raw)
     editor.config_file.write_text(original, encoding="utf-8")
-    editor.reload_from_disk()
-    editor.finish_pending_save()
+    _reload(editor)
     form = editor.user_detail_card
     control = cast("LineEdit", form.adapters[path].control)
     assert control.text() == ""
@@ -355,8 +363,7 @@ def test_unchanged_purchase_target_survives_save_and_reload(
         ],
     }
     editor.config_file.write_text(json.dumps(raw), encoding="utf-8")
-    editor.reload_from_disk()
-    editor.finish_pending_save()
+    _reload(editor)
     purchase = cast("PurchaseAdapter", editor.user_detail_card.adapters[("auto_purchase",)])
     expected_text = "" if target is None else str(target)
     assert purchase.target.text() == expected_text
@@ -368,8 +375,7 @@ def test_unchanged_purchase_target_survives_save_and_reload(
     assert isinstance(saved.users[0].auto_purchase, PurchaseMaxChargeConfig)
     assert saved.users[0].auto_purchase.target_max == target
     assert not editor.has_unsaved_changes()
-    editor.reload_from_disk()
-    editor.finish_pending_save()
+    _reload(editor)
     assert purchase.target.text() == expected_text
     assert not editor.has_unsaved_changes()
 
@@ -556,8 +562,7 @@ def test_identifier_conflicts_refresh_related_users_without_discarding_other_err
 def test_unknown_enum_is_preserved_and_reported(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
     _, editor = config_editor
     editor.config_file.write_text(json.dumps({"users": [{"paint_input_mode": "future-mode"}]}), encoding="utf-8")
-    editor.reload_from_disk()
-    editor.finish_pending_save()
+    _reload(editor)
     form = editor.user_detail_card
     assert form.value(("paint_input_mode",)) == "future-mode"
     result = _save(editor)
@@ -572,8 +577,7 @@ def test_corrupt_config_is_read_only_until_reload(
 ) -> None:
     app, editor = config_editor
     editor.config_file.write_text("{", encoding="utf-8")
-    editor.reload_from_disk()
-    editor.finish_pending_save()
+    _reload(editor)
     assert not editor.editing_host.isEnabled()
     finished: list[SaveResult] = []
     callbacks: list[SaveResult] = []
@@ -792,18 +796,14 @@ def test_migration_keeps_editor_responsive(
         assert entered.wait(5)
         ticks = []
         QTimer.singleShot(0, lambda: ticks.append(True))
-        QTest.qWait(20)
-        assert ticks
+        _wait_until(lambda: bool(ticks))
         assert not editor.editing_host.isEnabled()
         results: list[SaveResult] = []
         editor.request_save(results.append, show_message=False)
         assert results[0].error == tr("config.save.busy")
     finally:
         release.set()
-    for _ in range(250):
-        if not editor.is_saving:
-            break
-        QTest.qWait(20)
+    _wait_until(lambda: not editor.is_saving)
     assert editor.editing_host.isEnabled()
     assert editor.session.users[0].fields[("template", "file_id")] == digest
     assert (editor.templates_dir / f"{digest}.png").read_bytes() == source.read_bytes()
@@ -833,12 +833,8 @@ def test_preview_rejects_nonregular_files(
     monkeypatch.setattr(Path, "read_bytes", guarded_read)
     preview = editor.user_detail_card.preview
     preview.set_source(path, None)
-    for _ in range(250):
-        if preview.image.text() == tr("config.save.template_read_failed"):
-            break
-        QTest.qWait(20)
+    _wait_until(lambda: preview.image.text() == tr("config.save.template_read_failed"))
     assert not reads
-    assert preview.image.text() == tr("config.save.template_read_failed")
 
 
 def test_preview_coalesces_pending_images(
@@ -863,20 +859,15 @@ def test_preview_coalesces_pending_images(
 
     monkeypatch.setattr(Path, "read_bytes", held_read)
     try:
-        preview.set_source(paths[0], None)
-        QTest.qWait(250)
-        assert entered.wait(5)
-        for path in paths[1:]:
-            preview.set_source(path, (0, 0, 10, 5))
-            QTest.qWait(250)
+        for index, path in enumerate(paths):
+            preview.set_source(path, None if index == 0 else (0, 0, 10, 5))
+            # Deliver each debounce timeout while the first read is still blocked.
+            preview._timer.stop()
+            preview._timer.timeout.emit()
+            if index == 0:
+                assert entered.wait(5)
     finally:
         release.set()
-    for _ in range(250):
-        pixmap = preview.image.pixmap()
-        if pixmap is not None and not pixmap.isNull():
-            assert pixmap.width() == pixmap.height() * 2
-            break
-        QTest.qWait(20)
-    else:
-        pytest.fail(preview.image.text())
+    image = _preview_image(preview)
+    assert image.width() == image.height() * 2
     assert reads == [paths[0], paths[-1]]
