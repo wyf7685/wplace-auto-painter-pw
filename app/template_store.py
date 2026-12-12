@@ -7,12 +7,41 @@ lazy import os
 lazy import tempfile
 lazy from collections.abc import Generator
 lazy from contextlib import suppress
-lazy from hashlib import sha256
 lazy from pathlib import Path
+lazy from uuid import UUID, uuid4
 
 lazy from bot7685_ext.wplace import template_dimensions
 
 lazy from app.log import logger
+
+
+def is_template_id(name: str) -> bool:
+    try:
+        parsed = UUID(name)
+        return parsed.version == 4 and str(parsed) == name
+    except ValueError:
+        return False
+
+
+def prune_orphan_templates(directory: Path, referenced: set[str]) -> None:
+    """Prune unreferenced UUID images before any painter can hold an older configuration."""
+    if not directory.is_dir(follow_symlinks=False) or directory.is_junction():
+        return
+    try:
+        # A legacy filename can be a link to a managed image.
+        live = {(directory / f"{name}.png").resolve(strict=True) for name in referenced}
+        root = directory.resolve(strict=True)
+        for path in root.iterdir():
+            if path in live or path.suffix != ".png" or not is_template_id(path.stem):
+                continue
+            if not path.is_file(follow_symlinks=False):
+                continue
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.opt(exception=exc).warning("Cannot remove orphan template; path={!s}", path)
+    except OSError as exc:
+        logger.opt(exception=exc).warning("Cannot scan orphan templates; directory={!s}", directory)
 
 
 def read_image(path: Path) -> bytes:
@@ -39,12 +68,7 @@ class TemplatePlan:
 
     @classmethod
     def from_content(cls, directory: Path, user_key: str, data: bytes) -> TemplatePlan:
-        return cls(directory / f"{sha256(data).hexdigest()}.png", user_key, data)
-
-    def matches_target(self, cached: TemplatePlan | None = None) -> bool:
-        if not self.target.is_file(follow_symlinks=False):
-            return False
-        return cached is self if cached is not None else self.target.read_bytes() == self.data
+        return cls(directory / f"{uuid4()}.png", user_key, data)
 
 
 def _config_identity(path: Path) -> tuple[int, int] | None:
@@ -177,16 +201,12 @@ class TemplateTransaction:
 
     def install(self) -> None:
         for change in self.changes:
-            template = change.template
             try:
-                try:
-                    change.publish()
-                except FileExistsError:
-                    change.attempted = False
-                    if not template.matches_target():
-                        raise
+                change.publish()
             except Exception as exc:
-                raise TemplateSaveError(template, exc) from exc
+                if isinstance(exc, FileExistsError):
+                    change.attempted = False
+                raise TemplateSaveError(change.template, exc) from exc
 
     def rollback(self) -> list[str]:
         errors: list[str] = []

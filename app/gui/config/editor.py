@@ -32,16 +32,17 @@ def _unchanged_purchase_issue(issue: ValidationIssue, previous: RawValue, value:
 
 
 class _LoadThread(QThread):
-    def __init__(self, config_file: Path, templates_dir: Path, parent: QWidget) -> None:
+    def __init__(self, config_file: Path, templates_dir: Path, parent: QWidget, *, startup: bool) -> None:
         super().__init__(parent)
         self.config_file = config_file
         self.templates_dir = templates_dir
+        self.startup = startup
         self.document: dict[str, RawValue] | None = None
 
     @override
     def run(self) -> None:
         try:
-            loaded = read_config_document(self.config_file, self.templates_dir)
+            loaded = read_config_document(self.config_file, self.templates_dir, startup=self.startup)
             if "users" in loaded and (
                 not isinstance(loaded["users"], list) or any(not isinstance(user, dict) for user in loaded["users"])
             ):
@@ -87,7 +88,7 @@ class ConfigEditorWidget(QWidget):
         self._load_error: str | None = None
         self.session = ConfigEditSession()
         self._build_layout()
-        self.reload_from_disk()
+        self.reload_from_disk(startup=True)
         if app := QApplication.instance():
             app.aboutToQuit.connect(self.finish_pending_save)
 
@@ -148,7 +149,7 @@ class ConfigEditorWidget(QWidget):
         self.reload_button.clicked.connect(self.reload_from_disk)
         root.addWidget(self.reload_button)
 
-    def reload_from_disk(self) -> None:
+    def reload_from_disk(self, *, startup: bool = False) -> None:
         if self.is_saving:
             return
         self._load_error = None
@@ -157,7 +158,7 @@ class ConfigEditorWidget(QWidget):
             return
         self.editing_host.setEnabled(False)
         self.reload_button.hide()
-        self._loader = _LoadThread(self.config_file, self.templates_dir, self)
+        self._loader = _LoadThread(self.config_file, self.templates_dir, self, startup=startup)
         self._loader.finished.connect(self._finish_load)
         self._refresh_status()
         self._loader.start()

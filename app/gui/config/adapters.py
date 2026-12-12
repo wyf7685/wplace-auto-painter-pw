@@ -58,6 +58,8 @@ class FieldAdapter(QWidget):
             control.textChanged.connect(self._text_changed)
         else:
             control = LineEdit()
+            if spec.kind == FieldKind.SOURCE:
+                control.setReadOnly(True)
             control.textChanged.connect(self._text_changed)
         self.control = control
         self.control.setObjectName("configField." + ".".join(spec.path))

@@ -23,7 +23,6 @@ class UserDetailCard(ConfigForm):
         super().__init__(USER_FIELD_GROUPS, parent)
         self._templates_dir = templates_dir
         self._file_id = ""
-        self._source_name = ""
         self.preview = TemplatePreview(self)
         self._group_layouts[FieldGroup.TEMPLATE].addRow(self.preview)
         self.field_changed.connect(self._preview_changed)
@@ -34,7 +33,6 @@ class UserDetailCard(ConfigForm):
         raw_id = values.get(("template", "file_id"))
         self._file_id = raw_id if isinstance(raw_id, str) else ""
         super().bind(values)
-        self._source_name = Path(str(self.value(("_template_source",)) or "")).stem
         self._refresh_preview()
 
     def _image_path(self) -> Path | None:
@@ -56,12 +54,10 @@ class UserDetailCard(ConfigForm):
 
     def _preview_changed(self, path: FieldPath, value: RawValue) -> None:
         if path in {("_template_source",), ("selected_area",)}:
-            if path == ("_template_source",):
-                previous = self._source_name
-                self._source_name = Path(str(value or "").strip()).stem
-                alias = str(self.value(("template", "alias")) or "").strip()
-                if not alias or alias == previous:
-                    self.set_value(("template", "alias"), self._source_name)
+            if path == ("_template_source",) and not str(self.value(("template", "alias")) or "").strip():
+                source = str(value or "").strip()
+                if source:
+                    self.set_value(("template", "alias"), Path(source).stem)
             self._refresh_preview()
 
     def _refresh_preview(self) -> None:

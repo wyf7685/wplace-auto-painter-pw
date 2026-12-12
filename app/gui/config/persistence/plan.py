@@ -33,9 +33,8 @@ def _read_image(path: Path, user_key: str) -> bytes | ValidationIssue:
 
 
 def build_save_plan(snapshot: ConfigEditSession, templates_dir: Path) -> SavePlan | SaveResult:
-    # Resolve all imports first: a user without a source may reference a later import.
-    sources: dict[Path, TemplatePlan] = {}
-    imports: dict[Path, TemplatePlan] = {}
+    sources: dict[Path, bytes] = {}
+    imports: list[TemplatePlan] = []
     dimensions: dict[Path, tuple[int, int]] = {}
     issues: list[ValidationIssue] = []
     for draft in snapshot.users:
@@ -43,28 +42,24 @@ def build_save_plan(snapshot: ConfigEditSession, templates_dir: Path) -> SavePla
         if not source:
             continue
         path = Path(source)
-        if path in sources:
-            draft.fields[("template", "file_id")] = sources[path].target.stem
-            continue
-        data = _read_image(path, draft.key)
-        if isinstance(data, ValidationIssue):
-            issues.append(data)
-            continue
-        plan = TemplatePlan.from_content(templates_dir, draft.key, data)
-        target = plan.target
-        previous = imports.get(target)
-        if previous is None:
+        if path not in sources:
+            data = _read_image(path, draft.key)
+            if isinstance(data, ValidationIssue):
+                issues.append(data)
+                continue
             size = image_dimensions(data)
             if size is None:
                 issues.append(ValidationIssue(draft.key, ("_template_source",), tr("config.save.template_invalid")))
                 continue
-            dimensions[target] = size
-            imports[target] = plan
-        elif previous.data != data:
+            dimensions[path] = size
+            sources[path] = data
+        plan = TemplatePlan.from_content(templates_dir, draft.key, sources[path])
+        if plan.target.exists(follow_symlinks=False) or plan.target in dimensions:
             issues.append(ValidationIssue(draft.key, ("_template_source",), tr("config.save.template_import_conflict")))
             continue
-        sources[path] = imports[target]
-        draft.fields[("template", "file_id")] = target.stem
+        imports.append(plan)
+        dimensions[plan.target] = dimensions[path]
+        draft.fields[("template", "file_id")] = plan.target.stem
 
     if issues:
         return SaveResult(tuple(issues))
@@ -72,27 +67,8 @@ def build_save_plan(snapshot: ConfigEditSession, templates_dir: Path) -> SavePla
     if not validated.success or validated.config is None:
         return SaveResult(validated.issues or (ValidationIssue(None, (), tr("config.save.validation_failed")),))
 
-    pending: list[TemplatePlan] = []
-    for target, template in imports.items():
-        try:
-            if not target.exists(follow_symlinks=False):
-                pending.append(template)
-            elif not template.matches_target(sources.get(target)):
-                issues.append(
-                    ValidationIssue(
-                        template.import_user_key, ("_template_source",), tr("config.save.template_import_conflict")
-                    )
-                )
-        except OSError as exc:
-            logger.opt(exception=exc).error("Failed to compare template image; path={!s}", target)
-            issues.append(
-                ValidationIssue(template.import_user_key, ("_template_source",), tr("config.save.template_read_failed"))
-            )
-
     for draft, user in zip(snapshot.users, validated.config.users, strict=True):
         target = templates_dir / f"{user.template.file_id}.png"
-        if target in sources and target not in dimensions:
-            dimensions[target] = dimensions[sources[target].target]
         if target not in dimensions:
             data = _read_image(target, draft.key)
             if isinstance(data, ValidationIssue):
@@ -117,4 +93,4 @@ def build_save_plan(snapshot: ConfigEditSession, templates_dir: Path) -> SavePla
             )
     if issues:
         return SaveResult(tuple(issues))
-    return SavePlan(validated.config, tuple(pending))
+    return SavePlan(validated.config, tuple(imports))

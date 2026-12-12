@@ -27,7 +27,7 @@ MAX_EXPANSION_RATIO = 12
 
 def _proxy_from_config() -> str | None:
     try:
-        return Config.load().proxy
+        return Config.settings().proxy
     except Exception:
         return None
 

@@ -1,4 +1,3 @@
-import hashlib
 import json
 import os
 import threading
@@ -6,6 +5,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import cast
+from uuid import UUID, uuid4
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -108,7 +108,26 @@ def _preview_image(preview: TemplatePreview) -> QImage:
     pytest.fail(preview.image.text())
 
 
-def test_browse_template_source_fills_only_empty_file_id(
+def test_only_initial_load_prunes_templates(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path
+) -> None:
+    _, editor = config_editor
+    _valid_user(editor, tmp_path)
+    assert _save(editor).success
+    orphan = editor.templates_dir / f"{uuid4()}.png"
+    _image(orphan)
+    _reload(editor)
+    assert orphan.exists()
+    restarted = ConfigEditorWidget(config_file=editor.config_file, templates_dir=editor.templates_dir)
+    try:
+        _wait_until(lambda: not restarted.is_saving)
+        assert not orphan.exists()
+    finally:
+        restarted.finish_pending_save()
+        restarted.deleteLater()
+
+
+def test_browse_template_source_fills_only_empty_alias(
     config_editor: tuple[QApplication, ConfigEditorWidget], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _, editor = config_editor
@@ -116,6 +135,11 @@ def test_browse_template_source_fills_only_empty_file_id(
     _image(path)
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_args, **_kwargs: (str(path), ""))
     form = editor.user_detail_card
+    source = form.adapters[("_template_source",)].control
+    assert isinstance(source, LineEdit)
+    assert source.isReadOnly()
+    QTest.keyClicks(source, "manual.png")
+    assert not source.text()
     button = form.adapters[("_template_source",)].action_button
     assert button is not None
     button.click()
@@ -123,6 +147,13 @@ def test_browse_template_source_fills_only_empty_file_id(
     assert ("template", "file_id") not in form.adapters
     assert not editor.session.users[0].fields[("template", "file_id")]
     assert form.value(("template", "alias")) == path.stem
+    assert editor.session.users[0].fields[("template", "alias")] == path.stem
+    replacement = tmp_path / "replacement.png"
+    _image(replacement)
+    form.set_value(("_template_source",), str(replacement))
+    assert form.value(("template", "alias")) == path.stem
+    form.set_value(("template", "alias"), "  ")
+    form.set_value(("_template_source",), str(path))
     assert editor.session.users[0].fields[("template", "alias")] == path.stem
 
 
@@ -133,7 +164,6 @@ def test_template_preview_tracks_crop_alias_saved_image_and_user(
     form = editor.user_detail_card
     preview = form.preview
     source = _valid_user(editor, tmp_path)
-    digest = hashlib.sha256(source.read_bytes()).hexdigest()
     form.set_value(("template", "alias"), "Red tile")
     form.set_value(("selected_area",), "16,18,12,10")
     form.scroll_area.ensureWidgetVisible(preview.toggle)
@@ -152,7 +182,7 @@ def test_template_preview_tracks_crop_alias_saved_image_and_user(
     assert _save(editor).success
     source.unlink()
     saved = json.loads(editor.config_file.read_text(encoding="utf-8"))["users"][0]["template"]
-    assert saved["file_id"] == digest
+    assert UUID(saved["file_id"]).version == 4
     assert saved["alias"] == "Red tile"
     _reload(editor)
     first = editor.session.users[0].key
@@ -776,9 +806,9 @@ def test_migration_keeps_editor_responsive(
     assert _save(editor).success
     document = json.loads(editor.config_file.read_text("utf-8"))
     template = document["users"][0]["template"]
-    digest = template["file_id"]
+    original_id = template["file_id"]
     legacy = editor.templates_dir / "old.png"
-    (editor.templates_dir / f"{digest}.png").rename(legacy)
+    (editor.templates_dir / f"{original_id}.png").rename(legacy)
     template["file_id"] = "old"
     editor.config_file.write_text(json.dumps(document), encoding="utf-8")
     entered, release = threading.Event(), threading.Event()
@@ -805,8 +835,11 @@ def test_migration_keeps_editor_responsive(
         release.set()
     _wait_until(lambda: not editor.is_saving)
     assert editor.editing_host.isEnabled()
-    assert editor.session.users[0].fields[("template", "file_id")] == digest
-    assert (editor.templates_dir / f"{digest}.png").read_bytes() == source.read_bytes()
+    file_id = editor.session.users[0].fields[("template", "file_id")]
+    assert isinstance(file_id, str)
+    assert UUID(file_id).version == 4
+    assert file_id != original_id
+    assert (editor.templates_dir / f"{file_id}.png").read_bytes() == source.read_bytes()
 
 
 @pytest.mark.parametrize("kind", ["directory", "fifo"])

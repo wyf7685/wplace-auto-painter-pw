@@ -7,7 +7,7 @@ lazy from time import perf_counter
 
 lazy import anyio
 
-lazy from app.config import Config, export_config_schema
+lazy from app.config import Config, export_config_schema, load_runtime_config
 lazy from app.const import APP_NAME, IS_FROZEN, ensure_runtime_directories
 lazy from app.gui import run_gui
 lazy from app.i18n import lang
@@ -49,6 +49,7 @@ def main(startup_marks: list[tuple[str, float]] | None = None) -> None:
 
     with contextlib.suppress(KeyboardInterrupt):
         if args.no_gui and not IS_FROZEN:
+            load_runtime_config(startup=True)
             anyio.run(run_painter)
         else:
             run_gui(ready_file=args.update_ready_file, startup_marks=startup_marks)

@@ -4,12 +4,13 @@ import json
 import os
 import struct
 import zlib
-from hashlib import sha256
 from pathlib import Path
+from uuid import UUID, uuid4
 
 import pytest
 
 import app.config as config_module
+import app.template_store as store
 from app.config import Config
 from app.gui.config.persistence import SaveResult, save_session
 from app.gui.config.session import ConfigEditSession
@@ -58,6 +59,23 @@ def _save(session: ConfigEditSession, config_file: Path, templates_dir: Path) ->
     return save_session(session.snapshot(), config_file=config_file, templates_dir=templates_dir)
 
 
+def test_legacy_migration_preserves_shared_reference(tmp_path: Path) -> None:
+    data = _png()
+    source = tmp_path / "123e4567-e89b-12d3-a456-426614174000.png"
+    source.write_bytes(data)
+    path = tmp_path / "config.json"
+    config = validate_session(_session(file_id=source.stem)).config
+    assert config is not None
+    config.users.append(config.users[0].model_copy(update={"identifier": "second"}))
+    config.save(path=path)
+    document = config_module.read_config_document(path, tmp_path)
+    first, second = document["users"]
+    file_id = first["template"]["file_id"]
+    assert UUID(file_id).version == 4
+    assert second["template"]["file_id"] == file_id
+    assert (tmp_path / f"{file_id}.png").read_bytes() == source.read_bytes() == data
+
+
 @pytest.mark.parametrize("with_images", [True, False])
 def test_migrate_shared_legacy_images_preserves_aliases(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_images: bool
@@ -65,7 +83,6 @@ def test_migrate_shared_legacy_images_preserves_aliases(
     directory = tmp_path / "images"
     directory.mkdir()
     data = _png()
-    digest = sha256(data).hexdigest()
     path = tmp_path / "config.json"
     users = []
     templates = []
@@ -85,9 +102,11 @@ def test_migrate_shared_legacy_images_preserves_aliases(
     assert [user.template.alias for user in config.users] == ["old", "Custom", None]
     templates[0]["alias"] = "old"
     if with_images:
-        for template in templates:
-            template["file_id"] = digest
-        assert (directory / f"{digest}.png").read_bytes() == data
+        for template, user in zip(templates, config.users, strict=True):
+            file_id = user.template.file_id
+            assert UUID(file_id).version == 4
+            template["file_id"] = file_id
+            assert (directory / f"{file_id}.png").read_bytes() == data
         assert (directory / "old.png").read_bytes() == data
     assert [user.template.file_id for user in config.users] == [template["file_id"] for template in templates]
     assert json.loads(path.read_text(encoding="utf-8")) == document
@@ -107,7 +126,7 @@ def publication(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
 
 @pytest.mark.usefixtures("publication")
 @pytest.mark.parametrize("old_id", ["", "previous"])
-def test_save_uses_content_id_on_snapshot_only(tmp_path: Path, old_id: str) -> None:
+def test_save_uses_uuid_on_snapshot_only(tmp_path: Path, old_id: str) -> None:
     source = tmp_path / "new-template.png"
     image = _png()
     source.write_bytes(image)
@@ -115,13 +134,14 @@ def test_save_uses_content_id_on_snapshot_only(tmp_path: Path, old_id: str) -> N
     templates_dir = tmp_path / "templates"
     session = _session(file_id=old_id, source=source, selected_area=(1, 1, 4, 5))
     session.set_value(session.users[0].key, ("template", "alias"), "My image")
-    file_id = sha256(image).hexdigest()
     snapshot = session.snapshot()
 
     result = save_session(snapshot, config_file=config_file, templates_dir=templates_dir)
 
     assert result.success
     assert Config._cache is not None
+    file_id = Config._cache.users[0].template.file_id
+    assert UUID(file_id).version == 4
     assert snapshot.users[0].fields[("template", "file_id")] == file_id
     assert session.users[0].fields[("template", "file_id")] == old_id
     assert (templates_dir / f"{file_id}.png").read_bytes() == image
@@ -131,6 +151,9 @@ def test_save_uses_content_id_on_snapshot_only(tmp_path: Path, old_id: str) -> N
     assert "_template_source" not in saved["users"][0]
     assert saved["users"][0]["selected_area"] == [1, 1, 4, 5]
     assert sorted(path.name for path in templates_dir.iterdir()) == [f"{file_id}.png"]
+    session.accept_saved(snapshot)
+    assert _save(session, config_file, templates_dir).success
+    assert json.loads(config_file.read_text("utf-8"))["users"][0]["template"]["file_id"] == file_id
 
 
 @pytest.mark.parametrize("image", [None, b"not an image"])
@@ -231,11 +254,11 @@ def test_config_replace_failure_removes_new_template_target(
     source.write_bytes(_png())
     config_file = tmp_path / "config.json"
     templates_dir = tmp_path / "templates"
-    target = templates_dir / f"{sha256(source.read_bytes()).hexdigest()}.png"
 
     def fail_config_replace(source_path: str | Path, destination: str | Path) -> None:
         assert Path(source_path).is_file()
         assert Path(destination) == config_file
+        (target,) = templates_dir.glob("*.png")
         assert target.read_bytes() == source.read_bytes()
         raise OSError("config replace blocked")
 
@@ -267,8 +290,8 @@ def test_distinct_images_with_shared_old_id_are_independent(tmp_path: Path) -> N
     saved = json.loads(config_file.read_text("utf-8"))
     for user, source in zip(saved["users"], [first_source, second_source], strict=True):
         content = source.read_bytes()
-        file_id = sha256(content).hexdigest()
-        assert user["template"]["file_id"] == file_id
+        file_id = user["template"]["file_id"]
+        assert UUID(file_id).version == 4
         assert (templates_dir / f"{file_id}.png").read_bytes() == content
 
 
@@ -287,7 +310,7 @@ def test_template_file_id_cannot_traverse_directories(tmp_path: Path, file_id: s
 
 
 @pytest.mark.parametrize("selection_x", [1, 2])
-def test_shared_template_uses_later_import_for_each_users_selection(tmp_path: Path, selection_x: int) -> None:
+def test_shared_source_validates_each_users_selection(tmp_path: Path, selection_x: int) -> None:
     source = tmp_path / "source.png"
     image = _png(2, 2)
     source.write_bytes(image)
@@ -297,8 +320,7 @@ def test_shared_template_uses_later_import_for_each_users_selection(tmp_path: Pa
     original = _png(1, 1)
     target.write_bytes(original)
     config_file = tmp_path / "config.json"
-    file_id = sha256(image).hexdigest()
-    session = _session(file_id=file_id, selected_area=(selection_x, 0, 1, 1))
+    session = _session(file_id="shared", source=source, selected_area=(selection_x, 0, 1, 1))
     importer = session.add_user()
     session.set_value(importer.key, ("identifier",), "import-user")
     session.set_value(importer.key, ("credentials", "token"), "not-a-real-token")
@@ -310,8 +332,9 @@ def test_shared_template_uses_later_import_for_each_users_selection(tmp_path: Pa
 
     if selection_x == 1:
         assert result.success
-        assert (templates_dir / f"{file_id}.png").read_bytes() == image
         saved = json.loads(config_file.read_text("utf-8"))
+        for user in saved["users"]:
+            assert (templates_dir / f"{user['template']['file_id']}.png").read_bytes() == image
         assert [user["selected_area"] for user in saved["users"]] == [[1, 0, 1, 1], [0, 0, 1, 1]]
     else:
         assert not result.success
@@ -332,7 +355,9 @@ def test_later_import_failure_rolls_back_all_attempted_targets(
     templates_dir = tmp_path / "templates"
     templates_dir.mkdir()
     first_target = templates_dir / "first.png"
-    second_target = templates_dir / f"{sha256(second_source.read_bytes()).hexdigest()}.png"
+    first_id, second_id = uuid4(), uuid4()
+    monkeypatch.setattr(store, "uuid4", iter((first_id, second_id)).__next__)
+    second_target = templates_dir / f"{second_id}.png"
     original = b"original first template"
     first_target.write_bytes(original)
     config_file = tmp_path / "config.json"
@@ -408,13 +433,11 @@ def test_link_and_referent_accept_independent_imports(tmp_path: Path, reverse_us
     assert result.success
     assert alias.is_symlink()
     assert alias.read_bytes() == actual.read_bytes() == _png(1, 1)
-    for image in (alias_image, actual_image):
-        assert (templates_dir / f"{sha256(image).hexdigest()}.png").read_bytes() == image
     saved = json.loads(config_file.read_text("utf-8"))
-    assert {user["template"]["file_id"]: user["selected_area"] for user in saved["users"]} == {
-        sha256(alias_image).hexdigest(): [1, 0, 1, 1],
-        sha256(actual_image).hexdigest(): [2, 0, 1, 1],
-    }
+    assert {
+        (templates_dir / f"{user['template']['file_id']}.png").read_bytes(): user["selected_area"]
+        for user in saved["users"]
+    } == {alias_image: [1, 0, 1, 1], actual_image: [2, 0, 1, 1]}
 
 
 @pytest.mark.parametrize("reverse_users", [False, True])
@@ -455,8 +478,11 @@ def test_unchanged_link_uses_original_referent_dimensions(
         assert result.success
         assert alias.read_bytes() == original
         saved = json.loads(config_file.read_text("utf-8"))
-        assert {user["template"]["file_id"] for user in saved["users"]} == {"alias", sha256(replacement).hexdigest()}
-        assert config_file.exists()
+        ids = {user["template"]["file_id"] for user in saved["users"]}
+        assert "alias" in ids
+        (replacement_id,) = ids - {"alias"}
+        assert UUID(replacement_id).version == 4
+        assert (templates_dir / f"{replacement_id}.png").read_bytes() == replacement
 
 
 @pytest.mark.parametrize("reverse_users", [False, True])
@@ -490,13 +516,15 @@ def test_link_import_does_not_supply_referent_selection_dimensions(tmp_path: Pat
 
 
 @pytest.mark.parametrize("entry_kind", ["file", "symlink", "dangling_symlink", "directory"])
-def test_import_rejects_occupied_digest_without_modifying_it(tmp_path: Path, entry_kind: str) -> None:
+def test_import_rejects_occupied_uuid(tmp_path: Path, entry_kind: str, monkeypatch: pytest.MonkeyPatch) -> None:
     templates_dir = tmp_path / "templates"
     templates_dir.mkdir()
     image = _png()
     source = tmp_path / "source.png"
     source.write_bytes(image)
-    target = templates_dir / f"{sha256(image).hexdigest()}.png"
+    occupied = uuid4()
+    monkeypatch.setattr(store, "uuid4", lambda: occupied)
+    target = templates_dir / f"{occupied}.png"
     original = _png(1, 1)
     if entry_kind == "file":
         target.write_bytes(original)
@@ -523,7 +551,7 @@ def test_import_rejects_occupied_digest_without_modifying_it(tmp_path: Path, ent
 
 
 @pytest.mark.parametrize("same_path", [False, True])
-def test_matching_content_is_read_once_per_source_and_reused(
+def test_imports_read_each_source_once_but_get_independent_ids(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, same_path: bool
 ) -> None:
     templates_dir = tmp_path / "templates"
@@ -538,8 +566,6 @@ def test_matching_content_is_read_once_per_source_and_reused(
     session.set_value(second.key, ("credentials", "token"), "not-a-real-token")
     session.set_value(second.key, ("_template_source",), str(other))
     config_file = tmp_path / "config.json"
-    file_id = sha256(image).hexdigest()
-    target = templates_dir / f"{file_id}.png"
     read_bytes = Path.read_bytes
 
     def mutate_after_read(path: Path) -> bytes:
@@ -552,15 +578,82 @@ def test_matching_content_is_read_once_per_source_and_reused(
     result = _save(session, config_file, templates_dir)
 
     assert result.success
-    assert list(templates_dir.iterdir()) == [target]
-    assert target.read_bytes() == image
     saved = json.loads(config_file.read_text("utf-8"))
-    assert [user["template"]["file_id"] for user in saved["users"]] == [file_id, file_id]
-    before = target.stat()
+    ids = {user["template"]["file_id"] for user in saved["users"]}
+    assert len(ids) == 2
+    assert set(templates_dir.iterdir()) == {templates_dir / f"{file_id}.png" for file_id in ids}
     source.write_bytes(image)
     assert _save(_session(file_id="", source=source), config_file, templates_dir).success
-    assert target.stat().st_ino == before.st_ino
-    assert target.stat().st_mtime_ns == before.st_mtime_ns
+    new_id = json.loads(config_file.read_text("utf-8"))["users"][0]["template"]["file_id"]
+    assert new_id not in ids
+    target = templates_dir / f"{new_id}.png"
+    for previous in ids:
+        assert (templates_dir / f"{previous}.png").read_bytes() == image
+    config_module.read_config_document(config_file, templates_dir, startup=True)
+    assert list(templates_dir.iterdir()) == [target]
+    assert target.read_bytes() == image
+
+
+def test_cleanup_preserves_shared_templates_and_unmanaged_entries(tmp_path: Path) -> None:
+    directory = tmp_path / "templates"
+    directory.mkdir()
+    shared = directory / f"{uuid4()}.png"
+    legacy = directory / "original.png"
+    orphan = directory / f"{uuid4()}.png"
+    nested = directory / f"{uuid4()}.png"
+    nested.mkdir()
+    for path in (shared, legacy, orphan):
+        path.write_bytes(_png())
+    session = _session(file_id=shared.stem, source=legacy)
+    second = session.add_user()
+    session.set_value(second.key, ("credentials", "token"), "test")
+    session.set_value(second.key, ("template", "file_id"), shared.stem)
+    assert _save(session, tmp_path / "config.json", directory).success
+    assert orphan.exists()
+    config_module.read_config_document(tmp_path / "config.json", directory, startup=True)
+    assert not orphan.exists()
+    assert shared.read_bytes() == legacy.read_bytes() == _png()
+    assert nested.is_dir()
+
+
+def test_cleanup_keeps_symlink_and_referenced_target(tmp_path: Path) -> None:
+    target = tmp_path / f"{uuid4()}.png"
+    target.write_bytes(_png())
+    link = tmp_path / f"{uuid4()}.png"
+    _symlink_to(link, target)
+    assert _save(_session(file_id=link.stem), tmp_path / "config.json", tmp_path).success
+    config_module.read_config_document(tmp_path / "config.json", tmp_path, startup=True)
+    assert link.is_symlink()
+    assert link.read_bytes() == _png()
+
+
+def test_headless_startup_prunes_after_migration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "config.json"
+    config = validate_session(_session(file_id="legacy")).config
+    assert config is not None
+    config.save(path=path)
+    (tmp_path / "legacy.png").write_bytes(_png())
+    unmanaged = tmp_path / "123e4567-e89b-12d3-a456-426614174000.png"
+    unmanaged.write_bytes(_png())
+    orphan = tmp_path / f"{uuid4()}.png"
+    orphan.write_bytes(_png())
+    monkeypatch.setattr(config_module, "CONFIG_FILE", path)
+    monkeypatch.setattr(config_module, "TEMPLATES_DIR", tmp_path)
+    monkeypatch.setattr(Config, "_cache", None)
+    loaded = config_module.load_runtime_config(startup=True)
+    assert not orphan.exists()
+    assert unmanaged.read_bytes() == _png()
+    assert (tmp_path / f"{loaded.users[0].template.file_id}.png").read_bytes() == _png()
+
+
+@pytest.mark.parametrize("users", [[], [{"template": {"file_id": "invalid"}}]])
+def test_startup_keeps_templates_without_valid_users(tmp_path: Path, users: list[object]) -> None:
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"users": users}), encoding="utf-8")
+    orphan = tmp_path / f"{uuid4()}.png"
+    orphan.write_bytes(_png())
+    config_module.read_config_document(path, tmp_path, startup=True)
+    assert orphan.exists()
 
 
 @pytest.mark.parametrize("exists", [False, True])
@@ -599,7 +692,6 @@ def test_collision_during_install_never_overwrites_or_removes_other_image(
     source.write_bytes(_png())
     config_file = tmp_path / "config.json"
     templates_dir = tmp_path / "templates"
-    target = templates_dir / f"{sha256(source.read_bytes()).hexdigest()}.png"
     link = os.link
 
     def racing_link(stage: Path, destination: Path) -> None:
@@ -611,7 +703,7 @@ def test_collision_during_install_never_overwrites_or_removes_other_image(
 
     assert result.issues[0].path == ("_template_source",)
     assert not config_file.exists()
-    assert list(templates_dir.iterdir()) == [target]
+    (target,) = templates_dir.iterdir()
     assert target.read_bytes() == b"someone else's file"
 
 
@@ -641,7 +733,7 @@ def test_config_failure_rolls_back_only_new_content(tmp_path: Path, monkeypatch:
     templates_dir = tmp_path / "templates"
     templates_dir.mkdir()
     image = _png()
-    reused = templates_dir / f"{sha256(image).hexdigest()}.png"
+    reused = templates_dir / f"{uuid4()}.png"
     reused.write_bytes(image)
     legacy = templates_dir / "old.png"
     legacy.write_bytes(_png(1, 1))
