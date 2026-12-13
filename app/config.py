@@ -134,6 +134,36 @@ class UsersConfig(BaseModel):
             return False
 
 
+def _read_upgrade_document(path: Path) -> dict[str, Any] | None:
+    try:
+        return read_document(path)
+    except FileNotFoundError:
+        return None
+
+
+def migration_complete() -> bool:
+    """Inspect committed data without triggering migrations or consulting the runtime caches."""
+    with users_lock, _global_lock:
+        try:
+            settings = _read_upgrade_document(GLOBAL_CONFIG_FILE)
+            document = _read_upgrade_document(USERS_CONFIG_FILE)
+            if settings is None or document is None:
+                try:
+                    GLOBAL_CONFIG_FILE.with_name("config.json").stat()
+                except FileNotFoundError:
+                    pass
+                else:
+                    return False
+            if settings is not None:
+                GlobalConfig.model_validate(settings)
+            if document is None:
+                return True
+            users = UsersConfig.model_validate(document)
+            return all(is_template_id(user.template.file_id) for user in users.users)
+        except OSError, TypeError, ValueError:
+            return False
+
+
 def read_global_document(path: Path) -> dict[str, Any]:
     with _global_lock:
         try:

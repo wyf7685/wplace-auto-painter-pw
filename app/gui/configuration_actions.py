@@ -119,7 +119,11 @@ class ConfigurationActions:
                 self._updater.install()
             finally:
                 if self._updater.state != "applying":
-                    self._pending = None
+                    self.update_failed()
+
+    def update_failed(self) -> None:
+        if self._pending == "restart":
+            self._pending = None
 
     def restart_for_update(self) -> None:
         if self._pending == "restart" and self._updater.state == "applying":

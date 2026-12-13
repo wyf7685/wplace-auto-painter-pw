@@ -2,11 +2,13 @@ import threading
 from typing import Literal
 lazy from collections.abc import Callable
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Signal, Slot
 
 lazy from app.const import INSTALL_DIR, IS_FROZEN
+lazy from app.i18n import tr
 lazy from app.log import logger
 lazy from app.update import PreparedUpdate, UpdateInfo
+lazy from app.update.model import MigrationPendingError, UpdatePathError
 lazy from app.update.service import UpdateService
 lazy from app.version import get_version_display
 
@@ -21,11 +23,20 @@ type UpdateState = Literal[
     "applying",
     "error",
 ]
-type UpdateStateTuple = tuple[UpdateState, str, str]
+type UpdateStateTuple = tuple[UpdateState, str, str, str]
+
+
+def _error_detail(exc: Exception) -> str:
+    if isinstance(exc, MigrationPendingError):
+        return tr("update.error.migration_pending")
+    if isinstance(exc, UpdatePathError):
+        return tr("update.error.no_path")
+    return str(exc)
 
 
 class GuiUpdateController(QObject):
-    state_changed = Signal(str, str, str)
+    state_changed = Signal(str, str, str, str)
+    _operation_finished = Signal(str, object)
     progress_changed = Signal(int, int)
     error_occurred = Signal(str)
     restart_requested = Signal()
@@ -38,6 +49,7 @@ class GuiUpdateController(QObject):
         self._service: UpdateService | None = None
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
+        self._operation_finished.connect(self._finish_operation)
 
     @staticmethod
     def cleanup_old_helpers() -> None:
@@ -56,13 +68,16 @@ class GuiUpdateController(QObject):
         return self._info.release_notes if self._info else ""
 
     def emit_current_state(self) -> None:
-        self.state_changed.emit(self._state, self.version, self.release_notes)
+        latest_version = self._info.latest_version if self._info else ""
+        self.state_changed.emit(self._state, self.version, self.release_notes, latest_version)
 
     def check(self, *, notify_errors: bool) -> None:
         if not IS_FROZEN:
             self._set_state("unsupported")
             return
-        self._start_operation("update-check", "checking", lambda: self._check_worker(notify_errors))
+        self._start_operation(
+            "update-check", "checking", lambda: self._check_worker(notify_errors), notify_errors=notify_errors
+        )
 
     def download(self) -> None:
         info = self._info
@@ -72,6 +87,8 @@ class GuiUpdateController(QObject):
         self._start_operation("update-download", "downloading", lambda: self._download_worker(info))
 
     def install(self) -> None:
+        if self._state != "ready":
+            return
         prepared = self._prepared
         service = self._service
         if prepared is None or service is None:
@@ -85,10 +102,12 @@ class GuiUpdateController(QObject):
                 INSTALL_DIR,
             )
             self._set_state("error")
-            self.error_occurred.emit("Prepared update is unavailable")
+            self.error_occurred.emit(tr("update.error.not_prepared"))
             return
 
-        self._set_state("applying")
+        self._start_operation("update-install", "applying", lambda: self._install_worker(service, prepared))
+
+    def _install_worker(self, service: UpdateService, prepared: PreparedUpdate) -> None:
         try:
             service.launch_helper(prepared)
         except Exception as exc:
@@ -103,19 +122,36 @@ class GuiUpdateController(QObject):
                 prepared.payload_dir,
                 prepared.package_manifest.executable,
             )
-            self._set_state("error")
-            self.error_occurred.emit(str(exc))
+            self._operation_finished.emit("error", _error_detail(exc))
             return
-        self.restart_requested.emit()
+        self._operation_finished.emit("applying", None)
 
-    def _start_operation(self, name: str, state: UpdateState, target: Callable[[], None]) -> bool:
+    def _start_operation(
+        self, name: str, state: UpdateState, target: Callable[[], None], *, notify_errors: bool = True
+    ) -> None:
+        # Reserve through Qt delivery, not just until the worker returns. Signals can reenter this method.
         with self._lock:
-            if self._thread is not None and self._thread.is_alive():
-                return False
-            self._thread = threading.Thread(target=target, name=name, daemon=True)
-            self._set_state(state)
-            self._thread.start()
-        return True
+            if self._thread is not None or self._state == "applying":
+                return
+            thread = threading.Thread(target=target, name=name, daemon=True)
+            self._thread = thread
+        self._set_state(state)
+        try:
+            thread.start()
+        except RuntimeError as exc:
+            logger.exception("Cannot start GUI update worker; operation={}", name)
+            self._finish_operation("error", str(exc) if notify_errors else None)
+
+    @Slot(str, object)
+    def _finish_operation(self, state: UpdateState, detail: str | None) -> None:
+        with self._lock:
+            self._thread = None
+        if state == "applying":
+            self.restart_requested.emit()
+            return
+        self._set_state(state)
+        if detail is not None:
+            self.error_occurred.emit(detail)
 
     def _check_worker(self, notify_errors: bool) -> None:
         try:
@@ -130,15 +166,13 @@ class GuiUpdateController(QObject):
                 notify_errors,
                 threading.current_thread().name,
             )
-            self._set_state("error")
-            if notify_errors:
-                self.error_occurred.emit(str(exc))
+            self._operation_finished.emit("error", _error_detail(exc) if notify_errors else None)
             return
 
         self._service = service
         self._info = info
         self._prepared = None
-        self._set_state("available" if info else "current")
+        self._operation_finished.emit("available" if info else "current", None)
 
     def _download_worker(self, info: UpdateInfo) -> None:
         try:
@@ -157,14 +191,13 @@ class GuiUpdateController(QObject):
                 INSTALL_DIR,
                 threading.current_thread().name,
             )
-            self._set_state("error")
-            self.error_occurred.emit(str(exc))
+            self._operation_finished.emit("error", _error_detail(exc))
             return
 
         self._service = service
         self._prepared = prepared
-        self._set_state("ready")
+        self._operation_finished.emit("ready", None)
 
     def _set_state(self, state: UpdateState) -> None:
         self._state = state
-        self.state_changed.emit(state, self.version, self.release_notes)
+        self.emit_current_state()

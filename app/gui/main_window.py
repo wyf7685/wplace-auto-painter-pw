@@ -46,7 +46,7 @@ class MainWindow(FluentWindow):
 
         self._tool_rows: list[ToolRowWidget] = []
         self._about_content: AboutPage | None = None
-        self._update_state: UpdateStateTuple = ("idle", "", "")
+        self._update_state: UpdateStateTuple = ("idle", "", "", "")
         self._update_progress: tuple[int, int] | None = None
 
         self.setWindowTitle(tr("main.window_title", app_name=APP_NAME))
@@ -121,13 +121,22 @@ class MainWindow(FluentWindow):
     def goto_logs_page(self) -> None:
         self.switchTo(self.logs_page)
 
-    def set_update_state(self, state: UpdateState, version: str = "", release_notes: str = "") -> None:
-        self._update_state = (state, version, release_notes)
+    @Slot(str, str, str, str)
+    def set_update_state(
+        self, state: UpdateState, version: str = "", release_notes: str = "", latest_version: str = ""
+    ) -> None:
+        # Prevent new drafts after the user has approved saving or discarding changes.
+        if state == "applying" or self._update_state[0] == "applying":
+            self.config_page.setEnabled(state != "applying")
+        self._update_state = (state, version, release_notes, latest_version)
         self._update_progress = None
         if self._about_content is not None:
-            self._about_content.set_update_state(state, version, release_notes)
+            self._about_content.set_update_state(*self._update_state)
 
+    @Slot(int, int)
     def set_update_progress(self, downloaded: int, total: int) -> None:
+        if self._update_state[0] != "downloading":
+            return
         self._update_progress = (downloaded, total)
         if self._about_content is not None:
             self._about_content.set_update_progress(downloaded, total)

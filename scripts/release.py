@@ -2,6 +2,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -16,10 +17,13 @@ from urllib.parse import quote
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from packaging.version import InvalidVersion, Version
+from packaging.version import Version
+from pydantic import Field, ValidationError, model_validator
 
+from app.update.model import STABLE_VERSION, ReleaseAssetSpec, ReleaseCompatibility, UpdateManifest
 from app.version import UPDATER_PROTOCOL
 
+BASELINE = Version("0.2.0")
 APP_NAME = "wplace-auto-painter"
 PLATFORM_SUFFIXES = {
     "windows-x86_64": ".zip",
@@ -42,18 +46,49 @@ class ReleaseUploadError(RuntimeError):
     pass
 
 
+class UpdateDeclaration(ReleaseCompatibility):
+    required_updater_protocol: int = Field(strict=True, ge=1, le=UPDATER_PROTOCOL)
+
+    @model_validator(mode="after")
+    def validate_protocol(self) -> UpdateDeclaration:
+        minimum = Version(self.min_upgrade_version)
+        after_window = Version(self.version) >= Version("0.4.0")
+        if self.required_updater_protocol == 1 and (minimum > BASELINE or after_window):
+            raise ValueError("Updater protocol 1 cannot enforce upgrade compatibility")
+        if after_window and minimum < Version("0.3.0"):
+            raise ValueError("Releases from 0.4.0 must require at least 0.3.0")
+        return self
+
+
+def parse_declaration(source: str) -> UpdateDeclaration | None:
+    project = tomllib.loads(source)
+    update = project.get("tool", {}).get("wplace", {}).get("update")
+    if update is None:
+        return None
+    if not isinstance(update, dict):
+        raise TypeError("Expected a [tool.wplace.update] table")
+    return UpdateDeclaration.model_validate(
+        {
+            "version": project.get("project", {}).get("version"),
+            "min_upgrade_version": update.get("min_upgrade_version"),
+            "required_updater_protocol": update.get("required_updater_protocol"),
+        }
+    )
+
+
+def read_declaration() -> UpdateDeclaration:
+    declaration = parse_declaration(ROOT.joinpath("pyproject.toml").read_text("utf-8"))
+    if declaration is None:
+        raise ValueError("Missing [tool.wplace.update] declaration")
+    return declaration
+
+
 def read_project_version() -> str:
-    with ROOT.joinpath("pyproject.toml").open("rb") as file:
-        version = tomllib.load(file)["project"]["version"]
-    if not isinstance(version, str):
-        raise TypeError("Project version must be a string")
-    try:
-        parsed = Version(version)
-    except InvalidVersion as exc:
-        raise ValueError(f"Invalid project version: {version}") from exc
-    if str(parsed) != version:
-        raise ValueError(f"Project version is not normalized: {version}")
-    return version
+    return read_declaration().version
+
+
+def read_required_updater_protocol() -> int:
+    return read_declaration().required_updater_protocol
 
 
 def write_github_output(path: Path | None, **values: str) -> None:
@@ -105,7 +140,7 @@ def read_release(tag: str) -> dict[str, object] | None:
         "view",
         tag,
         "--json",
-        "isDraft,assets,uploadUrl",
+        "tagName,isDraft,isPrerelease,assets,uploadUrl",
         check=False,
         capture_output=True,
         timeout=30,
@@ -276,35 +311,138 @@ def publish_release(args: argparse.Namespace) -> None:
     run_gh("release", "edit", args.tag, "--draft=false", "--latest", timeout=30)
 
 
+def run_git(*arguments: str) -> str:
+    executable = shutil.which("git")
+    if executable is None:
+        raise RuntimeError("Git is unavailable")
+    return subprocess.run(  # noqa: S603
+        [executable, *arguments],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=30,
+    ).stdout.strip()
+
+
+def tag_commit(tag: str) -> str:
+    return run_git("rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}")
+
+
+def bridge_available(candidate: UpdateDeclaration) -> bool:
+    tag = f"v{candidate.version}"
+    release = read_release(tag)
+    if (
+        release is None
+        or release.get("tagName") != tag
+        or release.get("isDraft") is not False
+        or release.get("isPrerelease") is not False
+    ):
+        return False
+    remote = get_remote_release_asset("update-manifest.json", release)
+    if remote is None or remote.get("state") != "uploaded":
+        return False
+    download = run_gh(
+        "release",
+        "download",
+        tag,
+        "--pattern",
+        "update-manifest.json",
+        "--output",
+        "-",
+        capture_output=True,
+        timeout=30,
+    )
+    try:
+        manifest = UpdateManifest.model_validate_json(download.stdout, strict=True)
+    except ValidationError:
+        return False
+    if (
+        manifest.tag != tag
+        or manifest.min_upgrade_version != candidate.min_upgrade_version
+        or manifest.updater_protocol != candidate.required_updater_protocol
+        or manifest.commit != tag_commit(tag)
+    ):
+        return False
+    for platform, suffix in PLATFORM_SUFFIXES.items():
+        asset = manifest.assets.get(platform)
+        if asset is None or asset.name != f"{APP_NAME}-{tag}-{platform}{suffix}":
+            return False
+        remote = get_remote_release_asset(asset.name, release)
+        if remote is None or remote.get("state") != "uploaded" or remote.get("size") != asset.size:
+            return False
+        if remote.get("digest") not in (None, f"sha256:{asset.sha256}"):
+            return False
+    return True
+
+
+def compatible_releases(current: UpdateDeclaration) -> list[ReleaseCompatibility]:
+    minimum = Version(current.min_upgrade_version)
+    if minimum <= BASELINE:
+        return []
+
+    tags = run_git("tag", "--merged", f"refs/tags/v{current.version}", "--list", "v*")
+    versions = (
+        Version(tag[1:]) for tag in tags.splitlines() if tag.startswith("v") and re.fullmatch(STABLE_VERSION, tag[1:])
+    )
+    target = Version(current.version)
+    bridges: list[ReleaseCompatibility] = []
+    for version in sorted(versions, reverse=True):
+        if version < minimum:
+            break
+        if version >= target:
+            continue
+        tag = f"v{version}"
+        try:
+            candidate = parse_declaration(run_git("show", f"refs/tags/{tag}:pyproject.toml"))
+        except (TypeError, ValueError, subprocess.CalledProcessError) as exc:
+            print(f"Skipping unusable declaration for {tag}: {exc}", file=sys.stderr)
+            continue
+        if candidate is None or candidate.version != str(version) or Version(candidate.min_upgrade_version) >= minimum:
+            continue
+        if not bridge_available(candidate):
+            print(f"Skipping unavailable bridge {tag}", file=sys.stderr)
+            continue
+        bridges.append(
+            ReleaseCompatibility(version=candidate.version, min_upgrade_version=candidate.min_upgrade_version)
+        )
+        minimum = Version(candidate.min_upgrade_version)
+        if minimum <= BASELINE:
+            return bridges
+    raise RuntimeError(f"Broken upgrade chain: no available bridge from {BASELINE} to {minimum}")
+
+
 def build_manifest(args: argparse.Namespace) -> None:
-    version = read_project_version()
+    declaration = read_declaration()
+    version = declaration.version
     if args.tag != f"v{version}":
         raise ValueError(f"Tag {args.tag!r} does not match project version {version!r}")
     commit = args.commit.lower()
     if len(commit) != 40 or any(char not in "0123456789abcdef" for char in commit):
         raise ValueError("Invalid release commit")
 
-    assets: dict[str, dict[str, object]] = {}
+    if commit != tag_commit(args.tag):
+        raise ValueError("Release commit does not match tag")
+
+    assets: dict[str, ReleaseAssetSpec] = {}
     for platform_key, suffix in PLATFORM_SUFFIXES.items():
         name = f"{APP_NAME}-v{version}-{platform_key}{suffix}"
         path = args.assets_dir / name
         if not path.is_file():
             raise FileNotFoundError(f"Release asset is missing: {path}")
-        assets[platform_key] = {
-            "name": name,
-            "size": path.stat().st_size,
-            "sha256": sha256_file(path),
-        }
+        assets[platform_key] = ReleaseAssetSpec(name=name, size=path.stat().st_size, sha256=sha256_file(path))
 
-    manifest = {
-        "schema_version": 1,
-        "version": version,
-        "tag": args.tag,
-        "commit": commit,
-        "updater_protocol": UPDATER_PROTOCOL,
-        "assets": assets,
-    }
-    args.output.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    manifest = UpdateManifest(
+        schema_version=1,
+        version=version,
+        tag=args.tag,
+        commit=commit,
+        updater_protocol=declaration.required_updater_protocol,
+        min_upgrade_version=declaration.min_upgrade_version,
+        compatible_releases=compatible_releases(declaration),
+        assets=assets,
+    )
+    args.output.write_text(manifest.model_dump_json(indent=2) + "\n", encoding="utf-8")
 
 
 def package_asset(args: argparse.Namespace) -> None:

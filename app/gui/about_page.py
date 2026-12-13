@@ -42,6 +42,7 @@ class AboutPage(SmoothScrollArea):
     def __init__(self, icon: QIcon, on_update: Callable[[], None], parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._on_update = on_update
+        self._download_content: tuple[str, str, str] | None = None
         self.setObjectName("AboutPage")
         self.setWidgetResizable(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -189,12 +190,18 @@ class AboutPage(SmoothScrollArea):
         self.release_notes_browser.setMarkdown(release_notes.strip() or tr("update.release_notes.empty"))
         self.release_notes_card.show()
 
-    def set_update_state(self, state: UpdateState, version: str = "", release_notes: str = "") -> None:
+    def set_update_state(
+        self, state: UpdateState, version: str = "", release_notes: str = "", latest_version: str = ""
+    ) -> None:
         button_key = f"update.action.{UPDATE_BUTTON_ACTION_MAP.get(state, 'check')}"
         content_key = f"update.state.{state}"
+        intermediate = version and latest_version and version != latest_version
+        if intermediate and state in {"available", "downloading", "ready", "applying"}:
+            content_key = f"update.intermediate.{state}"
         self.update_card.button.setText(tr(button_key, version=version))
-        self.update_card.contentLabel.setText(tr(content_key, version=version, percent=0))
+        self.update_card.contentLabel.setText(tr(content_key, version=version, latest=latest_version, percent=0))
         is_downloading = state == "downloading"
+        self._download_content = (content_key, version, latest_version) if is_downloading else None
         self.update_progress_bar.setVisible(is_downloading)
         if is_downloading:
             self.update_progress_bar.setValue(0)
@@ -202,8 +209,10 @@ class AboutPage(SmoothScrollArea):
         self._set_release_notes(state, version, release_notes)
 
     def set_update_progress(self, downloaded: int, total: int) -> None:
-        percent = min(100, round(downloaded * 100 / total)) if total > 0 else 0
-        self.update_card.button.setText(tr("update.action.downloading"))
-        self.update_card.contentLabel.setText(tr("update.state.downloading", percent=percent))
+        if self._download_content is None:
+            return
+        key, version, latest = self._download_content
+        percent = max(0, min(100, round(downloaded * 100 / total))) if total > 0 else 0
+        self.update_card.contentLabel.setText(tr(key, version=version, latest=latest, percent=percent))
         self.update_progress_bar.show()
         self.update_progress_bar.setValue(percent)

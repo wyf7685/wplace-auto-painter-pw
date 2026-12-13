@@ -88,6 +88,10 @@ uv run poe release package --bundle-dir dist/wplace-auto-painter --platform wind
 ### 更新与发布
 
 - 发布/包版本、tag、commit、平台、可执行文件名与 updater 协议必须一致。`pyproject.toml` 是版本源；tag 必须是 `v<project-version>` 且提交可从 `master` 到达。
+- CI 只在推送版本标签时发布。`[tool.wplace.update]` 的 `min_upgrade_version` 是允许直接升级的最低来源版本（含）；移除迁移逻辑时同步提高下限。v0.3.x 支持从 0.2.0 升级，v0.4.0 起下限至少为 0.3.0。
+- `UPDATER_PROTOCOL` / `build_info.json` 表示客户端能力（2）；`required_updater_protocol` 写入发布和包清单的 `updater_protocol`，表示最低安装要求。v0.3.x 保持要求 1，v0.4.0 起至少要求 2，阻止旧客户端跳过迁移。错过窗口的协议 1 用户需手动安装 v0.3.x。
+- `build-manifest` 需要完整 Git 历史和标签、`gh` 与 `GH_TOKEN`。仅读取祖先标签的静态声明，选择已发布、资产可用且能扩大覆盖范围的最高稳定版本写入 `compatible_releases`；到 0.2.0 的路径断裂时阻止发布。
+- 每次只安装一跳，按目标标签复核实际清单、协议及资产；索引异常不得回退到 latest。离开 v0.3.x 前在保存或丢弃后、启动 helper 前只读检查磁盘上的配置拆分与 UUIDv4 迁移；未完成时允许窗口内修复更新。检查更新不得触发迁移。
 - 下载必须校验大小与 SHA-256；解压必须拒绝路径穿越、绝对路径、非法分隔符、链接、非文件 tar 条目、不支持的格式与过度膨胀。
 - 包 manifest 只管理顶层应用条目，不包含 `data` / `logs` 或非受管条目；激活前备份，启动或就绪检查失败则回滚。
 - `app/update_helper.py` 独立构建，不得导入主应用或第三方库；自更新仅在冻结构建可用；协议或 schema 不兼容时审阅 `UPDATER_PROTOCOL`。

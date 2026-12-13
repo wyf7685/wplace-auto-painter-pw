@@ -147,6 +147,7 @@ class Controller:
             )
 
     def _handle_update_error(self, detail: str) -> None:
+        self.actions.update_failed()
         InfoBar.error(
             tr("update.error.title"),
             tr("update.error.content", detail=detail),

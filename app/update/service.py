@@ -11,13 +11,22 @@ lazy import zipfile
 lazy from collections.abc import Callable
 lazy from pathlib import Path, PurePosixPath
 
-lazy from app.config import GlobalConfig
+lazy from packaging.version import Version
+
+lazy from app.config import GlobalConfig, migration_complete
 lazy from app.const import APP_NAME, INSTALL_DIR, IS_FROZEN, PACKAGE_MANIFEST_FILE, UPDATES_DIR, assets
 lazy from app.utils import subprocess_options
 lazy from app.version import UNKNOWN_VERSION, get_build_info
 
-lazy from .client import ReleaseClient
-lazy from .model import PackageManifest, PreparedUpdate, UpdateError, UpdateInfo, expected_executable_name
+lazy from .client import ReleaseClient, validate_target
+lazy from .model import (
+    MigrationPendingError,
+    PackageManifest,
+    PreparedUpdate,
+    UpdateError,
+    UpdateInfo,
+    expected_executable_name,
+)
 
 type ProgressCallback = Callable[[int, int], None]
 CHUNK_SIZE = 1024 * 1024
@@ -188,6 +197,14 @@ class UpdateService:
     def launch_helper(self, prepared: PreparedUpdate) -> subprocess.Popen[bytes]:
         if not IS_FROZEN:
             raise UpdateError("Self-update is only available in a packaged application")
+        local = get_build_info()
+        if local is None or local.version == UNKNOWN_VERSION:
+            raise UpdateError("Local build metadata is unavailable")
+        target = prepared.info.manifest
+        validate_target(local, target)
+        # v0.3.x can repair incomplete migrations; later releases drop both importers.
+        if Version(target.version) >= Version("0.4.0") and not migration_complete():
+            raise MigrationPendingError("Configuration migration is incomplete")
         if not assets.update_helper.is_file():
             raise UpdateError(f"Update helper is missing: {assets.update_helper}")
 

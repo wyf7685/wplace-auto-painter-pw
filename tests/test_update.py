@@ -6,12 +6,21 @@ from unittest.mock import MagicMock, patch
 
 import httpx2
 import pytest
+from packaging.version import Version
 
 import app.config as config_module
 import app.config_storage as storage
-from app.update.client import ReleaseClient
-from app.update.model import PackageManifest, UpdateError
-from app.update.service import _extract_archive, _proxy_from_config
+import app.update.service as service
+from app.update.client import ReleaseClient, select_update_target, validate_target
+from app.update.model import (
+    MigrationPendingError,
+    PackageManifest,
+    UpdateError,
+    UpdateManifest,
+    UpdatePathError,
+    UpdateProtocolError,
+)
+from app.update.service import UpdateService, _extract_archive, _proxy_from_config
 from app.update_helper import UpdatePlan, apply_update
 from app.version import BuildInfo
 
@@ -150,6 +159,8 @@ def test_release_client_selects_newer_platform_asset() -> None:
     manifest = {
         "schema_version": 1,
         "version": "1.1.0",
+        "min_upgrade_version": "1.0.0",
+        "compatible_releases": [],
         "tag": "v1.1.0",
         "commit": "b" * 40,
         "updater_protocol": 1,
@@ -203,3 +214,106 @@ def test_release_client_selects_newer_platform_asset() -> None:
     assert update.manifest.version == "1.1.0"
     assert update.asset.name == archive_name
     assert update.release_notes == "## Highlights\n\n- Faster updates"
+
+
+def _manifest(version: str, minimum: str, *bridges: tuple[str, str], protocol: int = 2) -> UpdateManifest:
+    return UpdateManifest.model_validate(
+        {
+            "schema_version": 1,
+            "version": version,
+            "tag": f"v{version}",
+            "min_upgrade_version": minimum,
+            "compatible_releases": [{"version": v, "min_upgrade_version": m} for v, m in bridges],
+            "commit": "a" * 40,
+            "updater_protocol": protocol,
+            "assets": {"linux-x86_64": {"name": f"{version}.zip", "size": 12, "sha256": "a" * 64}},
+        }
+    )
+
+
+def test_update_chain_selects_highest_reachable_release() -> None:
+    latest = _manifest("0.6.2", "0.5.0", ("0.5.3", "0.3.0"), ("0.3.8", "0.2.0"))
+    for local, expected in [("0.2.7", "0.3.8"), ("0.3.0", "0.5.3"), ("0.5.0", "0.6.2")]:
+        target = select_update_target(Version(local), latest)
+        assert target is not None
+        assert target.version == expected
+    assert select_update_target(Version("0.6.2"), latest) is None
+    assert select_update_target(Version("0.7.0"), latest) is None
+    with pytest.raises(UpdatePathError):
+        select_update_target(Version("0.1.0"), latest)
+
+
+@pytest.mark.parametrize("bridge", [("0.2.9", "0.2.0"), ("0.4.0", "0.2.0"), ("0.3.2", "0.3.0")])
+def test_update_chain_rejects_gaps_cycles_and_non_extending_bridges(bridge: tuple[str, str]) -> None:
+    with pytest.raises(ValueError, match="Invalid upgrade chain"):
+        _manifest("0.4.0", "0.3.0", bridge)
+
+
+@pytest.mark.parametrize("mismatch", [False, True])
+def test_release_client_resolves_and_rechecks_bridge(mismatch: bool) -> None:
+    latest = _manifest("0.6.0", "0.5.0", ("0.5.3", "0.3.0"), protocol=3)
+    bridge = _manifest("0.5.3", "0.3.1" if mismatch else "0.3.0")
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        path = request.url.path
+        if path.endswith(".json"):
+            return httpx2.Response(200, json=(latest if path == "/0.6.0.json" else bridge).model_dump())
+        assert path.endswith(("/releases/latest", "/releases/tags/v0.5.3"))
+        version = latest.version if path.endswith("latest") else bridge.version
+        return httpx2.Response(
+            200,
+            json={
+                "tag_name": f"v{version}",
+                "html_url": f"https://example.test/v{version}",
+                "body": f"Notes for {version}",
+                "draft": False,
+                "prerelease": False,
+                "assets": [
+                    {
+                        "name": name,
+                        "browser_download_url": f"https://example.test/{version}.{suffix}",
+                        "state": "uploaded",
+                        "size": 12,
+                    }
+                    for name, suffix in [("update-manifest.json", "json"), (f"{version}.zip", "zip")]
+                ],
+            },
+        )
+
+    client = ReleaseClient()
+    local = BuildInfo("0.3.0", "v0.3.0", None, 2)
+    with (
+        patch.object(client, "_client", return_value=httpx2.Client(transport=httpx2.MockTransport(handle))),
+        patch("app.update.client.current_platform_key", return_value="linux-x86_64"),
+    ):
+        if mismatch:
+            with pytest.raises(UpdateError, match="upgrade index"):
+                client.check(local)
+            return
+        info = client.check(local)
+    assert info is not None
+    assert info.latest_version == "0.6.0"
+    assert info.asset_url == "https://example.test/0.5.3.zip"
+    assert info.release_notes == "Notes for 0.5.3"
+
+
+def test_install_blocks_protocol_and_migration_before_helper(monkeypatch: pytest.MonkeyPatch) -> None:
+    local = BuildInfo("0.3.0", "v0.3.0", None, 2)
+    latest = _manifest("0.4.0", "0.3.0")
+    with pytest.raises(UpdateProtocolError):
+        validate_target(BuildInfo("0.3.0", "v0.3.0", None, 1), latest)
+    with pytest.raises(UpdatePathError):
+        validate_target(BuildInfo("0.2.7", "v0.2.7", None, 2), latest)
+    monkeypatch.setattr(service, "IS_FROZEN", True)
+    monkeypatch.setattr(service, "get_build_info", lambda: local)
+    monkeypatch.setattr(service, "migration_complete", lambda: False)
+    monkeypatch.setattr(service, "assets", MagicMock(update_helper=Path("missing-helper")))
+    monkeypatch.setattr(service, "_proxy_from_config", lambda: None)
+    updater = UpdateService()
+    prepared = MagicMock()
+    prepared.info.manifest = latest
+    with pytest.raises(MigrationPendingError):
+        updater.launch_helper(prepared)
+    prepared.info.manifest = _manifest("0.3.8", "0.2.0", protocol=1)
+    with pytest.raises(UpdateError, match="helper is missing"):
+        updater.launch_helper(prepared)
