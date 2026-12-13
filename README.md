@@ -17,6 +17,16 @@ Download the release archive for your platform from [GitHub Releases](https://gi
 
 When migrating from the legacy single-file build, extract the new release into the directory containing the old executable. Release archives do not contain `data/` or `logs/`, so existing configuration, templates, and Playwright browser data are preserved. After this one-time manual migration, future releases can be checked, downloaded, and installed from the Update card on the GUI About page.
 
+## Update Requirements
+
+**If you use v0.2.x, install and run v0.3.x before upgrading to v0.4.0 or later.** All v0.2.x releases can update directly to v0.3.x. If the updater no longer offers v0.3.x, download a v0.3.x archive from [GitHub Releases](https://github.com/wyf7685/wplace-auto-painter-pw/releases) and install it manually.
+
+1. Before upgrading from v0.2.x, close the app and back up `data/config.json` and `data/templates/` outside the installation directory. Keep the backup private because the configuration contains account credentials. For a manual update, extract the entire archive into the existing installation directory.
+2. Launch v0.3.x. It splits `data/config.json` into `data/global.json` and `data/users.json` and copies legacy templates to UUID filenames. It keeps the original files for rollback. Later edits do not sync back to `config.json`.
+3. Check each user's template preview. If a template is missing, select the image again and save the user settings. Complete migration before moving beyond v0.3.x.
+
+Starting with v0.3.0, the packaged app offers one compatible update at a time. After each restart, check **About → Update** again until you reach the latest version.
+
 ## Paint Input Modes
 
 Choose a mode for each user through **Paint Input Mode** in the GUI, or set `paint_input_mode` in the user configuration. The default is `click`.
