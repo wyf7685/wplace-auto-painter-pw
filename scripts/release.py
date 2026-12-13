@@ -52,6 +52,8 @@ class UpdateDeclaration(ReleaseCompatibility):
     @model_validator(mode="after")
     def validate_protocol(self) -> UpdateDeclaration:
         minimum = Version(self.min_upgrade_version)
+        if self.version.startswith("0.3.") and self.required_updater_protocol != 1:
+            raise ValueError("Releases in the 0.3.x migration window must require updater protocol 1")
         after_window = Version(self.version) >= Version("0.4.0")
         if self.required_updater_protocol == 1 and (minimum > BASELINE or after_window):
             raise ValueError("Updater protocol 1 cannot enforce upgrade compatibility")

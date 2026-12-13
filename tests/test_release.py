@@ -115,6 +115,8 @@ def project_source(version: str, minimum: str, protocol: int) -> str:
 @pytest.mark.parametrize(
     ("version", "minimum", "protocol"),
     [
+        ("0.3.0", "0.2.0", 2),
+        ("0.3.10", "0.2.0", 2),
         ("0.3.0", "0.2.1", 1),
         ("0.4.0", "0.2.0", 1),
         ("0.4.0", "0.3.0", 1),
