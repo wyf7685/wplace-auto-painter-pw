@@ -66,6 +66,31 @@ def _save(session: ConfigEditSession, config_file: Path, templates_dir: Path) ->
     )
 
 
+def test_upgrade_readiness_uses_committed_split_and_template_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = tmp_path / "global.json"
+    users = tmp_path / "users.json"
+    monkeypatch.setattr(config_module, "GLOBAL_CONFIG_FILE", settings)
+    monkeypatch.setattr(config_module, "USERS_CONFIG_FILE", users)
+    monkeypatch.setattr(config_module, "TEMPLATES_DIR", tmp_path)
+    assert config_module.migration_complete()
+    legacy = tmp_path / "config.json"
+    config = validate_users(_session(file_id="old")).config
+    assert config is not None
+    config.save(path=legacy)
+    settings.write_text("{}", encoding="utf-8")
+    assert not config_module.migration_complete()
+    users.write_bytes(legacy.read_bytes())
+    (tmp_path / "old.png").write_bytes(_png())
+    assert not config_module.migration_complete()
+    assert users.read_bytes() == legacy.read_bytes()
+    config_module.read_users_document(users, tmp_path)
+    assert config_module.migration_complete()
+    users.write_text("{", encoding="utf-8")
+    assert not config_module.migration_complete()
+
+
 def test_legacy_migration_preserves_shared_reference(tmp_path: Path) -> None:
     data = _png()
     source = tmp_path / "123e4567-e89b-12d3-a456-426614174000.png"

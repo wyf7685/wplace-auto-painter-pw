@@ -14,6 +14,7 @@ from PyInstaller.building.build_main import Analysis
 from PyInstaller.config import CONF
 
 from app.version import UPDATER_PROTOCOL
+from scripts.release import read_required_updater_protocol
 
 APP_NAME = "wplace-auto-painter"
 UPDATER_NAME = "wplace-auto-painter-updater"
@@ -256,6 +257,7 @@ def build_app(updater_file: Path) -> COLLECT:
     bundle_dir = Path(str(CONF["distpath"])) / APP_NAME
     package_manifest = build_info | {
         "schema_version": 1,
+        "updater_protocol": read_required_updater_protocol(),
         "executable": f"{APP_NAME}{EXECUTABLE_SUFFIX}",
         "managed_entries": [
             f"{APP_NAME}{EXECUTABLE_SUFFIX}",

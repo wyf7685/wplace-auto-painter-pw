@@ -10,7 +10,7 @@ from app.const import ASSETS_DIR, IS_FROZEN, PROJECT_ROOT
 BUILD_INFO_FILE = ASSETS_DIR / "build_info.json"
 UNKNOWN_VERSION = "unknown"
 SHORT_COMMIT_LENGTH = 7
-UPDATER_PROTOCOL = 1
+UPDATER_PROTOCOL = 2
 
 
 @dataclasses.dataclass(frozen=True)
