@@ -212,6 +212,15 @@ def _migrate_templates(
         if startup and config.users:
             referenced = {user.template.file_id for user in config.users}
             if all(is_template_id(name) for name in referenced):
+                # TODO(v0.4.0): Stop retaining templates referenced by config.json for rollback.
+                legacy_path = path.with_name("config.json")
+                if legacy_path != path and legacy_path.exists():
+                    try:
+                        previous = UsersConfig.model_validate(read_document(legacy_path), extra="ignore")
+                    except OSError, ValueError, TypeError:
+                        logger.opt(exception=True).warning("Skipping template cleanup; config_file={!s}", legacy_path)
+                        return document
+                    referenced.update(user.template.file_id for user in previous.users)
                 prune_orphan_templates(directory, referenced)
     return document
 
