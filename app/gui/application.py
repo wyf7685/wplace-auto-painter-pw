@@ -12,6 +12,7 @@ lazy from qfluentwidgets import Theme, setTheme
 lazy from app.const import APP_NAME, DATA_DIR, assets
 lazy from app.i18n import tr
 lazy from app.log import logger
+lazy from app.log_archive import log_archiving
 lazy from app.version import get_version_display
 
 lazy from .auto_update import AutoUpdateScheduler
@@ -81,7 +82,8 @@ class Application:
             )
             return 0
         try:
-            exit_code = self._run_gui()
+            with log_archiving():
+                exit_code = self._run_gui()
         finally:
             lock.unlock()
         logger.info("GUI exited; exit_code={}, source={}", exit_code, self._exit_source)

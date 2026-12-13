@@ -12,6 +12,7 @@ lazy from app.config_storage import migrate_legacy_config
 lazy from app.const import APP_NAME, IS_FROZEN, ensure_runtime_directories
 lazy from app.gui import run_gui
 lazy from app.i18n import lang
+lazy from app.log_archive import log_archiving
 lazy from app.version import get_version_display
 lazy from app.wplace import run_painter
 
@@ -52,7 +53,8 @@ def main(startup_marks: list[tuple[str, float]] | None = None) -> None:
     with contextlib.suppress(KeyboardInterrupt):
         if args.no_gui and not IS_FROZEN:
             load_runtime_config(startup=True)
-            anyio.run(run_painter)
+            with log_archiving():
+                anyio.run(run_painter)
         else:
             run_gui(ready_file=args.update_ready_file, startup_marks=startup_marks)
 

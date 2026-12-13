@@ -8,6 +8,7 @@ lazy from collections.abc import Callable
 import loguru
 
 from app.const import LOGS_DIR
+from app.log_archive import on_log_rotation
 lazy from app.config import GlobalConfig
 
 logger: loguru.Logger = loguru.logger
@@ -92,6 +93,7 @@ if sys.stdout:
 file_id = logger.add(
     str(LOGS_DIR / "{time:YYYY-MM-DD}.log"),
     rotation="00:00",
+    retention=on_log_rotation,
     level="DEBUG",
     diagnose=False,
     enqueue=True,
