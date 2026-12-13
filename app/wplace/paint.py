@@ -11,7 +11,7 @@ lazy from bot7685_ext.wplace import ColorEntry, group_adjacent
 lazy from bot7685_ext.wplace.consts import ColorName
 
 from app.log import escape_tag, log_prefix_width, logger
-lazy from app.config import Config, UserConfig
+lazy from app.config import UserConfig, UsersConfig
 lazy from app.exception import (
     PaintFinished,
     PaintRequestFailed,
@@ -365,7 +365,7 @@ async def setup_paint(on_user_failed: Callable[[str], None] | None = None) -> bo
                 on_user_failed(user.identifier)
 
     async with anyio.create_task_group() as tg:
-        for index, user in enumerate(Config.load().users):
+        for index, user in enumerate(UsersConfig.load().users):
             if index:
                 await anyio.sleep(30)
             logger.info(f"Starting paint loop for user: <lm>{escape_tag(user.identifier)}</>")

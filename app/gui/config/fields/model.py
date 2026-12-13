@@ -6,7 +6,7 @@ from typing import Literal, TypeAliasType, cast, get_args, get_origin
 lazy from pydantic import BaseModel
 lazy from pydantic.fields import FieldInfo
 
-from app.config import Config
+from app.config import GlobalConfig
 from app.schemas import UserConfig
 from app.schemas.fields import DRAFT_DEFAULT_UNSET, FieldKind, FieldMetadata, RawValue
 
@@ -80,12 +80,12 @@ def _field_metadata(reference: ModelField) -> FieldMetadata:
 def model_field(selector: object) -> FieldSpec:
     """Compile shared model editing metadata into a GUI field specification."""
     reference = retrieve_field(selector)
-    if reference.model is Config:
+    if reference.model is GlobalConfig:
         scope = "global"
     elif reference.model is UserConfig:
         scope = "user"
     else:
-        raise ValueError("Config fields must be selected from Config or UserConfig")
+        raise ValueError("GlobalConfig fields must be selected from GlobalConfig or UserConfig")
 
     metadata = _field_metadata(reference)
     kind = cast("FieldKind", metadata.kind)

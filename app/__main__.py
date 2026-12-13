@@ -7,7 +7,8 @@ lazy from time import perf_counter
 
 lazy import anyio
 
-lazy from app.config import Config, export_config_schema, load_runtime_config
+lazy from app.config import GlobalConfig, export_config_schema, load_runtime_config
+lazy from app.config_storage import migrate_legacy_config
 lazy from app.const import APP_NAME, IS_FROZEN, ensure_runtime_directories
 lazy from app.gui import run_gui
 lazy from app.i18n import lang
@@ -37,13 +38,14 @@ def main(startup_marks: list[tuple[str, float]] | None = None) -> None:
         return
 
     ensure_runtime_directories()
+    migrate_legacy_config()
     startup_marks.append(("runtime_directories", perf_counter()))
 
     export_config_schema()
     startup_marks.append(("config_schema", perf_counter()))
     lang.set_language(None)
     with contextlib.suppress(Exception):
-        lang.set_language(Config.settings().language)
+        lang.set_language(GlobalConfig.load().language)
     startup_marks.append(("language_and_config", perf_counter()))
     sys.argv[1:] = qt_args
 

@@ -41,29 +41,12 @@ async def check(output_dir: Path) -> int:
     chunk_files = iter(())
     try:
         from app.browser import create_playwright_context
-        from app.config import Config
+        from app.config import GlobalConfig
         from app.wplace.resolver import iter_chunk_files, resolve_js
 
         chunk_files = iter_chunk_files(output_dir / "js_chunks")
 
-        # Only browser and proxy settings are consumed; this account is never used.
-        config = Config.model_validate(
-            {
-                "browser": "chromium",
-                "proxy": None,
-                "users": [
-                    {
-                        "identifier": "resolver-check",
-                        "credentials": {"token": "unused-resolver-check-token"},
-                        "template": {
-                            "file_id": "unused-resolver-check-template",
-                            "coords": {"tlx": 0, "tly": 0, "pxx": 0, "pxy": 0},
-                        },
-                    }
-                ],
-            }
-        )
-        config.save()
+        GlobalConfig().save()
         async with create_playwright_context():
             result = await resolve_js()
         report.update(status="passed", modules=result.modules, patch_version=result.patch_version)
@@ -110,8 +93,10 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="wplace-resolver-config-") as temporary:
         const.DATA_DIR = output_dir
         const.LOGS_DIR = output_dir / "logs"
-        const.CONFIG_FILE = Path(temporary) / "config.json"
-        const.CONFIG_SCHEMA_FILE = Path(temporary) / ".config.schema.json"
+        const.GLOBAL_CONFIG_FILE = Path(temporary) / "global.json"
+        const.USERS_CONFIG_FILE = Path(temporary) / "users.json"
+        const.GLOBAL_SCHEMA_FILE = Path(temporary) / ".global.schema.json"
+        const.USERS_SCHEMA_FILE = Path(temporary) / ".users.schema.json"
         os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(PLAYWRIGHT_BROWSERS_PATH.resolve())
         return anyio.run(check, output_dir)
 

@@ -86,7 +86,8 @@ def test_empty_image_preview_opens_file_picker_from_config_editor(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr(editor_module, "CONFIG_FILE", tmp_path / "config.json")
+    monkeypatch.setattr(editor_module, "GLOBAL_CONFIG_FILE", tmp_path / "global.json")
+    monkeypatch.setattr(editor_module, "USERS_CONFIG_FILE", tmp_path / "users.json")
     monkeypatch.setattr(editor_module, "TEMPLATES_DIR", tmp_path / "templates")
     selected_image = tmp_path / "selected.png"
     _write_image(selected_image, Qt.GlobalColor.green)
@@ -98,6 +99,8 @@ def test_empty_image_preview_opens_file_picker_from_config_editor(
 
     editor = editor_module.ConfigEditorWidget()
     editor.show()
+    editor.finish_pending_save()
+    editor.add_user_btn.click()
     qt_app.processEvents()
 
     def choose_image(dialog: AreaEditorDialog) -> int:
@@ -128,7 +131,8 @@ def test_main_window_loads_saved_geometry_only_once(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr(editor_module, "CONFIG_FILE", tmp_path / "config.json")
+    monkeypatch.setattr(editor_module, "GLOBAL_CONFIG_FILE", tmp_path / "global.json")
+    monkeypatch.setattr(editor_module, "USERS_CONFIG_FILE", tmp_path / "users.json")
     monkeypatch.setattr(editor_module, "TEMPLATES_DIR", tmp_path / "templates")
     window = MainWindow(
         QIcon(),
@@ -154,6 +158,7 @@ def test_main_window_loads_saved_geometry_only_once(
 
         assert load_count == 1
     finally:
+        window.config_editor.finish_pending_save()
         window.allow_exit()
         window.close()
         window.deleteLater()

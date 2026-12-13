@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 from qfluentwidgets import BodyLabel, ComboBox, LineEdit
 
 import app.gui.config.editor as editor_module
-from app.config import Config
+from app.config import UsersConfig
 from app.const import assets
 from app.gui.config.adapters import PurchaseAdapter
 from app.gui.config.editor import ConfigEditorWidget
@@ -25,7 +25,7 @@ from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, FieldGroup
 from app.gui.config.form import ConfigForm
 from app.gui.config.help_hint import HelpHintButton
 from app.gui.config.persistence import SaveResult
-from app.gui.config.session import ConfigEditSession
+from app.gui.config.session import SaveSnapshot
 from app.gui.config.template_preview import TemplatePreview
 from app.i18n import Lang, tr
 from app.schemas import PurchaseMaxChargeConfig
@@ -34,10 +34,15 @@ from app.schemas.fields import FieldPath
 
 @pytest.fixture
 def config_editor(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[tuple[QApplication, ConfigEditorWidget]]:
-    monkeypatch.setattr(Config, "_cache", None)
+    monkeypatch.setattr(UsersConfig, "_cache", None)
     app = QApplication.instance() or QApplication([])
     assert isinstance(app, QApplication)
-    editor = ConfigEditorWidget(config_file=tmp_path / "config.json", templates_dir=tmp_path / "templates")
+    editor = ConfigEditorWidget(
+        global_file=tmp_path / "global.json", users_file=tmp_path / "users.json", templates_dir=tmp_path / "templates"
+    )
+    editor.finish_pending_save()
+    editor.add_user_btn.click()
+    editor.session.accept_saved_users(editor.session.snapshot())
     editor.resize(960, 650)
     editor.show()
     app.processEvents()
@@ -77,7 +82,7 @@ def _save(editor: ConfigEditorWidget, *, show_message: bool = False) -> SaveResu
         results.append(result)
         loop.quit()
 
-    editor.request_save(completed, show_message=show_message)
+    editor.request_save(completed, show_message=show_message, scope="users")
     timer.start(10000)
     if not results:
         loop.exec()
@@ -95,7 +100,7 @@ def _wait_until(ready: Callable[[], bool]) -> None:
 
 
 def _reload(editor: ConfigEditorWidget) -> None:
-    editor.reload_from_disk()
+    editor.reload_users_button.click()
     _wait_until(lambda: not editor.is_saving)
 
 
@@ -118,7 +123,9 @@ def test_only_initial_load_prunes_templates(
     _image(orphan)
     _reload(editor)
     assert orphan.exists()
-    restarted = ConfigEditorWidget(config_file=editor.config_file, templates_dir=editor.templates_dir)
+    restarted = ConfigEditorWidget(
+        global_file=editor.global_file, users_file=editor.users_file, templates_dir=editor.templates_dir
+    )
     try:
         _wait_until(lambda: not restarted.is_saving)
         assert not orphan.exists()
@@ -181,7 +188,7 @@ def test_template_preview_tracks_crop_alias_saved_image_and_user(
     assert rendered.pixelColor(center * rendered.devicePixelRatio()).name() == "#ff0000"
     assert _save(editor).success
     source.unlink()
-    saved = json.loads(editor.config_file.read_text(encoding="utf-8"))["users"][0]["template"]
+    saved = json.loads(editor.users_file.read_text(encoding="utf-8"))["users"][0]["template"]
     assert UUID(saved["file_id"]).version == 4
     assert saved["alias"] == "Red tile"
     _reload(editor)
@@ -234,7 +241,7 @@ def test_nondefault_paint_mode_survives_switch_save_and_reload(
     assert editor.user_detail_card.value(("_template_source",)) == ""
     source.unlink()
     assert _save(editor).success
-    payload = json.loads(editor.config_file.read_text(encoding="utf-8"))
+    payload = json.loads(editor.users_file.read_text(encoding="utf-8"))
     assert payload["users"][0]["paint_input_mode"] == "space_drag_retrace"
     _reload(editor)
     editor.select_user(editor.session.users[0].key)
@@ -255,7 +262,7 @@ def test_invalid_draft_switches_users_and_dirty_query_is_pure(
     assert editor.user_detail_card.value(("template", "coords")) == "half entered"
     before = editor.session.snapshot()
     assert editor.has_unsaved_changes()
-    assert editor.user_detail_card.value(("selected_area",)) == before.get_user(first).fields[("selected_area",)]
+    assert editor.user_detail_card.value(("selected_area",)) == before.users[0].fields[("selected_area",)]
 
 
 def test_edit_then_revert_restores_clean_state(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
@@ -329,12 +336,12 @@ def test_purchase_parameters_focus_invalid_child_then_save_zero(
     assert control.text() == invalid
     assert QApplication.focusWidget() is control
     assert editor.has_unsaved_changes()
-    assert not editor.config_file.exists()
+    assert not editor.users_file.exists()
 
     control.setText("0")
     assert not editor._issues
     assert _save(editor).success
-    payload = json.loads(editor.config_file.read_text(encoding="utf-8"))
+    payload = json.loads(editor.users_file.read_text(encoding="utf-8"))
     saved = payload["users"][0]["auto_purchase"]
     assert saved[field] == 0
     assert not editor.has_unsaved_changes()
@@ -350,13 +357,13 @@ def test_loaded_user_missing_required_field_blocks_save_until_corrected(
     app, editor = config_editor
     _valid_user(editor, tmp_path)
     assert _save(editor).success
-    raw = json.loads(editor.config_file.read_text(encoding="utf-8"))
+    raw = json.loads(editor.users_file.read_text(encoding="utf-8"))
     parent = raw["users"][0]
     for part in path[:-1]:
         parent = parent[part]
     del parent[path[-1]]
     original = json.dumps(raw)
-    editor.config_file.write_text(original, encoding="utf-8")
+    editor.users_file.write_text(original, encoding="utf-8")
     _reload(editor)
     form = editor.user_detail_card
     control = cast("LineEdit", form.adapters[path].control)
@@ -370,11 +377,11 @@ def test_loaded_user_missing_required_field_blocks_save_until_corrected(
     assert [issue.path for issue in result.issues] == [path]
     assert result.issues[0].message in [label.text() for label in form.findChildren(BodyLabel) if label.isVisible()]
     assert QApplication.focusWidget() is control
-    assert editor.config_file.read_text(encoding="utf-8") == original
+    assert editor.users_file.read_text(encoding="utf-8") == original
 
     control.setText(corrected)
     assert _save(editor).success
-    saved = Config.model_validate_json(editor.config_file.read_text(encoding="utf-8")).users[0]
+    saved = UsersConfig.model_validate_json(editor.users_file.read_text(encoding="utf-8")).users[0]
     if path == ("identifier",):
         assert saved.identifier == corrected
     else:
@@ -400,7 +407,7 @@ def test_unchanged_purchase_target_survives_save_and_reload(
             },
         ],
     }
-    editor.config_file.write_text(json.dumps(raw), encoding="utf-8")
+    editor.users_file.write_text(json.dumps(raw), encoding="utf-8")
     _reload(editor)
     purchase = cast("PurchaseAdapter", editor.user_detail_card.adapters[("auto_purchase",)])
     expected_text = "" if target is None else str(target)
@@ -409,7 +416,7 @@ def test_unchanged_purchase_target_survives_save_and_reload(
 
     assert _save(editor).success
 
-    saved = Config.model_validate_json(editor.config_file.read_text(encoding="utf-8"))
+    saved = UsersConfig.model_validate_json(editor.users_file.read_text(encoding="utf-8"))
     assert isinstance(saved.users[0].auto_purchase, PurchaseMaxChargeConfig)
     assert saved.users[0].auto_purchase.target_max == target
     assert not editor.has_unsaved_changes()
@@ -466,7 +473,7 @@ def test_negative_area_reports_origin_error(
     editor.user_detail_card.set_value(("selected_area",), "-1,0,10,10")
     result = _save(editor)
     assert result.error == tr("config.validation.selected_area_origin", identifier="user-1")
-    assert not editor.config_file.exists()
+    assert not editor.users_file.exists()
 
 
 @pytest.mark.parametrize("language", ["zh_CN", "en_US"])
@@ -510,7 +517,7 @@ def test_charge_errors_focus_field_and_allow_corrected_save(
     assert QApplication.focusWidget() is control
     assert form.scroll_area.verticalScrollBar().value() > 0
     assert control.text() == invalid
-    assert not editor.config_file.exists()
+    assert not editor.users_file.exists()
 
     control.setText(valid)
     assert not editor._issues
@@ -599,7 +606,7 @@ def test_identifier_conflicts_refresh_related_users_without_discarding_other_err
 
 def test_unknown_enum_is_preserved_and_reported(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
     _, editor = config_editor
-    editor.config_file.write_text(json.dumps({"users": [{"paint_input_mode": "future-mode"}]}), encoding="utf-8")
+    editor.users_file.write_text(json.dumps({"users": [{"paint_input_mode": "future-mode"}]}), encoding="utf-8")
     _reload(editor)
     form = editor.user_detail_card
     assert form.value(("paint_input_mode",)) == "future-mode"
@@ -614,26 +621,27 @@ def test_corrupt_config_is_read_only_until_reload(
     config_editor: tuple[QApplication, ConfigEditorWidget], show_message: bool, with_callback: bool
 ) -> None:
     app, editor = config_editor
-    editor.config_file.write_text("{", encoding="utf-8")
+    editor.users_file.write_text("{", encoding="utf-8")
     _reload(editor)
-    assert not editor.editing_host.isEnabled()
+    assert editor.global_form.isEnabled()
+    assert not editor.user_detail_card.isEnabled()
     finished: list[SaveResult] = []
     callbacks: list[SaveResult] = []
     editor.save_finished.connect(finished.append)
-    editor.request_save(callbacks.append if with_callback else None, show_message=show_message)
+    editor.request_save(callbacks.append if with_callback else None, show_message=show_message, scope="users")
     app.processEvents()
     assert len(finished) == 1
     assert not finished[0].success
-    assert finished[0].error == tr("config.load.read_failed")
+    assert finished[0].error == tr("config.load.read_failed", path=editor.users_file)
     assert callbacks == (finished if with_callback else [])
     assert not editor.is_saving
     bars = editor.findChildren(editor_module.InfoBar)
     assert bool(bars) is show_message
     if show_message:
         assert bars[-1].duration < 0
-    assert editor.config_file.read_text(encoding="utf-8") == "{"
-    editor.config_file.unlink()
-    editor.reload_from_disk()
+    assert editor.users_file.read_text(encoding="utf-8") == "{"
+    editor.users_file.unlink()
+    _reload(editor)
     assert editor.editing_host.isEnabled()
 
 
@@ -684,12 +692,12 @@ def test_model_errors_preserve_drafts_and_allow_corrected_save(
     assert result.issues[0].message in visible_errors
     assert form.value(field) == invalid
     assert editor.has_unsaved_changes()
-    assert not editor.config_file.exists()
+    assert not editor.users_file.exists()
     assert not (tmp_path / "templates").exists()
 
     form.set_value(field, valid)
     assert _save(editor).success
-    assert editor.config_file.is_file()
+    assert editor.users_file.is_file()
     assert not editor.has_unsaved_changes()
 
 
@@ -706,10 +714,19 @@ def test_save_keeps_event_loop_responsive_and_rejects_duplicate_request(
     entered, release = threading.Event(), threading.Event()
     real_save = editor_module.save_session
 
-    def held_save(session: ConfigEditSession, *, config_file: Path, templates_dir: Path) -> SaveResult:
+    def held_save(
+        session: SaveSnapshot,
+        *,
+        global_file: Path,
+        users_file: Path,
+        templates_dir: Path,
+        request: editor_module.SaveRequest,
+    ) -> SaveResult:
         entered.set()
         assert release.wait(5)
-        return real_save(session, config_file=config_file, templates_dir=templates_dir)
+        return real_save(
+            session, global_file=global_file, users_file=users_file, templates_dir=templates_dir, request=request
+        )
 
     monkeypatch.setattr(editor_module, "save_session", held_save)
     results: list[SaveResult] = []
@@ -723,6 +740,8 @@ def test_save_keeps_event_loop_responsive_and_rejects_duplicate_request(
         QTimer.singleShot(0, lambda: ticks.append(True))
         QTest.qWait(10)
         assert ticks == [True]
+        assert not editor.reload_global_button.isEnabled()
+        assert not editor.reload_users_button.isEnabled()
         assert not editor.editing_host.isEnabled()
         duplicate: list[SaveResult] = []
         editor.request_save(duplicate.append if with_callback else None, show_message=show_message)
@@ -732,6 +751,8 @@ def test_save_keeps_event_loop_responsive_and_rejects_duplicate_request(
         assert duplicate == (finished if with_callback else [])
         assert editor._thread is active_thread
         assert editor.is_saving
+        assert not editor.reload_global_button.isEnabled()
+        assert not editor.reload_users_button.isEnabled()
         assert not editor.editing_host.isEnabled()
         assert bool(editor.findChildren(editor_module.InfoBar)) is show_message
         assert not results
@@ -812,13 +833,13 @@ def test_migration_keeps_editor_responsive(
     _, editor = config_editor
     source = _valid_user(editor, tmp_path)
     assert _save(editor).success
-    document = json.loads(editor.config_file.read_text("utf-8"))
+    document = json.loads(editor.users_file.read_text("utf-8"))
     template = document["users"][0]["template"]
     original_id = template["file_id"]
     legacy = editor.templates_dir / "old.png"
     (editor.templates_dir / f"{original_id}.png").rename(legacy)
     template["file_id"] = "old"
-    editor.config_file.write_text(json.dumps(document), encoding="utf-8")
+    editor.users_file.write_text(json.dumps(document), encoding="utf-8")
     entered, release = threading.Event(), threading.Event()
     read = Path.read_bytes
 
@@ -830,11 +851,13 @@ def test_migration_keeps_editor_responsive(
 
     monkeypatch.setattr(Path, "read_bytes", held_read)
     try:
-        editor.reload_from_disk()
+        editor.reload_users_button.click()
         assert entered.wait(5)
         ticks = []
         QTimer.singleShot(0, lambda: ticks.append(True))
         _wait_until(lambda: bool(ticks))
+        assert not editor.reload_global_button.isEnabled()
+        assert not editor.reload_users_button.isEnabled()
         assert not editor.editing_host.isEnabled()
         results: list[SaveResult] = []
         editor.request_save(results.append, show_message=False)
@@ -912,3 +935,55 @@ def test_preview_coalesces_pending_images(
     image = _preview_image(preview)
     assert image.width() == image.height() * 2
     assert reads == [paths[0], paths[-1]]
+
+
+def test_save_settings_with_incomplete_user(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
+    _, editor = config_editor
+    editor.user_detail_card.set_value(("identifier",), "unfinished")
+    editor.select_globals()
+    editor.global_form.set_value(("check_update",), False)
+    editor.save_global_button.click()
+    _wait_until(lambda: not editor.is_saving)
+    assert not json.loads(editor.global_file.read_bytes())["check_update"]
+    assert not editor.users_file.exists()
+    assert editor.session.has_users_changes()
+    assert not editor.session.has_global_changes()
+    editor.session.remove_user("user-1")
+    editor.save_users_button.click()
+    _wait_until(lambda: not editor.is_saving)
+    assert json.loads(editor.users_file.read_bytes())["users"] == []
+    results: list[SaveResult] = []
+    editor.request_save(results.append, scope="start", show_message=False)
+    _wait_until(lambda: bool(results))
+    assert results[0].error == tr("config.save.no_users")
+
+
+@pytest.mark.parametrize("global_section", [True, False])
+def test_reload_discards_only_confirmed_section(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path, global_section: bool
+) -> None:
+    _, editor = config_editor
+    _valid_user(editor, tmp_path)
+    assert _save(editor).success
+    editor.global_form.set_value(("check_update",), False)
+    editor.user_detail_card.set_value(("identifier",), "draft")
+    button = editor.reload_global_button if global_section else editor.reload_users_button
+    assert button.isVisible()
+    assert button.isEnabled()
+    for answer in (QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes):
+
+        def respond(choice: QMessageBox.StandardButton = answer) -> None:
+            dialog = QApplication.activeModalWidget()
+            assert isinstance(dialog, QMessageBox)
+            dialog.button(choice).click()
+
+        QTimer.singleShot(0, respond)
+        button.click()
+        _wait_until(lambda: not editor.is_saving)
+        if answer == QMessageBox.StandardButton.No:
+            assert editor.session.has_users_changes()
+            assert editor.session.has_global_changes()
+    assert editor.global_form.value(("check_update",)) is global_section
+    assert editor.user_detail_card.value(("identifier",)) == ("draft" if global_section else "user-1")
+    assert editor.session.has_users_changes() is global_section
+    assert editor.session.has_global_changes() is not global_section

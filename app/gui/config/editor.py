@@ -1,14 +1,14 @@
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, override
+from typing import Any, Literal, override
 
 from PySide6.QtCore import Qt, QThread, Signal, Slot
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QMessageBox, QSplitter, QStackedWidget, QVBoxLayout, QWidget
 from qfluentwidgets import BodyLabel, InfoBar, InfoBarPosition, ListWidget, PrimaryPushButton, PushButton, SubtitleLabel
 
-from app.config import read_config_document
-from app.const import CONFIG_FILE, TEMPLATES_DIR
+from app.config import UsersConfig, read_global_document, read_users_document
+from app.const import GLOBAL_CONFIG_FILE, TEMPLATES_DIR, USERS_CONFIG_FILE
 from app.i18n import lang, tr
 from app.log import logger
 from app.schemas.fields import FieldPath, RawValue
@@ -16,10 +16,13 @@ from app.schemas.fields import FieldPath, RawValue
 from .fields import GLOBAL_FIELD_GROUPS
 from .form import ConfigForm
 from .help_hint import HelpHintButton
-from .persistence import SaveResult, save_session
+from .persistence import SaveIntent, SaveRequest, SaveResult, save_session
 from .session import ConfigEditSession
 from .user_detail_card import UserDetailCard
 from .validation import ValidationIssue, duplicate_identifier_issues
+
+type _Section = Literal["global", "users"]
+_SECTIONS: tuple[_Section, ...] = ("global", "users")
 
 
 def _unchanged_purchase_issue(issue: ValidationIssue, previous: RawValue, value: RawValue) -> bool:
@@ -32,40 +35,53 @@ def _unchanged_purchase_issue(issue: ValidationIssue, previous: RawValue, value:
 
 
 class _LoadThread(QThread):
-    def __init__(self, config_file: Path, templates_dir: Path, parent: QWidget, *, startup: bool) -> None:
+    def __init__(self, parent: ConfigEditorWidget, sections: tuple[_Section, ...], *, startup: bool) -> None:
         super().__init__(parent)
-        self.config_file = config_file
-        self.templates_dir = templates_dir
+        self.global_file = parent.global_file
+        self.users_file = parent.users_file
+        self.sections = sections
+        self.templates_dir = parent.templates_dir
         self.startup = startup
-        self.document: dict[str, RawValue] | None = None
+        self.documents: dict[_Section, dict[str, RawValue]] = {}
 
     @override
     def run(self) -> None:
-        try:
-            loaded = read_config_document(self.config_file, self.templates_dir, startup=self.startup)
-            if "users" in loaded and (
-                not isinstance(loaded["users"], list) or any(not isinstance(user, dict) for user in loaded["users"])
-            ):
-                raise ValueError("Configuration users must be an array of objects")
-            self.document = loaded
-        except Exception:
-            logger.exception("Failed to read GUI configuration; config_file={!s}", self.config_file)
+        for section in self.sections:
+            try:
+                if section == "global":
+                    loaded = read_global_document(self.global_file)
+                else:
+                    loaded = read_users_document(self.users_file, self.templates_dir, startup=self.startup)
+                    users = loaded.setdefault("users", [])
+                    if not isinstance(users, list) or any(not isinstance(user, dict) for user in users):
+                        raise ValueError("Configuration users must be an array of objects")
+                self.documents[section] = loaded
+            except Exception:
+                logger.exception("Failed to read GUI configuration; section={}", section)
 
 
 class _SaveThread(QThread):
-    def __init__(self, snapshot: ConfigEditSession, config_file: Path, templates_dir: Path, parent: QWidget) -> None:
+    def __init__(self, parent: ConfigEditorWidget, request: SaveRequest) -> None:
         super().__init__(parent)
-        self.snapshot = snapshot
-        self.config_file = config_file
-        self.templates_dir = templates_dir
+        self.snapshot = parent.session.snapshot(request.check)
+        self.request = request
+        self.global_file = parent.global_file
+        self.users_file = parent.users_file
+        self.templates_dir = parent.templates_dir
         self.result: SaveResult | None = None
 
     @override
     def run(self) -> None:
         try:
-            self.result = save_session(self.snapshot, config_file=self.config_file, templates_dir=self.templates_dir)
+            self.result = save_session(
+                self.snapshot,
+                global_file=self.global_file,
+                users_file=self.users_file,
+                templates_dir=self.templates_dir,
+                request=self.request,
+            )
         except Exception:
-            logger.exception("Unexpected configuration save failure; config_file={!s}", self.config_file)
+            logger.exception("Unexpected configuration save failure; scope={}", self.request.intent)
             self.result = SaveResult((ValidationIssue(None, (), tr("config.save.unexpected_failure")),))
 
 
@@ -75,20 +91,25 @@ class ConfigEditorWidget(QWidget):
     config_saved = Signal()
     save_finished = Signal(object)
 
-    def __init__(self, *, config_file: Path | None = None, templates_dir: Path | None = None) -> None:
+    def __init__(
+        self, *, global_file: Path | None = None, users_file: Path | None = None, templates_dir: Path | None = None
+    ) -> None:
         super().__init__()
-        self.config_file = CONFIG_FILE if config_file is None else config_file
+        self.global_file = GLOBAL_CONFIG_FILE if global_file is None else global_file
+        self.users_file = USERS_CONFIG_FILE if users_file is None else users_file
         self.templates_dir = TEMPLATES_DIR if templates_dir is None else templates_dir
         self._thread: _SaveThread | None = None
         self._loader: _LoadThread | None = None
         self._callback: Callable[[SaveResult], None] | None = None
+        self._runtime_active = False
+        self._sync_pending = False
         self._show_save_message = True
         self._issues: tuple[ValidationIssue, ...] = ()
         self._issue_index = 0
-        self._load_error: str | None = None
-        self.session = ConfigEditSession()
+        self._load_errors: dict[_Section, str] = {}
+        self.session = ConfigEditSession({"users": []})
         self._build_layout()
-        self.reload_from_disk(startup=True)
+        self._start_load(_SECTIONS, startup=True)
         if app := QApplication.instance():
             app.aboutToQuit.connect(self.finish_pending_save)
 
@@ -106,7 +127,23 @@ class ConfigEditorWidget(QWidget):
         header.addWidget(self.title_label)
         header.addStretch()
         header.addWidget(self.status_label)
+        self.save_global_button = PushButton(tr("config.save.global"))
+        self.save_users_button = PushButton(tr("config.save.users"))
+        self.save_global_button.clicked.connect(lambda: self.request_save(scope="global"))
+        self.save_users_button.clicked.connect(lambda: self.request_save(scope="users"))
+        self.reload_global_button = PushButton(tr("config.reload.global"))
+        self.reload_users_button = PushButton(tr("config.reload.users"))
+        self.reload_global_button.clicked.connect(lambda: self.reload_from_disk("global"))
+        self.reload_users_button.clicked.connect(lambda: self.reload_from_disk("users"))
+        header.addWidget(self.save_global_button)
+        header.addWidget(self.reload_global_button)
+        header.addWidget(self.save_users_button)
+        header.addWidget(self.reload_users_button)
         root.addLayout(header)
+        self.runtime_hint = BodyLabel(tr("config.runtime.account_locked"))
+        self.runtime_hint.setWordWrap(True)
+        self.runtime_hint.hide()
+        root.addWidget(self.runtime_hint)
         self.error_summary = BodyLabel()
         self.error_summary.setWordWrap(True)
         self.error_summary.setTextFormat(Qt.TextFormat.PlainText)
@@ -145,20 +182,26 @@ class ConfigEditorWidget(QWidget):
         self.editing_host.setStretchFactor(0, 1)
         self.editing_host.setStretchFactor(1, 4)
         root.addWidget(self.editing_host, 1)
-        self.reload_button = PushButton(tr("config.load.retry"))
-        self.reload_button.clicked.connect(self.reload_from_disk)
-        root.addWidget(self.reload_button)
 
-    def reload_from_disk(self, *, startup: bool = False) -> None:
+    def reload_from_disk(self, section: _Section) -> None:
         if self.is_saving:
             return
-        self._load_error = None
-        if not self.config_file.exists():
-            self._bind_document(None)
-            return
+        dirty = self.session.has_global_changes() if section == "global" else self.session.has_users_changes()
+        if dirty:
+            answer = QMessageBox.question(
+                self,
+                tr(f"config.reload.{section}"),
+                tr(f"config.reload.confirm.{section}"),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        self._start_load((section,), startup=False)
+
+    def _start_load(self, sections: tuple[_Section, ...], *, startup: bool) -> None:
         self.editing_host.setEnabled(False)
-        self.reload_button.hide()
-        self._loader = _LoadThread(self.config_file, self.templates_dir, self, startup=startup)
+        self._loader = _LoadThread(self, sections, startup=startup)
         self._loader.finished.connect(self._finish_load)
         self._refresh_status()
         self._loader.start()
@@ -171,22 +214,40 @@ class ConfigEditorWidget(QWidget):
         loader.wait()
         self._loader = None
         loader.deleteLater()
-        if loader.document is None:
-            self._load_error = tr("config.load.read_failed")
-        self._bind_document(loader.document)
-
-    def _bind_document(self, raw: dict[str, RawValue] | None) -> None:
-        self.session = ConfigEditSession(raw)
-        self._issues = ()
-        self.global_form.bind(self.session.globals)
-        self._refresh_users()
-        self.editing_host.setEnabled(self._load_error is None)
-        self.reload_button.setVisible(self._load_error is not None)
-        if self.session.selected_key is not None:
+        for section in loader.sections:
+            document = loader.documents.get(section)
+            if document is None:
+                path = self.global_file if section == "global" else self.users_file
+                self._load_errors[section] = tr("config.load.read_failed", path=path)
+                continue
+            self._load_errors.pop(section, None)
+            if section == "global":
+                self.session.replace_globals(document)
+                self.global_form.bind(self.session.globals)
+            else:
+                self.session.replace_users(document)
+        self._retain_other_issues(tuple(loader.documents))
+        self.editing_host.setEnabled(True)
+        self.global_form.setEnabled("global" not in self._load_errors)
+        self.global_button.setEnabled("global" not in self._load_errors)
+        for widget in (self.users_list, self.user_detail_card):
+            widget.setEnabled("users" not in self._load_errors)
+        if not loader.startup and "users" not in loader.documents:
+            self._refresh_users()
+            self._show_current_issues()
+            self._refresh_status()
+        elif self.session.selected_key is not None and "users" not in self._load_errors:
             self.select_user(self.session.selected_key)
         else:
             self.select_globals()
-        self._refresh_status()
+
+    def _retain_other_issues(self, sections: tuple[_Section, ...]) -> None:
+        self._issues = tuple(
+            issue
+            for issue in self._issues
+            if issue.path and ("global" if issue.user_key is None else "users") not in sections
+        )
+        self._issue_index = 0
 
     def _refresh_users(self) -> None:
         self.users_list.blockSignals(True)
@@ -233,6 +294,10 @@ class ConfigEditorWidget(QWidget):
 
     def _user_field_changed(self, path: FieldPath, value: RawValue) -> None:
         if self.session.selected_key is not None:
+            if self._runtime_active and path[0] in {"identifier", "credentials"}:
+                current = self.session.get_user(self.session.selected_key)
+                self.user_detail_card.adapters[path].set_value(current.fields[path])
+                return
             self._field_changed(self.session.selected_key, path, value)
 
     def _field_changed(self, key: str | None, path: FieldPath, value: RawValue) -> None:
@@ -273,9 +338,6 @@ class ConfigEditorWidget(QWidget):
         key = self.session.selected_key
         if key is None:
             return
-        if len(self.session.users) == 1:
-            InfoBar.warning(tr("config.title"), tr("config.user.at_least_one"), **self.infobar_options())
-            return
         identifier = self.session.get_user(key).fields[("identifier",)]
         if (
             QMessageBox.question(
@@ -293,6 +355,8 @@ class ConfigEditorWidget(QWidget):
         self._refresh_identifier_issues()
         if self.session.selected_key is not None:
             self.select_user(self.session.selected_key)
+        else:
+            self.select_globals()
 
     def has_unsaved_changes(self) -> bool:
         return self.session.has_unsaved_changes()
@@ -306,17 +370,45 @@ class ConfigEditorWidget(QWidget):
             "parent": self,
         }
 
+    def set_runtime_active(self, active: bool) -> None:
+        if self._runtime_active == active:
+            return
+        self._runtime_active = active
+        # A pending worker may still apply an older snapshot before editing resumes.
+        self._sync_pending = not active
+        self.runtime_hint.setVisible(active)
+        self.user_detail_card.set_account_locked(active)
+        self._refresh_status()
+
     def _refresh_status(self) -> None:
-        self.remove_user_btn.setEnabled(self.session.selected_key is not None)
+        if self._sync_pending and not self.is_saving:
+            self._sync_pending = False
+            self.session.sync_credentials(UsersConfig.committed_credentials(self.users_file))
+            if self.session.selected_key is not None:
+                current = self.session.get_user(self.session.selected_key)
+                for name in ("token", "cf_clearance"):
+                    path = ("credentials", name)
+                    self.user_detail_card.adapters[path].set_value(current.fields[path])
+        editable = not self._runtime_active and "users" not in self._load_errors
+        self.add_user_btn.setEnabled(editable)
+        self.remove_user_btn.setEnabled(editable and self.session.selected_key is not None)
+        self.save_global_button.setEnabled(not self.is_saving and "global" not in self._load_errors)
+        self.save_users_button.setEnabled(not self.is_saving and "users" not in self._load_errors)
+        self.reload_global_button.setEnabled(not self.is_saving)
+        self.reload_users_button.setEnabled(not self.is_saving)
         status = "saving" if self.is_saving else "modified" if self.has_unsaved_changes() else "saved"
         self.status_label.setText(tr("config.status." + status))
         summary = tr("config.errors.count", count=len(self._issues))
         root_messages = dict.fromkeys(issue.message for issue in self._issues if not issue.path)
         if root_messages:
             summary += "\n" + "\n".join(root_messages)
-        self.error_summary.setText(self._load_error or summary)
-        self.error_summary.setVisible(bool(self._load_error or self._issues))
+        messages = list(self._load_errors.values())
+        if self._issues:
+            messages.append(summary)
+        self.error_summary.setText("\n".join(messages))
+        self.error_summary.setVisible(bool(messages))
         self.error_button.setVisible(bool(self._issues))
+        self.error_button.setEnabled(not self.is_saving)
 
     def _show_current_issues(self) -> None:
         key = self.session.selected_key
@@ -342,9 +434,20 @@ class ConfigEditorWidget(QWidget):
         if result.issues:
             self.focus_issue(result.issues[0])
 
-    def request_save(self, callback: Callable[[SaveResult], None] | None = None, *, show_message: bool = True) -> None:
-        if self.is_saving or self._load_error:
-            message = self._load_error or tr("config.save.busy")
+    def request_save(
+        self,
+        callback: Callable[[SaveResult], None] | None = None,
+        *,
+        show_message: bool = True,
+        scope: SaveIntent = "all",
+    ) -> None:
+        request = SaveRequest.resolve(self.session, scope, runtime_active=self._runtime_active)
+        message = (
+            tr("config.save.busy")
+            if self.is_saving
+            else next((self._load_errors[key] for key in request.check if key in self._load_errors), None)
+        )
+        if message:
             result = SaveResult((ValidationIssue(None, (), message),))
             if show_message:
                 InfoBar.error(tr("config.save.failed.title"), message, **self.infobar_options(duration=-1))
@@ -354,7 +457,7 @@ class ConfigEditorWidget(QWidget):
             return
         self._callback = callback
         self._show_save_message = show_message
-        self._thread = _SaveThread(self.session.snapshot(), self.config_file, self.templates_dir, self)
+        self._thread = _SaveThread(self, request)
         self._thread.finished.connect(self._finish_save)
         self.editing_host.setEnabled(False)
         HelpHintButton.close_tip()
@@ -372,26 +475,33 @@ class ConfigEditorWidget(QWidget):
         thread.deleteLater()
         callback, self._callback = self._callback, None
         self.editing_host.setEnabled(True)
-        self._issues = result.issues
-        self._issue_index = 0
-        if result.success:
-            self.session.accept_saved(thread.snapshot)
-        self.global_form.bind(self.session.globals)
-        if self.session.selected_key is not None:
-            self.select_user(self.session.selected_key)
-        else:
-            self.select_globals()
+        if "global" in result.saved_scopes:
+            self.session.accept_saved_globals(thread.snapshot)
+            self.global_form.bind(self.session.globals)
+        if "users" in result.saved_scopes:
+            self.session.accept_saved_users(thread.snapshot)
+            if self.session.selected_key is not None:
+                self.user_detail_card.bind(self.session.get_user(self.session.selected_key).fields)
+        self._retain_other_issues(thread.request.check)
+        self._issues = result.issues + self._issues
         self._refresh_users()
+        self._show_current_issues()
         self._refresh_status()
-        if result.success:
+        if result.saved_scopes:
             self.config_saved.emit()
-            if self._show_save_message:
+        if result.success:
+            if self._show_save_message and result.saved_scopes:
+                paths = [
+                    str(self.global_file if section == "global" else self.users_file)
+                    for section in _SECTIONS
+                    if section in result.saved_scopes
+                ]
                 InfoBar.success(
                     tr("config.save.success.title"),
-                    tr("config.save.success.content", path=self.config_file),
+                    tr("config.save.success.content", path=", ".join(paths)),
                     **self.infobar_options(),
                 )
-                if self.session.globals[("language",)] != lang.get_language():
+                if "global" in result.saved_scopes and self.session.globals[("language",)] != lang.get_language():
                     InfoBar.info(
                         tr("config.language.change_pending.title"),
                         tr("config.language.change_pending.content"),

@@ -5,13 +5,13 @@ from typing import Any, Literal
 
 from pydantic import ValidationError
 
-from app.config import Config
+from app.config import GlobalConfig, UsersConfig
 from app.i18n import tr
 from app.schemas.fields import FieldKind, FieldPath, RawValue
 
 from .fields import GLOBAL_FIELD_BY_PATH, USER_FIELD_BY_PATH, FieldSpec
 from .fields.codecs import FieldValueError
-from .session import ConfigEditSession, UserDraft
+from .session import ConfigEditSession, SaveSnapshot, UserDraft
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,8 +23,8 @@ class ValidationIssue:
 
 
 @dataclass(frozen=True, slots=True)
-class ValidationResult:
-    config: Config | None
+class ValidationResult[T]:
+    config: T | None
     issues: tuple[ValidationIssue, ...]
 
     @property
@@ -127,7 +127,7 @@ def _editable_path(path: FieldPath) -> FieldPath:
 
 
 def _append_model_issues(
-    session: ConfigEditSession,
+    session: ConfigEditSession | SaveSnapshot,
     error: ValidationError,
     issues: list[ValidationIssue],
     conversion_failures: set[tuple[str | None, FieldPath]],
@@ -171,7 +171,7 @@ def _append_model_issues(
         issues.append(ValidationIssue(user_key=user_key, path=_editable_path(path), message=friendly_message))
 
 
-def duplicate_identifier_issues(session: ConfigEditSession) -> tuple[ValidationIssue, ...]:
+def duplicate_identifier_issues(session: ConfigEditSession | SaveSnapshot) -> tuple[ValidationIssue, ...]:
     """Check related names without decoding unrelated draft fields."""
     identifiers: dict[str, list[str]] = defaultdict(list)
     for user in session.users:
@@ -187,12 +187,10 @@ def duplicate_identifier_issues(session: ConfigEditSession) -> tuple[ValidationI
     return tuple(issues)
 
 
-def validate_session(session: ConfigEditSession) -> ValidationResult:
-    """Decode every registered field, then apply the Pydantic model constraints."""
+def validate_globals(session: ConfigEditSession | SaveSnapshot) -> ValidationResult[GlobalConfig]:
     issues: list[ValidationIssue] = []
     conversion_failures: set[tuple[str | None, FieldPath]] = set()
     config_payload: dict[str, Any] = {}
-    user_payloads: list[dict[str, Any]] = []
 
     for spec in GLOBAL_FIELD_BY_PATH.values():
         raw = session.globals.get(spec.path, spec.default)
@@ -210,6 +208,18 @@ def validate_session(session: ConfigEditSession) -> ValidationResult:
             value = _fallback(spec)
         _set_path(config_payload, spec.path, value)
 
+    try:
+        config = GlobalConfig.model_validate(config_payload)
+    except ValidationError as error:
+        _append_model_issues(session, error, issues, conversion_failures, False)
+        config = None
+    return ValidationResult(None if issues else config, tuple(issues))
+
+
+def validate_users(session: ConfigEditSession | SaveSnapshot) -> ValidationResult[UsersConfig]:
+    issues: list[ValidationIssue] = []
+    conversion_failures: set[tuple[str | None, FieldPath]] = set()
+    user_payloads: list[dict[str, Any]] = []
     for index, user in enumerate(session.users):
         identifier = _display_identifier(user, index)
         payload: dict[str, Any] = {}
@@ -242,9 +252,9 @@ def validate_session(session: ConfigEditSession) -> ValidationResult:
     duplicate_issues = duplicate_identifier_issues(session)
     issues.extend(duplicate_issues)
 
-    config_payload["users"] = user_payloads
+    config_payload = {"users": user_payloads}
     try:
-        config = Config.model_validate(config_payload)
+        config = UsersConfig.model_validate(config_payload)
     except ValidationError as error:
         _append_model_issues(session, error, issues, conversion_failures, bool(duplicate_issues))
         config = None

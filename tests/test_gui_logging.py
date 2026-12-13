@@ -46,6 +46,31 @@ def captured_logs() -> Iterator[list[loguru.Message]]:
         logger.remove(sink_id)
 
 
+@pytest.mark.parametrize("section", ["global", "users"])
+def test_runtime_reports_config_section(
+    section: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, captured_logs: list[loguru.Message]
+) -> None:
+    import app.config as config
+    from app.exception import ConfigError, ConfigParseFailed
+    from app.gui.runtime import TaskRuntime
+
+    monkeypatch.setattr(config, "GLOBAL_CONFIG_FILE", tmp_path / "global.json")
+    monkeypatch.setattr(config, "USERS_CONFIG_FILE", tmp_path / "users.json")
+    monkeypatch.setattr(config.GlobalConfig, "_cache", None)
+    monkeypatch.setattr(config.UsersConfig, "_cache", None)
+    (tmp_path / f"{section}.json").write_text("{", encoding="utf-8")
+    runtime = TaskRuntime()
+    errors: list[ConfigError] = []
+    runtime.signals.config_error_occurred.connect(errors.append)
+    runtime._thread_main()
+
+    (error,) = errors
+    assert isinstance(error, ConfigParseFailed)
+    assert error.section == section
+    assert isinstance(error.__cause__, ValueError)
+    assert any(f"section={section}" in message.record["message"] for message in captured_logs)
+
+
 def test_corrupt_gui_state_logs_failure_and_restores_defaults(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -79,7 +104,8 @@ from PySide6.QtWidgets import QApplication
 import app.const as constants
 root = Path(sys.argv[1])
 constants.LOGS_DIR = root / "logs"
-constants.CONFIG_FILE = root / "config.json"
+constants.GLOBAL_CONFIG_FILE = root / "global.json"
+constants.USERS_CONFIG_FILE = root / "users.json"
 constants.TEMPLATES_DIR = root / "templates"
 import app.gui.controller as controller_module
 import app.gui.config.editor as editor_module
@@ -90,6 +116,8 @@ image = QImage(2, 2, QImage.Format.Format_ARGB32)
 image.fill(0)
 assert image.save(str(source))
 editor = editor_module.ConfigEditorWidget()
+editor.finish_pending_save()
+editor.add_user_btn.click()
 card = editor.user_detail_card
 card.set_value(("credentials", "token"), "private-test-token")
 card.set_value(("credentials", "cf_clearance"), "private-test-cookie")
@@ -102,8 +130,11 @@ editor.request_save(results.append, show_message=False)
 editor.finish_pending_save()
 result = results[0]
 assert not result.success
-assert not constants.CONFIG_FILE.exists()
-constants.CONFIG_FILE.write_text('{"users": [{"credentials": {"token": "private-load-token"}}]}')
+assert not constants.GLOBAL_CONFIG_FILE.exists()
+assert not constants.USERS_CONFIG_FILE.exists()
+from app.config import GlobalConfig
+GlobalConfig._cache = None
+constants.GLOBAL_CONFIG_FILE.write_text('{"browser": "private-load-token"}')
 assert not controller_module.Controller._auto_update_check_enabled()
 assert controller_module.Controller._desktop_notifications_enabled()
 logger.complete()
@@ -123,7 +154,7 @@ editor.close()
     output = log_files[0].read_text(encoding="utf-8")
     assert "Traceback (most recent call last)" in output
     assert "ValidationError" in output
-    assert str(tmp_path / "config.json") in output
+    assert str(tmp_path / "global.json") in output
     for secret in (
         "private-test-token",
         "private-test-cookie",

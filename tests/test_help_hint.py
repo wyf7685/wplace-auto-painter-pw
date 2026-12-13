@@ -168,12 +168,15 @@ def test_config_scroll_dismisses_only_same_window_help(
     tmp_path: Path,
     same_window: bool,
 ) -> None:
-    monkeypatch.setattr(editor_module, "CONFIG_FILE", tmp_path / "config.json")
+    monkeypatch.setattr(editor_module, "GLOBAL_CONFIG_FILE", tmp_path / "global.json")
+    monkeypatch.setattr(editor_module, "USERS_CONFIG_FILE", tmp_path / "users.json")
     monkeypatch.setattr(editor_module, "TEMPLATES_DIR", tmp_path / "templates")
     editor = ConfigEditorWidget()
     editor.resize(960, 360)
     editor.show()
     scrolling_editor = editor if same_window else ConfigEditorWidget()
+    editor.finish_pending_save()
+    scrolling_editor.finish_pending_save()
     scrolling_editor.resize(960, 360)
     scrolling_editor.show()
     editor.select_globals()

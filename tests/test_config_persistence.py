@@ -11,15 +11,16 @@ import pytest
 
 import app.config as config_module
 import app.template_store as store
-from app.config import Config
-from app.gui.config.persistence import SaveResult, save_session
+from app.config import GlobalConfig, UsersConfig
+from app.gui.config.persistence import SaveRequest, SaveResult, save_session
 from app.gui.config.session import ConfigEditSession
-from app.gui.config.validation import validate_session
+from app.gui.config.validation import validate_users
 
 
 @pytest.fixture(autouse=True)
 def reset_config_cache(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(Config, "_cache", None)
+    monkeypatch.setattr(GlobalConfig, "_cache", None)
+    monkeypatch.setattr(UsersConfig, "_cache", None)
 
 
 def _png(width: int = 2, height: int = 2, color: tuple[int, int, int, int] = (12, 34, 56, 255)) -> bytes:
@@ -44,7 +45,7 @@ def _session(
     selected_area: tuple[int, int, int, int] | None = None,
 ) -> ConfigEditSession:
     session = ConfigEditSession()
-    user = session.users[0]
+    user = session.add_user()
     session.set_value(user.key, ("identifier",), identifier)
     session.set_value(user.key, ("credentials", "token"), "not-a-real-token")
     session.set_value(user.key, ("template", "file_id"), file_id)
@@ -56,7 +57,13 @@ def _session(
 
 
 def _save(session: ConfigEditSession, config_file: Path, templates_dir: Path) -> SaveResult:
-    return save_session(session.snapshot(), config_file=config_file, templates_dir=templates_dir)
+    return save_session(
+        session.snapshot(),
+        request=SaveRequest.resolve(session, "all"),
+        global_file=config_file.parent / "global.json",
+        users_file=config_file,
+        templates_dir=templates_dir,
+    )
 
 
 def test_legacy_migration_preserves_shared_reference(tmp_path: Path) -> None:
@@ -64,11 +71,11 @@ def test_legacy_migration_preserves_shared_reference(tmp_path: Path) -> None:
     source = tmp_path / "123e4567-e89b-12d3-a456-426614174000.png"
     source.write_bytes(data)
     path = tmp_path / "config.json"
-    config = validate_session(_session(file_id=source.stem)).config
+    config = validate_users(_session(file_id=source.stem)).config
     assert config is not None
     config.users.append(config.users[0].model_copy(update={"identifier": "second"}))
     config.save(path=path)
-    document = config_module.read_config_document(path, tmp_path)
+    document = config_module.read_users_document(path, tmp_path)
     first, second = document["users"]
     file_id = first["template"]["file_id"]
     assert UUID(file_id).version == 4
@@ -96,9 +103,9 @@ def test_migrate_shared_legacy_images_preserves_aliases(
         users.append({"identifier": name, "credentials": {"token": "test"}, "template": template})
     document = {"users": users, "extension": {"keep": True}}
     path.write_text(json.dumps(document), encoding="utf-8")
-    monkeypatch.setattr(config_module, "CONFIG_FILE", path)
+    monkeypatch.setattr(config_module, "USERS_CONFIG_FILE", path)
     monkeypatch.setattr(config_module, "TEMPLATES_DIR", directory)
-    config = Config.load()
+    config = UsersConfig.load()
     assert [user.template.alias for user in config.users] == ["old", "Custom", None]
     templates[0]["alias"] = "old"
     if with_images:
@@ -111,7 +118,7 @@ def test_migrate_shared_legacy_images_preserves_aliases(
     assert [user.template.file_id for user in config.users] == [template["file_id"] for template in templates]
     assert json.loads(path.read_text(encoding="utf-8")) == document
     before = path.stat().st_mtime_ns
-    assert config_module.read_config_document(path, directory) == document
+    assert config_module.read_users_document(path, directory) == document
     assert path.stat().st_mtime_ns == before
 
 
@@ -136,11 +143,18 @@ def test_save_uses_uuid_on_snapshot_only(tmp_path: Path, old_id: str) -> None:
     session.set_value(session.users[0].key, ("template", "alias"), "My image")
     snapshot = session.snapshot()
 
-    result = save_session(snapshot, config_file=config_file, templates_dir=templates_dir)
+    result = save_session(
+        snapshot,
+        request=SaveRequest.resolve(session, "all"),
+        global_file=tmp_path / "global.json",
+        users_file=config_file,
+        templates_dir=templates_dir,
+    )
 
     assert result.success
-    assert Config._cache is not None
-    file_id = Config._cache.users[0].template.file_id
+    assert result.saved_scopes == {"users"}
+    assert UsersConfig._cache is None
+    file_id = UsersConfig.model_validate_json(config_file.read_bytes()).users[0].template.file_id
     assert UUID(file_id).version == 4
     assert snapshot.users[0].fields[("template", "file_id")] == file_id
     assert session.users[0].fields[("template", "file_id")] == old_id
@@ -151,7 +165,7 @@ def test_save_uses_uuid_on_snapshot_only(tmp_path: Path, old_id: str) -> None:
     assert "_template_source" not in saved["users"][0]
     assert saved["users"][0]["selected_area"] == [1, 1, 4, 5]
     assert sorted(path.name for path in templates_dir.iterdir()) == [f"{file_id}.png"]
-    session.accept_saved(snapshot)
+    session.accept_saved_users(snapshot)
     assert _save(session, config_file, templates_dir).success
     assert json.loads(config_file.read_text("utf-8"))["users"][0]["template"]["file_id"] == file_id
 
@@ -368,9 +382,9 @@ def test_later_import_failure_rolls_back_all_attempted_targets(
     session.set_value(second.key, ("credentials", "token"), "not-a-real-token")
     session.set_value(second.key, ("template", "file_id"), "second")
     session.set_value(second.key, ("_template_source",), str(second_source))
-    cached = validate_session(session).config
+    cached = validate_users(session).config
     assert cached is not None
-    monkeypatch.setattr(Config, "_cache", cached)
+    monkeypatch.setattr(UsersConfig, "_cache", (cached, cached.model_dump()))
     link = os.link
 
     def fail_second_install(source_path: str | Path, destination: str | Path) -> None:
@@ -391,7 +405,7 @@ def test_later_import_failure_rolls_back_all_attempted_targets(
     assert first_target.read_bytes() == original
     assert not second_target.exists()
     assert config_file.read_bytes() == b"old config"
-    assert Config._cache is cached
+    assert UsersConfig.load() is cached
     assert sorted(path.name for path in templates_dir.iterdir()) == ["first.png"]
 
 
@@ -589,7 +603,7 @@ def test_imports_read_each_source_once_but_get_independent_ids(
     target = templates_dir / f"{new_id}.png"
     for previous in ids:
         assert (templates_dir / f"{previous}.png").read_bytes() == image
-    config_module.read_config_document(config_file, templates_dir, startup=True)
+    config_module.read_users_document(config_file, templates_dir, startup=True)
     assert list(templates_dir.iterdir()) == [target]
     assert target.read_bytes() == image
 
@@ -610,10 +624,24 @@ def test_cleanup_preserves_shared_templates_and_unmanaged_entries(tmp_path: Path
     session.set_value(second.key, ("template", "file_id"), shared.stem)
     assert _save(session, tmp_path / "config.json", directory).success
     assert orphan.exists()
-    config_module.read_config_document(tmp_path / "config.json", directory, startup=True)
+    config_module.read_users_document(tmp_path / "config.json", directory, startup=True)
     assert not orphan.exists()
     assert shared.read_bytes() == legacy.read_bytes() == _png()
     assert nested.is_dir()
+
+
+def test_cleanup_preserves_templates_referenced_only_by_legacy_config(tmp_path: Path) -> None:
+    legacy = tmp_path / "config.json"
+    users = tmp_path / "users.json"
+    previous, current, orphan = (tmp_path / f"{uuid4()}.png" for _ in range(3))
+    for path in (previous, current, orphan):
+        path.write_bytes(_png())
+    assert _save(_session(file_id=previous.stem), legacy, tmp_path).success
+    assert _save(_session(file_id=current.stem), users, tmp_path).success
+
+    config_module.read_users_document(users, tmp_path, startup=True)
+    assert previous.read_bytes() == current.read_bytes() == _png()
+    assert not orphan.exists()
 
 
 def test_cleanup_keeps_symlink_and_referenced_target(tmp_path: Path) -> None:
@@ -622,14 +650,14 @@ def test_cleanup_keeps_symlink_and_referenced_target(tmp_path: Path) -> None:
     link = tmp_path / f"{uuid4()}.png"
     _symlink_to(link, target)
     assert _save(_session(file_id=link.stem), tmp_path / "config.json", tmp_path).success
-    config_module.read_config_document(tmp_path / "config.json", tmp_path, startup=True)
+    config_module.read_users_document(tmp_path / "config.json", tmp_path, startup=True)
     assert link.is_symlink()
     assert link.read_bytes() == _png()
 
 
 def test_headless_startup_prunes_after_migration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "config.json"
-    config = validate_session(_session(file_id="legacy")).config
+    config = validate_users(_session(file_id="legacy")).config
     assert config is not None
     config.save(path=path)
     (tmp_path / "legacy.png").write_bytes(_png())
@@ -637,9 +665,10 @@ def test_headless_startup_prunes_after_migration(tmp_path: Path, monkeypatch: py
     unmanaged.write_bytes(_png())
     orphan = tmp_path / f"{uuid4()}.png"
     orphan.write_bytes(_png())
-    monkeypatch.setattr(config_module, "CONFIG_FILE", path)
+    monkeypatch.setattr(config_module, "GLOBAL_CONFIG_FILE", tmp_path / "global.json")
+    monkeypatch.setattr(config_module, "USERS_CONFIG_FILE", path)
     monkeypatch.setattr(config_module, "TEMPLATES_DIR", tmp_path)
-    monkeypatch.setattr(Config, "_cache", None)
+    monkeypatch.setattr(UsersConfig, "_cache", None)
     loaded = config_module.load_runtime_config(startup=True)
     assert not orphan.exists()
     assert unmanaged.read_bytes() == _png()
@@ -652,7 +681,7 @@ def test_startup_keeps_templates_without_valid_users(tmp_path: Path, users: list
     path.write_text(json.dumps({"users": users}), encoding="utf-8")
     orphan = tmp_path / f"{uuid4()}.png"
     orphan.write_bytes(_png())
-    config_module.read_config_document(path, tmp_path, startup=True)
+    config_module.read_users_document(path, tmp_path, startup=True)
     assert orphan.exists()
 
 
@@ -767,21 +796,135 @@ def test_migration_failure_keeps_original_config(tmp_path: Path, monkeypatch: py
     config = tmp_path / "config.json"
     legacy = tmp_path / "old.png"
     legacy.write_bytes(_png())
-    validated = validate_session(_session(file_id="old")).config
+    validated = validate_users(_session(file_id="old")).config
     assert validated is not None
     validated.save(path=config)
     original = config.read_bytes()
-    monkeypatch.setattr(config_module, "CONFIG_FILE", config)
+    monkeypatch.setattr(config_module, "USERS_CONFIG_FILE", config)
     monkeypatch.setattr(config_module, "TEMPLATES_DIR", tmp_path)
-    monkeypatch.setattr(Config, "_cache", None)
+    monkeypatch.setattr(UsersConfig, "_cache", None)
 
     def fail_replace(source: Path, destination: Path) -> None:
         assert Path(destination) == config
         assert Path(source).is_file()
         raise OSError(code, "Cannot write configuration")
 
-    assert Config.settings().users[0].template.file_id == "old"
     monkeypatch.setattr(os, "replace", fail_replace)
-    assert Config.load().users[0].template.file_id == "old"
+    assert UsersConfig.load().users[0].template.file_id == "old"
     assert config.read_bytes() == original
     assert set(tmp_path.iterdir()) == {config, legacy}
+
+
+@pytest.mark.parametrize("existing", [None, "global.json", "users.json"])
+def test_split_only_writes_missing_sections(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing: str | None
+) -> None:
+    import app.config_storage as storage
+
+    settings = tmp_path / "global.json"
+    users = tmp_path / "users.json"
+    legacy = tmp_path / "config.json"
+    raw = {"language": "en_US", "unknown": 1, "users": [{"credentials": {"token": " draft "}}]}
+    legacy.write_text(json.dumps(raw), encoding="utf-8")
+    monkeypatch.setattr(storage, "GLOBAL_CONFIG_FILE", settings)
+    monkeypatch.setattr(storage, "USERS_CONFIG_FILE", users)
+    if existing is not None:
+        (tmp_path / existing).write_text("{}", encoding="utf-8")
+    storage.migrate_legacy_config()
+    assert set(tmp_path.iterdir()) == {settings, users, legacy}
+    if existing == settings.name:
+        assert storage.read_document(settings) == {}
+    else:
+        assert storage.read_document(settings) == {"language": "en_US", "unknown": 1, "$schema": ".global.schema.json"}
+    if existing == users.name:
+        assert storage.read_document(users) == {}
+    else:
+        assert storage.read_document(users)["users"] == raw["users"]
+    users.write_text('{"users": []}', encoding="utf-8")
+    storage.migrate_legacy_config()
+    assert storage.read_document(users) == {"users": []}
+    assert storage.read_document(legacy) == raw
+
+
+def test_partial_save_retries_only_settings(tmp_path: Path) -> None:
+    users = tmp_path / "users.json"
+    session = _session(file_id="image")
+    (tmp_path / "image.png").write_bytes(_png())
+    session.set_value(None, ("language",), "en_US")
+    snapshot = session.snapshot()
+    result = save_session(
+        snapshot,
+        request=SaveRequest.resolve(session, "all"),
+        global_file=tmp_path / "absent" / "global.json",
+        users_file=users,
+        templates_dir=tmp_path,
+    )
+    assert not result.success
+    assert result.saved_scopes == {"users"}
+    session.accept_saved_users(snapshot)
+    assert session.has_global_changes()
+    assert not session.has_users_changes()
+    (tmp_path / "image.png").unlink()
+    assert _save(session, users, tmp_path).saved_scopes == {"global"}
+    assert json.loads((tmp_path / "global.json").read_bytes())["language"] == "en_US"
+
+
+def test_runtime_save_uses_refreshed_credentials_until_stopped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.schemas import WplaceCredentials
+
+    users = tmp_path / "users.json"
+    monkeypatch.setattr(config_module, "USERS_CONFIG_FILE", users)
+    (tmp_path / "image.png").write_bytes(_png())
+    assert _save(_session(file_id="image"), users, tmp_path).success
+    session = ConfigEditSession(json.loads(users.read_bytes()))
+    expected = UsersConfig.load().users[0].credentials
+    updated = WplaceCredentials.model_validate({"token": "refreshed"})
+    assert UsersConfig.update_credentials("persist-user", updated, expected=expected)
+    assert not UsersConfig.update_credentials("persist-user", expected, expected=expected)
+    session.set_value("user-1", ("min_paint_charges",), "45")
+    result = save_session(
+        session.snapshot(),
+        global_file=tmp_path / "global.json",
+        users_file=users,
+        templates_dir=tmp_path,
+        request=SaveRequest.resolve(session, "users", runtime_active=True),
+    )
+    assert result.success
+    assert UsersConfig.load().users[0].credentials == updated
+    assert UsersConfig.load().users[0].min_paint_charges == 45
+    session.set_value("user-1", ("identifier",), "renamed")
+    session.set_value("user-1", ("credentials", "token"), "manual")
+    assert _save(session, users, tmp_path).success
+    assert UsersConfig.load().users[0].credentials.token.get_secret_value() == "manual"
+    assert not UsersConfig.update_credentials("persist-user", expected, expected=updated)
+
+
+def test_refresh_preserves_unknown_fields_and_only_publishes_successful_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.schemas import WplaceCredentials
+
+    users = tmp_path / "users.json"
+    monkeypatch.setattr(config_module, "USERS_CONFIG_FILE", users)
+    monkeypatch.setattr(config_module, "TEMPLATES_DIR", tmp_path)
+    config = validate_users(_session(file_id=str(uuid4()))).config
+    assert config is not None
+    config.save(path=tmp_path / "seed.json")
+    document = json.loads((tmp_path / "seed.json").read_bytes())
+    document["users"][0]["credentials"]["extension"] = 42
+    users.write_text(json.dumps(document), encoding="utf-8")
+    original = UsersConfig.load().users[0].credentials
+    updated = WplaceCredentials.model_validate({"token": "updated"})
+
+    def fail_write(*_args: object) -> None:
+        raise PermissionError("locked")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(config_module, "write_document", fail_write)
+        with pytest.raises(PermissionError, match="locked"):
+            UsersConfig.update_credentials("persist-user", updated, expected=original)
+    assert UsersConfig.load().users[0].credentials == original
+    assert UsersConfig.update_credentials("persist-user", updated, expected=original)
+    saved = json.loads(users.read_bytes())["users"][0]["credentials"]
+    assert saved["extension"] == 42
+    assert saved["token"] == updated.token.get_secret_value()

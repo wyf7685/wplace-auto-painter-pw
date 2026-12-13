@@ -5,8 +5,8 @@ lazy from PySide6.QtGui import QDesktopServices, QIcon
 lazy from PySide6.QtWidgets import QMessageBox, QSystemTrayIcon
 lazy from qfluentwidgets import InfoBar, InfoBarPosition
 
-lazy from app.config import Config
-lazy from app.const import APP_NAME, CONFIG_FILE, REPOSITORY_RELEASES_URL
+lazy from app.config import GlobalConfig
+lazy from app.const import APP_NAME, GLOBAL_CONFIG_FILE, REPOSITORY_RELEASES_URL
 lazy from app.exception import ConfigError
 lazy from app.i18n import tr
 lazy from app.log import logger
@@ -88,13 +88,11 @@ class Controller:
     @staticmethod
     def _auto_update_check_enabled() -> bool:
         try:
-            return Config.settings().check_update
-        except FileNotFoundError:
-            return bool(Config.model_fields["check_update"].default)
+            return GlobalConfig.load().check_update
         except Exception:
             logger.exception(
                 "Failed to read automatic update setting; config_file={!s}; disabling automatic update checks",
-                CONFIG_FILE,
+                GLOBAL_CONFIG_FILE,
             )
             return False
 
@@ -104,11 +102,11 @@ class Controller:
     @staticmethod
     def _desktop_notifications_enabled() -> bool:
         try:
-            return not Config.settings().disable_notifications
+            return not GlobalConfig.load().disable_notifications
         except Exception:
             logger.exception(
                 "Failed to read desktop notification setting; config_file={!s}; keeping notifications enabled",
-                CONFIG_FILE,
+                GLOBAL_CONFIG_FILE,
             )
             return True
 
@@ -181,13 +179,12 @@ class Controller:
 
     def handle_config_error(self, exc: ConfigError) -> None:
         logger.opt(exception=exc).error(
-            "GUI received runtime configuration error; config_file={!s}, runtime_running={}, window_visible={}; "
+            "GUI received runtime configuration error; section={}, runtime_running={}, window_visible={}; "
             "opening configuration editor",
-            CONFIG_FILE,
+            exc.section,
             self.runtime.is_running,
             self.window.isVisible(),
         )
-        logger.info("Please turn to Config tab to fix the error and save before restart.")
         if not self.window.isVisible():
             self.window.show_main_window()
         self.window.goto_config_page()

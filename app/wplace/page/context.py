@@ -12,7 +12,7 @@ lazy from playwright.async_api import BrowserContext, Page
 lazy from pydantic import SecretStr
 
 lazy from app.browser import get_persistent_context
-lazy from app.config import Config
+lazy from app.config import UsersConfig
 lazy from app.const import APP_NAME_HUMAN_READABLE, USER_CONTEXT_DIR, assets
 lazy from app.exception import FetchFailed, TokenExpired
 lazy from app.i18n import tr
@@ -131,6 +131,8 @@ class UserContext:
             text = await resp.text()
             cookies = await context.cookies()
 
+        expected = credentials
+        credentials = expected.model_copy()
         update = False
         for ck in filter(lambda ck: ck.get("domain", "").endswith("wplace.live"), cookies):
             match ck:
@@ -143,9 +145,9 @@ class UserContext:
                     credentials.cf_clearance = SecretStr(ck_val)
                     update = True
 
-        if update:
+        if update and UsersConfig.update_credentials(self.user.identifier, credentials, expected=expected):
+            self.user.credentials = credentials
             logger.info("Updated credentials from fetched cookies")
-            Config.load().save()
 
         try:
             data = json.loads(text)

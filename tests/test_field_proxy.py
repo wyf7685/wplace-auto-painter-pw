@@ -1,7 +1,7 @@
 import pytest
 from pydantic import BaseModel, Field
 
-from app.config import Config
+from app.config import GlobalConfig, UsersConfig
 from app.gui.config.fields.proxy import model_proxy, retrieve_field
 from app.schemas import UserConfig, WplaceCredentials
 
@@ -36,17 +36,17 @@ def test_user_root_and_union_field_keep_the_original_metadata() -> None:
 
 @pytest.mark.parametrize("selection", ["root", "list_item", "unknown", "union_child", "scalar_child"])
 def test_incomplete_or_unsupported_selections_are_rejected(selection: str) -> None:
-    root = model_proxy(Config)
+    root = model_proxy(GlobalConfig)
     attribute = "target_max" if selection == "union_child" else "missing_field"
     match selection:
         case "root":
             value = root
         case "list_item":
-            value = root.users[0]
+            value = model_proxy(UsersConfig).users[0]
         case "unknown":
             value = getattr(root, attribute)
         case "union_child":
-            value = getattr(root.users[0].auto_purchase, attribute)
+            value = getattr(model_proxy(UsersConfig).users[0].auto_purchase, attribute)
         case _:
             value = getattr(root.browser, attribute)
 

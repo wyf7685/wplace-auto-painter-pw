@@ -4,7 +4,7 @@ lazy import httpx2
 
 from app.log import logger
 from app.utils import PerfLog
-lazy from app.config import Config
+lazy from app.config import GlobalConfig
 lazy from app.schemas import TemplateConfig, WplacePixelCoords
 lazy from app.utils import parse_rgb_str, with_retry, with_semaphore
 
@@ -32,7 +32,7 @@ async def download_preview(
 
     async with (
         PerfLog.for_action("downloading tiles") as perf,
-        httpx2.AsyncClient(proxy=Config.load().proxy) as client,
+        httpx2.AsyncClient(proxy=GlobalConfig.load().proxy) as client,
         anyio.create_task_group() as tg,
     ):
         for x, y in coord1.all_tile_coords(coord2):

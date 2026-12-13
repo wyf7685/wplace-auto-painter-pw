@@ -11,7 +11,7 @@ lazy import zipfile
 lazy from collections.abc import Callable
 lazy from pathlib import Path, PurePosixPath
 
-lazy from app.config import Config
+lazy from app.config import GlobalConfig
 lazy from app.const import APP_NAME, INSTALL_DIR, IS_FROZEN, PACKAGE_MANIFEST_FILE, UPDATES_DIR, assets
 lazy from app.utils import subprocess_options
 lazy from app.version import UNKNOWN_VERSION, get_build_info
@@ -27,7 +27,7 @@ MAX_EXPANSION_RATIO = 12
 
 def _proxy_from_config() -> str | None:
     try:
-        return Config.settings().proxy
+        return GlobalConfig.load().proxy
     except Exception:
         return None
 

@@ -16,8 +16,10 @@ def main() -> None:
     const.UPDATES_DIR = const.DATA_DIR / "updates"
     const.TEMPLATES_DIR = const.DATA_DIR / "templates"
     const.USER_CONTEXT_DIR = const.DATA_DIR / "user_context"
-    const.CONFIG_FILE = const.DATA_DIR / "config.json"
-    const.CONFIG_SCHEMA_FILE = const.DATA_DIR / ".config.schema.json"
+    const.GLOBAL_CONFIG_FILE = const.DATA_DIR / "global.json"
+    const.USERS_CONFIG_FILE = const.DATA_DIR / "users.json"
+    const.GLOBAL_SCHEMA_FILE = const.DATA_DIR / ".global.schema.json"
+    const.USERS_SCHEMA_FILE = const.DATA_DIR / ".users.schema.json"
     const.ensure_runtime_directories()
 
     from app.gui import application, run_gui

@@ -3,7 +3,7 @@ from typing import Literal, Protocol
 
 lazy from app.log import logger
 
-lazy from .config.persistence import SaveResult
+lazy from .config.persistence import SaveIntent, SaveResult
 
 type Confirmation = Literal["save", "discard", "cancel"]
 type Action = Literal["start", "save", "exit", "update"]
@@ -13,7 +13,9 @@ class Editor(Protocol):
     @property
     def is_saving(self) -> bool: ...
     def has_unsaved_changes(self) -> bool: ...
-    def request_save(self, callback: Callable[[SaveResult], None], *, show_message: bool) -> None: ...
+    def request_save(
+        self, callback: Callable[[SaveResult], None], *, show_message: bool, scope: SaveIntent
+    ) -> None: ...
 
 
 class Runtime(Protocol):
@@ -84,7 +86,9 @@ class ConfigurationActions:
 
         def confirmed(choice: Confirmation) -> None:
             if choice == "save":
-                self._editor.request_save(saved, show_message=action != "start")
+                self._editor.request_save(
+                    saved, show_message=action != "start", scope="start" if action == "start" else "all"
+                )
             else:
                 self._finish(action, source, choice == "discard")
 
