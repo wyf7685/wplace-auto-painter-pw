@@ -13,9 +13,13 @@ https://github.com/kexue-z/nonebot-plugin-htmlrender/blob/v0.7.0.a.3/nonebot_plu
 import contextlib
 lazy import asyncio
 lazy import os
+lazy import signal
+lazy import sys
 lazy from collections.abc import Awaitable, Callable, Generator
+lazy from pathlib import Path
 lazy from urllib.parse import urlparse
 
+lazy import anyio
 lazy from playwright._impl._driver import compute_driver_executable, get_driver_env
 
 from app.utils import with_semaphore
@@ -132,6 +136,36 @@ async def read_stream(
     return "\n".join(output)
 
 
+async def _stop_installer(process: asyncio.subprocess.Process) -> None:
+    # Playwright spawns download workers that can keep the output pipes open.
+    try:
+        if sys.platform == "win32":
+            if process.returncode is None:
+                killer = await asyncio.create_subprocess_exec(
+                    Path(os.environ["SYSTEMROOT"]) / "System32" / "taskkill.exe",
+                    "/PID",
+                    str(process.pid),
+                    "/T",
+                    "/F",
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.DEVNULL,
+                    **subprocess_options(),
+                )
+                if await killer.wait() != 0 and process.returncode is None:
+                    logger.warning("Failed to terminate installer process tree: pid={}", process.pid)
+        else:
+            os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        logger.opt(exception=True).warning("Failed to terminate installer process tree: pid={}", process.pid)
+
+    if process.returncode is None:
+        with contextlib.suppress(ProcessLookupError):
+            process.kill()
+    await process.communicate()
+
+
 @with_semaphore(1)
 async def install_playwright_browser(browser: str, timeout: float = 300.0) -> bool:  # noqa: ASYNC109
     """Install *browser* via ``playwright install --with-deps``.
@@ -151,17 +185,20 @@ async def install_playwright_browser(browser: str, timeout: float = 300.0) -> bo
         try:
             driver_executable, driver_cli = compute_driver_executable()
 
-            process = await asyncio.create_subprocess_exec(
-                driver_executable,
-                driver_cli,
-                "install",
-                "--with-deps",
-                browser,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                env=get_driver_env(),
-                **subprocess_options(),
-            )
+            # Take ownership before a pending stop can interrupt subprocess creation.
+            with anyio.CancelScope(shield=True):
+                process = await asyncio.create_subprocess_exec(
+                    driver_executable,
+                    driver_cli,
+                    "install",
+                    "--with-deps",
+                    browser,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    start_new_session=sys.platform != "win32",
+                    env=get_driver_env(),
+                    **subprocess_options(),
+                )
 
             async def stdout_callback(line: str) -> None:
                 line_stripped = line.strip()
@@ -178,19 +215,17 @@ async def install_playwright_browser(browser: str, timeout: float = 300.0) -> bo
                 if line_stripped:
                     logger.warning(f"Install error: {line_stripped}")
 
-            stdout_task = asyncio.create_task(read_stream(process.stdout, stdout_callback))
-            stderr_task = asyncio.create_task(read_stream(process.stderr, stderr_callback))
-
             try:
-                async with asyncio.timeout(timeout):
-                    _, stderr_data = await asyncio.gather(stdout_task, stderr_task)
-            except TimeoutError:
-                process.kill()
-                await process.wait()
-                logger.error(f"Playwright browser installation timed out after {timeout:.0f}s.")
-                return False
-
-            await process.wait()
+                with anyio.fail_after(timeout):
+                    _, stderr_data = await asyncio.gather(
+                        read_stream(process.stdout, stdout_callback),
+                        read_stream(process.stderr, stderr_callback),
+                    )
+                    await process.wait()
+            except BaseException:
+                with anyio.CancelScope(shield=True):
+                    await _stop_installer(process)
+                raise
 
             if process.returncode != 0:
                 logger.error(
@@ -198,6 +233,9 @@ async def install_playwright_browser(browser: str, timeout: float = 300.0) -> bo
                 )
                 return False
 
+        except TimeoutError:
+            logger.error(f"Playwright browser installation timed out after {timeout:.0f}s.")
+            return False
         except Exception:
             logger.exception("Unexpected error during Playwright browser installation")
             return False

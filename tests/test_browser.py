@@ -1,4 +1,6 @@
 import logging
+import socket
+import sys
 from pathlib import Path
 from typing import cast
 
@@ -6,6 +8,7 @@ import anyio
 import pytest
 lazy from playwright.async_api import BrowserType, Playwright
 
+import app.browser.install as install
 import app.browser.manager as manager
 
 
@@ -182,5 +185,41 @@ def test_concurrent_playwright_context_keeps_remaining_owner_alive(playwright_st
                 await owner_exited.wait()
                 assert not playwright.stopped
         assert playwright.stopped
+
+    anyio.run(run)
+
+
+def test_cancel_install_stops_download_worker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    driver = tmp_path / "installer.py"
+    worker = (
+        "import socket, time; s = socket.socket(); s.bind(('127.0.0.1', 0)); "
+        "print('ready', s.getsockname()[1], flush=True); time.sleep(15)"
+    )
+    driver.write_text(f"import subprocess, sys\nsubprocess.run([sys.executable, '-c', {worker!r}])\n")
+
+    async def no_mirror() -> None:
+        return None
+
+    monkeypatch.setattr(install, "find_best_mirror", no_mirror)
+    monkeypatch.setattr(install, "PLAYWRIGHT_BROWSERS_PATH", tmp_path)
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))
+    monkeypatch.setattr(install, "compute_driver_executable", lambda: (sys.executable, str(driver)))
+
+    async def run() -> None:
+        port = 0
+
+        def on_output(message: str) -> None:
+            nonlocal port
+            if message.startswith("ready "):
+                port = int(message.split()[1])
+                scope.cancel()
+
+        with anyio.fail_after(5), anyio.CancelScope() as scope:
+            monkeypatch.setattr(install.logger, "info", on_output)
+            await install.install_playwright_browser("chromium")
+        assert scope.cancelled_caught
+        assert port
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", port))
 
     anyio.run(run)
