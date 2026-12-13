@@ -9,9 +9,11 @@ from qfluentwidgets import (
     NavigationItemPosition,
     NavigationTreeWidget,
 )
+from qfluentwidgets.window.stacked_widget import StackedWidget
 
 class FluentWindow(QWidget):
     navigationInterface: NavigationInterface
+    stackedWidget: StackedWidget
 
     def __init__(self, parent: QWidget | None = None) -> None: ...
     def addSubInterface(

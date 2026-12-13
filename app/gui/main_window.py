@@ -2,10 +2,10 @@ from typing import override
 lazy from collections.abc import Callable
 
 from PySide6.QtCore import Signal, Slot
-lazy from PySide6.QtCore import QPoint
+lazy from PySide6.QtCore import QPoint, Qt
 lazy from PySide6.QtGui import QCloseEvent, QIcon
 lazy from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
-lazy from qfluentwidgets import FluentIcon, NavigationItemPosition
+lazy from qfluentwidgets import DotInfoBadge, FluentIcon, InfoBar, InfoBarPosition, NavigationItemPosition
 
 lazy from app.const import APP_NAME
 lazy from app.i18n import tr
@@ -48,6 +48,7 @@ class MainWindow(FluentWindow):
         self._about_content: AboutPage | None = None
         self._update_state: UpdateStateTuple = ("idle", "", "", "")
         self._update_progress: tuple[int, int] | None = None
+        self._notified_version = ""
 
         self.setWindowTitle(tr("main.window_title", app_name=APP_NAME))
         self.setWindowIcon(icon)
@@ -64,12 +65,18 @@ class MainWindow(FluentWindow):
 
         self.addSubInterface(self.config_page, FluentIcon.SETTING, tr("main.nav.config"))
         self.addSubInterface(self.logs_page, FluentIcon.DOCUMENT, tr("main.nav.logs"))
-        self.addSubInterface(
+        about_item = self.addSubInterface(
             self.about_page,
             FluentIcon.INFO,
             tr("main.nav.about"),
             position=NavigationItemPosition.BOTTOM,
         )
+        self._update_badge: DotInfoBadge = DotInfoBadge.error(parent=about_item.itemWidget)
+        self._update_badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        # The icon stays at the left edge even when navigation expands.
+        self._update_badge.setFixedSize(7, 7)
+        self._update_badge.move(26, 3)
+        self._update_badge.hide()
         self.switchTo(self.config_page)
 
     def _build_page(self, content: QWidget, name: str) -> QWidget:
@@ -105,6 +112,8 @@ class MainWindow(FluentWindow):
             if self._update_progress is not None:
                 content.set_update_progress(*self._update_progress)
         super().switchTo(interface)
+        if interface is self.about_page:
+            self._update_badge.hide()
 
     def set_runtime_state(self, state: str) -> None:
         self.config_editor.set_runtime_active(state in {"running", "stopping"})
@@ -132,6 +141,21 @@ class MainWindow(FluentWindow):
         self._update_progress = None
         if self._about_content is not None:
             self._about_content.set_update_state(*self._update_state)
+        if state == "available":
+            target = latest_version or version
+            if target != self._notified_version:
+                self._notified_version = target
+                self._update_badge.setVisible(self.stackedWidget.currentWidget() is not self.about_page)
+                if self.isVisible() and not self.isMinimized():
+                    InfoBar.info(
+                        tr("update.title"),
+                        tr("update.state.available", version=target),
+                        position=InfoBarPosition.TOP,
+                        duration=3000,
+                        parent=self,
+                    )
+        elif state != "checking":
+            self._update_badge.hide()
 
     @Slot(int, int)
     def set_update_progress(self, downloaded: int, total: int) -> None:
