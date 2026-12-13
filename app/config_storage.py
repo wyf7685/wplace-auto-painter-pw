@@ -41,6 +41,7 @@ def write_document(target: Path, document: dict[str, Any]) -> None:
                 temporary.unlink()
 
 
+# TODO(v0.4.0): Remove the legacy config.json split after the v0.3.x compatibility window.
 def migrate_legacy_config() -> None:
     legacy = GLOBAL_CONFIG_FILE.with_name("config.json")
     if not legacy.exists():

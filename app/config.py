@@ -159,6 +159,7 @@ def _migrate_templates(
     if not isinstance(users, list):
         return document
 
+    # TODO(v0.4.0): Remove legacy template migration after the v0.3.x compatibility window.
     directory = TEMPLATES_DIR if templates_dir is None else templates_dir
     legacy: list[int] = []
     changed = False
