@@ -267,7 +267,9 @@ def test_failure_notifications_follow_visibility_and_preferences(
 
 
 @pytest.mark.parametrize("terminal", ["stopped", "error"])
-def test_runtime_account_lock_preserves_drafts(controller: Controller, tmp_path: Path, terminal: str) -> None:
+def test_runtime_account_lock_preserves_drafts(
+    controller: Controller, tmp_path: Path, terminal: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from app.schemas import WplaceCredentials
 
     editor = controller.window.config_editor
@@ -289,12 +291,14 @@ def test_runtime_account_lock_preserves_drafts(controller: Controller, tmp_path:
         before = card.value(path)
         QTest.keyClicks(control, "blocked")
         assert card.value(path) == before
+    monkeypatch.setattr(TaskRuntime, "is_running", property(lambda _runtime: True))
+    controller.stop_runtime()
+    assert not editor.add_user_btn.isEnabled()
+    assert not editor.remove_user_btn.isEnabled()
     user = UsersConfig.load().users[0]
     updated = WplaceCredentials.model_validate({"token": "new-value", "cf_clearance": "new-cookie"})
     assert UsersConfig.update_credentials(user.identifier, updated, expected=user.credentials)
     card.set_value(("template", "alias"), "next-run")
-    controller.runtime.stop()
-    assert not editor.add_user_btn.isEnabled()
     signals.state_changed.emit(terminal)
     assert editor.add_user_btn.isEnabled()
     assert editor.remove_user_btn.isEnabled()
