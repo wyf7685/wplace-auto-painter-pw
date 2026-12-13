@@ -227,11 +227,11 @@ def load_runtime_config(*, startup: bool = False) -> UsersConfig:
     try:
         GlobalConfig.load()
     except (OSError, ValueError, TypeError) as exc:
-        raise ConfigParseFailed(f"Failed to load {GLOBAL_CONFIG_FILE}") from exc
+        raise ConfigParseFailed(f"Failed to load {GLOBAL_CONFIG_FILE}", section="global") from exc
     try:
         return UsersConfig.load(startup=startup)
     except (OSError, ValueError, TypeError) as exc:
-        raise ConfigParseFailed(f"Failed to load {USERS_CONFIG_FILE}") from exc
+        raise ConfigParseFailed(f"Failed to load {USERS_CONFIG_FILE}", section="users") from exc
 
 
 def ensure_config_ready() -> None:

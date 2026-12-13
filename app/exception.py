@@ -1,3 +1,6 @@
+lazy from typing import Literal
+
+
 class AppException(Exception):
     """Base class for application-specific exceptions."""
 
@@ -13,6 +16,10 @@ class RetryableError(AppException):
 class ConfigError(AppException):
     """Exception raised for errors in the configuration."""
 
+    def __init__(self, message: str, *, section: Literal["global", "users"]) -> None:
+        super().__init__(message)
+        self.section = section
+
 
 class ConfigParseFailed(ConfigError):
     """Exception raised when parsing the configuration fails."""
@@ -20,6 +27,9 @@ class ConfigParseFailed(ConfigError):
 
 class UserConfigError(ConfigError):
     """Exception raised for errors in user configuration."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, section="users")
 
 
 class NoUsersConfigured(UserConfigError):

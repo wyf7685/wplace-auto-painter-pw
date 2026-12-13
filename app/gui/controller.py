@@ -179,13 +179,12 @@ class Controller:
 
     def handle_config_error(self, exc: ConfigError) -> None:
         logger.opt(exception=exc).error(
-            "GUI received runtime configuration error; config_file={!s}, runtime_running={}, window_visible={}; "
+            "GUI received runtime configuration error; section={}, runtime_running={}, window_visible={}; "
             "opening configuration editor",
-            GLOBAL_CONFIG_FILE,
+            exc.section,
             self.runtime.is_running,
             self.window.isVisible(),
         )
-        logger.info("Please turn to GlobalConfig tab to fix the error and save before restart.")
         if not self.window.isVisible():
             self.window.show_main_window()
         self.window.goto_config_page()

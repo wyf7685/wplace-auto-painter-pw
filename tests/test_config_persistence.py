@@ -630,6 +630,20 @@ def test_cleanup_preserves_shared_templates_and_unmanaged_entries(tmp_path: Path
     assert nested.is_dir()
 
 
+def test_cleanup_preserves_templates_referenced_only_by_legacy_config(tmp_path: Path) -> None:
+    legacy = tmp_path / "config.json"
+    users = tmp_path / "users.json"
+    previous, current, orphan = (tmp_path / f"{uuid4()}.png" for _ in range(3))
+    for path in (previous, current, orphan):
+        path.write_bytes(_png())
+    assert _save(_session(file_id=previous.stem), legacy, tmp_path).success
+    assert _save(_session(file_id=current.stem), users, tmp_path).success
+
+    config_module.read_users_document(users, tmp_path, startup=True)
+    assert previous.read_bytes() == current.read_bytes() == _png()
+    assert not orphan.exists()
+
+
 def test_cleanup_keeps_symlink_and_referenced_target(tmp_path: Path) -> None:
     target = tmp_path / f"{uuid4()}.png"
     target.write_bytes(_png())

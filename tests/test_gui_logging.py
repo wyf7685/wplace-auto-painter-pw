@@ -46,6 +46,31 @@ def captured_logs() -> Iterator[list[loguru.Message]]:
         logger.remove(sink_id)
 
 
+@pytest.mark.parametrize("section", ["global", "users"])
+def test_runtime_reports_config_section(
+    section: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, captured_logs: list[loguru.Message]
+) -> None:
+    import app.config as config
+    from app.exception import ConfigError, ConfigParseFailed
+    from app.gui.runtime import TaskRuntime
+
+    monkeypatch.setattr(config, "GLOBAL_CONFIG_FILE", tmp_path / "global.json")
+    monkeypatch.setattr(config, "USERS_CONFIG_FILE", tmp_path / "users.json")
+    monkeypatch.setattr(config.GlobalConfig, "_cache", None)
+    monkeypatch.setattr(config.UsersConfig, "_cache", None)
+    (tmp_path / f"{section}.json").write_text("{", encoding="utf-8")
+    runtime = TaskRuntime()
+    errors: list[ConfigError] = []
+    runtime.signals.config_error_occurred.connect(errors.append)
+    runtime._thread_main()
+
+    (error,) = errors
+    assert isinstance(error, ConfigParseFailed)
+    assert error.section == section
+    assert isinstance(error.__cause__, ValueError)
+    assert any(f"section={section}" in message.record["message"] for message in captured_logs)
+
+
 def test_corrupt_gui_state_logs_failure_and_restores_defaults(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

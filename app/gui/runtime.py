@@ -5,7 +5,6 @@ lazy import anyio
 lazy import anyio.to_thread
 
 from app.exception import ConfigError
-lazy from app.const import GLOBAL_CONFIG_FILE
 lazy from app.log import logger
 lazy from app.wplace import run_painter
 
@@ -67,6 +66,16 @@ class TaskRuntime:
                 tg.start_soon(stop_waiter)
                 try:
                     failed = not await run_painter(self.signals.user_failed.emit)
+                except ConfigError as exc:
+                    # Handle this before the task group wraps it in an exception group.
+                    failed = True
+                    logger.exception(
+                        "Configuration error occurred in GUI runtime; section={}, thread={}, stop_requested={}",
+                        exc.section,
+                        threading.current_thread().name,
+                        self._stop_event.is_set(),
+                    )
+                    self.signals.config_error_occurred.emit(exc)
                 finally:
                     tg.cancel_scope.cancel()
 
@@ -75,15 +84,6 @@ class TaskRuntime:
             anyio.run(runner)
             if failed:
                 state = "error"
-        except ConfigError as e:
-            logger.exception(
-                "Configuration error occurred in GUI runtime; config_file={!s}, thread={}, stop_requested={}",
-                GLOBAL_CONFIG_FILE,
-                threading.current_thread().name,
-                self._stop_event.is_set(),
-            )
-            self.signals.config_error_occurred.emit(e)
-            state = "error"
         except Exception:
             logger.exception(
                 "GUI background runtime crashed; thread={}, stop_requested={}, painter_failed={}",
