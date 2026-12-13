@@ -44,10 +44,23 @@ class MainWindowState:
 
 
 @dataclasses.dataclass
+class CachedReleaseNotes:
+    version: str
+    release_notes: str
+    release_url: str = ""
+    latest_version: str = ""
+    pending_first_boot: bool = False
+
+
+@dataclasses.dataclass
 class GUIState:
     _instance: ClassVar[GUIState | None] = None
 
     main_window: MainWindowState = dataclasses.field(default_factory=MainWindowState)
+    dismissed_update_version: str | None = None
+    last_seen_version: str | None = None
+    cached_release_notes: CachedReleaseNotes | None = None
+    installed_release_notes: CachedReleaseNotes | None = None
 
     @staticmethod
     @functools.cache

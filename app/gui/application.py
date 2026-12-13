@@ -104,6 +104,7 @@ class Application:
                 scheduler=AutoUpdateScheduler(updater),
                 tray_available=QSystemTrayIcon.isSystemTrayAvailable(),
                 on_exit=self._quit,
+                fetch_installed_notes_on_startup=type(updater) is GuiUpdateController,
             )
             self._mark("window_construction")
             try:

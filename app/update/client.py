@@ -46,17 +46,23 @@ class ReleaseClient:
     def __init__(self, *, proxy: str | None = None) -> None:
         self._proxy = proxy
 
-    def _client(self) -> httpx2.Client:
-        return httpx2.Client(
-            proxy=self._proxy,
-            follow_redirects=True,
-            timeout=httpx2.Timeout(30.0, connect=10.0),
-            headers={
-                "Accept": "application/vnd.github+json",
-                "X-GitHub-Api-Version": API_VERSION,
-                "User-Agent": "wplace-auto-painter-updater",
-            },
-        )
+    def _client(self, *, trust_env: bool = True) -> httpx2.Client:
+        try:
+            return httpx2.Client(
+                proxy=self._proxy,
+                trust_env=trust_env,
+                follow_redirects=True,
+                timeout=httpx2.Timeout(30.0, connect=10.0),
+                headers={
+                    "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": API_VERSION,
+                    "User-Agent": "wplace-auto-painter-updater",
+                },
+            )
+        except ImportError:
+            if self._proxy is None and trust_env:
+                return self._client(trust_env=False)
+            raise
 
     @staticmethod
     def _fetch_release(client: httpx2.Client, endpoint: str) -> tuple[GitHubRelease, UpdateManifest]:
@@ -113,6 +119,13 @@ class ReleaseClient:
             release_notes=release.body or "",
             latest_version=latest.version,
         )
+
+    def fetch_release_notes(self, tag: str) -> tuple[str, str]:
+        with self._client() as client:
+            response = client.get(f"{REPOSITORY_API_URL}/releases/tags/{tag}")
+            response.raise_for_status()
+            release = GitHubRelease.model_validate(response.json())
+        return release.body or "", release.html_url
 
     @contextlib.contextmanager
     def stream_download(self, info: UpdateInfo) -> Generator[httpx2.Response]:
