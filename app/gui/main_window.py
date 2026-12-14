@@ -2,7 +2,7 @@ from typing import override
 lazy from collections.abc import Callable
 
 from PySide6.QtCore import Signal, Slot
-lazy from PySide6.QtCore import QPoint, Qt
+lazy from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
 lazy from PySide6.QtGui import QCloseEvent, QIcon
 lazy from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 lazy from qfluentwidgets import DotInfoBadge, FluentIcon, InfoBar, InfoBarPosition, NavigationItemPosition
@@ -23,6 +23,7 @@ lazy from .update_controller import UpdateState, UpdateStateTuple
 class MainWindow(FluentWindow):
     hidden_to_tray = Signal()
     shown = Signal()
+    obscured = Signal()
 
     def __init__(
         self,
@@ -212,6 +213,7 @@ class MainWindow(FluentWindow):
         def cleanup(_result: int) -> None:
             if self._release_notes_dialog is dialog:
                 self._release_notes_dialog = None
+                self.shown.emit()
             dialog.deleteLater()
 
         dialog.finished.connect(cleanup)
@@ -286,6 +288,27 @@ class MainWindow(FluentWindow):
         else:
             self._move_to_screen_center()
 
+    @property
+    def can_show_notification(self) -> bool:
+        return (
+            self.isVisible()
+            and not self.isMinimized()
+            and self._release_notes_dialog is None
+            and QApplication.activeModalWidget() is None
+        )
+
+    @override
+    def event(self, event: QEvent) -> bool:
+        kind = event.type()
+        handled = super().event(event)
+        minimized = kind == QEvent.Type.WindowStateChange and self.isMinimized()
+        if kind in (QEvent.Type.WindowBlocked, QEvent.Type.Hide) or minimized:
+            self.obscured.emit()
+        elif kind in (QEvent.Type.WindowStateChange, QEvent.Type.WindowUnblocked, QEvent.Type.Show):
+            # Qt may still be removing the modal widget from its stack.
+            QTimer.singleShot(0, self, self.shown.emit)
+        return handled
+
     def show_main_window(self) -> None:
         if not self._window_properties_loaded:
             self._load_window_properties()
@@ -293,7 +316,6 @@ class MainWindow(FluentWindow):
         self.show()
         self.raise_()
         self.activateWindow()
-        self.shown.emit()
 
     def set_close_to_tray(self, enabled: bool) -> None:
         self._close_to_tray = enabled

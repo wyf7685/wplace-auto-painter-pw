@@ -46,23 +46,17 @@ class ReleaseClient:
     def __init__(self, *, proxy: str | None = None) -> None:
         self._proxy = proxy
 
-    def _client(self, *, trust_env: bool = True) -> httpx2.Client:
-        try:
-            return httpx2.Client(
-                proxy=self._proxy,
-                trust_env=trust_env,
-                follow_redirects=True,
-                timeout=httpx2.Timeout(30.0, connect=10.0),
-                headers={
-                    "Accept": "application/vnd.github+json",
-                    "X-GitHub-Api-Version": API_VERSION,
-                    "User-Agent": "wplace-auto-painter-updater",
-                },
-            )
-        except ImportError:
-            if self._proxy is None and trust_env:
-                return self._client(trust_env=False)
-            raise
+    def _client(self) -> httpx2.Client:
+        return httpx2.Client(
+            proxy=self._proxy,
+            follow_redirects=True,
+            timeout=httpx2.Timeout(30.0, connect=10.0),
+            headers={
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": API_VERSION,
+                "User-Agent": "wplace-auto-painter-updater",
+            },
+        )
 
     @staticmethod
     def _fetch_release(client: httpx2.Client, endpoint: str) -> tuple[GitHubRelease, UpdateManifest]:

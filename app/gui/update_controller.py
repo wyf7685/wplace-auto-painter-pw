@@ -37,9 +37,9 @@ def _error_detail(exc: Exception) -> str:
 class GuiUpdateController(QObject):
     state_changed = Signal(str, str, str, str)
     _operation_finished = Signal(str, object)
-    installed_notes_loaded = Signal(str, str, str, bool)
-    installed_notes_failed = Signal(str, str, bool)
-    _installed_notes_finished = Signal(str, str, str, bool, object)
+    installed_notes_loaded = Signal(str, str, str)
+    installed_notes_failed = Signal(str, str)
+    _installed_notes_finished = Signal(str, str, str, object)
     progress_changed = Signal(int, int)
     error_occurred = Signal(str)
     restart_requested = Signal()
@@ -214,16 +214,15 @@ class GuiUpdateController(QObject):
         self._state = state
         self.emit_current_state()
 
-    def fetch_installed_release_notes(
-        self, version: str, *, auto_open: bool = False, notify_errors: bool = False
-    ) -> None:
+    def fetch_installed_release_notes(self, version: str) -> None:
         if not version:
             return
         with self._lock:
             if self._notes_thread is not None:
                 return
             thread = threading.Thread(
-                target=lambda: self._installed_notes_worker(version, auto_open, notify_errors),
+                target=self._installed_notes_worker,
+                args=(version,),
                 name="release-notes-fetch",
                 daemon=True,
             )
@@ -232,27 +231,22 @@ class GuiUpdateController(QObject):
             thread.start()
         except RuntimeError as exc:
             logger.exception("Cannot start release notes worker; version={}", version)
-            self._finish_installed_notes(version, "", "", notify_errors, str(exc))
+            self._finish_installed_notes(version, "", "", str(exc))
 
-    def _installed_notes_worker(self, version: str, auto_open: bool, notify_errors: bool) -> None:
+    def _installed_notes_worker(self, version: str) -> None:
         try:
             notes, url = UpdateService().fetch_release_notes(version)
         except Exception as exc:
-            logger.opt(exception=exc).warning(
-                "Failed to fetch installed version release notes; version={}, notify_errors={}",
-                version,
-                notify_errors,
-            )
-            self._installed_notes_finished.emit(version, "", "", notify_errors, _error_detail(exc))
+            logger.opt(exception=exc).warning("Failed to fetch installed version release notes; version={}", version)
+            self._installed_notes_finished.emit(version, "", "", _error_detail(exc))
             return
-        self._installed_notes_finished.emit(version, notes, url, auto_open, None)
+        self._installed_notes_finished.emit(version, notes, url, None)
 
-    @Slot(str, str, str, bool, object)
-    def _finish_installed_notes(self, version: str, notes: str, url: str, flag: bool, detail: str | None) -> None:
+    @Slot(str, str, str, object)
+    def _finish_installed_notes(self, version: str, notes: str, url: str, detail: str | None) -> None:
         with self._lock:
             self._notes_thread = None
         if detail is not None:
-            self.installed_notes_failed.emit(version, detail, flag)
-            return
-        if url or notes:
-            self.installed_notes_loaded.emit(version, notes, url, flag)
+            self.installed_notes_failed.emit(version, detail)
+        else:
+            self.installed_notes_loaded.emit(version, notes, url)

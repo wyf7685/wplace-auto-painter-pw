@@ -47,7 +47,8 @@ class Controller:
         self._notified_update_version: str | None = None
         self._update_info_bar: InfoBar | None = None
         self._update_info_bar_button: PushButton | None = None
-        self._pending_window_notifications: list[Callable[[], None]] = []
+        self._startup_notes_pending = False
+        self._pending_update_version: str | None = None
         self.window = MainWindow(
             icon,
             latest_log_sequence=bridge.latest_sequence,
@@ -63,6 +64,7 @@ class Controller:
         self.window.set_close_to_tray(tray_available)
         self.window.hidden_to_tray.connect(self._show_tray_hint)
         self.window.shown.connect(self._flush_pending_notifications)
+        self.window.obscured.connect(self._defer_notifications)
         bridge.connect_receiver(self.window.append_log)
         runtime.signals.state_changed.connect(self._handle_runtime_state)
         runtime.signals.config_error_occurred.connect(self.handle_config_error)
@@ -92,18 +94,30 @@ class Controller:
         self.updater.emit_current_state()
         self._sync_auto_update_checks()
         if self._consume_first_boot_release_notes():
-            QTimer.singleShot(0, lambda: self.show_release_notes(installed=True))
+            self._schedule_startup_notes()
         elif self._fetch_installed_notes_on_startup and known_version:
             gui_state = GUIState.load()
             if gui_state.last_seen_version != current:
                 if self._installed_notes_record() is not None:
-                    gui_state.last_seen_version = current
-                    QTimer.singleShot(0, lambda: self.show_release_notes(installed=True))
+                    self._schedule_startup_notes()
                 elif self._auto_update_check_enabled():
-                    self.updater.fetch_installed_release_notes(current, auto_open=True, notify_errors=False)
+                    self._startup_notes_pending = True
+                    self.updater.fetch_installed_release_notes(current)
+
+    def _schedule_startup_notes(self) -> None:
+        self._startup_notes_pending = True
+        QTimer.singleShot(0, self.window, self._open_startup_notes)
+
+    def _open_startup_notes(self) -> None:
+        if not self._startup_notes_pending:
+            return
+        self._startup_notes_pending = False
+        if self.window.can_show_notification and self.updater.state not in {"downloading", "applying"}:
+            self.show_release_notes(installed=True)
 
     def close(self) -> None:
-        self._pending_window_notifications.clear()
+        self._startup_notes_pending = False
+        self._pending_update_version = None
         self._close_update_info_bar()
         self.tray.hide()
         self.window.config_editor.finish_pending_save()
@@ -209,9 +223,7 @@ class Controller:
         )
         return True
 
-    def _handle_installed_notes_loaded(
-        self, version: str, release_notes: str, release_url: str, auto_open: bool
-    ) -> None:
+    def _handle_installed_notes_loaded(self, version: str, release_notes: str, release_url: str) -> None:
         state = GUIState.load()
         state.installed_release_notes = CachedReleaseNotes(
             version=version,
@@ -221,11 +233,13 @@ class Controller:
         current = get_app_version()
         if version != current:
             return
-        state.last_seen_version = current
-        if auto_open or self.window.has_open_installed_notes_dialog:
-            self.show_release_notes(installed=True)
+        if self.window.has_open_installed_notes_dialog:
+            self._show_installed_release_notes()
+        else:
+            self._open_startup_notes()
 
-    def _handle_installed_notes_failed(self, version: str, detail: str, notify_errors: bool) -> None:
+    def _handle_installed_notes_failed(self, version: str, detail: str) -> None:
+        self._startup_notes_pending = False
         if version == get_app_version() and self.window.has_open_installed_notes_dialog:
             self.window.show_release_notes_dialog(
                 version=version,
@@ -234,23 +248,26 @@ class Controller:
                 release_url=f"{REPOSITORY_RELEASES_URL}/tag/v{version}",
                 installed_mode=True,
             )
-        if notify_errors:
-            InfoBar.error(
-                tr("update.error.title"),
-                tr("update.error.content", detail=detail),
-                orient=Qt.Orientation.Horizontal,
-                position=InfoBarPosition.TOP,
-                duration=10000,
-                parent=self.window,
-            )
+
+    def _defer_notifications(self) -> None:
+        self._startup_notes_pending = False
+        if self._update_info_bar is not None:
+            self._pending_update_version = self._notified_update_version
+            self._close_update_info_bar()
 
     def _flush_pending_notifications(self) -> None:
-        if not self.window.isVisible() or not self._pending_window_notifications:
+        version = self._pending_update_version
+        if not version or not self.window.can_show_notification:
             return
-        pending = list(self._pending_window_notifications)
-        self._pending_window_notifications.clear()
-        for callback in pending:
-            callback()
+        self._pending_update_version = None
+        if (
+            self.updater.state != "available"
+            or self.updater.version != version
+            or GUIState.load().dismissed_update_version == version
+        ):
+            return
+        self._notified_update_version = version
+        self._show_update_info_bar(*self._update_message(version))
 
     def _close_update_info_bar(self) -> None:
         self._update_info_bar_button = None
@@ -259,15 +276,15 @@ class Controller:
             self._update_info_bar = None
             bar.close()
 
-    def _show_update_info_bar(self, version: str, title: str, summary: str) -> None:
-        if (
-            not self.window.isVisible()
-            or self.updater.state not in {"available", "downloading", "ready"}
-            or self.updater.version != version
-            or GUIState.load().dismissed_update_version == version
-        ):
-            return
+    def _update_message(self, version: str) -> tuple[str, str]:
+        latest = self.updater.latest_version
+        intermediate = bool(latest and latest != version)
+        title_key = "update.notification.intermediate_title" if intermediate else "update.notification.available_title"
+        title = tr(title_key, version=version, latest=latest)
+        summary = extract_release_summary(self.updater.release_notes) or tr("update.notification.available_body")
+        return title, summary
 
+    def _show_update_info_bar(self, title: str, summary: str) -> None:
         self._close_update_info_bar()
         bar = InfoBar.info(
             title,
@@ -314,23 +331,19 @@ class Controller:
             self._close_update_info_bar()
 
         if state != "available" or not version:
+            self._pending_update_version = None
+            if state in {"downloading", "applying"}:
+                self._startup_notes_pending = False
+                self._close_update_info_bar()
             return
-        if self._notified_update_version == version or gui_state.dismissed_update_version == version:
+        if version in {self._notified_update_version, self._pending_update_version, gui_state.dismissed_update_version}:
             return
 
-        self._notified_update_version = version
-        intermediate = bool(latest_version and latest_version != version)
-        title_key = "update.notification.intermediate_title" if intermediate else "update.notification.available_title"
-        title = tr(title_key, version=version, latest=latest_version)
-        summary = extract_release_summary(release_notes) or tr("update.notification.available_body")
-
-        if self.window.isVisible():
-            self._show_update_info_bar(version, title, summary)
-        else:
+        self._pending_update_version = version
+        if not self.window.isVisible():
+            title, summary = self._update_message(version)
             self._show_tray_message(f"{title}\n{summary}", QSystemTrayIcon.MessageIcon.Information, 10000)
-            self._pending_window_notifications.append(
-                lambda v=version, t=title, s=summary: self._show_update_info_bar(v, t, s)
-            )
+        self._flush_pending_notifications()
 
     def _show_installed_release_notes(self) -> None:
         current = get_app_version()
@@ -356,7 +369,7 @@ class Controller:
             release_url=f"{REPOSITORY_RELEASES_URL}/tag/v{current}",
             installed_mode=True,
         )
-        self.updater.fetch_installed_release_notes(current, auto_open=False, notify_errors=True)
+        self.updater.fetch_installed_release_notes(current)
 
     def _show_available_release_notes(self) -> None:
         cached = GUIState.load().cached_release_notes
@@ -364,6 +377,9 @@ class Controller:
         version = self.updater.version if has_live else (cached.version if cached is not None else "")
         if not version:
             return
+        self._pending_update_version = None
+        self._notified_update_version = version
+        self._close_update_info_bar()
         notes = self.updater.release_notes if has_live else (cached.release_notes if cached is not None else "")
         latest = self.updater.latest_version if has_live else (cached.latest_version if cached is not None else "")
         url = self.updater.release_url if has_live else (cached.release_url if cached is not None else "")
@@ -379,8 +395,9 @@ class Controller:
         )
 
     def show_release_notes(self, *, installed: bool = False) -> None:
-        self._close_update_info_bar()
+        self._startup_notes_pending = False
         if installed:
+            self._defer_notifications()
             self._show_installed_release_notes()
         else:
             self._show_available_release_notes()

@@ -547,8 +547,9 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(
         app.processEvents()
 
 
+@pytest.mark.parametrize("action", ["startup", "close", "hide", "download", "notification", "minimize", "modal"])
 def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, action: str
 ) -> None:
     app = QApplication.instance() or QApplication([])
     monkeypatch.setattr(GlobalConfig, "_cache", GlobalConfig.model_construct(check_update=True))
@@ -561,9 +562,11 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
     monkeypatch.setattr(update_module, "IS_FROZEN", False)
     monkeypatch.setattr(UpdateService, "__init__", lambda _self: None)
     fetched: list[str] = []
+    gate = threading.Event()
 
     def fetch_notes(_service: UpdateService, version: str) -> tuple[str, str]:
         fetched.append(version)
+        assert gate.wait(timeout=5)
         return "## 升级说明\n\n- 拆分 `data/config.json`", "https://example.com/releases/tag/v0.3.0"
 
     monkeypatch.setattr(UpdateService, "fetch_release_notes", fetch_notes)
@@ -586,16 +589,81 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
         controller.start()
         controller.window.config_editor.finish_pending_save()
         notes_worker = updater._notes_thread
+        window = controller.window
+        if action == "close":
+            controller.show_release_notes(installed=True)
+            loading = window._release_notes_dialog
+            assert loading is not None
+            loading.close()
+        elif action == "hide":
+            window.hide()
+        elif action in {"download", "notification", "minimize", "modal"}:
+            asset = ReleaseAssetSpec(name="app.zip", size=1, sha256="a" * 64)
+            manifest = UpdateManifest(
+                schema_version=1,
+                version="0.3.1",
+                min_upgrade_version="0.2.0",
+                compatible_releases=[],
+                tag="v0.3.1",
+                commit="b" * 40,
+                updater_protocol=1,
+                assets={"windows-x86_64": asset},
+            )
+            updater._info = UpdateInfo(manifest, asset, "", "", "New release", "0.3.1")
+            if action == "minimize":
+                # The offscreen backend has no HWND for the frameless window's placement query.
+                if os.name == "nt" and os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+                    monkeypatch.setattr("qframelesswindow.windows.win_utils.isMaximized", lambda _handle: False)
+                window.showMinimized()
+            elif action == "modal":
+                controller.show_release_notes(installed=True)
+            updater._set_state("available")
+            if action in {"minimize", "modal"}:
+                assert controller._update_info_bar is None
+            else:
+                assert controller._update_info_bar is not None
+            if action == "download":
+                controller.show_release_notes()
+                updater._set_state("downloading")
+                updater.progress_changed.emit(42, 100)
+        gate.set()
         if notes_worker is not None:
             notes_worker.join(timeout=5)
         app.processEvents()
 
         assert fetched == ["0.3.0"]
+        assert state.installed_release_notes is not None
+        dialog = window._release_notes_dialog
+        if action == "hide":
+            assert not window.isVisible()
+            assert dialog is None
+            return
+        if action == "close":
+            assert dialog is None or dialog.is_closing
+            return
+        if action == "download":
+            assert dialog is not None
+            assert not dialog.is_installed_mode
+            assert dialog.progress_bar.value() == 42
+            return
+        if action == "minimize":
+            assert dialog is None
+            assert controller._update_info_bar is None
+            window.showNormal()
+            app.processEvents()
+            assert controller._update_info_bar is not None
+            return
         assert state.last_seen_version == "0.3.0"
-        dialog = controller.window._release_notes_dialog
         assert dialog is not None
         assert dialog._installed_mode
         assert "data/config.json" in dialog.notes_browser.toPlainText()
+        if action in {"notification", "modal"}:
+            assert controller._update_info_bar is None
+            dialog.accept()
+            QTest.qWait(300)
+            assert controller._update_info_bar is not None
+            assert controller._update_info_bar.isVisible()
+            return
         dialog.close()
         app.processEvents()
 
@@ -610,6 +678,7 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
         assert len(fetched) == 1
         assert "data/config.json" in reopened.notes_browser.toPlainText()
     finally:
+        gate.set()
         controller.close()
         app.processEvents()
 

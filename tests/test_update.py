@@ -27,6 +27,26 @@ from app.version import BuildInfo
 MANAGED_ENTRIES = ("wplace-auto-painter.exe", "_internal", "package-manifest.json")
 
 
+@pytest.mark.parametrize("explicit", [False, True])
+def test_update_socks_proxy(monkeypatch: pytest.MonkeyPatch, explicit: bool) -> None:
+    proxy = "socks5://127.0.0.1:1080"
+    monkeypatch.setenv("https_proxy", "http://127.0.0.1:8888" if explicit else proxy)
+    monkeypatch.setenv("no_proxy", "")
+    with (
+        patch("socket.create_connection", side_effect=ConnectionRefusedError) as connect,
+        ReleaseClient(proxy=proxy if explicit else None)._client() as client,
+        pytest.raises(httpx2.ConnectError),
+    ):
+        client.get("https://example.invalid/")
+    assert connect.call_args.args[0] == ("127.0.0.1", 1080)
+
+
+def test_update_client_never_retries_without_environment() -> None:
+    with patch.object(httpx2, "Client", side_effect=ImportError) as factory, pytest.raises(ImportError):
+        ReleaseClient()._client()
+    factory.assert_called_once()
+
+
 @pytest.mark.parametrize("split", [False, True], ids=["legacy-only", "split-files"])
 def test_update_proxy_does_not_migrate_legacy_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, split: bool
