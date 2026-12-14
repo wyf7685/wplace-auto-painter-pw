@@ -11,7 +11,7 @@ lazy from app.version import UNKNOWN_VERSION, get_app_version
 
 lazy from ..configuration_actions import ConfigurationActions
 lazy from ..main_window import MainWindow
-lazy from ..release_notes.parsing import extract_release_summary
+lazy from ..release_notes import extract_release_summary
 lazy from ..state import CachedReleaseNotes, GUIState
 lazy from .controller import GuiUpdateController
 lazy from .model import UpdateSnapshot

@@ -2,7 +2,7 @@ lazy from collections.abc import Callable
 
 lazy from PySide6.QtWidgets import QWidget
 
-lazy from ..update.model import UpdateSnapshot
+lazy from ..update import UpdateSnapshot
 lazy from .dialog import ReleaseNotesDialog
 
 

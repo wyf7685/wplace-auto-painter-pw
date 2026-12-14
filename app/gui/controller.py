@@ -11,16 +11,14 @@ lazy from app.exception import ConfigError
 lazy from app.i18n import tr
 lazy from app.log import logger
 
-lazy from .config.persistence import SaveResult
+lazy from .config import SaveResult
 lazy from .configuration_actions import ConfigurationActions, Confirmation
 lazy from .logging import LogBridge
 lazy from .main_window import MainWindow
 lazy from .runtime import TaskRuntime
 lazy from .state import GUIState
 lazy from .tray_icon import AppTrayIcon
-lazy from .update.controller import GuiUpdateController
-lazy from .update.coordinator import UpdateCoordinator
-lazy from .update.scheduler import AutoUpdateScheduler
+lazy from .update import AutoUpdateScheduler, GuiUpdateController, UpdateCoordinator
 
 
 class Controller:

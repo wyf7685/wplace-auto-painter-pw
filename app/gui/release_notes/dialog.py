@@ -25,8 +25,7 @@ lazy from qfluentwidgets import (
 lazy from app.const import REPOSITORY_RELEASES_URL
 lazy from app.i18n import tr
 
-lazy from ..update.model import UpdateSnapshot, UpdateState
-lazy from ..update.presentation import UPDATE_BUTTON_ACTION_MAP, download_percent, is_intermediate
+lazy from ..update import UPDATE_BUTTON_ACTION_MAP, UpdateSnapshot, UpdateState, download_percent, is_intermediate
 lazy from .browser import StyledMarkdownBrowser
 lazy from .parsing import ReleaseSection, parse_release_sections
 

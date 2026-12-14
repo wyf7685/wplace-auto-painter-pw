@@ -14,12 +14,11 @@ from ._window import FluentWindow
 lazy from .about_page import AboutPage
 lazy from .config import ConfigEditorWidget
 lazy from .logging import AnsiLogViewer, LogEntry
-lazy from .release_notes.dialog import ReleaseNotesDialog
-lazy from .release_notes.host import ReleaseNotesHost
+lazy from .release_notes import ReleaseNotesDialog, ReleaseNotesHost
 lazy from .runtime import runtime_active
 lazy from .state import GUIState
 lazy from .tool_row import ToolRowWidget
-lazy from .update.model import UpdateSnapshot, UpdateState
+lazy from .update import UpdateSnapshot, UpdateState
 
 
 class MainWindow(FluentWindow):

@@ -19,8 +19,7 @@ lazy from .controller import Controller
 lazy from .logging import LogBridge
 lazy from .main_window import MainWindow
 lazy from .runtime import TaskRuntime
-lazy from .update.controller import GuiUpdateController
-lazy from .update.scheduler import AutoUpdateScheduler
+lazy from .update import AutoUpdateScheduler, GuiUpdateController
 
 
 class _StartupPaintFilter(QObject):

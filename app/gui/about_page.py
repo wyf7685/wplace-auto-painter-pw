@@ -23,9 +23,8 @@ lazy from app.const import APP_NAME, REPOSITORY_RELEASES_URL, REPOSITORY_URL
 lazy from app.i18n import tr
 lazy from app.version import get_commit_hash, get_version_display
 
-lazy from .release_notes.browser import StyledMarkdownBrowser
-lazy from .update.model import UpdateSnapshot
-lazy from .update.presentation import UPDATE_BUTTON_ACTION_MAP, download_percent, is_intermediate
+lazy from .release_notes import StyledMarkdownBrowser
+lazy from .update import UPDATE_BUTTON_ACTION_MAP, UpdateSnapshot, download_percent, is_intermediate
 
 
 class AboutPage(SmoothScrollArea):

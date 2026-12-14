@@ -3,7 +3,7 @@ from typing import Literal, Protocol
 
 lazy from app.log import logger
 
-lazy from .config.persistence import SaveIntent, SaveResult
+lazy from .config import SaveIntent, SaveResult
 
 type Confirmation = Literal["save", "discard", "cancel"]
 type Action = Literal["start", "save", "exit", "update"]
