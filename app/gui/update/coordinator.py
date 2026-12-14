@@ -9,12 +9,13 @@ lazy from app.const import REPOSITORY_RELEASES_URL
 lazy from app.i18n import tr
 lazy from app.version import UNKNOWN_VERSION, get_app_version
 
-lazy from .configuration_actions import ConfigurationActions
-lazy from .main_window import MainWindow
-lazy from .release_notes import extract_release_summary
-lazy from .state import CachedReleaseNotes, GUIState
-lazy from .update_controller import GuiUpdateController, UpdateSnapshot
-lazy from .update_presentation import is_intermediate
+lazy from ..configuration_actions import ConfigurationActions
+lazy from ..main_window import MainWindow
+lazy from ..release_notes.parsing import extract_release_summary
+lazy from ..state import CachedReleaseNotes, GUIState
+lazy from .controller import GuiUpdateController
+lazy from .model import UpdateSnapshot
+lazy from .presentation import is_intermediate
 
 
 class UpdateCoordinator:

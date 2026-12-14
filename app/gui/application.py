@@ -15,12 +15,12 @@ lazy from app.log import logger
 lazy from app.log_archive import log_archiving
 lazy from app.version import get_version_display
 
-lazy from .auto_update import AutoUpdateScheduler
 lazy from .controller import Controller
 lazy from .logging import LogBridge
 lazy from .main_window import MainWindow
 lazy from .runtime import TaskRuntime
-lazy from .update_controller import GuiUpdateController
+lazy from .update.controller import GuiUpdateController
+lazy from .update.scheduler import AutoUpdateScheduler
 
 
 class _StartupPaintFilter(QObject):

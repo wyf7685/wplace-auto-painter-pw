@@ -14,11 +14,12 @@ from ._window import FluentWindow
 lazy from .about_page import AboutPage
 lazy from .config import ConfigEditorWidget
 lazy from .logging import AnsiLogViewer, LogEntry
-lazy from .release_notes_dialog import ReleaseNotesDialog
+lazy from .release_notes.dialog import ReleaseNotesDialog
+lazy from .release_notes.host import ReleaseNotesHost
 lazy from .runtime import runtime_active
 lazy from .state import GUIState
 lazy from .tool_row import ToolRowWidget
-lazy from .update_controller import UpdateSnapshot, UpdateState
+lazy from .update.model import UpdateSnapshot, UpdateState
 
 
 class MainWindow(FluentWindow):
@@ -53,7 +54,7 @@ class MainWindow(FluentWindow):
 
         self._tool_rows: list[ToolRowWidget] = []
         self._about_content: AboutPage | None = None
-        self._release_notes_dialog: ReleaseNotesDialog | None = None
+        self.release_notes = ReleaseNotesHost(self, on_update, self.dismissal_changed.emit, self.shown.emit)
         self._has_current_release_notes = False
         self._update_state = UpdateSnapshot("idle")
         self._update_progress: tuple[int, int] | None = None
@@ -162,8 +163,7 @@ class MainWindow(FluentWindow):
 
     @property
     def has_open_installed_notes_dialog(self) -> bool:
-        dialog = self._release_notes_dialog
-        return bool(dialog is not None and not dialog.is_closing and dialog.isVisible() and dialog.is_installed_mode)
+        return self.release_notes.installed_visible
 
     def set_current_release_notes_available(self, available: bool) -> None:
         self._has_current_release_notes = available
@@ -180,49 +180,12 @@ class MainWindow(FluentWindow):
         release_url: str = "",
         installed_mode: bool = False,
     ) -> ReleaseNotesDialog:
-        dialog = self._release_notes_dialog
-        update_callback = None if installed_mode else self._on_update
-        if dialog is not None and not dialog.is_closing and dialog.isVisible():
-            dialog.set_content(
-                state=state,
-                version=version,
-                release_notes=release_notes,
-                latest_version=latest_version,
-                release_url=release_url,
-                installed_mode=installed_mode,
-                on_update=update_callback,
-            )
-            if not installed_mode and state == "downloading" and self._update_progress is not None:
-                dialog.set_update_progress(*self._update_progress)
-            dialog.raise_()
-            dialog.activateWindow()
-            return dialog
-
-        dialog = ReleaseNotesDialog(
-            self,
-            version=version,
-            release_notes=release_notes,
-            state=state,
-            latest_version=latest_version,
-            release_url=release_url,
-            installed_mode=installed_mode,
-            on_update=update_callback,
+        return self.release_notes.show(
+            UpdateSnapshot(state, version, release_notes, latest_version, release_url),
+            installed=installed_mode,
+            dismissed_version=self._dismissed_version,
+            progress=self._update_progress,
         )
-        if not installed_mode and state == "downloading" and self._update_progress is not None:
-            dialog.set_update_progress(*self._update_progress)
-        dialog.set_dismissed_version(self._dismissed_version)
-        dialog.dismissal_changed.connect(self.dismissal_changed.emit)
-        self._release_notes_dialog = dialog
-
-        def cleanup(_result: int) -> None:
-            if self._release_notes_dialog is dialog:
-                self._release_notes_dialog = None
-                self.shown.emit()
-            dialog.deleteLater()
-
-        dialog.finished.connect(cleanup)
-        dialog.open()
-        return dialog
 
     def _maybe_show_fallback_update_bar(self, version: str, latest_version: str) -> None:
         target = latest_version or version
@@ -241,8 +204,8 @@ class MainWindow(FluentWindow):
 
     def set_dismissed_version(self, version: str | None) -> None:
         self._dismissed_version = version
-        if self._release_notes_dialog is not None:
-            self._release_notes_dialog.set_dismissed_version(version)
+        if self.release_notes.current is not None:
+            self.release_notes.current.set_dismissed_version(version)
         self._sync_update_badge()
 
     def set_update_state(self, snapshot: UpdateSnapshot) -> None:
@@ -254,8 +217,8 @@ class MainWindow(FluentWindow):
         self._update_progress = None
         if self._about_content is not None:
             self._about_content.set_update_state(snapshot)
-        if self._release_notes_dialog is not None:
-            self._release_notes_dialog.set_update_state(snapshot)
+        if self.release_notes.current is not None:
+            self.release_notes.current.set_update_state(snapshot)
 
         if state == "available":
             self._maybe_show_fallback_update_bar(snapshot.version, snapshot.latest_version)
@@ -272,8 +235,8 @@ class MainWindow(FluentWindow):
         self._update_progress = (downloaded, total)
         if self._about_content is not None:
             self._about_content.set_update_progress(downloaded, total)
-        if self._release_notes_dialog is not None:
-            self._release_notes_dialog.set_update_progress(downloaded, total)
+        if self.release_notes.current is not None:
+            self.release_notes.current.set_update_progress(downloaded, total)
 
     def _move_to_screen_center(self) -> None:
         geometry = self.screen().availableGeometry()
@@ -301,7 +264,7 @@ class MainWindow(FluentWindow):
         return (
             self.isVisible()
             and not self.isMinimized()
-            and self._release_notes_dialog is None
+            and self.release_notes.current is None
             and QApplication.activeModalWidget() is None
         )
 

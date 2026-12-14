@@ -25,10 +25,10 @@ lazy from qfluentwidgets import (
 lazy from app.const import REPOSITORY_RELEASES_URL
 lazy from app.i18n import tr
 
-lazy from .markdown_browser import StyledMarkdownBrowser
-lazy from .release_notes import ReleaseSection, parse_release_sections
-lazy from .update_controller import UpdateSnapshot, UpdateState
-lazy from .update_presentation import UPDATE_BUTTON_ACTION_MAP, download_percent, is_intermediate
+lazy from ..update.model import UpdateSnapshot, UpdateState
+lazy from ..update.presentation import UPDATE_BUTTON_ACTION_MAP, download_percent, is_intermediate
+lazy from .browser import StyledMarkdownBrowser
+lazy from .parsing import ReleaseSection, parse_release_sections
 
 
 class ReleaseNotesDialog(MessageBoxBase):

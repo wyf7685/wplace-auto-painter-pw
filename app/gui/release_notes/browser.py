@@ -22,7 +22,7 @@ lazy from PySide6.QtGui import (
 lazy from PySide6.QtWidgets import QWidget
 lazy from qfluentwidgets import isDarkTheme, qconfig, themeColor
 
-lazy from .release_notes import AlertKind, preprocess_release_markdown
+lazy from .parsing import AlertKind, preprocess_release_markdown
 
 
 def _quote_bar_color(kind: AlertKind | None, *, dark: bool) -> QColor:

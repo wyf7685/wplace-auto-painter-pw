@@ -12,20 +12,21 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 import app.config as config_module
 import app.gui.config.editor as editor_module
-import app.gui.update_controller as update_module
-import app.gui.update_coordinator as controller_module
+import app.gui.update.controller as update_module
+import app.gui.update.coordinator as controller_module
 from app.config import GlobalConfig, UsersConfig
 from app.gui.about_page import AboutPage
-from app.gui.auto_update import AutoUpdateScheduler
 from app.gui.controller import Controller
 from app.gui.logging import LogBridge
 from app.gui.main_window import MainWindow
-from app.gui.markdown_browser import StyledMarkdownBrowser
-from app.gui.release_notes import extract_release_summary, parse_release_sections, preprocess_release_markdown
-from app.gui.release_notes_dialog import ReleaseNotesDialog
+from app.gui.release_notes.browser import StyledMarkdownBrowser
+from app.gui.release_notes.dialog import ReleaseNotesDialog
+from app.gui.release_notes.parsing import extract_release_summary, parse_release_sections, preprocess_release_markdown
 from app.gui.runtime import TaskRuntime
 from app.gui.state import GUIState
-from app.gui.update_controller import GuiUpdateController, UpdateSnapshot, UpdateState
+from app.gui.update.controller import GuiUpdateController
+from app.gui.update.model import UpdateSnapshot, UpdateState
+from app.gui.update.scheduler import AutoUpdateScheduler
 from app.i18n import lang, tr
 from app.update.model import (
     MigrationPendingError,
@@ -491,7 +492,7 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(
         controller.updates._update_info_bar_button.click()
         app.processEvents()
         assert controller.updates._update_info_bar is None
-        dialog = controller.window._release_notes_dialog
+        dialog = controller.window.release_notes.current
         assert dialog is not None
         assert "0.3.0" in dialog.title_label.text()
         dialog.do_not_remind_checkbox.setChecked(True)
@@ -537,7 +538,7 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(
         controller2.start()
         controller2.window.config_editor.finish_pending_save()
         app.processEvents()
-        first_boot_dialog = controller2.window._release_notes_dialog
+        first_boot_dialog = controller2.window.release_notes.current
         assert first_boot_dialog is not None
         assert first_boot_dialog._installed_mode
         assert "0.3.0" in first_boot_dialog.title_label.text()
@@ -599,7 +600,7 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
         window = controller.window
         if action == "close":
             controller.updates.show_release_notes(installed=True)
-            loading = window._release_notes_dialog
+            loading = window.release_notes.current
             assert loading is not None
             loading.close()
         elif action == "hide":
@@ -640,7 +641,7 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
 
         assert fetched == ["0.3.0"]
         assert state.installed_release_notes is not None
-        dialog = window._release_notes_dialog
+        dialog = window.release_notes.current
         if action == "hide":
             assert not window.isVisible()
             assert dialog is None
@@ -680,7 +681,7 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
         assert not about.current_release_notes_button.isHidden()
         about.current_release_notes_button.click()
         app.processEvents()
-        reopened = controller.window._release_notes_dialog
+        reopened = controller.window.release_notes.current
         assert reopened is not None
         assert len(fetched) == 1
         assert "data/config.json" in reopened.notes_browser.toPlainText()
@@ -735,7 +736,7 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
 
         # 1) Failed manual fetch replaces loading state in open dialog.
         controller.updates.show_release_notes(installed=True)
-        dialog = controller.window._release_notes_dialog
+        dialog = controller.window.release_notes.current
         assert dialog is not None
         gate.set()
         worker = updater._notes_thread
@@ -762,7 +763,7 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
         gate.clear()
         should_fail = False
         controller.updates.show_release_notes(installed=True)
-        closing_dialog = controller.window._release_notes_dialog
+        closing_dialog = controller.window.release_notes.current
         assert closing_dialog is not None
         closing_dialog.close()
         app.processEvents()
@@ -771,7 +772,7 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
         if worker2 is not None:
             worker2.join(timeout=5)
         app.processEvents()
-        assert controller.window._release_notes_dialog is None or controller.window._release_notes_dialog.is_closing
+        assert controller.window.release_notes.current is None or controller.window.release_notes.current.is_closing
     finally:
         gate.set()
         controller.close()

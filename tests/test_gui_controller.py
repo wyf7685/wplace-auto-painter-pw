@@ -15,14 +15,14 @@ from qfluentwidgets import InfoBar
 import app.config as config_module
 import app.gui.config.editor as editor_module
 from app.config import GlobalConfig, UsersConfig
-from app.gui.auto_update import AutoUpdateScheduler
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.persistence import SaveResult
 from app.gui.controller import Controller
 from app.gui.logging import LogBridge
 from app.gui.runtime import TaskRuntime
 from app.gui.state import GUIState
-from app.gui.update_controller import GuiUpdateController
+from app.gui.update.controller import GuiUpdateController
+from app.gui.update.scheduler import AutoUpdateScheduler
 from app.i18n import lang, tr
 from app.log import logger
 

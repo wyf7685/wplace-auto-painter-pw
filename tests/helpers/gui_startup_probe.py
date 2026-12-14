@@ -23,7 +23,7 @@ def main() -> None:
     const.ensure_runtime_directories()
 
     from app.gui import application, run_gui
-    from app.gui.update_controller import GuiUpdateController
+    from app.gui.update.controller import GuiUpdateController
 
     class ProbeUpdater(GuiUpdateController):
         def __init__(self) -> None:

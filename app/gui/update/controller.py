@@ -1,6 +1,4 @@
 import threading
-from dataclasses import dataclass
-from typing import Literal
 lazy from collections.abc import Callable
 
 from PySide6.QtCore import QObject, Signal, Slot
@@ -13,26 +11,7 @@ lazy from app.update.model import MigrationPendingError, UpdatePathError
 lazy from app.update.service import UpdateService
 lazy from app.version import get_version_display
 
-type UpdateState = Literal[
-    "idle",
-    "unsupported",
-    "checking",
-    "current",
-    "available",
-    "downloading",
-    "ready",
-    "applying",
-    "error",
-]
-
-
-@dataclass(frozen=True, slots=True)
-class UpdateSnapshot:
-    state: UpdateState
-    version: str = ""
-    release_notes: str = ""
-    latest_version: str = ""
-    release_url: str = ""
+lazy from .model import UpdateSnapshot, UpdateState
 
 
 def _error_detail(exc: Exception) -> str:

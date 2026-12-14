@@ -1,4 +1,4 @@
-lazy from .update_controller import UpdateState
+lazy from .model import UpdateState
 
 UPDATE_BUTTON_ACTION_MAP: dict[UpdateState, str] = {
     "idle": "check",
