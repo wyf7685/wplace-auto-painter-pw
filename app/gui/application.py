@@ -2,6 +2,7 @@ import sys
 from pathlib import Path
 from time import perf_counter
 from typing import NoReturn, override
+lazy from contextlib import ExitStack
 
 from PySide6.QtCore import QObject
 lazy from PySide6.QtCore import QEvent, QLockFile, QTimer
@@ -91,53 +92,56 @@ class Application:
 
     def _run_gui(self) -> int:
         setTheme(Theme.AUTO)
+        with ExitStack() as resources:
+            updater = GuiUpdateController()
+            controller = self._assemble(resources, updater)
+            if self._marks is not None:
+                paint_filter = _StartupPaintFilter(controller.window, self._marks)
+                controller.window.installEventFilter(paint_filter)
+            self._mark("controller_ready")
+            logger.opt(colors=True).info(f"Starting GUI (version=<c>{get_version_display()}</>)")
+            controller.start()
+            self._mark("show_returned")
+            if self._ready_file is not None:
+                QTimer.singleShot(0, controller.window, self._mark_update_ready)
+            QTimer.singleShot(250, controller.window, updater.cleanup_old_helpers)
+            return self.app.exec()
+
+    def _assemble(self, resources: ExitStack, updater: GuiUpdateController) -> Controller:
         bridge = LogBridge()
-        runtime = TaskRuntime()
-        updater = GuiUpdateController()
         bridge.start()
-        try:
-            store = GUIStateStore(DATA_DIR / "gui_state.json")
-            state = store.load()
-            controller = Controller(
-                icon=_load_icon(),
-                gui_state=state,
-                bridge=bridge,
-                runtime=runtime,
-                updater=updater,
-                scheduler=AutoUpdateScheduler(updater),
-                tray_available=QSystemTrayIcon.isSystemTrayAvailable(),
-                on_exit=self._quit,
-                fetch_installed_notes_on_startup=type(updater) is GuiUpdateController,
-            )
-            self._mark("window_construction")
+        resources.callback(bridge.stop)
+        runtime = TaskRuntime()
+        resources.callback(runtime.join, timeout=10)
+
+        store = GUIStateStore(DATA_DIR / "gui_state.json")
+        state = store.load()
+        controller = Controller(
+            icon=_load_icon(),
+            gui_state=state,
+            bridge=bridge,
+            runtime=runtime,
+            updater=updater,
+            scheduler=AutoUpdateScheduler(updater),
+            tray_available=QSystemTrayIcon.isSystemTrayAvailable(),
+            on_exit=self._quit,
+            fetch_installed_notes_on_startup=True,
+        )
+        # Stop while the UI can still receive state changes; keep logging through join.
+        resources.callback(controller.close)
+        resources.callback(runtime.stop)
+        self._mark("window_construction")
+
+        def save_gui_state() -> None:
+            controller.window.update_state()
             try:
-                if self._marks is not None:
-                    paint_filter = _StartupPaintFilter(controller.window, self._marks)
-                    controller.window.installEventFilter(paint_filter)
+                store.save(state)
+            except OSError:
+                logger.exception("Failed to save GUI state; state_file={!s}", store.path)
 
-                def save_gui_state() -> None:
-                    controller.window.update_state()
-                    try:
-                        store.save(state)
-                    except OSError:
-                        logger.exception("Failed to save GUI state; state_file={!s}", store.path)
-
-                self.app.aboutToQuit.connect(save_gui_state)
-                self._mark("controller_ready")
-                logger.opt(colors=True).info(f"Starting GUI (version=<c>{get_version_display()}</>)")
-                controller.start()
-                self._mark("show_returned")
-                if self._ready_file is not None:
-                    QTimer.singleShot(0, self._mark_update_ready)
-                QTimer.singleShot(250, updater.cleanup_old_helpers)
-                return self.app.exec()
-            finally:
-                self.app.aboutToQuit.disconnect(save_gui_state)
-                controller.close()
-        finally:
-            runtime.stop()
-            runtime.join(timeout=10)
-            bridge.stop()
+        self.app.aboutToQuit.connect(save_gui_state)
+        resources.callback(self.app.aboutToQuit.disconnect, save_gui_state)
+        return controller
 
     def _quit(self, source: str) -> None:
         self._exit_source = source

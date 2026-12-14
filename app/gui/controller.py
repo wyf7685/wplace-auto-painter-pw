@@ -81,11 +81,14 @@ class Controller:
     def close(self) -> None:
         self.updates.close()
         self.tray.hide()
-        self.window.config_editor.finish_pending_save()
-        self._scheduler.stop()
-        self.window.allow_exit()
-        self.window.close()
-        self.window.deleteLater()
+        try:
+            self.window.config_editor.finish_pending_save()
+        finally:
+            # A completed save may resync the scheduler.
+            self._scheduler.stop()
+            self.window.allow_exit()
+            self.window.close()
+            self.window.deleteLater()
 
     @staticmethod
     def _auto_update_check_enabled() -> bool:
