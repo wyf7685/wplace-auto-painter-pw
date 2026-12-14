@@ -15,7 +15,7 @@ lazy from .about_page import AboutPage
 lazy from .config import ConfigEditorWidget
 lazy from .logging import AnsiLogViewer, LogEntry
 lazy from .release_notes import ReleaseNotesDialog, ReleaseNotesHost
-lazy from .runtime import runtime_active
+lazy from .runtime import RuntimeState, runtime_active
 lazy from .state import MainWindowState
 lazy from .tool_row import ToolRowWidget
 lazy from .update import UpdateSnapshot, UpdateState
@@ -133,7 +133,7 @@ class MainWindow(FluentWindow):
         if interface is self.about_page:
             self._update_badge.hide()
 
-    def set_runtime_state(self, state: str) -> None:
+    def set_runtime_state(self, state: RuntimeState) -> None:
         self.config_editor.set_runtime_active(runtime_active(state))
         for tool_row in self._tool_rows:
             tool_row.state_changed.emit(state)

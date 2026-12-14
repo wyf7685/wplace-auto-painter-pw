@@ -250,7 +250,7 @@ def test_successful_save_and_inline_update_restart(
 def test_failure_notifications_follow_visibility_and_preferences(
     controller: Controller, app: QApplication, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    controller.runtime.signals.user_failed.emit("failed-user")
+    controller.runtime.user_failed.emit("failed-user")
     app.processEvents()
     (bar,) = controller.window.findChildren(InfoBar)
     assert "failed-user" in bar.contentLabel.text()
@@ -259,25 +259,22 @@ def test_failure_notifications_follow_visibility_and_preferences(
     config = GlobalConfig.model_construct(disable_notifications=True)
     monkeypatch.setattr(GlobalConfig, "_cache", config)
     controller.window.close()
-    controller.runtime.signals.user_failed.emit("hidden-user")
+    controller.runtime.user_failed.emit("hidden-user")
     assert not messages
     config.disable_notifications = False
-    controller.runtime.signals.user_failed.emit("hidden-user")
+    controller.runtime.user_failed.emit("hidden-user")
     assert messages == [tr("controller.runtime.user_failed", identifier="hidden-user")]
 
 
 @pytest.mark.parametrize("terminal", ["stopped", "error"])
-def test_runtime_account_lock_preserves_drafts(
-    controller: Controller, tmp_path: Path, terminal: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_runtime_account_lock_preserves_drafts(controller: Controller, tmp_path: Path, terminal: str) -> None:
     from app.schemas import WplaceCredentials
 
     editor = controller.window.config_editor
     _configure(editor, tmp_path)
     assert _save_result(editor, editor.save_users_button.click).success
     card = editor.user_detail_card
-    signals = controller.runtime.signals
-    signals.state_changed.emit("running")
+    controller.runtime.state_changed.emit("running")
     editor.reload_users_button.click()
     editor.finish_pending_save()
     editor.select_globals()
@@ -291,15 +288,14 @@ def test_runtime_account_lock_preserves_drafts(
         before = card.value(path)
         QTest.keyClicks(control, "blocked")
         assert card.value(path) == before
-    monkeypatch.setattr(TaskRuntime, "is_running", property(lambda _runtime: True))
-    controller.stop_runtime()
+    controller.runtime.state_changed.emit("stopping")
     assert not editor.add_user_btn.isEnabled()
     assert not editor.remove_user_btn.isEnabled()
     user = UsersConfig.load().users[0]
     updated = WplaceCredentials.model_validate({"token": "new-value", "cf_clearance": "new-cookie"})
     assert UsersConfig.update_credentials(user.identifier, updated, expected=user.credentials)
     card.set_value(("template", "alias"), "next-run")
-    signals.state_changed.emit(terminal)
+    controller.runtime.state_changed.emit(terminal)
     assert editor.add_user_btn.isEnabled()
     assert editor.remove_user_btn.isEnabled()
     assert card.value(("credentials", "token")) == "new-value"
@@ -318,7 +314,7 @@ def test_stop_with_save_result_in_flight(controller: Controller, tmp_path: Path)
     editor = controller.window.config_editor
     _configure(editor, tmp_path)
     assert _save_result(editor, editor.save_users_button.click).success
-    controller.runtime.signals.state_changed.emit("running")
+    controller.runtime.state_changed.emit("running")
     editor.user_detail_card.set_value(("template", "alias"), "next-run")
     editor.save_users_button.click()
     worker = editor._thread
@@ -327,7 +323,7 @@ def test_stop_with_save_result_in_flight(controller: Controller, tmp_path: Path)
     user = UsersConfig.load().users[0]
     updated = WplaceCredentials.model_validate({"token": "after-save"})
     assert UsersConfig.update_credentials(user.identifier, updated, expected=user.credentials)
-    controller.runtime.signals.state_changed.emit("stopped")
+    controller.runtime.state_changed.emit("stopped")
     editor.finish_pending_save()
     assert editor.user_detail_card.value(("credentials", "token")) == "after-save"
     assert not editor.has_unsaved_changes()

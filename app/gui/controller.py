@@ -15,7 +15,7 @@ lazy from .config import SaveResult
 lazy from .configuration_actions import ConfigurationActions, Confirmation
 lazy from .logging import LogBridge
 lazy from .main_window import MainWindow
-lazy from .runtime import TaskRuntime
+lazy from .runtime import RuntimeState, TaskRuntime
 lazy from .state import GUIState
 lazy from .tray_icon import AppTrayIcon
 lazy from .update import AutoUpdateScheduler, GuiUpdateController, UpdateCoordinator
@@ -46,7 +46,7 @@ class Controller:
             window_state=gui_state.main_window,
             latest_log_sequence=bridge.latest_sequence,
             on_start=lambda: self.actions.start(),
-            on_stop=self.stop_runtime,
+            on_stop=runtime.stop,
             on_save=lambda: self.actions.save(),
             on_update=lambda: self.updates.handle_update_action(),
             on_exit=lambda: self.actions.exit("window"),
@@ -58,15 +58,15 @@ class Controller:
         self.window.set_close_to_tray(tray_available)
         self.window.hidden_to_tray.connect(self._show_tray_hint)
         bridge.connect_receiver(self.window.append_log)
-        runtime.signals.state_changed.connect(self._handle_runtime_state)
-        runtime.signals.config_error_occurred.connect(self.handle_config_error)
-        runtime.signals.user_failed.connect(self._handle_user_failure)
+        runtime.state_changed.connect(self._handle_runtime_state)
+        runtime.config_error_occurred.connect(self.handle_config_error)
+        runtime.user_failed.connect(self._handle_user_failure)
         self.tray = AppTrayIcon(icon, parent=self.window)
         self.tray.setToolTip(APP_NAME)
         self.tray.setup_menu(
             on_show=self.window.show_main_window,
             on_start=self.actions.start,
-            on_stop=self.stop_runtime,
+            on_stop=runtime.stop,
             on_exit=lambda: self.actions.exit("tray"),
         )
 
@@ -118,7 +118,7 @@ class Controller:
         self.tray.showMessage(APP_NAME, message, icon, timeout)
         return True
 
-    def _handle_runtime_state(self, state: str) -> None:
+    def _handle_runtime_state(self, state: RuntimeState) -> None:
         self.window.set_runtime_state(state)
         self.tray.set_runtime_state(state)
         if state == "error" and not self.window.isVisible():
@@ -193,7 +193,15 @@ class Controller:
         self.window.config_editor.focus_save_error(result)
 
     def show_logs(self, started: bool) -> None:
-        if not started:
+        if not started and self.runtime.state == "error":
+            InfoBar.error(
+                tr("controller.runtime.title"),
+                tr("controller.runtime.failed"),
+                position=InfoBarPosition.TOP,
+                duration=10000,
+                parent=self.window,
+            )
+        elif not started:
             InfoBar.info(
                 tr("controller.runtime.title"),
                 tr("controller.runtime.already_running"),
@@ -203,11 +211,6 @@ class Controller:
                 parent=self.window,
             )
         self.window.goto_logs_page()
-
-    def stop_runtime(self) -> None:
-        if self.runtime.is_running:
-            self._handle_runtime_state("stopping")
-            self.runtime.stop()
 
     def show_busy(self) -> None:
         if not self.window.isVisible():

@@ -8,7 +8,7 @@ lazy from qfluentwidgets import CaptionLabel, PrimaryPushButton, PushButton
 lazy from app.i18n import tr
 lazy from app.log import logger
 
-lazy from .runtime import can_stop, runtime_active
+lazy from .runtime import RuntimeState, can_stop, runtime_active
 
 
 class ToolRowWidget(QWidget):
@@ -53,7 +53,7 @@ class ToolRowWidget(QWidget):
 
         self.state_changed.connect(self.set_runtime_state)
 
-    def set_runtime_state(self, state: str) -> None:
+    def set_runtime_state(self, state: RuntimeState) -> None:
         self.start_btn.setEnabled(not runtime_active(state))
         self.stop_btn.setEnabled(can_stop(state))
         self.status_label.setText(tr("main.status", state=tr(f"runtime.state.{state}", state=state)))
