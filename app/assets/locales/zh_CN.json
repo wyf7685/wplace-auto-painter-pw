@@ -276,6 +276,5 @@
   "preferred.add": "添加 ->",
   "preferred.remove": "<- 移除",
   "preferred.clear": "清空",
-  "preferred.rgb_tooltip": "RGB: {r}, {g}, {b}",
-  "sticker.coffee.tooltip": "摸鱼咖啡画板（点击来一杯浓缩灵感 ✨）"
+  "preferred.rgb_tooltip": "RGB: {r}, {g}, {b}"
 }

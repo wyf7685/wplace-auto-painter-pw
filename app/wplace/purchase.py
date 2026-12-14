@@ -1,7 +1,6 @@
 lazy from typing import Literal, assert_never
 
 lazy from app.exception import FetchFailed, TokenExpired
-lazy from app.log import logger
 lazy from app.schemas import PurchaseChargeConfig, PurchaseMaxChargeConfig, WplaceUserInfo
 lazy from app.wplace.page import UserContext
 
@@ -63,14 +62,10 @@ async def _post_purchase(
 
 
 async def process_purchase(context: UserContext, user_info: WplaceUserInfo) -> bool:
-    cfg = context.user
-    if cfg.auto_purchase is None:
+    if context.user.auto_purchase is None:
         return False
 
-    log = getattr(context, "log", None)
-    info_log = log.info if log is not None else logger.opt(colors=True).info
-
-    match cfg.auto_purchase:
+    match context.user.auto_purchase:
         case PurchaseMaxChargeConfig(target_max=target, retain_droplets=retain):
             if target is not None and user_info.charges.max >= target:
                 return False
@@ -78,7 +73,7 @@ async def process_purchase(context: UserContext, user_info: WplaceUserInfo) -> b
             amount = min((target - user_info.charges.max) // 5, max_amount) if target is not None else max_amount
             if amount <= 0:
                 return False
-            info_log(
+            context.log.info(
                 "Auto-purchasing max charges: "
                 f"current_max=<y>{user_info.charges.max}</>, target_max=<y>{target}</>, amount=<y>{amount}</>"
             )
@@ -89,7 +84,9 @@ async def process_purchase(context: UserContext, user_info: WplaceUserInfo) -> b
             amount = (user_info.droplets - retain) // 500
             if amount <= 0:
                 return False
-            info_log(f"Auto-purchasing charges: current=<y>{user_info.charges.count:.2f}</>, amount=<y>{amount}</>")
+            context.log.info(
+                f"Auto-purchasing charges: current=<y>{user_info.charges.count:.2f}</>, amount=<y>{amount}</>"
+            )
             await _post_purchase(context, "charges", amount)
             return True
 

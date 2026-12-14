@@ -2,6 +2,7 @@ import sys
 from pathlib import Path
 from time import perf_counter
 from typing import NoReturn, override
+lazy from concurrent.futures import ThreadPoolExecutor
 lazy from contextlib import ExitStack
 
 from PySide6.QtCore import QObject
@@ -20,7 +21,7 @@ lazy from .controller import Controller
 lazy from .logging import LogBridge
 lazy from .main_window import MainWindow
 lazy from .runtime import TaskRuntime
-lazy from .state import GUIStateStore
+lazy from .state import GUIState, GUIStateStore
 lazy from .update import AutoUpdateScheduler, GuiUpdateController
 
 
@@ -94,7 +95,6 @@ class Application:
         setTheme(Theme.AUTO)
         with ExitStack() as resources:
             updater = GuiUpdateController()
-            resources.callback(updater.join, timeout=5)
             controller = self._assemble(resources, updater)
             if self._marks is not None:
                 paint_filter = _StartupPaintFilter(controller.window, self._marks)
@@ -103,36 +103,33 @@ class Application:
             logger.opt(colors=True).info("Starting GUI (version=<c>{}</>)", get_version_display())
             controller.start()
             self._mark("show_returned")
-            ready_file = self._ready_file
-            if ready_file is not None:
+            if self._ready_file is not None:
                 QTimer.singleShot(0, controller.window, self._mark_update_ready)
-            QTimer.singleShot(
-                250,
-                controller.window,
-                lambda: updater.cleanup_old_helpers(active_ready_file=ready_file),
-            )
+            QTimer.singleShot(250, controller.window, updater.cleanup_old_helpers)
             return self.app.exec()
 
     def _assemble(self, resources: ExitStack, updater: GuiUpdateController) -> Controller:
         bridge = LogBridge()
         bridge.start()
         resources.callback(bridge.stop)
+        resources.callback(updater.close)
         runtime = TaskRuntime()
-        resources.callback(runtime.join, timeout=10)
+        resources.callback(runtime.join)
 
         store = GUIStateStore(DATA_DIR / "gui_state.json")
         state = store.load()
 
-        def persist_state(*, include_geometry: bool = False) -> None:
-            if include_geometry and store.load_failed:
-                # Do not overwrite an unreadable gui_state.json solely to flush window geometry on exit.
-                return
-            if include_geometry:
-                controller.window.update_state()
+        writer = resources.enter_context(ThreadPoolExecutor(max_workers=1, thread_name_prefix="gui-state"))
+
+        def save_snapshot(snapshot: GUIState) -> None:
             try:
-                store.save(state)
+                store.save(snapshot)
             except OSError:
                 logger.exception("Failed to save GUI state; state_file={!s}", store.path)
+
+        def persist_state() -> None:
+            # Never share mutable window/cache models with the writer. The exit stack drains writes in order.
+            writer.submit(save_snapshot, state.model_copy(deep=True))
 
         controller = Controller(
             icon=_load_icon(),
@@ -152,7 +149,8 @@ class Application:
         self._mark("window_construction")
 
         def save_gui_state_on_quit() -> None:
-            persist_state(include_geometry=True)
+            controller.window.update_state()
+            persist_state()
 
         self.app.aboutToQuit.connect(save_gui_state_on_quit)
         resources.callback(self.app.aboutToQuit.disconnect, save_gui_state_on_quit)

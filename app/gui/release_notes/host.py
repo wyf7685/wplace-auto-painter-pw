@@ -26,6 +26,7 @@ class ReleaseNotesHost:
 
     @property
     def blocks_notifications(self) -> bool:
+        # Keep notifications deferred until the closing dialog emits finished.
         return self._current is not None
 
     @property
@@ -58,40 +59,23 @@ class ReleaseNotesHost:
         callback = None if installed else self._on_update
         dialog = self._current
         if dialog is not None and not dialog.is_closing:
-            dialog.set_content(
-                state=snapshot.state,
-                version=snapshot.version,
-                release_notes=snapshot.release_notes,
-                latest_version=snapshot.latest_version,
-                release_url=snapshot.release_url,
-                installed_mode=installed,
-                on_update=callback,
-            )
-            dialog.set_dismissed_version(dismissed_version)
-            if not installed and snapshot.state == "downloading" and progress is not None:
-                dialog.set_update_progress(*progress)
+            dialog.set_content(snapshot, installed_mode=installed, on_update=callback)
+        else:
+            dialog = ReleaseNotesDialog(self._parent, snapshot, installed_mode=installed, on_update=callback)
+        dialog.set_dismissed_version(dismissed_version)
+        if not installed and snapshot.state == "downloading" and progress is not None:
+            dialog.set_update_progress(*progress)
+        if dialog is self._current:
             if self._parent.isVisible():
                 dialog.raise_()
                 dialog.activateWindow()
             return dialog
 
-        dialog = ReleaseNotesDialog(
-            self._parent,
-            version=snapshot.version,
-            release_notes=snapshot.release_notes,
-            state=snapshot.state,
-            latest_version=snapshot.latest_version,
-            release_url=snapshot.release_url,
-            installed_mode=installed,
-            on_update=callback,
-        )
-        dialog.set_dismissed_version(dismissed_version)
-        if not installed and snapshot.state == "downloading" and progress is not None:
-            dialog.set_update_progress(*progress)
         dialog.dismissal_changed.connect(self._on_dismissal)
         self._current = dialog
 
         def cleanup(_result: int) -> None:
+            # A closing dialog can finish after its replacement has opened.
             if self._current is dialog:
                 self._current = None
                 if (

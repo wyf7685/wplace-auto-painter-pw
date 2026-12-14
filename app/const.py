@@ -42,7 +42,6 @@ def ensure_runtime_directories() -> None:
 class Assets:
     icon: Path = ASSETS_DIR / "icon" / "gui.ico"
     locales: Path = ASSETS_DIR / "locales"
-    stickers: Path = ASSETS_DIR / "stickers"
     update_helper: Path = (
         ASSETS_DIR / "updater" / f"wplace-auto-painter-updater{'.exe' if sys.platform == 'win32' else ''}"
     )
@@ -71,9 +70,6 @@ class Assets:
         return self._read("js", "paint_btn.js").replace(
             "{{script_data}}", base64.b64encode(json.dumps(script_data).encode()).decode()
         )
-
-    def sticker_svg(self, name: str) -> str:
-        return self._read("stickers", f"{name}.svg")
 
 
 assets = Assets()

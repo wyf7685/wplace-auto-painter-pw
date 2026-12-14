@@ -45,16 +45,12 @@ class WplaceCredentials(BaseModel):
 
 
 class PurchaseMaxChargeConfig(BaseModel):
-    model_config = ConfigDict(hide_input_in_errors=True)
-
     type: Literal["max_charges"]
     target_max: int | None = Field(default=None, ge=0)
     retain_droplets: int = Field(default=0, ge=0)
 
 
 class PurchaseChargeConfig(BaseModel):
-    model_config = ConfigDict(hide_input_in_errors=True)
-
     type: Literal["charges"]
     retain_droplets: int = Field(default=0, ge=0)
 

@@ -5,7 +5,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QIcon
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
@@ -14,12 +14,13 @@ import app.config as config_module
 import app.gui.config.editor as editor_module
 import app.gui.update.controller as update_module
 import app.gui.update.coordinator as controller_module
+import app.update.service as service_module
 from app.config import GlobalConfig, UsersConfig
 from app.gui.about_page import AboutPage
 from app.gui.controller import Controller
 from app.gui.logging import LogBridge
 from app.gui.main_window import MainWindow
-from app.gui.release_notes.browser import StyledMarkdownBrowser
+from app.gui.release_notes.browser import StyledMarkdownBrowser, is_safe_https_url
 from app.gui.release_notes.dialog import ReleaseNotesDialog
 from app.gui.release_notes.parsing import extract_release_summary, parse_release_sections, preprocess_release_markdown
 from app.gui.runtime import TaskRuntime
@@ -113,10 +114,10 @@ def test_about_page_initializes_with_latest_update_state() -> None:
         assert "2.0.0" not in page.update_card.contentLabel.text()
         assert page.update_progress_bar.isHidden()
         assert "Changes" in page.release_notes_browser.toPlainText()
-        dialog = window.show_release_notes_dialog(version="1.2.3", release_notes="Old", state="ready")
+        dialog = window.show_release_notes_dialog(UpdateSnapshot("ready", "1.2.3", "Old"))
         url = "https://example.com/releases/v2.0.0"
         window.set_update_state(UpdateSnapshot("available", "2.0.0", "New", release_url=url))
-        assert dialog._release_url == url
+        assert dialog._snapshot.release_url == url
         assert "New" in dialog.notes_browser.toPlainText()
         dialog.close()
     finally:
@@ -217,6 +218,59 @@ def prepared(tmp_path: Path) -> PreparedUpdate:
     return PreparedUpdate(info, tmp_path / asset.name, tmp_path / "payload", package)
 
 
+@pytest.mark.parametrize("stage", ["downloaded", "backup", "handed_off", "rechecked"])
+def test_download_uses_saved_proxy_and_discards_only_unclaimed_staging(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, prepared: PreparedUpdate, stage: str
+) -> None:
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(update_module, "IS_FROZEN", True)
+    monkeypatch.setattr(service_module, "UPDATES_DIR", tmp_path)
+    monkeypatch.setattr(GlobalConfig, "_cache", GlobalConfig())
+    monkeypatch.setattr(UpdateService, "check", lambda _self: prepared.info)
+    root = tmp_path / "transaction"
+    payload = root / "staging" / service_module.APP_NAME
+    payload.mkdir(parents=True)
+    unrelated = tmp_path / "other"
+    unrelated.mkdir()
+    proxies: list[str | None] = []
+
+    def prepare(service: UpdateService, info: UpdateInfo, _progress: object) -> PreparedUpdate:
+        proxies.append(service._client._proxy)
+        return PreparedUpdate(info, root / "app.zip", payload, prepared.package_manifest)
+
+    monkeypatch.setattr(UpdateService, "prepare", prepare)
+    updater = GuiUpdateController()
+    updater.check(notify_errors=True)
+    _finish_worker(updater)
+    monkeypatch.setattr(GlobalConfig, "_cache", GlobalConfig(proxy="localhost:8080"))
+    updater.download()
+    if stage == "backup":
+        (root / "backup").mkdir()
+    elif stage == "handed_off":
+        _finish_worker(updater)
+        monkeypatch.setattr(UpdateService, "launch_helper", lambda _self, _update: None)
+        updater.install()
+        _finish_worker(updater)
+    elif stage == "rechecked":
+        _finish_worker(updater)
+        updater.check(notify_errors=True)
+        _finish_worker(updater)
+        assert not root.exists()
+    updater.close()
+    app.processEvents()
+    assert proxies == ["http://localhost:8080"]
+    assert root.exists() == (stage in {"backup", "handed_off"})
+    assert unrelated.is_dir()
+
+
+def test_update_errors_omit_signed_queries_and_credentials() -> None:
+    error = RuntimeError("Failed https://user:secret@example.com/file?signature=private")
+    for message in (update_module._error_detail(error), str(update_module._log_exception(error))):
+        assert "example.com/file" in message
+        assert "private" not in message
+        assert "secret" not in message
+
+
 def test_install_blocks_edits_and_exit_until_helper_succeeds(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, prepared: PreparedUpdate
 ) -> None:
@@ -231,6 +285,17 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
     release = threading.Event()
     gui_thread = threading.current_thread()
     attempts: list[threading.Thread] = []
+    notes_started = threading.Event()
+    notes_finished = threading.Event()
+    finish_notes = threading.Event()
+
+    def fetch(_service: UpdateService, _version: str) -> tuple[str, str]:
+        notes_started.set()
+        assert finish_notes.wait(5)
+        notes_finished.set()
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(UpdateService, "fetch_release_notes", fetch)
 
     def launch(_service: UpdateService, update: PreparedUpdate) -> None:
         assert update is prepared
@@ -239,6 +304,7 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
             entered.set()
             assert release.wait(timeout=5)
             raise MigrationPendingError("internal migration detail")
+        assert notes_finished.is_set()
 
     monkeypatch.setattr(UpdateService, "launch_helper", launch)
     updater = GuiUpdateController()
@@ -270,7 +336,12 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
             controller.updates.handle_update_action()
             _finish_worker(updater)
             assert updater.state == "ready"
+            if attempt == 1:
+                updater.fetch_installed_release_notes("0.3.0")
+                assert notes_started.wait(5)
             controller.updates.handle_update_action()
+            if attempt == 1:
+                finish_notes.set()
             assert not editor.isEnabled()
             assert not page.update_card.button.isEnabled()
             if attempt == 0:
@@ -330,10 +401,9 @@ def test_markdown_preprocessing_sections_summary_and_styles() -> None:
 
     sections = parse_release_sections(raw, all_title="All")
     assert [section.title for section in sections] == ["All", "升级说明", "新功能"]
-    assert sections[0].is_overview
-    assert sections[0].is_important
-    assert sections[1].is_important
-    assert not sections[2].is_important
+    assert sections[0].markdown == raw.strip()
+    assert "data/config.json" in sections[1].markdown
+    assert "data/config.json" not in sections[2].markdown
 
     summary = extract_release_summary(raw, max_lines=1)
     assert "data/config.json" in summary
@@ -374,6 +444,35 @@ def test_markdown_preprocessing_sections_summary_and_styles() -> None:
     app.processEvents()
 
 
+def test_release_notes_browser_blocks_local_links_and_paints_quotes() -> None:
+    app = QApplication.instance() or QApplication([])
+    browser = StyledMarkdownBrowser()
+    try:
+        browser.resize(480, 260)
+        browser.set_markdown("[Read Config](pyproject.toml)\n\n> Normal quote\n\n> [!WARNING]\n> Critical warning!")
+        browser.show()
+        app.processEvents()
+        cursor = browser.document().find("Read Config")
+        cursor.setPosition(cursor.selectionStart() + 2)
+        QTest.mouseClick(
+            browser.viewport(),
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+            browser.cursorRect(cursor).center(),
+        )
+        app.processEvents()
+        assert browser.toPlainText().startswith("Read Config")
+        plan = browser._build_paint_plan(QPointF(0.0, 0.0), 260.0, dark=False)
+        assert [color.name() for _, color in plan.quote_bars] == ["#d0d7de", "#bf8700"]
+        browser.set_markdown("> [!WARNING]\n> Warning\n\n> Normal\n\n> Another\n\n> [!CAUTION]\n> Caution")
+        app.processEvents()
+        plan = browser._build_paint_plan(QPointF(0.0, 0.0), 260.0, dark=False)
+        assert [color.name() for _, color in plan.quote_bars] == ["#bf8700", "#d0d7de", "#d0d7de", "#bf8700"]
+    finally:
+        browser.deleteLater()
+        app.processEvents()
+
+
 def test_release_notes_dialog_sections_progress_and_dismissal() -> None:
     app = QApplication.instance() or QApplication([])
     actions: list[str] = []
@@ -382,10 +481,7 @@ def test_release_notes_dialog_sections_progress_and_dismissal() -> None:
     host.resize(960, 680)
     dialog = ReleaseNotesDialog(
         host,
-        version="0.3.0",
-        release_notes=notes,
-        state="available",
-        latest_version="0.4.0",
+        UpdateSnapshot("available", "0.3.0", notes, "0.4.0"),
         on_update=lambda: actions.append("triggered"),
     )
     try:
@@ -406,7 +502,9 @@ def test_release_notes_dialog_sections_progress_and_dismissal() -> None:
         dialog.yesButton.click()
         assert actions == ["triggered"]
 
-        dialog.set_update_state(UpdateSnapshot("downloading", "0.3.0", notes, "0.4.0"))
+        selected_text = dialog.notes_browser.toPlainText()
+        dialog.set_update_state(UpdateSnapshot("downloading", "0.3.0"))
+        assert dialog.notes_browser.toPlainText() == selected_text
         assert not dialog.yesButton.isEnabled()
         dialog.set_update_progress(40, 100)
         assert not dialog.progress_bar.isHidden()
@@ -421,6 +519,44 @@ def test_release_notes_dialog_sections_progress_and_dismissal() -> None:
     finally:
         dialog.deleteLater()
         host.deleteLater()
+        app.processEvents()
+
+
+def test_release_notes_host_preserves_installed_dialog_across_tray_hide() -> None:
+    app = QApplication.instance() or QApplication([])
+    noop = lambda *_a, **_k: None  # noqa: E731
+    win = MainWindow(
+        QIcon(),
+        latest_log_sequence=lambda: 0,
+        on_start=noop,
+        on_stop=noop,
+        on_save=noop,
+        on_update=noop,
+        on_exit=noop,
+        on_show_release_notes=noop,
+    )
+    try:
+        win.show()
+        app.processEvents()
+        win.show_release_notes_dialog(UpdateSnapshot("current", "0.3.1", "Loading..."), installed_mode=True)
+        win.hide()
+        app.processEvents()
+        assert win.has_open_installed_notes_dialog
+        reused = win.release_notes.show(
+            UpdateSnapshot("available", "0.3.2", "Upgrade notes"),
+            installed=False,
+            dismissed_version="0.3.2",
+            progress=None,
+        )
+        win.show()
+        app.processEvents()
+        active_dialogs = [d for d in win.findChildren(ReleaseNotesDialog) if not d.is_closing]
+        assert len(active_dialogs) == 1
+        assert reused.do_not_remind_checkbox.isChecked()
+    finally:
+        win.allow_exit()
+        win.close()
+        win.deleteLater()
         app.processEvents()
 
 
@@ -544,7 +680,12 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(
     )
     try:
         controller2.start()
+        controller2.window.hide()
         controller2.window.config_editor.finish_pending_save()
+        app.processEvents()
+        assert state.cached_release_notes.pending_first_boot
+        assert controller2.window.release_notes.current is None
+        controller2.window.show_main_window()
         app.processEvents()
         first_boot_dialog = controller2.window.release_notes.current
         assert first_boot_dialog is not None
@@ -653,6 +794,12 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
         if action == "hide":
             assert not window.isVisible()
             assert dialog is None
+            window.show_main_window()
+            app.processEvents()
+            restored = window.release_notes.current
+            assert restored is not None
+            assert restored.is_installed_mode
+            assert "data/config.json" in restored.notes_browser.toPlainText()
             return
         if action == "close":
             assert dialog is None or dialog.is_closing
@@ -667,7 +814,15 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
             assert controller.updates.notifications.banner is None
             window.showNormal()
             app.processEvents()
-            assert controller.updates.notifications.banner is not None
+            banner = controller.updates.notifications.banner
+            assert banner is not None
+            assert window.release_notes.current is None
+            banner.close()
+            app.processEvents()
+            restored = window.release_notes.current
+            assert restored is not None
+            assert restored.is_installed_mode
+            assert state.last_seen_version == "0.3.0"
             return
         assert state.last_seen_version == "0.3.0"
         assert dialog is not None
@@ -679,6 +834,13 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
             QTest.qWait(300)
             assert controller.updates.notifications.banner is not None
             assert controller.updates.notifications.banner.isVisible()
+            if action == "notification":
+                controller.updates.show_release_notes(installed=True)
+                reopened_notes = window.release_notes.current
+                assert reopened_notes is not None
+                reopened_notes.accept()
+                QTest.qWait(300)
+                assert controller.updates.notifications.banner is None
             return
         dialog.close()
         app.processEvents()
@@ -755,12 +917,7 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
 
         # 2) Reusing open installed-notes dialog for an available update enables update action.
         updater._state = "available"
-        dialog = controller.window.show_release_notes_dialog(
-            version="0.4.0",
-            release_notes="## Upgrade",
-            state="available",
-            installed_mode=False,
-        )
+        dialog = controller.window.show_release_notes_dialog(UpdateSnapshot("available", "0.4.0", "## Upgrade"))
         assert dialog.yesButton.isEnabled()
         dialog.yesButton.click()
         assert downloads == [True]
@@ -783,5 +940,84 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
         assert controller.window.release_notes.current is None or controller.window.release_notes.current.is_closing
     finally:
         gate.set()
+        controller.close()
+        app.processEvents()
+
+
+@pytest.mark.parametrize("url", ["file:///tmp/notes", "https://user:pass@example.com/", "https://example.com/\npath"])
+def test_release_links_reject_unsafe_urls(url: str) -> None:
+    assert not is_safe_https_url(url)
+    assert is_safe_https_url("https://github.com/example/releases")
+
+
+def test_closing_updater_waits_for_download_and_rejects_new_work() -> None:
+    app = QApplication.instance() or QApplication([])
+    updater = GuiUpdateController()
+    started = threading.Event()
+    finished = threading.Event()
+
+    def download() -> update_module._Failed:
+        started.set()
+        assert updater._closing.wait(5)
+        try:
+            updater._report_progress(1, 2)
+        except InterruptedError:
+            finished.set()
+        return update_module._Failed(None)
+
+    updater._start_operation("test-download", "downloading", download)
+    assert started.wait(5)
+    updater.close()
+    assert finished.is_set()
+    app.processEvents()
+    updater._start_operation("unexpected", "checking", download)
+    assert updater._thread is None
+
+
+def test_failed_dialog_open_keeps_first_boot_pending(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from app.gui.state import CachedReleaseNotes
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(GlobalConfig, "_cache", GlobalConfig(check_update=False))
+    monkeypatch.setattr(UsersConfig, "_cache", None)
+    for mod in (config_module, editor_module):
+        monkeypatch.setattr(mod, "GLOBAL_CONFIG_FILE", tmp_path / "global.json")
+        monkeypatch.setattr(mod, "USERS_CONFIG_FILE", tmp_path / "users.json")
+    monkeypatch.setattr(editor_module, "TEMPLATES_DIR", tmp_path / "templates")
+    monkeypatch.setattr(controller_module, "get_app_version", lambda: "1.0.0")
+    state = GUIState(
+        cached_release_notes=CachedReleaseNotes(version="1.0.0", release_notes="Notes", pending_first_boot=True)
+    )
+    updater = GuiUpdateController()
+    saved: list[str | None] = []
+    controller = Controller(
+        gui_state=state,
+        icon=QIcon(),
+        bridge=LogBridge(),
+        runtime=TaskRuntime(),
+        updater=updater,
+        scheduler=AutoUpdateScheduler(updater),
+        tray_available=False,
+        on_exit=lambda _: None,
+        on_persist_state=lambda: saved.append(state.last_seen_version),
+    )
+
+    def fail(_snapshot: UpdateSnapshot, **_kwargs: object) -> None:
+        raise RuntimeError("dialog failed")
+
+    try:
+        controller.start()
+        with monkeypatch.context() as patch:
+            patch.setattr(controller.window, "show_release_notes_dialog", fail)
+            with pytest.raises(RuntimeError, match="dialog failed"):
+                controller.updates.show_release_notes(installed=True)
+        assert state.cached_release_notes is not None
+        assert state.cached_release_notes.pending_first_boot
+        assert state.last_seen_version is None
+        controller.updates.show_release_notes(installed=True)
+        app.processEvents()
+        assert saved.count("1.0.0") == 1
+        assert not state.cached_release_notes.pending_first_boot
+    finally:
         controller.close()
         app.processEvents()

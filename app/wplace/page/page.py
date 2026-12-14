@@ -21,7 +21,6 @@ lazy from app.exception import (
     TokenExpired,
 )
 lazy from app.log import escape_tag
-lazy from app.utils import Highlight
 
 lazy from .context import UserContext
 lazy from .panel import PaintPanel
@@ -137,11 +136,10 @@ class WplacePage:
             self.log.exception("Failed to read paint response")
             return
 
-        data: object = text[:300]
-        with contextlib.suppress(Exception):
-            parsed = json.loads(text)
-            data = parsed if isinstance(parsed, dict) else str(parsed)[:300]
-        self.log.debug(f"Paint Response: {Highlight.apply(data)}")
+        data: object = text
+        with contextlib.suppress(json.JSONDecodeError):
+            data = json.loads(text)
+        self.log.debug(f"Paint response: HTTP {response.status}, {len(text)} characters")
         self._handle_paint_response(response, data)
 
     def _handle_paint_response(self, response: Response, data: object) -> None:
@@ -188,7 +186,7 @@ class WplacePage:
             )
         else:
             error = PaintRequestFailed(
-                f"Paint request failed with HTTP {response.status}: {data!r}",
+                f"Paint request failed with HTTP {response.status}",
                 status=response.status,
             )
         self._record_paint_error(error)

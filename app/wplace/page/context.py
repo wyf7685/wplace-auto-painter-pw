@@ -17,7 +17,7 @@ lazy from app.const import APP_NAME_HUMAN_READABLE, USER_CONTEXT_DIR, assets
 lazy from app.exception import FetchFailed, TokenExpired
 lazy from app.i18n import tr
 lazy from app.schemas import UserConfig, WplaceCredentials, WplaceUserInfo
-lazy from app.utils import Highlight, logger_wrapper, toast
+lazy from app.utils import logger_wrapper, toast
 
 
 @contextlib.asynccontextmanager
@@ -105,6 +105,7 @@ class UserContext:
         finally:
             with anyio.CancelScope(shield=True):
                 if close_others:
+                    # Keep one page alive so closing the last tab does not destroy the persistent context.
                     with contextlib.suppress(Exception):
                         await context.new_page()
                 with contextlib.suppress(Exception):
@@ -136,7 +137,8 @@ class UserContext:
         credentials = expected.model_copy()
         update = False
         for ck in cookies:
-            if not ck.get("domain", "").endswith("wplace.live"):
+            domain = ck.get("domain", "").lower()
+            if domain != "wplace.live" and not domain.endswith(".wplace.live"):
                 continue
             match ck:
                 case {"name": "j", "value": str(ck_val)} if ck_val != credentials.token.get_secret_value():
@@ -155,17 +157,16 @@ class UserContext:
         try:
             data = json.loads(text)
         except json.JSONDecodeError as e:
-            self.log.warning(f"Failed to decode user info JSON: {Highlight.apply(text[:300])}")
+            self.log.warning(f"Invalid user info response ({len(text)} characters)")
             raise FetchFailed("Failed to decode user info") from e
 
         if isinstance(data, dict):
-            if data.get("status") == 401:
+            if data.get("status") == 401:  # {'error': 'Unauthorized', 'status': 401}
                 self.log.error("Unauthorized response when fetching user info")
                 raise TokenExpired("Authentication token has expired")
-            if err := data.get("error"):
-                preview = str(err)[:200]
-                self.log.error(f"Unrecognized error response when fetching user info: {Highlight.apply(preview)}")
-                raise TokenExpired(f"Unrecognized error: {preview}")
+            if data.get("error"):
+                self.log.error("Unrecognized error response when fetching user info")
+                raise TokenExpired("Unrecognized error response when fetching user info")
 
         try:
             return WplaceUserInfo.model_validate(data)

@@ -446,3 +446,20 @@ def test_space_drag_releases_space_when_cancelled_during_key_down() -> None:
     asyncio.run(run())
 
     assert events[-1] == ("key_up", "Space")
+
+
+def test_response_classification_uses_full_body_without_logging_it() -> None:
+    messages: list[str] = []
+
+    async def text() -> str:
+        return "private content" + " " * 400 + "<html>"
+
+    async def run() -> None:
+        context = SimpleNamespace(log=SimpleNamespace(debug=messages.append, warning=messages.append))
+        page = WplacePage(cast("Any", context), "test")
+        response = SimpleNamespace(ok=False, status=403, headers={}, text=text)
+        await page._read_paint_response(cast("Any", response))
+        assert page.has_captcha
+        assert all("private content" not in message for message in messages)
+
+    anyio.run(run)

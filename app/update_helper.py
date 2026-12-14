@@ -1,3 +1,4 @@
+import contextlib
 import ctypes
 import json
 import os
@@ -12,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+ERROR_INVALID_PARAMETER = 87
 WAIT_TIMEOUT = 258
 WAIT_FAILED = 0xFFFFFFFF
 SYNCHRONIZE = 0x00100000
@@ -135,7 +137,10 @@ def wait_for_process_exit(pid: int, timeout: float) -> None:
 
         handle = kernel32.OpenProcess(SYNCHRONIZE, False, pid)
         if not handle:
-            return
+            error = ctypes.get_last_error()
+            if error == ERROR_INVALID_PARAMETER:
+                return
+            raise ctypes.WinError(error)
         try:
             result = kernel32.WaitForSingleObject(handle, int(timeout * 1000))
             if result == WAIT_TIMEOUT:
@@ -150,8 +155,10 @@ def wait_for_process_exit(pid: int, timeout: float) -> None:
     while time.monotonic() < deadline:
         try:
             os.kill(pid, 0)
-        except ProcessLookupError, PermissionError:
+        except ProcessLookupError:
             return
+        except PermissionError:
+            pass
         time.sleep(POLL_INTERVAL)
     raise TimeoutError(f"Process {pid} did not exit in time")
 
@@ -189,22 +196,23 @@ def _validate_payload(plan: UpdatePlan) -> None:
         if not source.exists():
             raise FileNotFoundError(f"Staged package entry is missing: {source}")
 
-    old_entry_set = {entry.lower() for entry in plan.old_managed_entries}
+    old_entries = set(plan.old_managed_entries)
     for entry in plan.new_managed_entries:
         destination = plan.install_dir / entry
-        if destination.exists() and entry.lower() not in old_entry_set:
+        if entry not in old_entries and (destination.exists() or destination.is_symlink()):
             raise FileExistsError(f"Unmanaged install entry would be overwritten: {destination}")
 
 
 def _terminate(process: subprocess.Popen[bytes]) -> None:
     if process.poll() is not None:
         return
-    process.terminate()
     try:
+        process.terminate()
         process.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait(timeout=10)
+    except OSError, subprocess.TimeoutExpired:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=10)
 
 
 def _wait_until_ready(process: subprocess.Popen[bytes], ready_file: Path, timeout: float) -> None:
@@ -264,16 +272,24 @@ def apply_update(plan: UpdatePlan) -> None:
         new_process = _launch(executable, "--update-ready-file", str(plan.ready_file))
         _wait_until_ready(new_process, plan.ready_file, plan.readiness_timeout)
     except Exception:
-        write_log(plan, "Update failed; restoring previous version")
+        # Diagnostics must not prevent recovery, even when the disk is full.
+        with contextlib.suppress(OSError):
+            write_log(plan, "Update failed; restoring previous version")
         if new_process is not None:
-            _terminate(new_process)
+            try:
+                _terminate(new_process)
+            except OSError, subprocess.TimeoutExpired:
+                # Never replace files underneath a process that may still be running.
+                if new_process.poll() is None:
+                    raise
         _restore_backup(plan, activated)
         old_executable = plan.install_dir / plan.executable
         if old_executable.is_file():
             _launch(old_executable)
         raise
 
-    write_log(plan, "Updated application reported readiness")
+    with contextlib.suppress(OSError):
+        write_log(plan, "Updated application reported readiness")
     remove_path(plan.backup_dir)
     plan.ready_file.unlink(missing_ok=True)
     remove_path(plan.staging_dir.parent.parent)

@@ -36,12 +36,15 @@ class ReleaseNotesCache:
             self._state.last_seen_version = version
             self._persist()
 
-    def available(self, snapshot: UpdateSnapshot) -> UpdateSnapshot | CachedReleaseNotes | None:
+    def available(self, snapshot: UpdateSnapshot) -> UpdateSnapshot | None:
         if snapshot.version:
             return snapshot
-        if snapshot.state == "current":
+        cached = self._state.cached_release_notes
+        if snapshot.state == "current" or cached is None:
             return None
-        return self._state.cached_release_notes
+        return UpdateSnapshot(
+            snapshot.state, cached.version, cached.release_notes, cached.latest_version, cached.release_url
+        )
 
     def remember_update(self, snapshot: UpdateSnapshot) -> None:
         existing = self._state.cached_release_notes
@@ -94,25 +97,26 @@ class ReleaseNotesCache:
         """Validate first-boot state without burning `pending_first_boot` until the dialog actually opens."""
         cached = self._state.cached_release_notes
         if cached is None or not cached.pending_first_boot:
-            return False
+            installed = self._state.installed_release_notes
+            return bool(installed and installed.version == current and installed.pending_first_boot)
         self.set_dismissed(current, False)
         if not current or current == UNKNOWN_VERSION or cached.version != current:
             # Helper rolled back to another version; clear the stale marker immediately.
             cached.pending_first_boot = False
             self._persist()
             return False
-        self.store_installed(current, cached.release_notes, cached.release_url)
+        # A concurrent update check can replace cached_release_notes before the window is shown.
+        if self._state.installed_release_notes != cached:
+            self._state.installed_release_notes = cached.model_copy()
+            self._persist()
         return True
 
     def complete_first_boot(self, current: str) -> None:
         cached = self._state.cached_release_notes
         if cached is not None and cached.pending_first_boot and cached.version == current:
             cached.pending_first_boot = False
-        self.mark_seen(current)
+        installed = self._state.installed_release_notes
+        if installed is not None and installed.version == current:
+            installed.pending_first_boot = False
+        self._state.last_seen_version = current
         self._persist()
-
-    def consume_first_boot(self, current: str) -> bool:
-        if not self.prepare_first_boot(current):
-            return False
-        self.complete_first_boot(current)
-        return True

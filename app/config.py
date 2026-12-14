@@ -28,6 +28,18 @@ users_lock = RLock()
 _global_lock = RLock()
 
 
+def proxy_url(value: str | None) -> str | None:
+    """Normalize browser shorthand without rewriting the user's saved proxy setting."""
+    if not value:
+        return None
+    if "://" not in value:
+        return f"http://{value}"
+    scheme, address = value.split("://", 1)
+    if scheme.lower() in {"socks", "socks5h"}:
+        return f"socks5://{address}"
+    return value
+
+
 class GlobalConfig(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
     _cache: ClassVar[GlobalConfig | None] = None
@@ -59,22 +71,20 @@ class GlobalConfig(BaseModel):
             return None
         if any(ord(ch) < 0x20 or ch.isspace() for ch in candidate):
             raise ValueError("invalid proxy URL")
-        if "://" in candidate:
-            parsed = urlsplit(candidate)
-            allowed = {"http", "https", "socks", "socks4", "socks4a", "socks5", "socks5h"}
-            try:
-                port = parsed.port
-            except ValueError as exc:
-                raise ValueError("invalid proxy port") from exc
-            if (
-                parsed.scheme.lower() not in allowed
-                or not parsed.hostname
-                or (port is not None and not (1 <= port <= 65535))
-                or parsed.path not in {"", "/"}
-                or parsed.query
-                or parsed.fragment
-            ):
-                raise ValueError("invalid proxy URL")
+        try:
+            parsed = urlsplit(proxy_url(candidate) or "")
+            port = parsed.port
+        except ValueError:
+            raise ValueError("invalid proxy URL") from None
+        if (
+            parsed.scheme not in {"http", "https", "socks5"}
+            or not parsed.hostname
+            or port == 0
+            or parsed.path not in {"", "/"}
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError("invalid proxy URL")
         return candidate
 
     @classmethod

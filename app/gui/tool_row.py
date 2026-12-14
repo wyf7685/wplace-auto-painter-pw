@@ -9,7 +9,6 @@ lazy from app.i18n import tr
 lazy from app.log import logger
 
 lazy from .runtime import RuntimeState, can_stop, runtime_active
-lazy from .sticker import PixelStickerWidget
 
 
 class ToolRowWidget(QWidget):
@@ -33,7 +32,6 @@ class ToolRowWidget(QWidget):
         self.stop_btn.setEnabled(False)
         self.save_btn = PushButton(tr("main.action.save_config"))
         self.exit_btn = PushButton(tr("main.action.exit"))
-        self.sticker = PixelStickerWidget(self, size=28)
         self.status_label = CaptionLabel(tr("main.status", state=tr("runtime.state.stopped")))
 
         self.start_btn.clicked.connect(on_start)
@@ -51,7 +49,6 @@ class ToolRowWidget(QWidget):
         layout.addWidget(self.save_btn)
         layout.addWidget(self.exit_btn)
         layout.addStretch()
-        layout.addWidget(self.sticker)
         layout.addWidget(self.status_label)
 
         self.state_changed.connect(self.set_runtime_state)
@@ -59,5 +56,4 @@ class ToolRowWidget(QWidget):
     def set_runtime_state(self, state: RuntimeState) -> None:
         self.start_btn.setEnabled(not runtime_active(state))
         self.stop_btn.setEnabled(can_stop(state))
-        self.sticker.set_runtime_state(state)
         self.status_label.setText(tr("main.status", state=tr(f"runtime.state.{state}", state=state)))

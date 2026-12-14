@@ -1,4 +1,30 @@
-"""Playwright and Browser lifecycle management."""
+"""Playwright and Browser lifecycle management.
+
+Architecture
+------------
+* Per event loop, one :class:`playwright.async_api.Playwright` instance is shared across
+  all browser acquisitions and is started lazily on first use.
+* Each ``get_browser()`` invocation launches a **fresh** browser process and
+  closes it when the context exits, matching the original semantics.
+* Usage is tracked via ``state.in_use``.  When the counter drops to zero the idle
+  timer is armed.  If no new browser is requested within
+  ``PLAYWRIGHT_IDLE_TIMEOUT`` seconds the Playwright instance is stopped to
+  reclaim memory.  It will be restarted transparently on the next call.
+* ``get_browser()`` and ``get_persistent_context()`` require an active
+  ``create_playwright_context()`` in the calling task, inherited by child tasks.
+* Lifecycle contexts on the same event loop share the idle shutdown task.
+  The last context waits for final cleanup, shielded from AnyIO cancellation.
+
+Idle shutdown
+-------------
+1. ``state.idle_event`` is set every time ``state.in_use`` drops to 0.
+2. ``shutdown_idle_playwright_loop`` waits for that event, then sleeps only
+   as long as necessary to reach the deadline (``state.last_use_ended +
+   PLAYWRIGHT_IDLE_TIMEOUT``).
+3. If the browser was used again during the sleep the in-use counter is
+   non-zero and/or ``state.last_use_ended`` has been updated, so the loop simply
+   restarts without shutting down.
+"""
 
 import asyncio
 import contextlib
@@ -22,7 +48,7 @@ lazy from playwright.async_api import (
     async_playwright,
 )
 
-lazy from app.config import GlobalConfig
+lazy from app.config import GlobalConfig, proxy_url
 lazy from app.exception import BrowserNotAvailable
 lazy from app.log import escape_tag, logger
 
@@ -57,7 +83,8 @@ _playwright_context: ContextVar[_PlaywrightContext | None] = ContextVar("playwri
 
 def _cleanup_states() -> None:
     """Clean up _PlaywrightState entries for event loops that have been closed."""
-    for loop in [loop for loop in _pw_states if loop.is_closed()]:
+    dead_loops = {loop for loop in _pw_states if loop.is_closed()}
+    for loop in dead_loops:
         logger.opt(colors=True).debug(f"Cleaning up Playwright state for dead loop <c>{escape_tag(repr(loop))}</>")
         del _pw_states[loop]
 
@@ -94,7 +121,8 @@ async def _ensure_playwright() -> Playwright:
             except Exception as exc:
                 logger.warning(f"Browser {browser_name!r} not found\n{exc}")
                 logger.warning("Attempting automatic installation...")
-                await pw.stop()
+                with anyio.CancelScope(shield=True):
+                    await pw.stop()
                 pw = None
                 if not await install_playwright_browser(browser_name):
                     raise BrowserNotAvailable(f"Failed to install Playwright browser: {browser_name!r}") from exc
@@ -122,25 +150,18 @@ def _resolve_browser_type() -> tuple[str, str | None]:
 _DEFAULT_PROXY_PORTS = {
     "http": 80,
     "https": 443,
-    "socks": 1080,
-    "socks4": 1080,
-    "socks4a": 1080,
     "socks5": 1080,
-    "socks5h": 1080,
 }
 
 
 @functools.cache
 def proxy_settings() -> ProxySettings | None:
-    proxy_host = GlobalConfig.load().proxy
+    proxy_host = proxy_url(GlobalConfig.load().proxy)
     if not proxy_host:
         return None
 
-    if "://" not in proxy_host:
-        return {"server": proxy_host}
-
     parsed = urlsplit(proxy_host)
-    scheme = parsed.scheme.lower()
+    scheme = parsed.scheme
     hostname = parsed.hostname
     if not scheme or not hostname:
         raise ValueError("Invalid proxy URL configuration")
@@ -252,12 +273,22 @@ async def shutdown_idle_playwright_loop(cancel_scope: anyio.CancelScope) -> None
             await state.idle_event.wait()
             state.idle_event.clear()
 
-            remaining = state.last_use_ended + PLAYWRIGHT_IDLE_TIMEOUT - time.monotonic()
+            # Sleep until the idle deadline.  _last_use_ended may advance while we
+            # sleep (if the browser is used again and released), which is fine — we
+            # will simply find _in_use > 0 or the deadline has not yet passed.
+            deadline = state.last_use_ended + PLAYWRIGHT_IDLE_TIMEOUT
+            remaining = deadline - time.monotonic()
             if remaining > 0:
                 logger.debug(f"Playwright became idle; will shut down in {remaining:.0f}s if no new requests arrive.")
                 await asyncio.sleep(remaining)
 
-            if state.in_use > 0 or time.monotonic() < state.last_use_ended + PLAYWRIGHT_IDLE_TIMEOUT:
+            # Guard: the browser may have been used again while we were sleeping.
+            if state.in_use > 0:
+                continue
+
+            # Guard: _last_use_ended may have been updated (another idle cycle
+            # started and our sleep did not cover the new deadline).
+            if time.monotonic() < state.last_use_ended + PLAYWRIGHT_IDLE_TIMEOUT:
                 continue
 
             if state.instance is not None:
@@ -268,7 +299,13 @@ async def shutdown_idle_playwright_loop(cancel_scope: anyio.CancelScope) -> None
 
 @contextlib.asynccontextmanager
 async def create_playwright_context() -> AsyncGenerator[None]:
-    """Provide a task-local lifecycle context for browser acquisition."""
+    """Provide a task-local lifecycle context for browser acquisition.
+
+    Child tasks inherit this context only while its owner remains active.
+    Nested and concurrent contexts on the same loop share one idle task.
+    The final owner cancels idle waiting, awaits any in-progress shutdown,
+    and completes final cleanup shielded from AnyIO cancellation.
+    """
     state = _get_state()
     async with state.context_lock:
         if state.context_users == 0:

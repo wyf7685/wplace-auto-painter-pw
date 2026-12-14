@@ -1,7 +1,18 @@
-"""Playwright environment setup and browser installation utilities."""
+"""Playwright environment setup and browser installation utilities.
+
+Handles:
+- Setting PLAYWRIGHT_BROWSERS_PATH to a local data directory so browsers are
+  stored inside the project rather than the system-wide location.
+- Probing mirror sources for connectivity and selecting the fastest one.
+- Running `playwright install --with-deps <browser>` with the chosen mirror.
+
+Ref:
+https://github.com/kexue-z/nonebot-plugin-htmlrender/blob/v0.7.0.a.3/nonebot_plugin_htmlrender/install.py
+"""
 
 import contextlib
 lazy import asyncio
+lazy import codecs
 lazy import os
 lazy import signal
 lazy import sys
@@ -43,7 +54,12 @@ async def _probe_mirror(mirror: MirrorSource, timeout: float) -> tuple[MirrorSou
 
 
 async def find_best_mirror(timeout: float = 5.0) -> MirrorSource | None:  # noqa: ASYNC109
-    """Probe all known mirrors concurrently and return the fastest reachable one."""
+    """Probe all known mirrors concurrently and return the fastest reachable one.
+
+    When multiple mirrors have the same latency the one with the lower
+    *priority* value is preferred (lower = higher preference).
+    Returns ``None`` if no mirror is reachable.
+    """
     results = await asyncio.gather(*[_probe_mirror(m, timeout) for m in MIRRORS])
     reachable = [(m, t) for m, t in results if t != float("inf")]
     if not reachable:
@@ -56,7 +72,7 @@ async def find_best_mirror(timeout: float = 5.0) -> MirrorSource | None:  # noqa
 
 @contextlib.contextmanager
 def ensure_mirror_env(mirror: MirrorSource | None) -> Generator[None]:
-    """Set `PLAYWRIGHT_DOWNLOAD_HOST` to the selected mirror URL for the scope of the block."""
+    """Set `PLAYWRIGHT_DOWNLOAD_HOST` to the selected mirror URL."""
     env_key = "PLAYWRIGHT_DOWNLOAD_HOST"
     had_prev = env_key in os.environ
     prev_value = os.environ.get(env_key)
@@ -84,6 +100,8 @@ async def read_stream(
 
     output: list[str] = []
     pending = ""
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    previous_cr = False
 
     async def emit(raw_line: str) -> None:
         line = raw_line.strip()
@@ -98,17 +116,20 @@ async def read_stream(
     while True:
         try:
             chunk = await stream.read(4096)
-            if not chunk:
-                break
-            pending += chunk.decode(errors="replace")
-            if len(pending) > 65536:
+            decoded = decoder.decode(chunk, final=not chunk)
+            if previous_cr and decoded.startswith("\n"):
+                decoded = decoded[1:]
+            previous_cr = decoded.endswith("\r")
+            lines = decoded.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+            pending += lines[0]
+            for line in lines[1:]:
+                await emit(pending)
+                pending = line
+            if len(pending) >= 65536:
                 await emit(pending)
                 pending = ""
-                continue
-            parts = pending.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-            pending = parts.pop()
-            for part in parts:
-                await emit(part)
+            if not chunk:
+                break
         except Exception as err:
             logger.opt(exception=True).error(f"Error reading stream: {err!s}")
             break
@@ -152,7 +173,7 @@ async def _stop_installer(process: asyncio.subprocess.Process) -> None:
 
 @with_semaphore(1)
 async def install_playwright_browser(browser: str, timeout: float = 300.0) -> bool:  # noqa: ASYNC109
-    """Install `browser` into `PLAYWRIGHT_BROWSERS_PATH` via the Playwright CLI."""
+    """Install the browser and its system dependencies using the fastest reachable mirror."""
     setup_playwright_env()
     PLAYWRIGHT_BROWSERS_PATH.mkdir(parents=True, exist_ok=True)
 
@@ -168,6 +189,7 @@ async def install_playwright_browser(browser: str, timeout: float = 300.0) -> bo
                     driver_executable,
                     driver_cli,
                     "install",
+                    "--with-deps",
                     browser,
                     stdin=asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.PIPE,

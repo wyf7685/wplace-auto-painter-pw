@@ -5,7 +5,7 @@ lazy import sys
 lazy from pathlib import Path, PureWindowsPath
 lazy from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 lazy from packaging.version import InvalidVersion, Version
 
 lazy from app.const import APP_NAME
@@ -44,8 +44,6 @@ class MigrationPendingError(UpdateError):
 
 
 class ReleaseAssetSpec(BaseModel):
-    model_config = ConfigDict(hide_input_in_errors=True)
-
     name: str = Field(min_length=1)
     size: int = Field(gt=0)
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -62,8 +60,6 @@ STABLE_VERSION = r"^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$"
 
 
 class ReleaseCompatibility(BaseModel):
-    model_config = ConfigDict(hide_input_in_errors=True)
-
     version: str = Field(pattern=STABLE_VERSION)
     min_upgrade_version: str = Field(pattern=STABLE_VERSION)
 
@@ -99,8 +95,6 @@ class UpdateManifest(ReleaseCompatibility):
 
 
 class PackageManifest(BaseModel):
-    model_config = ConfigDict(hide_input_in_errors=True)
-
     schema_version: Literal[1]
     version: str
     tag: str
@@ -132,8 +126,6 @@ class PackageManifest(BaseModel):
 
 
 class GitHubReleaseAsset(BaseModel):
-    model_config = ConfigDict(hide_input_in_errors=True)
-
     name: str
     browser_download_url: str
     size: int = Field(ge=0)
@@ -141,8 +133,6 @@ class GitHubReleaseAsset(BaseModel):
 
 
 class GitHubRelease(BaseModel):
-    model_config = ConfigDict(hide_input_in_errors=True)
-
     tag_name: str
     html_url: str
     draft: bool

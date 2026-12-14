@@ -1,7 +1,7 @@
 from typing import Annotated
 lazy from pathlib import Path, PureWindowsPath
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 lazy from bot7685_ext.wplace import template_dimensions
 
 lazy from app.const import TEMPLATES_DIR
@@ -20,8 +20,6 @@ def validate_area_box(area: tuple[int, int, int, int]) -> tuple[int, int, int, i
 
 
 class TemplateConfig(BaseModel):
-    model_config = ConfigDict(hide_input_in_errors=True)
-
     file_id: Annotated[str, FieldMetadata(draft_default="")] = Field(
         description="Stored template image identifier, managed by the importer"
     )

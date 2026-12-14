@@ -1,7 +1,6 @@
 from dataclasses import dataclass
 from typing import override
 lazy import contextlib
-lazy from collections.abc import Iterator
 
 from qfluentwidgets import TextBrowser
 lazy from PySide6.QtCore import QPointF, QRectF, Qt, QUrl
@@ -19,26 +18,26 @@ lazy from PySide6.QtGui import (
     QTextCursor,
     QTextDocument,
     QTextFormat,
-    QTextFragment,
     QTextLine,
 )
 lazy from PySide6.QtWidgets import QWidget
 lazy from qfluentwidgets import isDarkTheme, qconfig, themeColor
 
-lazy from app.i18n import tr
-
 lazy from .parsing import AlertKind, preprocess_release_markdown
 
-_ALERT_KINDS: tuple[AlertKind, ...] = ("note", "tip", "important", "warning", "caution")
 
-
-def is_safe_https_url(url: QUrl) -> bool:
-    return url.isValid() and not url.isRelative() and url.scheme().lower() == "https" and bool(url.host())
+def is_safe_https_url(url: str | QUrl) -> bool:
+    if isinstance(url, str):
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in url):
+            return False
+        url = QUrl(url)
+    return url.isValid() and url.scheme().lower() == "https" and bool(url.host()) and "@" not in url.authority()
 
 
 def open_safe_https_url(url: str | QUrl) -> bool:
-    target = QUrl(url) if isinstance(url, str) else url
-    return QDesktopServices.openUrl(target) if is_safe_https_url(target) else False
+    if not is_safe_https_url(url):
+        return False
+    return QDesktopServices.openUrl(QUrl(url) if isinstance(url, str) else url)
 
 
 def _quote_bar_color(kind: AlertKind | None, *, dark: bool) -> QColor:
@@ -48,30 +47,6 @@ def _quote_bar_color(kind: AlertKind | None, *, dark: bool) -> QColor:
         accent = QColor(themeColor())
         return accent.lighter(115) if dark else accent
     return QColor("#484f58" if dark else "#d0d7de")
-
-
-def _detect_alert_prefix(text: str) -> AlertKind | None:
-    stripped = text.lstrip()
-    for kind in _ALERT_KINDS:
-        if stripped.startswith(f"[{tr(f'update.alert.{kind}')}]"):
-            return kind
-    return None
-
-
-def _iter_fragments(block: QTextBlock) -> Iterator[QTextFragment]:
-    iterator = block.begin()
-    while not iterator.atEnd():
-        fragment = iterator.fragment()
-        if fragment.isValid():
-            yield fragment
-        iterator += 1
-
-
-def _cursor_x(line: QTextLine, index: int) -> float:
-    raw = line.cursorToX(index)
-    if isinstance(raw, tuple) and raw and isinstance(raw[0], int | float):
-        return float(raw[0])
-    return 0.0
 
 
 @dataclass(frozen=True)
@@ -104,80 +79,197 @@ class _DocumentPalette:
 
 
 def _is_code_block(bf: QTextBlockFormat) -> bool:
-    return bf.hasProperty(QTextFormat.Property.BlockCodeFence) or bf.nonBreakableLines()
+    if bf.hasProperty(QTextFormat.Property.BlockCodeFence):
+        return True
+    return bf.nonBreakableLines()
+
+
+def _configure_block_format(
+    block: QTextBlock,
+    palette: _DocumentPalette,
+    *,
+    first_heading: bool,
+) -> tuple[QTextBlockFormat, QColor, bool]:
+    bf = QTextBlockFormat(block.blockFormat())
+    proportional = QTextBlockFormat.LineHeightTypes.ProportionalHeight.value
+    heading_level = bf.headingLevel()
+    quote_level = bf.intProperty(QTextFormat.Property.BlockQuoteLevel)
+
+    if heading_level > 0:
+        bf.setTopMargin(4.0 if first_heading else (16.0 if heading_level <= 2 else 11.0))
+        bf.setBottomMargin(13.0 if heading_level <= 2 else 5.0)
+        bf.setLineHeight(130, proportional)
+        return bf, palette.heading, False
+
+    if _is_code_block(bf):
+        bf.setTopMargin(6.0)
+        bf.setBottomMargin(6.0)
+        bf.setLeftMargin(12.0)
+        bf.setRightMargin(12.0)
+        bf.setBackground(palette.code_block_bg)
+        return bf, palette.code_block_fg, False
+
+    if quote_level > 0:
+        bf.setTopMargin(5.0)
+        bf.setBottomMargin(7.0)
+        bf.setLeftMargin(14.0 * quote_level)
+        bf.setRightMargin(8.0)
+        bf.setLineHeight(144, proportional)
+        return bf, palette.quote, False
+
+    in_list = block.textList() is not None
+    bf.setTopMargin(3.0)
+    bf.setBottomMargin(5.0 if in_list else 8.0)
+    bf.setLineHeight(144 if in_list else 146, proportional)
+    still_first = first_heading and not in_list and not block.text().strip()
+    return bf, palette.body, still_first
+
+
+def _build_fragment_format(
+    source_format: QTextCharFormat,
+    palette: _DocumentPalette,
+    *,
+    heading_level: int,
+    code_block: bool,
+    block_fg: QColor,
+) -> QTextCharFormat:
+    cf = QTextCharFormat(source_format)
+    if heading_level > 0:
+        cf.setFontPointSize({1: 15.5, 2: 13.5}.get(heading_level, 11.5))
+        cf.setFontWeight(QFont.Weight.Bold if heading_level <= 2 else QFont.Weight.DemiBold)
+        cf.setForeground(palette.link if cf.isAnchor() else block_fg)
+        return cf
+
+    if code_block:
+        cf.setFont(palette.fixed_font)
+        cf.setForeground(palette.code_block_fg)
+        return cf
+
+    if cf.fontFixedPitch():
+        cf.setFont(palette.fixed_font)
+    if cf.isAnchor():
+        cf.setForeground(palette.link)
+        cf.setFontUnderline(True)
+    else:
+        cf.setForeground(palette.inline_code if cf.fontFixedPitch() else block_fg)
+    return cf
+
+
+def _apply_block_fragments(
+    cursor: QTextCursor,
+    block: QTextBlock,
+    palette: _DocumentPalette,
+    *,
+    block_fg: QColor,
+) -> None:
+    bf = block.blockFormat()
+    heading_level = bf.headingLevel()
+    code_block = _is_code_block(bf)
+    fragment_edits: list[tuple[int, int, QTextCharFormat]] = []
+
+    iterator = block.begin()
+    while not iterator.atEnd():
+        fragment = iterator.fragment()
+        if fragment.isValid():
+            cf = _build_fragment_format(
+                fragment.charFormat(),
+                palette,
+                heading_level=heading_level,
+                code_block=code_block,
+                block_fg=block_fg,
+            )
+            fragment_edits.append((fragment.position(), fragment.position() + fragment.length(), cf))
+        iterator += 1
+
+    for start, end, char_format in fragment_edits:
+        cursor.setPosition(start)
+        cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+        cursor.setCharFormat(char_format)
 
 
 def _apply_document_styles(document: QTextDocument) -> None:
     palette = _DocumentPalette.current()
-    proportional = QTextBlockFormat.LineHeightTypes.ProportionalHeight.value
     cursor = QTextCursor(document)
     cursor.beginEditBlock()
     try:
         block = document.begin()
         first_heading = True
         while block.isValid():
-            bf = QTextBlockFormat(block.blockFormat())
-            heading_level = bf.headingLevel()
-            code_block = _is_code_block(bf)
-            quote_level = bf.intProperty(QTextFormat.Property.BlockQuoteLevel)
-
-            if heading_level > 0:
-                bf.setTopMargin(4.0 if first_heading else (16.0 if heading_level <= 2 else 11.0))
-                bf.setBottomMargin(13.0 if heading_level <= 2 else 5.0)
-                bf.setLineHeight(130, proportional)
-                block_fg, first_heading = palette.heading, False
-            elif code_block:
-                bf.setTopMargin(6.0)
-                bf.setBottomMargin(6.0)
-                bf.setLeftMargin(12.0)
-                bf.setRightMargin(12.0)
-                bf.setBackground(palette.code_block_bg)
-                block_fg, first_heading = palette.code_block_fg, False
-            elif quote_level > 0:
-                bf.setTopMargin(5.0)
-                bf.setBottomMargin(7.0)
-                bf.setLeftMargin(14.0 * quote_level)
-                bf.setRightMargin(8.0)
-                bf.setLineHeight(144, proportional)
-                block_fg, first_heading = palette.quote, False
-            else:
-                in_list = block.textList() is not None
-                bf.setTopMargin(3.0)
-                bf.setBottomMargin(5.0 if in_list else 8.0)
-                bf.setLineHeight(144 if in_list else 146, proportional)
-                block_fg = palette.body
-                first_heading = first_heading and not in_list and not block.text().strip()
-
+            bf, block_fg, first_heading = _configure_block_format(block, palette, first_heading=first_heading)
             cursor.setPosition(block.position())
             cursor.setBlockFormat(bf)
-
-            edits: list[tuple[int, int, QTextCharFormat]] = []
-            for fragment in _iter_fragments(block):
-                cf = QTextCharFormat(fragment.charFormat())
-                if heading_level > 0:
-                    cf.setFontPointSize({1: 15.5, 2: 13.5}.get(heading_level, 11.5))
-                    cf.setFontWeight(QFont.Weight.Bold if heading_level <= 2 else QFont.Weight.DemiBold)
-                    cf.setForeground(palette.link if cf.isAnchor() else block_fg)
-                elif code_block:
-                    cf.setFont(palette.fixed_font)
-                    cf.setForeground(palette.code_block_fg)
-                else:
-                    if cf.fontFixedPitch():
-                        cf.setFont(palette.fixed_font)
-                    if cf.isAnchor():
-                        cf.setForeground(palette.link)
-                        cf.setFontUnderline(True)
-                    else:
-                        cf.setForeground(palette.inline_code if cf.fontFixedPitch() else block_fg)
-                edits.append((fragment.position(), fragment.position() + fragment.length(), cf))
-
-            for start, end, char_format in edits:
-                cursor.setPosition(start)
-                cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
-                cursor.setCharFormat(char_format)
+            _apply_block_fragments(cursor, block, palette, block_fg=block_fg)
             block = block.next()
     finally:
         cursor.endEditBlock()
+
+
+def _cursor_x(line: QTextLine, index: int) -> float:
+    raw = line.cursorToX(index)
+    if isinstance(raw, tuple) and raw and isinstance(raw[0], int | float):
+        return float(raw[0])
+    return 0.0
+
+
+def _fragment_pills_on_block(
+    block: QTextBlock,
+    block_rect: QRectF,
+    rel_start: int,
+    rel_end: int,
+    *,
+    is_link: bool,
+) -> list[tuple[QRectF, bool]]:
+    text_layout = block.layout()
+    if text_layout is None:
+        return []
+
+    pills: list[tuple[QRectF, bool]] = []
+    for line_idx in range(text_layout.lineCount()):
+        line = text_layout.lineAt(line_idx)
+        seg_start = max(rel_start, line.textStart())
+        seg_end = min(rel_end, line.textStart() + line.textLength())
+        if seg_end <= seg_start:
+            continue
+        x1 = _cursor_x(line, seg_start)
+        x2 = _cursor_x(line, seg_end)
+        left = block_rect.left() + min(x1, x2) - 3.5
+        width = abs(x2 - x1) + 7.0
+        top = block_rect.top() + line.y() + 1.5
+        height = max(14.0, line.height() - 3.0)
+        pills.append((QRectF(left, top, width, height), is_link))
+    return pills
+
+
+@dataclass
+class _QuoteSpanTracker:
+    margin: float
+    dark: bool
+    alert_groups: dict[int, AlertKind]
+    bars: list[tuple[QRectF, QColor]]
+    active: bool = False
+    group_index: int = -1
+    top: float = 0.0
+    bottom: float = 0.0
+    color: QColor | None = None
+
+    def feed(self, quote_level: int, rect: QRectF) -> None:
+        if quote_level > 0:
+            if not self.active:
+                self.active = True
+                self.group_index += 1
+                self.top = rect.top()
+                self.color = _quote_bar_color(self.alert_groups.get(self.group_index), dark=self.dark)
+            self.bottom = rect.bottom()
+            return
+        self.flush()
+
+    def flush(self) -> None:
+        if not self.active or self.color is None:
+            self.active = False
+            return
+        bar_rect = QRectF(self.margin + 1.0, self.top + 1.0, 3.0, max(8.0, self.bottom - self.top - 2.0))
+        self.bars.append((bar_rect, self.color))
+        self.active = False
 
 
 @dataclass(frozen=True)
@@ -250,78 +342,37 @@ class StyledMarkdownBrowser(TextBrowser):
         self.viewport().update()
 
     def _collect_inline_code_pills(self, block: QTextBlock, block_rect: QRectF) -> list[tuple[QRectF, bool]]:
-        text_layout = block.layout()
-        if text_layout is None:
-            return []
         pills: list[tuple[QRectF, bool]] = []
-        for fragment in _iter_fragments(block):
-            cf = fragment.charFormat()
-            if not cf.fontFixedPitch():
-                continue
-            rel_start = fragment.position() - block.position()
-            rel_end = rel_start + fragment.length()
-            is_link = cf.isAnchor()
-            for line_idx in range(text_layout.lineCount()):
-                line = text_layout.lineAt(line_idx)
-                seg_start = max(rel_start, line.textStart())
-                seg_end = min(rel_end, line.textStart() + line.textLength())
-                if seg_end <= seg_start:
-                    continue
-                x1 = _cursor_x(line, seg_start)
-                x2 = _cursor_x(line, seg_end)
-                pills.append(
-                    (
-                        QRectF(
-                            block_rect.left() + min(x1, x2) - 3.5,
-                            block_rect.top() + line.y() + 1.5,
-                            abs(x2 - x1) + 7.0,
-                            max(14.0, line.height() - 3.0),
-                        ),
-                        is_link,
+        iterator = block.begin()
+        while not iterator.atEnd():
+            fragment = iterator.fragment()
+            if fragment.isValid() and fragment.charFormat().fontFixedPitch():
+                rel_start = fragment.position() - block.position()
+                rel_end = rel_start + fragment.length()
+                pills.extend(
+                    _fragment_pills_on_block(
+                        block,
+                        block_rect,
+                        rel_start,
+                        rel_end,
+                        is_link=fragment.charFormat().isAnchor(),
                     )
                 )
+            iterator += 1
         return pills
 
     def _build_paint_plan(self, offset: QPointF, vh: float, *, dark: bool) -> _PaintPlan:
         doc = self.document()
         doc_layout = doc.documentLayout()
-        margin = doc.documentMargin()
+        tracker = _QuoteSpanTracker(doc.documentMargin(), dark, self._alert_groups, [])
         pills: list[tuple[QRectF, bool]] = []
-        quote_bars: list[tuple[QRectF, QColor]] = []
         dividers: list[float] = []
-
-        active_quote = False
-        group_index = -1
-        quote_top = 0.0
-        quote_bottom = 0.0
-        quote_color = _quote_bar_color(None, dark=dark)
-
-        def flush_quote() -> None:
-            nonlocal active_quote
-            if active_quote:
-                bar_rect = QRectF(margin + 1.0, quote_top + 1.0, 3.0, max(8.0, quote_bottom - quote_top - 2.0))
-                quote_bars.append((bar_rect, quote_color))
-                active_quote = False
 
         block = doc.begin()
         while block.isValid():
             bf = block.blockFormat()
             rect = doc_layout.blockBoundingRect(block).translated(offset)
-            quote_level = bf.intProperty(QTextFormat.Property.BlockQuoteLevel)
-            if quote_level > 0:
-                detected_alert = _detect_alert_prefix(block.text())
-                # MD4C omits empty blocks between consecutive blockquotes; split when a new alert header starts.
-                if active_quote and detected_alert is not None:
-                    flush_quote()
-                if not active_quote:
-                    active_quote = True
-                    group_index += 1
-                    quote_top = rect.top()
-                    kind = detected_alert if detected_alert is not None else self._alert_groups.get(group_index)
-                    quote_color = _quote_bar_color(kind, dark=dark)
-                quote_bottom = rect.bottom()
-            else:
-                flush_quote()
+            tracker.feed(bf.intProperty(QTextFormat.Property.BlockQuoteLevel), rect)
 
             if rect.bottom() >= -20.0 and rect.top() <= vh + 20.0:
                 heading_level = bf.headingLevel()
@@ -331,42 +382,50 @@ class StyledMarkdownBrowser(TextBrowser):
                     pills.extend(self._collect_inline_code_pills(block, rect))
             block = block.next()
 
-        flush_quote()
-        return _PaintPlan(pills=pills, quote_bars=quote_bars, dividers=dividers)
+        tracker.flush()
+        return _PaintPlan(pills=pills, quote_bars=tracker.bars, dividers=dividers)
+
+    def _paint_underlays(self, plan: _PaintPlan, vh: float, *, dark: bool) -> None:
+        if not plan.pills and not plan.quote_bars:
+            return
+        pill_bg = QColor(255, 255, 255, 24) if dark else QColor(175, 184, 193, 56)
+        link_pill_bg = QColor(56, 139, 253, 36) if dark else QColor(9, 105, 218, 22)
+
+        painter = QPainter(self.viewport())
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        for bar_rect, bar_color in plan.quote_bars:
+            if bar_rect.bottom() >= 0.0 and bar_rect.top() <= vh:
+                painter.setBrush(bar_color)
+                painter.drawRoundedRect(bar_rect, 1.5, 1.5)
+        for pill_rect, is_link in plan.pills:
+            painter.setBrush(link_pill_bg if is_link else pill_bg)
+            painter.drawRoundedRect(pill_rect, 4.0, 4.0)
+        painter.end()
+
+    def _paint_dividers(self, dividers: list[float], vw: float, vh: float, *, dark: bool) -> None:
+        if not dividers:
+            return
+        margin = self.document().documentMargin()
+        right_x = max(margin, vw - margin)
+        painter = QPainter(self.viewport())
+        pen = QPen(QColor(255, 255, 255, 26) if dark else QColor(0, 0, 0, 24))
+        pen.setWidthF(1.0)
+        painter.setPen(pen)
+        for y in dividers:
+            if 0.0 <= y <= vh:
+                painter.drawLine(QPointF(margin, y), QPointF(right_x, y))
+        painter.end()
 
     @override
     def paintEvent(self, e: QPaintEvent) -> None:
         viewport = self.viewport()
-        vw, vh = float(viewport.width()), float(viewport.height())
+        vw = float(viewport.width())
+        vh = float(viewport.height())
         offset = QPointF(-float(self.horizontalScrollBar().value()), -float(self.verticalScrollBar().value()))
         dark = isDarkTheme()
+
         plan = self._build_paint_plan(offset, vh, dark=dark)
-
-        if plan.pills or plan.quote_bars:
-            pill_bg = QColor(255, 255, 255, 24) if dark else QColor(175, 184, 193, 56)
-            link_pill_bg = QColor(56, 139, 253, 36) if dark else QColor(9, 105, 218, 22)
-            painter = QPainter(viewport)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            painter.setPen(Qt.PenStyle.NoPen)
-            for bar_rect, bar_color in plan.quote_bars:
-                if bar_rect.bottom() >= 0.0 and bar_rect.top() <= vh:
-                    painter.setBrush(bar_color)
-                    painter.drawRoundedRect(bar_rect, 1.5, 1.5)
-            for pill_rect, is_link in plan.pills:
-                painter.setBrush(link_pill_bg if is_link else pill_bg)
-                painter.drawRoundedRect(pill_rect, 4.0, 4.0)
-            painter.end()
-
+        self._paint_underlays(plan, vh, dark=dark)
         super().paintEvent(e)
-
-        if plan.dividers:
-            margin = self.document().documentMargin()
-            right_x = max(margin, vw - margin)
-            painter = QPainter(viewport)
-            pen = QPen(QColor(255, 255, 255, 26) if dark else QColor(0, 0, 0, 24))
-            pen.setWidthF(1.0)
-            painter.setPen(pen)
-            for y in plan.dividers:
-                if 0.0 <= y <= vh:
-                    painter.drawLine(QPointF(margin, y), QPointF(right_x, y))
-            painter.end()
+        self._paint_dividers(plan.dividers, vw, vh, dark=dark)

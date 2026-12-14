@@ -7,6 +7,7 @@ lazy import datetime as dt
 lazy import functools
 lazy import subprocess
 lazy import sys
+lazy import threading
 lazy import time
 lazy import types
 lazy from collections.abc import Callable, Coroutine, Generator
@@ -18,7 +19,15 @@ from app.log import escape_tag, logger
 
 type AsyncCallable[**P, R] = Callable[P, Coroutine[None, None, R]]
 
-_URL_CREDENTIALS_RE = re.compile(r"\b([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s@]+@")
+
+def copy_params[**P, R](
+    source: Callable[P, object],
+    target: Callable[..., R],
+) -> Callable[P, R]:
+    return cast("Callable[P, R]", functools.update_wrapper(target, source))
+
+
+_URL_CREDENTIALS_RE = re.compile(r"\b([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s]+@")
 
 
 def redact_url_credentials(text: str) -> str:
@@ -107,10 +116,20 @@ class PerfLog:
         self.__exit__(exc_type, exc_value, exc_traceback)
 
     @property
+    def start(self) -> float:
+        if self._start is None:
+            raise ValueError("Start time not set yet")
+        return self._start
+
+    @property
+    def end(self) -> float:
+        if self._end is None:
+            raise ValueError("End time not set yet")
+        return self._end
+
+    @property
     def elapsed(self) -> float:
-        if self._start is None or self._end is None:
-            raise ValueError("PerfLog timing is incomplete")
-        return self._end - self._start
+        return self.end - self.start
 
     @classmethod
     def for_action(cls, action: str) -> Self:
@@ -120,30 +139,54 @@ class PerfLog:
         )
 
     @classmethod
-    def for_method[**P, R](cls, method_name: str | None = None) -> Callable[[AsyncCallable[P, R]], AsyncCallable[P, R]]:
-        def decorator(func: AsyncCallable[P, R]) -> AsyncCallable[P, R]:
+    def for_method[**P, R](cls, method_name: str | None = None) -> Callable[[Callable[P, R]], Callable[P, R]]:
+        def decorator(func: Callable[P, R]) -> Callable[P, R]:
             name = method_name or escape_tag(getattr(func, "__name__", repr(func)))
 
-            @functools.wraps(func)
-            async def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-                with cls.for_action(f"<y>method</> {name}"):
-                    return await func(*args, **kwargs)
+            if inspect.iscoroutinefunction(func):
+                afunc = cast("AsyncCallable[P, R]", func)
 
-            return wrapper
+                async def wrapper_async(*args: P.args, **kwargs: P.kwargs) -> R:
+                    with cls.for_action(f"<y>method</> {name}"):
+                        return await afunc(*args, **kwargs)
+
+                wrapper = wrapper_async
+            else:
+
+                def wrapper_sync(*args: P.args, **kwargs: P.kwargs) -> R:
+                    with cls.for_action(f"<y>method</> {name}"):
+                        return func(*args, **kwargs)
+
+                wrapper = wrapper_sync
+
+            return cast("Callable[P, R]", functools.update_wrapper(wrapper, func))
 
         return decorator
 
 
-def with_semaphore[**P, R](initial_value: int) -> Callable[[AsyncCallable[P, R]], AsyncCallable[P, R]]:
-    def decorator(func: AsyncCallable[P, R]) -> AsyncCallable[P, R]:
-        semaphore = anyio.Semaphore(initial_value)
+def with_semaphore[T: Callable](initial_value: int) -> Callable[[T], T]:
+    def decorator(func: T) -> T:
+        if inspect.iscoroutinefunction(func):
+            async_sem = anyio.Semaphore(initial_value)
+            afunc = cast("AsyncCallable[[T], T]", func)
 
-        @functools.wraps(func)
-        async def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-            async with semaphore:
-                return await func(*args, **kwargs)
+            @functools.wraps(func)
+            async def wrapper_async(*args: Any, **kwargs: Any) -> Any:
+                async with async_sem:
+                    return await afunc(*args, **kwargs)
 
-        return wrapper
+            wrapper = wrapper_async
+        else:
+            sync_sem = threading.Semaphore(initial_value)
+
+            @functools.wraps(func)
+            def wrapper_sync(*args: Any, **kwargs: Any) -> Any:
+                with sync_sem:
+                    return func(*args, **kwargs)
+
+            wrapper = wrapper_sync
+
+        return cast("T", wrapper)
 
     return decorator
 
@@ -205,10 +248,12 @@ class LoggerWrapper:
         self.logger = logger
         self._opt: dict[str, Any] = {}
 
-    def opt(self, **options: Any) -> LoggerWrapper:
+    def _opt_impl(self, **options: Any) -> LoggerWrapper:
         cloned = LoggerWrapper(self.logger_name, _escaped=True)
         cloned._opt = self._opt | {k: v for k, v in options.items() if k in _VALID_OPTION_KEYS}
         return cloned
+
+    opt = copy_params(logger.opt, _opt_impl)
 
     def log(
         self,
@@ -219,7 +264,7 @@ class LoggerWrapper:
     ) -> None:
         opt: dict[str, Any] = self._opt | {
             "colors": True,
-            "exception": exception,
+            "exception": self._opt.get("exception") if exception is None else exception,
             "depth": self._opt.get("depth", 0) + depth,
         }
         self.logger.opt(**opt).log(level, f"<lm>{self.logger_name}</lm> | {message}")
@@ -267,6 +312,7 @@ def flatten_exception_group[T: BaseException](
     if not isinstance(exc, BaseExceptionGroup):
         yield exc
         return
+
     if TYPE_CHECKING:
         exc = cast("BaseExceptionGroup[T]", exc)
     for child in exc.exceptions:

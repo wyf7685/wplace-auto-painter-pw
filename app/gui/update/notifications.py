@@ -17,14 +17,21 @@ class UpdateNotifications:
         window: MainWindow,
         show_tray_message: Callable[[str, QSystemTrayIcon.MessageIcon, int], bool],
         show_notes: Callable[[], None],
+        on_banner_closed: Callable[[], None],
     ) -> None:
         self.window = window
         self._show_tray_message = show_tray_message
         self._show_notes = show_notes
+        self._on_banner_closed = on_banner_closed
+        self._requeued_version: str | None = None
         self._pending_version: str | None = None
         self._notified_version: str | None = None
         self.banner: InfoBar | None = None
         self.view_button: PushButton | None = None
+
+    @property
+    def has_reminder(self) -> bool:
+        return self.banner is not None or self._pending_version is not None
 
     def close(self) -> None:
         self._pending_version = None
@@ -36,7 +43,8 @@ class UpdateNotifications:
 
     def defer(self, *, requeue_active_banner: bool = False) -> None:
         if self.banner is not None:
-            if requeue_active_banner:
+            if requeue_active_banner and self._requeued_version != self._notified_version:
+                self._requeued_version = self._notified_version
                 self._pending_version = self._notified_version
             self._close_banner()
 
@@ -100,6 +108,7 @@ class UpdateNotifications:
             if self.banner is bar:
                 self.banner = None
                 self.view_button = None
+                self._on_banner_closed()
 
         bar.closedSignal.connect(clear_ref)
 

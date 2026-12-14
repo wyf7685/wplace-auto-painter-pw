@@ -3,20 +3,16 @@ lazy from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field
 lazy from pydantic import ValidationError
 
-lazy from app.config_storage import write_document
+lazy from app.config_storage import write_document, write_temp_bytes
 lazy from app.log import logger
 
 
 class MainWindowState(BaseModel):
-    model_config = ConfigDict(hide_input_in_errors=True)
-
     top_left: tuple[int, int] | None = None
     size: tuple[int, int] | None = None
 
 
 class CachedReleaseNotes(BaseModel):
-    model_config = ConfigDict(hide_input_in_errors=True)
-
     version: str
     release_notes: str
     release_url: str = ""
@@ -37,22 +33,36 @@ class GUIState(BaseModel):
 class GUIStateStore:
     def __init__(self, path: Path) -> None:
         self.path = path
-        self.load_failed = False
+        self._read_failed = False
+        self._invalid: bytes | None = None
 
     def load(self) -> GUIState:
+        self._read_failed = False
+        self._invalid = None
         try:
-            state = GUIState.model_validate_json(self.path.read_bytes())
+            raw = self.path.read_bytes()
         except FileNotFoundError:
-            self.load_failed = False
             return GUIState()
-        except OSError, ValidationError:
-            self.load_failed = True
-            logger.exception("Failed to load GUI state; state_file={!s}; restoring defaults in memory", self.path)
+        except OSError:
+            self._read_failed = True
+            logger.exception("Cannot read GUI state; disabling writes for this session; state_file={!s}", self.path)
             return GUIState()
-        self.load_failed = False
-        return state
+        try:
+            return GUIState.model_validate_json(raw)
+        except ValidationError:
+            self._invalid = raw
+            logger.exception("Invalid GUI state; restoring defaults; state_file={!s}", self.path)
+            return GUIState()
 
     def save(self, state: GUIState) -> None:
+        if self._read_failed:
+            return
+        if self._invalid is not None:
+            # Keep the original bytes before replacing an incompatible or damaged document.
+            backup = write_temp_bytes(
+                self.path.parent, prefix=f"{self.path.name}.", suffix=".bak", data=self._invalid, fsync=True
+            )
+            self._invalid = None
+            logger.warning("Preserved invalid GUI state at {!s}", backup)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         write_document(self.path, state.model_dump(mode="json"))
-        self.load_failed = False

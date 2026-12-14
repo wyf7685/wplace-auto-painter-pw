@@ -32,10 +32,21 @@ TRUSTED_GITHUB_HOSTS = frozenset(
 )
 
 
-def _require_https_url(url: str, *, label: str) -> str:
-    parsed = urlsplit(url)
-    if parsed.scheme.lower() != "https" or not parsed.hostname:
-        raise UpdateError(f"Insecure or invalid {label} URL: {url!r}")
+def _require_https_url(url: str, *, label: str, allowed_hosts: frozenset[str] | None = None) -> str:
+    # Never echo credentials or signed download URLs in diagnostics.
+    try:
+        parsed = urlsplit(url)
+        valid = (
+            parsed.scheme == "https"
+            and parsed.hostname
+            and parsed.username is None
+            and not any(ord(ch) < 32 or ord(ch) == 127 for ch in url)
+            and (allowed_hosts is None or parsed.hostname in allowed_hosts)
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise UpdateError(f"Invalid or untrusted {label} URL")
     return url
 
 
@@ -87,9 +98,7 @@ class ReleaseClient:
             return
         location = response.headers.get("Location", "")
         target = response.request.url.join(location)
-        host = (target.host or "").lower()
-        if target.scheme.lower() != "https" or host not in self._allowed_hosts:
-            raise UpdateError(f"Refusing untrusted update redirect URL: {target}")
+        _require_https_url(str(target), label="update redirect", allowed_hosts=self._allowed_hosts)
 
     def _client(self) -> httpx2.Client:
         return httpx2.Client(
@@ -104,8 +113,7 @@ class ReleaseClient:
             },
         )
 
-    @staticmethod
-    def _fetch_release(client: httpx2.Client, endpoint: str) -> tuple[GitHubRelease, UpdateManifest]:
+    def _fetch_release(self, client: httpx2.Client, endpoint: str) -> tuple[GitHubRelease, UpdateManifest]:
         raw_release = _read_bounded(client, f"{REPOSITORY_API_URL}/releases/{endpoint}")
         release = GitHubRelease.model_validate_json(raw_release)
         if release.draft or release.prerelease:
@@ -117,7 +125,11 @@ class ReleaseClient:
             raise UpdateError("Release update manifest is missing")
         if manifest_asset.size > MAX_METADATA_BYTES:
             raise UpdateError("Release update manifest exceeds maximum allowed size")
-        manifest_url = _require_https_url(manifest_asset.browser_download_url, label="update manifest")
+        manifest_url = _require_https_url(
+            manifest_asset.browser_download_url,
+            label="update manifest",
+            allowed_hosts=self._allowed_hosts,
+        )
         raw_manifest = _read_bounded(client, manifest_url)
         manifest = UpdateManifest.model_validate_json(raw_manifest)
         if manifest.tag != release.tag_name:
@@ -152,7 +164,11 @@ class ReleaseClient:
             raise UpdateError(f"Release asset is missing: {asset_spec.name}")
         if release_asset.size != asset_spec.size:
             raise UpdateError(f"Release asset size does not match manifest: {asset_spec.name}")
-        asset_url = _require_https_url(release_asset.browser_download_url, label="release asset")
+        asset_url = _require_https_url(
+            release_asset.browser_download_url,
+            label="release asset",
+            allowed_hosts=self._allowed_hosts,
+        )
 
         return UpdateInfo(
             manifest=manifest,
@@ -174,7 +190,11 @@ class ReleaseClient:
 
     @contextlib.contextmanager
     def stream_download(self, info: UpdateInfo) -> Generator[httpx2.Response]:
-        asset_url = _require_https_url(info.asset_url, label="release asset")
+        asset_url = _require_https_url(
+            info.asset_url,
+            label="release asset",
+            allowed_hosts=self._allowed_hosts,
+        )
         with self._client() as client, client.stream("GET", asset_url) as response:
             response.raise_for_status()
             yield response

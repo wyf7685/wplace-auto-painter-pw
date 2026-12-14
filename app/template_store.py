@@ -14,8 +14,6 @@ lazy from bot7685_ext.wplace import template_dimensions
 lazy from app.config_storage import write_temp_bytes
 lazy from app.log import logger
 
-MAX_TEMPLATE_FILE_BYTES = 32 * 1024 * 1024
-
 
 def is_template_id(name: str) -> bool:
     try:
@@ -49,9 +47,6 @@ def prune_orphan_templates(directory: Path, referenced: set[str]) -> None:
 def read_image(path: Path) -> bytes:
     if not path.is_file():
         raise OSError(f"Not a regular template file: {path}")
-    size = path.stat().st_size
-    if size > MAX_TEMPLATE_FILE_BYTES:
-        raise OSError(f"Template file exceeds {MAX_TEMPLATE_FILE_BYTES} bytes: {path}")
     return path.read_bytes()
 
 
@@ -60,7 +55,9 @@ def image_dimensions(data: bytes) -> tuple[int, int] | None:
         width, height = template_dimensions(data)
     except Exception:
         return None
-    return (width, height) if width > 0 and height > 0 else None
+    if width <= 0 or height <= 0:
+        return None
+    return width, height
 
 
 @dataclass(frozen=True, slots=True)

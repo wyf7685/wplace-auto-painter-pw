@@ -386,3 +386,19 @@ finally:
         timeout=30,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("params", ["38;5;999", "48;2;999;0;0", "38;5;" + "1" * 5000])
+def test_invalid_sgr_does_not_break_log_replay(log_viewer: AnsiLogViewer, params: str) -> None:
+    text = f"\x1b[31mred\x1b[{params}mstill red\x1b[0m"
+    log_viewer.append_entry(LogEntry(text=text, level_no=20, sequence=1))
+    log_viewer._level_filter.setCurrentText("WARNING")
+    log_viewer._level_filter.setCurrentText("INFO")
+    document = log_viewer._text.document()
+    assert document.toPlainText() == "redstill red"
+    assert document.find("still").charFormat().foreground() == document.find("red").charFormat().foreground()
+
+
+def test_non_sgr_escape_is_not_parsed_as_color(log_viewer: AnsiLogViewer) -> None:
+    log_viewer.append_entry(LogEntry(text="\x1b[2Kstatus", level_no=20, sequence=1))
+    assert log_viewer._text.toPlainText().endswith("status")

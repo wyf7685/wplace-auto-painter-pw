@@ -32,7 +32,13 @@ class UpdateCoordinator:
         self.updater = updater
         self._snapshot = updater.snapshot
         self.actions = actions
-        self.notifications = UpdateNotifications(window, show_tray_message, self.show_release_notes)
+        self.notifications = UpdateNotifications(
+            window,
+            show_tray_message,
+            show_notes=self.show_release_notes,
+            on_banner_closed=self._open_startup_notes,
+        )
+        self._waiting_for_banner = False
         self._startup_notes_pending = False
         self._first_boot_pending = False
         self._cache = ReleaseNotesCache(gui_state, on_persist=on_persist_state)
@@ -73,13 +79,12 @@ class UpdateCoordinator:
     def _open_startup_notes(self) -> None:
         if not self._startup_notes_pending and not self._first_boot_pending:
             return
+        if self._waiting_for_banner and self.notifications.has_reminder and not self._first_boot_pending:
+            return
         if not self.window.can_show_notification or self.updater.state in {"downloading", "applying"}:
             return
-        self._startup_notes_pending = False
-        if self._first_boot_pending:
-            self._first_boot_pending = False
-            self._cache.complete_first_boot(get_app_version())
-        self.show_release_notes(installed=True)
+        if self._cache.installed(get_app_version()) is not None:
+            self.show_release_notes(installed=True)
 
     def close(self) -> None:
         self._startup_notes_pending = False
@@ -90,19 +95,13 @@ class UpdateCoordinator:
         self._cache.prepare_restart(self._snapshot)
 
     def _handle_installed_notes_loaded(self, version: str, release_notes: str, release_url: str) -> None:
-        record = self._cache.store_installed(version, release_notes, release_url)
         current = get_app_version()
         if version != current:
             return
+        record = self._cache.store_installed(version, release_notes, release_url)
         if self.window.has_open_installed_notes_dialog:
+            self._display_installed(record.version, record.release_notes, record.release_url)
             self._cache.mark_seen(current)
-            self.window.show_release_notes_dialog(
-                version=record.version,
-                release_notes=record.release_notes,
-                state="current",
-                release_url=record.release_url,
-                installed_mode=True,
-            )
         else:
             self._open_startup_notes()
 
@@ -110,22 +109,26 @@ class UpdateCoordinator:
         self._startup_notes_pending = False
         if version == get_app_version() and self.window.has_open_installed_notes_dialog:
             safe_detail = tr("update.error.content", detail=detail).replace("@", "@\u200b").replace("#", "#\u200b")
-            self.window.show_release_notes_dialog(
-                version=version,
-                release_notes=safe_detail,
-                state="current",
-                release_url=f"{REPOSITORY_RELEASES_URL}/tag/v{version}",
-                installed_mode=True,
-            )
+            self._display_installed(version, safe_detail)
+
+    def _display_installed(self, version: str, notes: str, url: str | None = None) -> None:
+        if url is None:
+            url = f"{REPOSITORY_RELEASES_URL}/tag/v{version}"
+        self.window.show_release_notes_dialog(
+            UpdateSnapshot("current", version, notes, release_url=url), installed_mode=True
+        )
 
     def _defer_notifications(self) -> None:
-        self._startup_notes_pending = False
+        self._waiting_for_banner = True
         self.notifications.defer()
 
     def _flush_pending_notifications(self) -> None:
         if self._first_boot_pending:
             self._open_startup_notes()
         self.notifications.flush(self._snapshot, self._cache.dismissed_version)
+        if self.window.can_show_notification and self.notifications.banner is None:
+            self._waiting_for_banner = False
+        self._open_startup_notes()
 
     def _set_dismissed(self, version: str, checked: bool) -> None:
         self._cache.set_dismissed(version, checked)
@@ -137,6 +140,8 @@ class UpdateCoordinator:
         self._cache.remember_update(snapshot)
         if snapshot.state in {"downloading", "applying"}:
             self._startup_notes_pending = False
+        elif self._first_boot_pending:
+            self._open_startup_notes()
         current_dialog = self.window.release_notes.current
         if (
             snapshot.state == "available"
@@ -157,52 +162,34 @@ class UpdateCoordinator:
         if not self.window.isVisible():
             self.window.show_main_window()
         if record is not None:
+            self._display_installed(record.version, record.release_notes, record.release_url)
             if self._first_boot_pending:
                 self._first_boot_pending = False
                 self._cache.complete_first_boot(current)
             else:
                 self._cache.mark_seen(current)
-            self.window.show_release_notes_dialog(
-                version=record.version,
-                release_notes=record.release_notes,
-                state="current",
-                release_url=record.release_url,
-                installed_mode=True,
-            )
             return
-        self.window.show_release_notes_dialog(
-            version=current,
-            release_notes=tr("update.release_notes.loading", version=current),
-            state="current",
-            release_url=f"{REPOSITORY_RELEASES_URL}/tag/v{current}",
-            installed_mode=True,
-        )
+        self._display_installed(current, tr("update.release_notes.loading", version=current))
         self.updater.fetch_installed_release_notes(current)
 
     def _show_available_release_notes(self) -> None:
-        snapshot = self._snapshot
-        record = self._cache.available(snapshot)
-        if record is None or not record.version:
+        snapshot = self._cache.available(self._snapshot)
+        if snapshot is None or not snapshot.version:
             return
-        self.notifications.mark_viewed(record.version)
+        self.notifications.mark_viewed(snapshot.version)
         if not self.window.isVisible():
             self.window.show_main_window()
-        self.window.show_release_notes_dialog(
-            version=record.version,
-            release_notes=record.release_notes,
-            state=snapshot.state,
-            latest_version=record.latest_version,
-            release_url=record.release_url,
-            installed_mode=False,
-        )
+        self.window.show_release_notes_dialog(snapshot)
 
     def show_release_notes(self, *, installed: bool = False) -> None:
-        self._startup_notes_pending = False
+        if self.updater.state == "applying":
+            return
         if installed:
             self.notifications.defer(requeue_active_banner=True)
             self._show_installed_release_notes()
         else:
             self._show_available_release_notes()
+        self._startup_notes_pending = False
 
     def _handle_update_error(self, detail: str) -> None:
         self.actions.update_failed()

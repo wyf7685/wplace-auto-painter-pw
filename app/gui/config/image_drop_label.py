@@ -26,7 +26,12 @@ _ZOOM_STEP = 1.1
 
 
 class ImageDropLabel(QLabel):
-    """Drag-and-drop image preview widget with zoom, right-drag pan, and original-pixel area selection."""
+    """Preview with left-drag selection, right-drag panning and wheel zoom.
+
+    Keep selection endpoints in original image pixels: a resize, pan or zoom must never
+    change the saved crop. Only user edits emit selection_changed, so loading a draft
+    does not turn an untouched selection into an explicit clear.
+    """
 
     selection_changed = Signal()
     image_changed = Signal(str)
@@ -68,13 +73,22 @@ class ImageDropLabel(QLabel):
             if isDarkTheme()
             else ("rgba(0, 0, 0, 0.2)", "black", "rgba(0, 0, 0, 0.03)")
         )
-        self.setStyleSheet(
-            f"ImageDropLabel {{ border: 2px dashed {border_color}; border-radius: 8px; padding: 10px; "
-            f"color: {text_color}; font-family: 'Segoe UI', 'Microsoft YaHei'; font-size: 16px; "
-            f"background-color: transparent; }} "
-            f"ImageDropLabel:hover {{ background-color: {hover_bg}; }}"
-        )
+        self.setStyleSheet(f"""
+            ImageDropLabel {{
+                border: 2px dashed {border_color};
+                border-radius: 8px;
+                padding: 10px;
+                color: {text_color};
+                font-family: 'Segoe UI', 'Microsoft YaHei';
+                font-size: 16px;
+                background-color: transparent;
+            }}
+            ImageDropLabel:hover {{
+                background-color: {hover_bg};
+            }}
+        """)
 
+    # --- Drag & drop ---
     @override
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         if event.mimeData().hasUrls():
@@ -83,7 +97,10 @@ class ImageDropLabel(QLabel):
     @override
     def dropEvent(self, event: QDropEvent) -> None:
         urls = event.mimeData().urls()
-        if urls and Path(path := urls[0].toLocalFile()).is_file():
+        if not urls:
+            return
+        path = urls[0].toLocalFile()
+        if Path(path).is_file():
             self.set_image(path)
 
     def set_image(self, path: str) -> None:
@@ -109,6 +126,7 @@ class ImageDropLabel(QLabel):
         self.image_changed.emit(path)
 
     def _rescale(self) -> None:
+        """Rebuild the display pixmap only when the image or scale changes."""
         if (orig := self._orig_pixmap) is None:
             self._display_pixmap = None
             return
@@ -120,10 +138,13 @@ class ImageDropLabel(QLabel):
         )
 
     def _display_size(self) -> tuple[int, int]:
-        return (disp.width(), disp.height()) if (disp := self._display_pixmap) is not None else (0, 0)
+        if (disp := self._display_pixmap) is None:
+            return (0, 0)
+        return (disp.width(), disp.height())
 
     @staticmethod
     def _clamp_offset(offset: int, extent: int, label_extent: int) -> int:
+        """Center small images; clamp larger ones to avoid exposing empty space."""
         if extent <= label_extent:
             return (label_extent - extent) // 2
         return max(label_extent - extent, min(offset, 0))
@@ -139,6 +160,7 @@ class ImageDropLabel(QLabel):
         self._offset_y = self._clamp_offset(self._offset_y, disp_h, self.height())
 
     def _to_origin(self, point: QPoint) -> QPointF | None:
+        """Map widget coordinates to the original image, including its exclusive right/bottom edges."""
         if (orig := self._orig_pixmap) is None or self._scale <= 0:
             return None
         x = (point.x() - self._offset_x) / self._scale
@@ -192,6 +214,7 @@ class ImageDropLabel(QLabel):
     @override
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
+        # Selections are stored in original pixels; only the display offsets need clamping.
         self._clamp_offsets()
         self.update()
 

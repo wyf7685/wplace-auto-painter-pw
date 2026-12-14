@@ -13,7 +13,7 @@ lazy from typing import IO
 
 lazy from packaging.version import Version
 
-lazy from app.config import GlobalConfig, migration_complete
+lazy from app.config import GlobalConfig, migration_complete, proxy_url
 lazy from app.config_storage import write_document
 lazy from app.const import APP_NAME, INSTALL_DIR, IS_FROZEN, PACKAGE_MANIFEST_FILE, UPDATES_DIR, assets
 lazy from app.utils import subprocess_options
@@ -37,10 +37,7 @@ MAX_EXPANSION_RATIO = 12
 
 
 def _proxy_from_config() -> str | None:
-    try:
-        return GlobalConfig.load().proxy
-    except Exception:
-        return None
+    return proxy_url(GlobalConfig.load().proxy)
 
 
 def _safe_member_path(root: Path, member_name: str) -> Path:
@@ -217,6 +214,15 @@ class UpdateService:
         return PreparedUpdate(info, archive_path, payload_dir, package_manifest)
 
     @staticmethod
+    def discard(prepared: PreparedUpdate) -> None:
+        root = prepared.archive_path.parent
+        if root.parent != UPDATES_DIR or prepared.payload_dir != root / "staging" / APP_NAME:
+            return
+        if (root / "backup").exists() or (root / "update-plan.json").exists():
+            return
+        shutil.rmtree(root, ignore_errors=True)
+
+    @staticmethod
     def _validate_package(info: UpdateInfo, payload_dir: Path, package: PackageManifest) -> None:
         if package.version != info.manifest.version or package.tag != info.manifest.tag:
             raise UpdateError("Package version does not match update manifest")
@@ -296,20 +302,11 @@ class UpdateService:
             raise UpdateError(f"Application directory is not writable: {INSTALL_DIR}") from exc
 
     @staticmethod
-    def cleanup_old_helpers(*, active_ready_file: Path | None = None) -> None:
+    def cleanup_old_helpers() -> None:
         if not UPDATES_DIR.is_dir():
             return
-        protected_root = active_ready_file.resolve().parent if active_ready_file is not None else None
-        for path in UPDATES_DIR.iterdir():
+        for path in UPDATES_DIR.glob("helper-*"):
             try:
-                if path.name.startswith("helper-") and (path.is_file() or path.is_symlink()):
-                    path.unlink()
-                elif (
-                    path.is_dir()
-                    and not path.is_symlink()
-                    and not path.is_junction()
-                    and path.resolve() != protected_root
-                ):
-                    shutil.rmtree(path, ignore_errors=True)
+                path.unlink()
             except OSError:
                 continue

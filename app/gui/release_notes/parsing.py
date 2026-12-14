@@ -35,19 +35,12 @@ _INLINE_TOKEN_RE = re.compile(
     r"|(?P<issue>(?<![\w`/&#])#[1-9][0-9]{0,6}\b)"
 )
 _MD_LABEL_ESCAPE_RE = re.compile(r"([\\`\[\]()<>])")
-_IMPORTANT_TITLE_RE = re.compile(
-    r"(升级|迁移|破坏|注意|警告|重要|必读|upgrade|migration|breaking|important|warning|caution)",
-    re.IGNORECASE,
-)
-_IMPORTANT_BODY_RE = re.compile(r"\[!(IMPORTANT|WARNING|CAUTION)\]", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
 class ReleaseSection:
     title: str
     markdown: str
-    is_important: bool = False
-    is_overview: bool = False
 
 
 def _normalize_markdown(text: str) -> str:
@@ -143,10 +136,8 @@ def _linkify_line(line: str, repository_url: str) -> str:
     return _INLINE_TOKEN_RE.sub(replace, line)
 
 
-def _strip_new_marker(title: str) -> tuple[str, bool]:
-    if _NEW_MARKER.lower() not in title.lower():
-        return title.strip(), False
-    return re.sub(re.escape(_NEW_MARKER), "", title, flags=re.IGNORECASE).strip(), True
+def _strip_new_marker(title: str) -> str:
+    return re.sub(re.escape(_NEW_MARKER), "", title, flags=re.IGNORECASE).strip()
 
 
 def _transform_unfenced_line(raw_line: str, repo_url: str) -> tuple[str, AlertKind | None]:
@@ -159,7 +150,7 @@ def _transform_unfenced_line(raw_line: str, repo_url: str) -> tuple[str, AlertKi
 
     if (heading_match := _HEADING_RE.match(raw_line)) is not None:
         hashes, heading_title = heading_match.groups()
-        cleaned_title, _ = _strip_new_marker(heading_title)
+        cleaned_title = _strip_new_marker(heading_title)
         return f"{hashes} {_linkify_line(cleaned_title, repo_url)}", None
 
     return _linkify_line(raw_line, repo_url), None
@@ -172,20 +163,24 @@ def preprocess_release_markdown(markdown: str, *, repository_url: str = "") -> t
     alert_groups: dict[int, AlertKind] = {}
     in_quote_group = False
     quote_group_index = -1
+    after_quote = False
 
     for _idx, raw_line, in_fence in _iter_markdown_lines(_normalize_markdown(markdown)):
-        if in_fence:
-            if not _QUOTE_RE.match(raw_line):
-                in_quote_group = False
+        is_quote = _QUOTE_RE.match(raw_line) is not None
+        if in_fence and not _FENCE_RE.match(raw_line):
             out_lines.append(raw_line)
             continue
-
-        is_quote = _QUOTE_RE.match(raw_line) is not None
         if is_quote and not in_quote_group:
-            in_quote_group = True
+            if after_quote:
+                # MD4C otherwise omits the non-quote block between adjacent quotations.
+                out_lines.extend(("&nbsp;", ""))
             quote_group_index += 1
-        elif not is_quote:
-            in_quote_group = False
+        in_quote_group = is_quote
+        if raw_line.strip():
+            after_quote = is_quote
+        if in_fence:
+            out_lines.append(raw_line)
+            continue
 
         transformed, alert_kind = _transform_unfenced_line(raw_line, repo_url)
         if alert_kind is not None:
@@ -195,12 +190,29 @@ def preprocess_release_markdown(markdown: str, *, repository_url: str = "") -> t
     return "\n".join(out_lines), alert_groups
 
 
-def _is_important_section(cleaned_title: str, body: str, *, marked_new: bool) -> bool:
-    return (
-        marked_new
-        or _IMPORTANT_TITLE_RE.search(cleaned_title) is not None
-        or _IMPORTANT_BODY_RE.search(body) is not None
-    )
+def _collect_headings(normalized: str) -> list[tuple[int, int, str]]:
+    headings: list[tuple[int, int, str]] = []
+    for idx, line, in_fence in _iter_markdown_lines(normalized):
+        if in_fence:
+            continue
+        match = _HEADING_RE.match(line)
+        if match is not None:
+            headings.append((idx, len(match.group(1)), match.group(2)))
+    return headings
+
+
+def _build_split_sections(
+    lines: list[str], split_points: list[tuple[int, str]], all_title: str
+) -> list[ReleaseSection]:
+    sections: list[ReleaseSection] = []
+    preamble = "\n".join(lines[: split_points[0][0]]).strip()
+    for pos, (start_idx, raw_title) in enumerate(split_points):
+        end_idx = split_points[pos + 1][0] if pos + 1 < len(split_points) else len(lines)
+        chunk = "\n".join(lines[start_idx:end_idx]).strip()
+        if pos == 0 and preamble:
+            chunk = f"{preamble}\n\n{chunk}"
+        sections.append(ReleaseSection(_strip_new_marker(raw_title) or all_title, chunk))
+    return sections
 
 
 def parse_release_sections(markdown: str, *, all_title: str) -> list[ReleaseSection]:
@@ -209,54 +221,38 @@ def parse_release_sections(markdown: str, *, all_title: str) -> list[ReleaseSect
     if not normalized:
         return []
 
-    headings = [
-        (idx, len(match.group(1)), match.group(2))
-        for idx, line, in_fence in _iter_markdown_lines(normalized)
-        if not in_fence and (match := _HEADING_RE.match(line)) is not None
-    ]
+    headings = _collect_headings(normalized)
     if not headings:
-        important = _IMPORTANT_BODY_RE.search(normalized) is not None
-        return [ReleaseSection(title=all_title, markdown=normalized, is_important=important, is_overview=True)]
+        return [ReleaseSection(all_title, normalized)]
 
     counts = {level: sum(1 for _, h_level, _ in headings if h_level == level) for level in (1, 2, 3)}
     split_level = next((level for level in (1, 2, 3) if counts[level] >= 2), headings[0][1])
     split_points = [(idx, raw_title) for idx, level, raw_title in headings if level == split_level]
 
     if len(split_points) < 2:
-        cleaned_title, marked_new = _strip_new_marker(split_points[0][1])
-        return [
-            ReleaseSection(
-                title=cleaned_title or all_title,
-                markdown=normalized,
-                is_important=_is_important_section(cleaned_title, normalized, marked_new=marked_new),
-                is_overview=True,
-            )
-        ]
+        return [ReleaseSection(_strip_new_marker(split_points[0][1]) or all_title, normalized)]
 
-    lines = normalized.split("\n")
-    preamble = "\n".join(lines[: split_points[0][0]]).strip()
-    sections: list[ReleaseSection] = []
-    for pos, (start_idx, raw_title) in enumerate(split_points):
-        end_idx = split_points[pos + 1][0] if pos + 1 < len(split_points) else len(lines)
-        chunk = "\n".join(lines[start_idx:end_idx]).strip()
-        if pos == 0 and preamble:
-            chunk = f"{preamble}\n\n{chunk}"
-        cleaned_title, marked_new = _strip_new_marker(raw_title)
-        sections.append(
-            ReleaseSection(
-                title=cleaned_title or all_title,
-                markdown=chunk,
-                is_important=_is_important_section(cleaned_title, chunk, marked_new=marked_new),
-            )
-        )
+    sections = _build_split_sections(normalized.split("\n"), split_points, all_title)
+    return [ReleaseSection(all_title, normalized), *sections]
 
-    overview = ReleaseSection(
-        title=all_title,
-        markdown=normalized,
-        is_important=any(section.is_important for section in sections),
-        is_overview=True,
-    )
-    return [overview, *sections]
+
+def _clean_summary_line(raw_line: str) -> str:
+    stripped = raw_line.strip()
+    if not stripped or stripped.startswith("#") or set(stripped) <= {"-", "*", "_"}:
+        return ""
+
+    alert_match = _ALERT_RE.match(stripped)
+    if alert_match is not None:
+        stripped = alert_match.group(3).strip()
+        if not stripped:
+            return ""
+
+    cleaned = re.sub(r"^(?:>\s*)+", "", stripped)
+    cleaned = re.sub(r"^(?:[-*+]\s+|\d+\.\s+)", "", cleaned)
+    cleaned = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", cleaned)
+    cleaned = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", cleaned)
+    cleaned = re.sub(r"[*_~`]+", "", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
 
 
 def extract_release_summary(markdown: str, *, max_lines: int = 2, max_chars: int = 120) -> str:
@@ -265,23 +261,14 @@ def extract_release_summary(markdown: str, *, max_lines: int = 2, max_chars: int
     for _idx, raw_line, in_fence in _iter_markdown_lines(_normalize_markdown(markdown)):
         if in_fence:
             continue
-        stripped = raw_line.strip()
-        if not stripped or stripped.startswith("#") or set(stripped) <= {"-", "*", "_"}:
+        cleaned = _clean_summary_line(raw_line)
+        if not cleaned:
             continue
-        if (alert_match := _ALERT_RE.match(stripped)) is not None:
-            stripped = alert_match.group(3).strip()
-            if not stripped:
-                continue
-        cleaned = re.sub(r"^(?:>\s*)+", "", stripped)
-        cleaned = re.sub(r"^(?:[-*+]\s+|\d+\.\s+)", "", cleaned)
-        cleaned = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", cleaned)
-        cleaned = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", cleaned)
-        cleaned = re.sub(r"[*_~`]+", "", cleaned)
-        cleaned = re.sub(r"\s+", " ", cleaned).strip()
-        if cleaned:
-            collected.append(cleaned)
-            if len(collected) >= max_lines:
-                break
+        collected.append(cleaned)
+        if len(collected) >= max_lines:
+            break
 
     summary = " ".join(collected)
-    return f"{summary[: max_chars - 1].rstrip()}…" if len(summary) > max_chars else summary
+    if len(summary) > max_chars:
+        return summary[: max_chars - 1].rstrip() + "…"
+    return summary

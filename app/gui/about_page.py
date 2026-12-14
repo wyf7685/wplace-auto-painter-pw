@@ -24,8 +24,6 @@ lazy from app.i18n import tr
 lazy from app.version import get_commit_hash, get_version_display
 
 lazy from .release_notes import StyledMarkdownBrowser
-lazy from .runtime import RuntimeState
-lazy from .sticker import PixelStickerWidget
 lazy from .update import (
     ACTIONABLE_UPDATE_STATES,
     UPDATE_BUTTON_ACTION_MAP,
@@ -98,9 +96,6 @@ class AboutPage(SmoothScrollArea):
         text_layout.addStretch()
 
         layout.addLayout(text_layout, stretch=1)
-
-        self.sticker = PixelStickerWidget(card, size=56)
-        layout.addWidget(self.sticker, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         self.current_release_notes_button = PushButton(
             FluentIcon.DOCUMENT,
@@ -215,9 +210,6 @@ class AboutPage(SmoothScrollArea):
 
     def set_current_release_notes_available(self, available: bool) -> None:
         self.current_release_notes_button.setVisible(available and self._on_show_release_notes is not None)
-
-    def set_runtime_state(self, state: RuntimeState) -> None:
-        self.sticker.set_runtime_state(state)
 
     def _set_release_notes(self, state: str, version: str, release_notes: str) -> None:
         if not version or state not in ACTIONABLE_UPDATE_STATES:

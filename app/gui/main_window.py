@@ -18,7 +18,7 @@ lazy from .release_notes import ReleaseNotesDialog, ReleaseNotesHost
 lazy from .runtime import RuntimeState, runtime_active
 lazy from .state import MainWindowState
 lazy from .tool_row import ToolRowWidget
-lazy from .update import UpdateSnapshot, UpdateState
+lazy from .update import UpdateSnapshot
 
 
 class MainWindow(FluentWindow):
@@ -55,7 +55,6 @@ class MainWindow(FluentWindow):
 
         self._tool_rows: list[ToolRowWidget] = []
         self._about_content: AboutPage | None = None
-        self._runtime_state: RuntimeState = "stopped"
         self.release_notes = ReleaseNotesHost(self, on_update, self.dismissal_changed.emit, self.shown.emit)
         self._has_current_release_notes = False
         self._update_state = UpdateSnapshot("idle")
@@ -127,7 +126,6 @@ class MainWindow(FluentWindow):
             layout.setContentsMargins(0, 0, 0, 0)
             layout.addWidget(content)
             self._about_content = content
-            content.set_runtime_state(self._runtime_state)
             content.set_current_release_notes_available(self._has_current_release_notes)
             content.set_update_state(self._update_state)
             if self._update_progress is not None:
@@ -137,10 +135,7 @@ class MainWindow(FluentWindow):
             self._update_badge.hide()
 
     def set_runtime_state(self, state: RuntimeState) -> None:
-        self._runtime_state = state
         self.config_editor.set_runtime_active(runtime_active(state))
-        if self._about_content is not None:
-            self._about_content.set_runtime_state(state)
         for tool_row in self._tool_rows:
             tool_row.state_changed.emit(state)
 
@@ -178,17 +173,10 @@ class MainWindow(FluentWindow):
             self._about_content.set_current_release_notes_available(available)
 
     def show_release_notes_dialog(
-        self,
-        *,
-        version: str,
-        release_notes: str,
-        state: UpdateState = "current",
-        latest_version: str = "",
-        release_url: str = "",
-        installed_mode: bool = False,
+        self, snapshot: UpdateSnapshot, *, installed_mode: bool = False
     ) -> ReleaseNotesDialog:
         return self.release_notes.show(
-            UpdateSnapshot(state, version, release_notes, latest_version, release_url),
+            snapshot,
             installed=installed_mode,
             dismissed_version=self._dismissed_version,
             progress=self._update_progress,

@@ -1,5 +1,4 @@
 import contextlib
-lazy import itertools
 lazy import random
 lazy import time
 lazy import uuid
@@ -41,6 +40,7 @@ class Painter:
         self.user = user
         self.log = logger_wrapper(self.user.identifier)
         self._context: UserContext | None = None
+        # Only the first cycle of each context has an additional batch limit; see `run`.
         self._paint_charge_limit = float("inf")
         self._user_info_cache: tuple[WplaceUserInfo, datetime] | None = None
 
@@ -72,7 +72,12 @@ class Painter:
 
     @contextlib.asynccontextmanager
     async def claim_painting_color(self, names: Iterable[ColorName]) -> AsyncGenerator[frozenset[ColorName]]:
-        """Atomically claim any currently free colors from `names` without blocking on peers."""
+        """Claim as many of `names` as are still free, yielding the ones actually held.
+
+        Claiming never blocks: a color taken by another painter since it was
+        selected is dropped rather than waited on, so a slow peer cannot stall
+        this cycle. `COLORS_CLAIMER_LOCK` keeps the batch acquisition atomic.
+        """
         claimed: set[ColorName] = set()
         try:
             async with COLORS_CLAIMER_LOCK:
@@ -109,7 +114,8 @@ class Painter:
 
         if self.user.selected_area is not None:
             self.log.info(f"Using selected area for painting: <g>{self.user.selected_area}</>")
-            if entries := await select(cropped := self.user.template.crop(self.user.selected_area)):
+            cropped = self.user.template.crop(self.user.selected_area)
+            if entries := await select(cropped):
                 return cropped, entries
             self.log.warning("No available colors to paint in the selected area, falling back to full template.")
 
@@ -214,6 +220,7 @@ class Painter:
             self.log.info(f"Checking auto-purchase: {Highlight.apply(self.user.auto_purchase)}")
             if await process_purchase(self.context, user_info):
                 self.log.info("Purchase completed, refetching user info...")
+                # A successful purchase mutates charges/droplets
                 self._user_info_cache = None
                 user_info = await self.get_user_info()
             else:
@@ -221,16 +228,18 @@ class Painter:
 
         wait_secs = (
             min(
-                60 * 60 * 4 + random.uniform(-10, 10) * 60,
+                60 * 60 * 4 + random.uniform(-10, 10) * 60,  # 4hrs +/- 10min
                 user_info.charges.remaining_secs() * random.uniform(0.85, 0.95),
             )
             if painted
             else max(
-                60 * 10 + random.uniform(-2, 2) * 60,
+                60 * 10 + random.uniform(-2, 2) * 60,  # 10min +/- 2min
                 user_info.charges.secs_until(self.user.min_paint_charges),
             )
         )
 
+        # Only loop straight into another cycle when this one actually painted;
+        # otherwise we would busy-spin against whatever blocked it.
         if painted and user_info.charges.count >= self.user.min_paint_charges:
             self.log.info(
                 f"Still have enough charges to paint (>=<y>{self.user.min_paint_charges}</>), continuing immediately."
@@ -238,7 +247,8 @@ class Painter:
             return 0
 
         if painted and self.user.selected_area is not None:
-            diff = await calc_template_diff(self.user.template.crop(self.user.selected_area), include_pixels=False)
+            cropped = self.user.template.crop(self.user.selected_area)
+            diff = await calc_template_diff(cropped, include_pixels=False)
             if top := sorted((e for e in diff if e.count), key=lambda e: e.count, reverse=True)[:5]:
                 self.log.info(f"Top {len(top)} colors needed in selected area:")
                 for idx, entry in enumerate(top, 1):
@@ -276,7 +286,9 @@ class Painter:
             wait_secs = self._log_retry_error("Paint request failed", random.uniform(5, 10) * 60)
         except* httpx2.RequestError:
             wait_secs = self._log_retry_error(
-                "Request error occurred", random.uniform(0.5, 1.5) * 60, hint="Maybe network issue?"
+                "Request error occurred",
+                random.uniform(0.5, 1.5) * 60,
+                hint="Maybe network issue?",
             )
         except* Exception:
             wait_secs = self._log_retry_error("An error occurred", random.uniform(1, 3) * 60)
@@ -294,19 +306,33 @@ class Painter:
     async def run(self) -> None:
         while True:
             async with UserContext.create(self.user) as self._context:
-                for cycle in itertools.count():
-                    # Limit the first cycle of a fresh browser context so any Turnstile prompt occurs on a tiny batch.
-                    self._paint_charge_limit = random.uniform(5, 15) if cycle == 0 else float("inf")
-                    try:
+                # Deliberately paint a tiny batch on the first cycle of a fresh
+                # context: Cloudflare tends to challenge the first submit from a
+                # new browser context, and `PaintPanel.submit` blocks on manual
+                # resolution. Spending the challenge on ~10 pixels means the user
+                # is prompted once, up front, while the bulk batches that follow
+                # reuse the same context and run unattended. Sizing this batch by
+                # `max_paint_charges` instead would put a full unattended run
+                # behind that prompt.
+                self._paint_charge_limit = random.uniform(5, 15)
+                try:
+                    wait_secs = await self._run_once_with_catch()
+                finally:
+                    self._paint_charge_limit = float("inf")
+                if wait_secs is None:
+                    return
+
+                # A positive wait from the first cycle is a real refill or retry
+                # delay; do not start a full-size cycle before it expires.
+                if wait_secs <= 0:
+                    await anyio.sleep(random.uniform(0.5, 2.5))
+
+                    while True:
                         wait_secs = await self._run_once_with_catch()
-                    finally:
-                        self._paint_charge_limit = float("inf")
-                    if wait_secs is None:
-                        return
-                    if wait_secs > 0:
-                        break
-                    if cycle == 0:
-                        await anyio.sleep(random.uniform(0.5, 2.5))
+                        if wait_secs is None:
+                            return
+                        if wait_secs > 0:
+                            break
 
             self._context = None
             await anyio.sleep(max(wait_secs, 0))
