@@ -10,7 +10,7 @@ lazy from app.version import UNKNOWN_VERSION, get_app_version
 
 lazy from ..configuration_actions import ConfigurationActions
 lazy from ..main_window import MainWindow
-lazy from ..state import CachedReleaseNotes, GUIState
+lazy from .cache import ReleaseNotesCache
 lazy from .controller import GuiUpdateController
 lazy from .model import UpdateSnapshot
 lazy from .notifications import UpdateNotifications
@@ -30,8 +30,9 @@ class UpdateCoordinator:
         self.actions = actions
         self.notifications = UpdateNotifications(window, show_tray_message, self.show_release_notes)
         self._startup_notes_pending = False
+        self._cache = ReleaseNotesCache()
         self.window.dismissal_changed.connect(self._set_dismissed)
-        self.window.set_dismissed_version(GUIState.load().dismissed_update_version)
+        self.window.set_dismissed_version(self._cache.dismissed_version)
         self.window.shown.connect(self._flush_pending_notifications)
         self.window.obscured.connect(self._defer_notifications)
         updater.state_changed.connect(self._handle_update_state)
@@ -46,16 +47,18 @@ class UpdateCoordinator:
         known_version = bool(current and current != UNKNOWN_VERSION)
         self.window.set_current_release_notes_available(known_version)
         self.updater.emit_current_state()
-        if self._consume_first_boot_release_notes():
+        dismissed = self._cache.dismissed_version
+        first_boot = self._cache.consume_first_boot(current)
+        if dismissed != self._cache.dismissed_version:
+            self.window.set_dismissed_version(self._cache.dismissed_version)
+        if first_boot:
             self._schedule_startup_notes()
-        elif fetch_installed_notes and known_version:
-            gui_state = GUIState.load()
-            if gui_state.last_seen_version != current:
-                if self._installed_notes_record() is not None:
-                    self._schedule_startup_notes()
-                elif auto_check:
-                    self._startup_notes_pending = True
-                    self.updater.fetch_installed_release_notes(current)
+        elif fetch_installed_notes and known_version and not self._cache.has_seen(current):
+            if self._cache.installed(current) is not None:
+                self._schedule_startup_notes()
+            elif auto_check:
+                self._startup_notes_pending = True
+                self.updater.fetch_installed_release_notes(current)
 
     def _schedule_startup_notes(self) -> None:
         self._startup_notes_pending = True
@@ -73,56 +76,10 @@ class UpdateCoordinator:
         self.notifications.close()
 
     def prepare_restart(self) -> None:
-        gui_state = GUIState.load()
-        if self._snapshot.version:
-            gui_state.cached_release_notes = self._cache_record(self._snapshot, pending_first_boot=True)
-        elif gui_state.cached_release_notes is not None:
-            gui_state.cached_release_notes.pending_first_boot = True
-
-    @staticmethod
-    def _installed_notes_record() -> CachedReleaseNotes | None:
-        current = get_app_version()
-        if not current or current == UNKNOWN_VERSION:
-            return None
-        state = GUIState.load()
-        if state.installed_release_notes is not None and state.installed_release_notes.version == current:
-            return state.installed_release_notes
-        if state.cached_release_notes is not None and state.cached_release_notes.version == current:
-            state.installed_release_notes = CachedReleaseNotes(
-                version=state.cached_release_notes.version,
-                release_notes=state.cached_release_notes.release_notes,
-                release_url=state.cached_release_notes.release_url,
-            )
-            return state.installed_release_notes
-        return None
-
-    def _consume_first_boot_release_notes(self) -> bool:
-        state = GUIState.load()
-        cached = state.cached_release_notes
-        if cached is None or not cached.pending_first_boot:
-            return False
-        cached.pending_first_boot = False
-        current = get_app_version()
-        if state.dismissed_update_version == current:
-            state.dismissed_update_version = None
-            self.window.set_dismissed_version(None)
-        if not current or current == UNKNOWN_VERSION or cached.version != current:
-            return False
-        state.last_seen_version = current
-        state.installed_release_notes = CachedReleaseNotes(
-            version=cached.version,
-            release_notes=cached.release_notes,
-            release_url=cached.release_url,
-        )
-        return True
+        self._cache.prepare_restart(self._snapshot)
 
     def _handle_installed_notes_loaded(self, version: str, release_notes: str, release_url: str) -> None:
-        state = GUIState.load()
-        state.installed_release_notes = CachedReleaseNotes(
-            version=version,
-            release_notes=release_notes,
-            release_url=release_url,
-        )
+        self._cache.store_installed(version, release_notes, release_url)
         current = get_app_version()
         if version != current:
             return
@@ -147,49 +104,29 @@ class UpdateCoordinator:
         self.notifications.defer()
 
     def _flush_pending_notifications(self) -> None:
-        self.notifications.flush(self._snapshot, GUIState.load().dismissed_update_version)
-
-    @staticmethod
-    def _cache_record(snapshot: UpdateSnapshot, *, pending_first_boot: bool) -> CachedReleaseNotes:
-        return CachedReleaseNotes(
-            version=snapshot.version,
-            release_notes=snapshot.release_notes,
-            release_url=snapshot.release_url,
-            latest_version=snapshot.latest_version,
-            pending_first_boot=pending_first_boot,
-        )
+        self.notifications.flush(self._snapshot, self._cache.dismissed_version)
 
     def _set_dismissed(self, version: str, checked: bool) -> None:
-        state = GUIState.load()
-        if checked:
-            state.dismissed_update_version = version
-        elif state.dismissed_update_version == version:
-            state.dismissed_update_version = None
-        self.window.set_dismissed_version(state.dismissed_update_version)
+        self._cache.set_dismissed(version, checked)
+        self.window.set_dismissed_version(self._cache.dismissed_version)
 
     def _handle_update_state(self, snapshot: UpdateSnapshot) -> None:
         self._snapshot = snapshot
-        state, version = snapshot.state, snapshot.version
         self.window.set_update_state(snapshot)
-        gui_state = GUIState.load()
-
-        if version and state in {"available", "downloading", "ready", "applying"}:
-            existing = gui_state.cached_release_notes
-            keep_first_boot = existing.pending_first_boot if (existing and existing.version == version) else False
-            gui_state.cached_release_notes = self._cache_record(snapshot, pending_first_boot=keep_first_boot)
-        if state in {"downloading", "applying"}:
+        self._cache.remember_update(snapshot)
+        if snapshot.state in {"downloading", "applying"}:
             self._startup_notes_pending = False
-        self.notifications.update(snapshot, gui_state.dismissed_update_version)
+        self.notifications.update(snapshot, self._cache.dismissed_version)
 
     def _show_installed_release_notes(self) -> None:
         current = get_app_version()
         if not current or current == UNKNOWN_VERSION:
             return
-        record = self._installed_notes_record()
+        record = self._cache.installed(current)
         if not self.window.isVisible():
             self.window.show_main_window()
         if record is not None:
-            GUIState.load().last_seen_version = current
+            self._cache.mark_seen(current)
             self.window.show_release_notes_dialog(
                 version=record.version,
                 release_notes=record.release_notes,
@@ -209,7 +146,7 @@ class UpdateCoordinator:
 
     def _show_available_release_notes(self) -> None:
         snapshot = self._snapshot
-        record = snapshot if snapshot.version else GUIState.load().cached_release_notes
+        record = self._cache.available(snapshot)
         if record is None or not record.version:
             return
         self.notifications.mark_viewed(record.version)
