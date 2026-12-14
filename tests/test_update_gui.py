@@ -12,24 +12,21 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 import app.config as config_module
 import app.gui.config.editor as editor_module
-import app.gui.controller as controller_module
-import app.gui.update_controller as update_module
+import app.gui.update.controller as update_module
+import app.gui.update.coordinator as controller_module
 from app.config import GlobalConfig, UsersConfig
 from app.gui.about_page import AboutPage
-from app.gui.auto_update import AutoUpdateScheduler
 from app.gui.controller import Controller
 from app.gui.logging import LogBridge
 from app.gui.main_window import MainWindow
-from app.gui.release_notes import (
-    StyledMarkdownBrowser,
-    extract_release_summary,
-    parse_release_sections,
-    preprocess_release_markdown,
-)
-from app.gui.release_notes_dialog import ReleaseNotesDialog
+from app.gui.release_notes.browser import StyledMarkdownBrowser
+from app.gui.release_notes.dialog import ReleaseNotesDialog
+from app.gui.release_notes.parsing import extract_release_summary, parse_release_sections, preprocess_release_markdown
 from app.gui.runtime import TaskRuntime
 from app.gui.state import GUIState
-from app.gui.update_controller import GuiUpdateController, UpdateState
+from app.gui.update.controller import GuiUpdateController
+from app.gui.update.model import UpdateSnapshot, UpdateState
+from app.gui.update.scheduler import AutoUpdateScheduler
 from app.i18n import lang, tr
 from app.update.model import (
     MigrationPendingError,
@@ -50,7 +47,7 @@ def test_update_card_state_and_action() -> None:
     assert page.update_progress_bar.isHidden()
     assert page.release_notes_card.isHidden()
 
-    page.set_update_state("available", "1.2.3", "## Highlights\n\n- Faster updates")
+    page.set_update_state(UpdateSnapshot("available", "1.2.3", "## Highlights\n\n- Faster updates"))
     assert "1.2.3" in page.update_card.button.text()
     assert page.update_card.button.isEnabled()
     assert not page.release_notes_card.isHidden()
@@ -61,7 +58,7 @@ def test_update_card_state_and_action() -> None:
     page.update_card.clicked.emit()
     assert invoked == [True]
 
-    page.set_update_state("downloading", "1.2.3", "## Highlights\n\n- Faster updates")
+    page.set_update_state(UpdateSnapshot("downloading", "1.2.3", "## Highlights\n\n- Faster updates"))
     assert not page.update_progress_bar.isHidden()
     assert page.update_progress_bar.value() == 0
     page.set_update_progress(50, 100)
@@ -69,11 +66,11 @@ def test_update_card_state_and_action() -> None:
     assert page.update_progress_bar.value() == 50
     assert not page.update_card.button.isEnabled()
 
-    page.set_update_state("ready", "1.2.3", "## Highlights\n\n- Faster updates")
+    page.set_update_state(UpdateSnapshot("ready", "1.2.3", "## Highlights\n\n- Faster updates"))
     assert page.update_progress_bar.isHidden()
     assert not page.release_notes_card.isHidden()
 
-    page.set_update_state("current")
+    page.set_update_state(UpdateSnapshot("current"))
     assert page.release_notes_card.isHidden()
 
     page.deleteLater()
@@ -95,7 +92,7 @@ def test_about_page_initializes_with_latest_update_state() -> None:
         on_exit=lambda: None,
     )
     try:
-        window.set_update_state("downloading", "1.2.3", "## Changes", "2.0.0")
+        window.set_update_state(UpdateSnapshot("downloading", "1.2.3", "## Changes", "2.0.0"))
         window.set_update_progress(25, 100)
         window.show_main_window()
         app.processEvents()
@@ -111,11 +108,17 @@ def test_about_page_initializes_with_latest_update_state() -> None:
         assert "1.2.3" in page.update_card.contentLabel.text()
         assert "2.0.0" in page.update_card.contentLabel.text()
 
-        window.set_update_state("ready", "1.2.3", "## Changes")
+        window.set_update_state(UpdateSnapshot("ready", "1.2.3", "## Changes"))
         window.set_update_progress(99, 100)
         assert "2.0.0" not in page.update_card.contentLabel.text()
         assert page.update_progress_bar.isHidden()
         assert "Changes" in page.release_notes_browser.toPlainText()
+        dialog = window.show_release_notes_dialog(version="1.2.3", release_notes="Old", state="ready")
+        url = "https://example.com/releases/v2.0.0"
+        window.set_update_state(UpdateSnapshot("available", "2.0.0", "New", release_url=url))
+        assert dialog._release_url == url
+        assert "New" in dialog.notes_browser.toPlainText()
+        dialog.close()
     finally:
         window.deleteLater()
         app.processEvents()
@@ -130,7 +133,7 @@ def test_intermediate_update_keeps_target_notes_and_latest(language: str) -> Non
     try:
         states: tuple[UpdateState, ...] = ("available", "downloading", "ready", "applying")
         for state in states:
-            page.set_update_state(state, "0.3.0", "Bridge notes", "0.4.0")
+            page.set_update_state(UpdateSnapshot(state, "0.3.0", "Bridge notes", "0.4.0"))
             if state == "downloading":
                 page.set_update_progress(1, 0)
                 assert "0%" in page.update_card.contentLabel.text()
@@ -144,7 +147,7 @@ def test_intermediate_update_keeps_target_notes_and_latest(language: str) -> Non
             assert "0.3.0" in page.release_notes_title.text()
             assert "Bridge notes" in page.release_notes_browser.toPlainText()
             assert page.update_card.button.isEnabled() == (state in {"available", "ready"})
-        page.set_update_state("available", "0.4.0", "", "0.4.0")
+        page.set_update_state(UpdateSnapshot("available", "0.4.0", "", "0.4.0"))
         assert page.update_card.contentLabel.text() == tr("update.state.available", version="0.4.0")
         assert "Bridge notes" not in page.release_notes_browser.toPlainText()
     finally:
@@ -154,10 +157,15 @@ def test_intermediate_update_keeps_target_notes_and_latest(language: str) -> Non
 
 
 def _finish_worker(updater: GuiUpdateController) -> None:
+    pending = updater.snapshot
     worker = updater._thread
     assert worker is not None
     worker.join(timeout=5)
     assert not worker.is_alive()
+    # A completed worker must not expose new metadata before the GUI commits the result.
+    assert updater.snapshot == pending
+    updater.check(notify_errors=True)
+    assert updater._thread is worker
     QApplication.processEvents()
 
 
@@ -237,6 +245,7 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
     exits: list[tuple[str, threading.Thread]] = []
     errors: list[str] = []
     controller = Controller(
+        gui_state=GUIState(),
         icon=QIcon(),
         bridge=LogBridge(),
         runtime=TaskRuntime(),
@@ -254,14 +263,14 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
         page = window._about_content
         assert page is not None
         for attempt in range(2):
-            controller.handle_update_action()
+            controller.updates.handle_update_action()
             _finish_worker(updater)
             assert "0.4.0" in page.update_card.button.text()
             assert "0.5.0" in page.update_card.contentLabel.text()
-            controller.handle_update_action()
+            controller.updates.handle_update_action()
             _finish_worker(updater)
             assert updater.state == "ready"
-            controller.handle_update_action()
+            controller.updates.handle_update_action()
             assert not editor.isEnabled()
             assert not page.update_card.button.isEnabled()
             if attempt == 0:
@@ -365,9 +374,8 @@ def test_markdown_preprocessing_sections_summary_and_styles() -> None:
     app.processEvents()
 
 
-def test_release_notes_dialog_sections_progress_and_dismissal(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_release_notes_dialog_sections_progress_and_dismissal() -> None:
     app = QApplication.instance() or QApplication([])
-    monkeypatch.setattr(GUIState, "_instance", GUIState())
     actions: list[str] = []
     notes = "## 升级说明\n\n- 先备份 `data/config.json`\n\n## 其他改动\n\n- 优化性能"
     host = QWidget()
@@ -390,20 +398,22 @@ def test_release_notes_dialog_sections_progress_and_dismissal(monkeypatch: pytes
         assert "优化性能" in dialog.notes_browser.toPlainText()
         assert "data/config.json" not in dialog.notes_browser.toPlainText()
 
+        dismissals: list[tuple[str, bool]] = []
+        dialog.dismissal_changed.connect(lambda version, checked: dismissals.append((version, checked)))
         dialog.do_not_remind_checkbox.setChecked(True)
-        assert GUIState.load().dismissed_update_version == "0.3.0"
+        assert dismissals == [("0.3.0", True)]
 
         dialog.yesButton.click()
         assert actions == ["triggered"]
 
-        dialog.set_update_state("downloading", "0.3.0", notes, "0.4.0")
+        dialog.set_update_state(UpdateSnapshot("downloading", "0.3.0", notes, "0.4.0"))
         assert not dialog.yesButton.isEnabled()
         dialog.set_update_progress(40, 100)
         assert not dialog.progress_bar.isHidden()
         assert dialog.progress_bar.value() == 40
         assert "40%" in dialog._bridge_text_label.text()
 
-        dialog.set_update_state("ready", "0.3.0", notes, "0.4.0")
+        dialog.set_update_state(UpdateSnapshot("ready", "0.3.0", notes, "0.4.0"))
         assert dialog.progress_bar.isHidden()
         assert dialog.yesButton.isEnabled()
         dialog.yesButton.click()
@@ -426,13 +436,13 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(
     monkeypatch.setattr(editor_module, "TEMPLATES_DIR", tmp_path / "templates")
     monkeypatch.setattr(controller_module, "get_app_version", lambda: "0.2.6")
     state = GUIState()
-    monkeypatch.setattr(GUIState, "_instance", state)
 
     updater = GuiUpdateController()
     updater._state = "idle"
     tray_messages: list[str] = []
     exits: list[str] = []
     controller = Controller(
+        gui_state=state,
         icon=QIcon(),
         bridge=LogBridge(),
         runtime=TaskRuntime(),
@@ -476,32 +486,37 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(
         assert controller.window.has_update_badge
         assert len(tray_messages) == 1
         assert "0.3.0" in tray_messages[0]
-        assert controller._update_info_bar is None
+        assert controller.updates.notifications.banner is None
 
         controller.window.show_main_window()
         app.processEvents()
-        assert controller._update_info_bar is not None
-        assert "0.3.0" in controller._update_info_bar.titleLabel.text()
-        assert "请先升级到 v0.3.0" in controller._update_info_bar.contentLabel.text()
+        assert controller.updates.notifications.banner is not None
+        assert "0.3.0" in controller.updates.notifications.banner.titleLabel.text()
+        assert "请先升级到 v0.3.0" in controller.updates.notifications.banner.contentLabel.text()
 
         # Clicking the notification's action button closes the banner and opens the dialog.
-        assert controller._update_info_bar_button is not None
-        controller._update_info_bar_button.click()
+        assert controller.updates.notifications.view_button is not None
+        controller.updates.notifications.view_button.click()
         app.processEvents()
-        assert controller._update_info_bar is None
-        dialog = controller.window._release_notes_dialog
+        assert controller.updates.notifications.banner is None
+        dialog = controller.window.release_notes.current
         assert dialog is not None
         assert "0.3.0" in dialog.title_label.text()
         dialog.do_not_remind_checkbox.setChecked(True)
         assert not controller.window.has_update_badge
+        assert state.dismissed_update_version == "0.3.0"
+        dialog.do_not_remind_checkbox.setChecked(False)
+        assert state.dismissed_update_version is None
+        assert controller.window.has_update_badge
+        dialog.do_not_remind_checkbox.setChecked(True)
         dialog.close()
         app.processEvents()
 
         # Dismissed version stays quiet (both banner and About badge).
-        controller._notified_update_version = None
+        controller.updates.notifications._notified_version = None
         updater._set_state("available")
         app.processEvents()
-        assert controller._update_info_bar is None
+        assert controller.updates.notifications.banner is None
         assert not controller.window.has_update_badge
 
         # Simulating update restart marks pending_first_boot for the target version.
@@ -518,6 +533,7 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(
     updater2 = GuiUpdateController()
     updater2._state = "idle"
     controller2 = Controller(
+        gui_state=state,
         icon=QIcon(),
         bridge=LogBridge(),
         runtime=TaskRuntime(),
@@ -530,7 +546,7 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(
         controller2.start()
         controller2.window.config_editor.finish_pending_save()
         app.processEvents()
-        first_boot_dialog = controller2.window._release_notes_dialog
+        first_boot_dialog = controller2.window.release_notes.current
         assert first_boot_dialog is not None
         assert first_boot_dialog._installed_mode
         assert "0.3.0" in first_boot_dialog.title_label.text()
@@ -571,11 +587,11 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
 
     monkeypatch.setattr(UpdateService, "fetch_release_notes", fetch_notes)
     state = GUIState()
-    monkeypatch.setattr(GUIState, "_instance", state)
 
     updater = GuiUpdateController()
     assert updater.state == "unsupported"
     controller = Controller(
+        gui_state=state,
         icon=QIcon(),
         bridge=LogBridge(),
         runtime=TaskRuntime(),
@@ -591,8 +607,8 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
         notes_worker = updater._notes_thread
         window = controller.window
         if action == "close":
-            controller.show_release_notes(installed=True)
-            loading = window._release_notes_dialog
+            controller.updates.show_release_notes(installed=True)
+            loading = window.release_notes.current
             assert loading is not None
             loading.close()
         elif action == "hide":
@@ -616,14 +632,14 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
                     monkeypatch.setattr("qframelesswindow.windows.win_utils.isMaximized", lambda _handle: False)
                 window.showMinimized()
             elif action == "modal":
-                controller.show_release_notes(installed=True)
+                controller.updates.show_release_notes(installed=True)
             updater._set_state("available")
             if action in {"minimize", "modal"}:
-                assert controller._update_info_bar is None
+                assert controller.updates.notifications.banner is None
             else:
-                assert controller._update_info_bar is not None
+                assert controller.updates.notifications.banner is not None
             if action == "download":
-                controller.show_release_notes()
+                controller.updates.show_release_notes()
                 updater._set_state("downloading")
                 updater.progress_changed.emit(42, 100)
         gate.set()
@@ -633,7 +649,7 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
 
         assert fetched == ["0.3.0"]
         assert state.installed_release_notes is not None
-        dialog = window._release_notes_dialog
+        dialog = window.release_notes.current
         if action == "hide":
             assert not window.isVisible()
             assert dialog is None
@@ -648,21 +664,21 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
             return
         if action == "minimize":
             assert dialog is None
-            assert controller._update_info_bar is None
+            assert controller.updates.notifications.banner is None
             window.showNormal()
             app.processEvents()
-            assert controller._update_info_bar is not None
+            assert controller.updates.notifications.banner is not None
             return
         assert state.last_seen_version == "0.3.0"
         assert dialog is not None
         assert dialog._installed_mode
         assert "data/config.json" in dialog.notes_browser.toPlainText()
         if action in {"notification", "modal"}:
-            assert controller._update_info_bar is None
+            assert controller.updates.notifications.banner is None
             dialog.accept()
             QTest.qWait(300)
-            assert controller._update_info_bar is not None
-            assert controller._update_info_bar.isVisible()
+            assert controller.updates.notifications.banner is not None
+            assert controller.updates.notifications.banner.isVisible()
             return
         dialog.close()
         app.processEvents()
@@ -673,7 +689,7 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
         assert not about.current_release_notes_button.isHidden()
         about.current_release_notes_button.click()
         app.processEvents()
-        reopened = controller.window._release_notes_dialog
+        reopened = controller.window.release_notes.current
         assert reopened is not None
         assert len(fetched) == 1
         assert "data/config.json" in reopened.notes_browser.toPlainText()
@@ -694,7 +710,6 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
         monkeypatch.setattr(mod, "USERS_CONFIG_FILE", tmp_path / "users.json")
     monkeypatch.setattr(editor_module, "TEMPLATES_DIR", tmp_path / "templates")
     monkeypatch.setattr(controller_module, "get_app_version", lambda: "0.3.1")
-    monkeypatch.setattr(GUIState, "_instance", GUIState())
     monkeypatch.setattr(UpdateService, "__init__", lambda _self: None)
 
     gate = threading.Event()
@@ -713,6 +728,7 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
     monkeypatch.setattr(updater, "download", lambda: downloads.append(True))
 
     controller = Controller(
+        gui_state=GUIState(),
         icon=QIcon(),
         bridge=LogBridge(),
         runtime=TaskRuntime(),
@@ -727,8 +743,8 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
         app.processEvents()
 
         # 1) Failed manual fetch replaces loading state in open dialog.
-        controller.show_release_notes(installed=True)
-        dialog = controller.window._release_notes_dialog
+        controller.updates.show_release_notes(installed=True)
+        dialog = controller.window.release_notes.current
         assert dialog is not None
         gate.set()
         worker = updater._notes_thread
@@ -754,8 +770,8 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
         # 3) Closing manual loading dialog before slow fetch completes does not reopen it.
         gate.clear()
         should_fail = False
-        controller.show_release_notes(installed=True)
-        closing_dialog = controller.window._release_notes_dialog
+        controller.updates.show_release_notes(installed=True)
+        closing_dialog = controller.window.release_notes.current
         assert closing_dialog is not None
         closing_dialog.close()
         app.processEvents()
@@ -764,7 +780,7 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
         if worker2 is not None:
             worker2.join(timeout=5)
         app.processEvents()
-        assert controller.window._release_notes_dialog is None or controller.window._release_notes_dialog.is_closing
+        assert controller.window.release_notes.current is None or controller.window.release_notes.current.is_closing
     finally:
         gate.set()
         controller.close()

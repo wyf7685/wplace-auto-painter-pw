@@ -50,6 +50,8 @@ def captured_logs() -> Iterator[list[loguru.Message]]:
 def test_runtime_reports_config_section(
     section: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, captured_logs: list[loguru.Message]
 ) -> None:
+    import threading
+
     import app.config as config
     from app.exception import ConfigError, ConfigParseFailed
     from app.gui.runtime import TaskRuntime
@@ -61,8 +63,8 @@ def test_runtime_reports_config_section(
     (tmp_path / f"{section}.json").write_text("{", encoding="utf-8")
     runtime = TaskRuntime()
     errors: list[ConfigError] = []
-    runtime.signals.config_error_occurred.connect(errors.append)
-    runtime._thread_main()
+    runtime.config_error_occurred.connect(errors.append)
+    runtime._thread_main(threading.Event())
 
     (error,) = errors
     assert isinstance(error, ConfigParseFailed)
@@ -72,16 +74,12 @@ def test_runtime_reports_config_section(
 
 
 def test_corrupt_gui_state_logs_failure_and_restores_defaults(
-    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     captured_logs: list[loguru.Message],
 ) -> None:
     state_file = tmp_path / "gui_state.json"
     state_file.write_text("{", encoding="utf-8")
-    monkeypatch.setattr(state_module, "_GUI_STATE_FILE", state_file)
-    monkeypatch.setattr(state_module.GUIState, "_instance", None)
-
-    state = state_module.GUIState.load()
+    state = state_module.GUIStateStore(state_file).load()
 
     assert state.main_window.top_left is None
     assert state.main_window.size is None

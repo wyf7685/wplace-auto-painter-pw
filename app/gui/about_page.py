@@ -24,19 +24,7 @@ lazy from app.i18n import tr
 lazy from app.version import get_commit_hash, get_version_display
 
 lazy from .release_notes import StyledMarkdownBrowser
-lazy from .update_controller import UpdateState
-
-UPDATE_BUTTON_ACTION_MAP: dict[UpdateState, str] = {
-    "idle": "check",
-    "unsupported": "open_releases",
-    "checking": "checking",
-    "current": "check_again",
-    "available": "download",
-    "downloading": "downloading",
-    "ready": "restart",
-    "applying": "applying",
-    "error": "retry",
-}
+lazy from .update import UPDATE_BUTTON_ACTION_MAP, UpdateSnapshot, download_percent, is_intermediate
 
 
 class AboutPage(SmoothScrollArea):
@@ -230,12 +218,11 @@ class AboutPage(SmoothScrollArea):
         )
         self.release_notes_card.show()
 
-    def set_update_state(
-        self, state: UpdateState, version: str = "", release_notes: str = "", latest_version: str = ""
-    ) -> None:
+    def set_update_state(self, snapshot: UpdateSnapshot) -> None:
+        state, version, latest_version = snapshot.state, snapshot.version, snapshot.latest_version
         button_key = f"update.action.{UPDATE_BUTTON_ACTION_MAP.get(state, 'check')}"
         content_key = f"update.state.{state}"
-        intermediate = version and latest_version and version != latest_version
+        intermediate = is_intermediate(version, latest_version)
         if intermediate and state in {"available", "downloading", "ready", "applying"}:
             content_key = f"update.intermediate.{state}"
         self.update_card.button.setText(tr(button_key, version=version))
@@ -246,13 +233,13 @@ class AboutPage(SmoothScrollArea):
         if is_downloading:
             self.update_progress_bar.setValue(0)
         self.update_card.button.setEnabled(state not in {"checking", "downloading", "applying"})
-        self._set_release_notes(state, version, release_notes)
+        self._set_release_notes(state, version, snapshot.release_notes)
 
     def set_update_progress(self, downloaded: int, total: int) -> None:
         if self._download_content is None:
             return
         key, version, latest = self._download_content
-        percent = max(0, min(100, round(downloaded * 100 / total))) if total > 0 else 0
+        percent = download_percent(downloaded, total)
         self.update_card.contentLabel.setText(tr(key, version=version, latest=latest, percent=percent))
         self.update_progress_bar.show()
         self.update_progress_bar.setValue(percent)

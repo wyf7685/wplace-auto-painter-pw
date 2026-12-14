@@ -1,10 +1,12 @@
 import os
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import anyio
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon, QImage
@@ -175,7 +177,7 @@ def test_runtime_reports_failed_painter_as_error(
     monkeypatch.setattr(runtime_module, "run_painter", failed_painter)
     runtime = TaskRuntime()
     states: list[str] = []
-    runtime.signals.state_changed.connect(states.append)
+    runtime.state_changed.connect(states.append)
 
     assert runtime.start()
     runtime.join(timeout=5)
@@ -197,8 +199,8 @@ def test_runtime_emits_user_failure_without_error_state(
     runtime = TaskRuntime()
     states: list[str] = []
     failed_users: list[str] = []
-    runtime.signals.state_changed.connect(states.append)
-    runtime.signals.user_failed.connect(failed_users.append)
+    runtime.state_changed.connect(states.append)
+    runtime.user_failed.connect(failed_users.append)
 
     assert runtime.start()
     runtime.join(timeout=5)
@@ -206,6 +208,54 @@ def test_runtime_emits_user_failure_without_error_state(
 
     assert failed_users == ["failed-user"]
     assert states == ["running", "stopped"]
+
+
+def test_runtime_stop_reserves_run_until_gui_completion(qt_app: QApplication, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def wait_for_stop(_on_user_failed: Any) -> None:
+        await anyio.sleep_forever()
+
+    monkeypatch.setattr(runtime_module, "run_painter", wait_for_stop)
+    runtime = TaskRuntime()
+    states: list[str] = []
+    runtime.state_changed.connect(states.append)
+    assert runtime.start()
+    runtime.stop()
+    runtime.stop()
+    runtime.join(timeout=5)
+    assert runtime.is_running
+    assert not runtime.start()
+    qt_app.processEvents()
+    assert states == ["running", "stopping", "stopped"]
+    assert not runtime.is_running
+
+
+def test_runtime_retry_and_restart_from_completion(qt_app: QApplication, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def complete(_on_user_failed: Any) -> bool:
+        return True
+
+    def reject_start(_thread: threading.Thread) -> None:
+        raise RuntimeError("Cannot start thread")
+
+    monkeypatch.setattr(runtime_module, "run_painter", complete)
+    runtime = TaskRuntime()
+    states: list[str] = []
+
+    def observe(state: str) -> None:
+        states.append(state)
+        if state == "stopped" and states.count("stopped") == 1:
+            runtime.start()
+
+    runtime.state_changed.connect(observe)
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", reject_start)
+        assert not runtime.start()
+    assert not runtime.is_running
+    assert runtime.start()
+    for _ in range(2):
+        runtime.join(timeout=5)
+        qt_app.processEvents()
+    assert states == ["error", "running", "stopped", "running", "stopped"]
+    assert not runtime.is_running
 
 
 def test_tray_actions_follow_runtime_state(qt_app: QApplication) -> None:
