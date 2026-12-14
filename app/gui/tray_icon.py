@@ -6,6 +6,8 @@ lazy from qfluentwidgets import Action, FluentIcon, SystemTrayMenu
 lazy from app.i18n import tr
 lazy from app.log import logger
 
+lazy from .runtime import can_stop, runtime_active
+
 
 class AppTrayIcon(QSystemTrayIcon):
     _on_show: Callable[[], None] = staticmethod(lambda: None)
@@ -46,8 +48,8 @@ class AppTrayIcon(QSystemTrayIcon):
         self.activated.connect(self._on_activated)
 
     def set_runtime_state(self, state: str) -> None:
-        self.start_action.setEnabled(state not in {"running", "stopping"})
-        self.stop_action.setEnabled(state == "running")
+        self.start_action.setEnabled(not runtime_active(state))
+        self.stop_action.setEnabled(can_stop(state))
 
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason == QSystemTrayIcon.ActivationReason.DoubleClick:

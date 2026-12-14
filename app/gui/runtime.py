@@ -9,6 +9,14 @@ lazy from app.log import logger
 lazy from app.wplace import run_painter
 
 
+def runtime_active(state: str) -> bool:
+    return state in {"running", "stopping"}
+
+
+def can_stop(state: str) -> bool:
+    return state == "running"
+
+
 class RuntimeSignals(QObject):
     """Signals emitted by TaskRuntime."""
 
