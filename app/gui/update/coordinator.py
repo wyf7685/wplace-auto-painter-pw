@@ -1,9 +1,8 @@
 lazy from collections.abc import Callable
 
-lazy from PySide6.QtCore import Qt, QTimer, QUrl
+lazy from PySide6.QtCore import QTimer, QUrl
 lazy from PySide6.QtGui import QDesktopServices
 lazy from PySide6.QtWidgets import QSystemTrayIcon
-lazy from qfluentwidgets import FluentIcon, InfoBar, InfoBarPosition, PushButton
 
 lazy from app.const import REPOSITORY_RELEASES_URL
 lazy from app.i18n import tr
@@ -11,11 +10,10 @@ lazy from app.version import UNKNOWN_VERSION, get_app_version
 
 lazy from ..configuration_actions import ConfigurationActions
 lazy from ..main_window import MainWindow
-lazy from ..release_notes import extract_release_summary
 lazy from ..state import CachedReleaseNotes, GUIState
 lazy from .controller import GuiUpdateController
 lazy from .model import UpdateSnapshot
-lazy from .presentation import is_intermediate
+lazy from .notifications import UpdateNotifications
 
 
 class UpdateCoordinator:
@@ -30,12 +28,8 @@ class UpdateCoordinator:
         self.updater = updater
         self._snapshot = updater.snapshot
         self.actions = actions
-        self._show_tray_message = show_tray_message
-        self._notified_update_version: str | None = None
-        self._update_info_bar: InfoBar | None = None
-        self._update_info_bar_button: PushButton | None = None
+        self.notifications = UpdateNotifications(window, show_tray_message, self.show_release_notes)
         self._startup_notes_pending = False
-        self._pending_update_version: str | None = None
         self.window.dismissal_changed.connect(self._set_dismissed)
         self.window.set_dismissed_version(GUIState.load().dismissed_update_version)
         self.window.shown.connect(self._flush_pending_notifications)
@@ -76,8 +70,7 @@ class UpdateCoordinator:
 
     def close(self) -> None:
         self._startup_notes_pending = False
-        self._pending_update_version = None
-        self._close_update_info_bar()
+        self.notifications.close()
 
     def prepare_restart(self) -> None:
         gui_state = GUIState.load()
@@ -151,62 +144,10 @@ class UpdateCoordinator:
 
     def _defer_notifications(self) -> None:
         self._startup_notes_pending = False
-        if self._update_info_bar is not None:
-            self._pending_update_version = self._notified_update_version
-            self._close_update_info_bar()
+        self.notifications.defer()
 
     def _flush_pending_notifications(self) -> None:
-        version = self._pending_update_version
-        if not version or not self.window.can_show_notification:
-            return
-        self._pending_update_version = None
-        if (
-            self._snapshot.state != "available"
-            or self._snapshot.version != version
-            or GUIState.load().dismissed_update_version == version
-        ):
-            return
-        self._notified_update_version = version
-        self._show_update_info_bar(*self._update_message(self._snapshot))
-
-    def _close_update_info_bar(self) -> None:
-        self._update_info_bar_button = None
-        if self._update_info_bar is not None:
-            bar = self._update_info_bar
-            self._update_info_bar = None
-            bar.close()
-
-    @staticmethod
-    def _update_message(snapshot: UpdateSnapshot) -> tuple[str, str]:
-        version, latest = snapshot.version, snapshot.latest_version
-        intermediate = is_intermediate(version, latest)
-        title_key = "update.notification.intermediate_title" if intermediate else "update.notification.available_title"
-        title = tr(title_key, version=version, latest=latest)
-        summary = extract_release_summary(snapshot.release_notes) or tr("update.notification.available_body")
-        return title, summary
-
-    def _show_update_info_bar(self, title: str, summary: str) -> None:
-        self._close_update_info_bar()
-        bar = InfoBar.info(
-            title,
-            summary,
-            orient=Qt.Orientation.Vertical,
-            position=InfoBarPosition.TOP_RIGHT,
-            duration=15000,
-            parent=self.window,
-        )
-        view_button = PushButton(FluentIcon.DOCUMENT, tr("update.release_notes.view"), bar)
-        view_button.clicked.connect(lambda: self.show_release_notes(installed=False))
-        bar.addWidget(view_button)
-        self._update_info_bar = bar
-        self._update_info_bar_button = view_button
-
-        def clear_ref() -> None:
-            if self._update_info_bar is bar:
-                self._update_info_bar = None
-                self._update_info_bar_button = None
-
-        bar.closedSignal.connect(clear_ref)
+        self.notifications.flush(self._snapshot, GUIState.load().dismissed_update_version)
 
     @staticmethod
     def _cache_record(snapshot: UpdateSnapshot, *, pending_first_boot: bool) -> CachedReleaseNotes:
@@ -236,23 +177,9 @@ class UpdateCoordinator:
             existing = gui_state.cached_release_notes
             keep_first_boot = existing.pending_first_boot if (existing and existing.version == version) else False
             gui_state.cached_release_notes = self._cache_record(snapshot, pending_first_boot=keep_first_boot)
-        elif state not in {"available", "downloading", "ready"}:
-            self._close_update_info_bar()
-
-        if state != "available" or not version:
-            self._pending_update_version = None
-            if state in {"downloading", "applying"}:
-                self._startup_notes_pending = False
-                self._close_update_info_bar()
-            return
-        if version in {self._notified_update_version, self._pending_update_version, gui_state.dismissed_update_version}:
-            return
-
-        self._pending_update_version = version
-        if not self.window.isVisible():
-            title, summary = self._update_message(snapshot)
-            self._show_tray_message(f"{title}\n{summary}", QSystemTrayIcon.MessageIcon.Information, 10000)
-        self._flush_pending_notifications()
+        if state in {"downloading", "applying"}:
+            self._startup_notes_pending = False
+        self.notifications.update(snapshot, gui_state.dismissed_update_version)
 
     def _show_installed_release_notes(self) -> None:
         current = get_app_version()
@@ -285,9 +212,7 @@ class UpdateCoordinator:
         record = snapshot if snapshot.version else GUIState.load().cached_release_notes
         if record is None or not record.version:
             return
-        self._pending_update_version = None
-        self._notified_update_version = record.version
-        self._close_update_info_bar()
+        self.notifications.mark_viewed(record.version)
         if not self.window.isVisible():
             self.window.show_main_window()
         self.window.show_release_notes_dialog(
@@ -309,14 +234,7 @@ class UpdateCoordinator:
 
     def _handle_update_error(self, detail: str) -> None:
         self.actions.update_failed()
-        InfoBar.error(
-            tr("update.error.title"),
-            tr("update.error.content", detail=detail),
-            orient=Qt.Orientation.Horizontal,
-            position=InfoBarPosition.TOP,
-            duration=10000,
-            parent=self.window,
-        )
+        self.notifications.show_error(detail)
 
     def handle_update_action(self) -> None:
         match self.updater.state:
