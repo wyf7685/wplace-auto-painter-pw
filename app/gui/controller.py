@@ -32,6 +32,7 @@ class Controller:
         scheduler: AutoUpdateScheduler,
         tray_available: bool,
         on_exit: Callable[[str], None],
+        gui_state: GUIState,
         fetch_installed_notes_on_startup: bool = False,
     ) -> None:
         self.runtime = runtime
@@ -42,6 +43,7 @@ class Controller:
         self._tray_hint_shown = False
         self.window = MainWindow(
             icon,
+            window_state=gui_state.main_window,
             latest_log_sequence=bridge.latest_sequence,
             on_start=lambda: self.actions.start(),
             on_stop=self.stop_runtime,
@@ -51,7 +53,7 @@ class Controller:
             on_show_release_notes=lambda installed: self.updates.show_release_notes(installed=installed),
         )
         self.actions = ConfigurationActions(self.window.config_editor, runtime, updater, self)
-        self.updates = UpdateCoordinator(self.window, updater, self.actions, self._show_tray_message)
+        self.updates = UpdateCoordinator(self.window, updater, self.actions, self._show_tray_message, gui_state)
         self.window.config_editor.config_saved.connect(self._sync_auto_update_checks)
         self.window.set_close_to_tray(tray_available)
         self.window.hidden_to_tray.connect(self._show_tray_hint)
@@ -256,7 +258,3 @@ class Controller:
             self.updates.prepare_restart()
         self.window.allow_exit()
         self._on_exit(source)
-
-    def save_gui_state(self) -> None:
-        self.window.update_state()
-        GUIState.save()

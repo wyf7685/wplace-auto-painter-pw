@@ -69,12 +69,12 @@ def controller(
     for module in (config_module, editor_module):
         monkeypatch.setattr(module, "USERS_CONFIG_FILE", tmp_path / "users.json")
     monkeypatch.setattr(config_module, "USERS_SCHEMA_FILE", tmp_path / ".users.schema.json")
-    monkeypatch.setattr(GUIState, "_instance", GUIState())
     monkeypatch.setattr(config_module, "GLOBAL_CONFIG_FILE", tmp_path / "config.json")
     monkeypatch.setattr(config_module, "GLOBAL_SCHEMA_FILE", tmp_path / ".config.schema.json")
     monkeypatch.setattr(editor_module, "GLOBAL_CONFIG_FILE", tmp_path / "config.json")
     monkeypatch.setattr(editor_module, "TEMPLATES_DIR", tmp_path / "templates")
     controller = Controller(
+        gui_state=GUIState(),
         icon=QIcon(),
         bridge=LogBridge(),
         runtime=TaskRuntime(),

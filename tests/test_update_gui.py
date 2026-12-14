@@ -240,6 +240,7 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
     exits: list[tuple[str, threading.Thread]] = []
     errors: list[str] = []
     controller = Controller(
+        gui_state=GUIState(),
         icon=QIcon(),
         bridge=LogBridge(),
         runtime=TaskRuntime(),
@@ -368,9 +369,8 @@ def test_markdown_preprocessing_sections_summary_and_styles() -> None:
     app.processEvents()
 
 
-def test_release_notes_dialog_sections_progress_and_dismissal(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_release_notes_dialog_sections_progress_and_dismissal() -> None:
     app = QApplication.instance() or QApplication([])
-    monkeypatch.setattr(GUIState, "_instance", GUIState())
     actions: list[str] = []
     notes = "## 升级说明\n\n- 先备份 `data/config.json`\n\n## 其他改动\n\n- 优化性能"
     host = QWidget()
@@ -393,8 +393,10 @@ def test_release_notes_dialog_sections_progress_and_dismissal(monkeypatch: pytes
         assert "优化性能" in dialog.notes_browser.toPlainText()
         assert "data/config.json" not in dialog.notes_browser.toPlainText()
 
+        dismissals: list[tuple[str, bool]] = []
+        dialog.dismissal_changed.connect(lambda version, checked: dismissals.append((version, checked)))
         dialog.do_not_remind_checkbox.setChecked(True)
-        assert GUIState.load().dismissed_update_version is None
+        assert dismissals == [("0.3.0", True)]
 
         dialog.yesButton.click()
         assert actions == ["triggered"]
@@ -429,13 +431,13 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(
     monkeypatch.setattr(editor_module, "TEMPLATES_DIR", tmp_path / "templates")
     monkeypatch.setattr(controller_module, "get_app_version", lambda: "0.2.6")
     state = GUIState()
-    monkeypatch.setattr(GUIState, "_instance", state)
 
     updater = GuiUpdateController()
     updater._state = "idle"
     tray_messages: list[str] = []
     exits: list[str] = []
     controller = Controller(
+        gui_state=state,
         icon=QIcon(),
         bridge=LogBridge(),
         runtime=TaskRuntime(),
@@ -526,6 +528,7 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(
     updater2 = GuiUpdateController()
     updater2._state = "idle"
     controller2 = Controller(
+        gui_state=state,
         icon=QIcon(),
         bridge=LogBridge(),
         runtime=TaskRuntime(),
@@ -579,11 +582,11 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
 
     monkeypatch.setattr(UpdateService, "fetch_release_notes", fetch_notes)
     state = GUIState()
-    monkeypatch.setattr(GUIState, "_instance", state)
 
     updater = GuiUpdateController()
     assert updater.state == "unsupported"
     controller = Controller(
+        gui_state=state,
         icon=QIcon(),
         bridge=LogBridge(),
         runtime=TaskRuntime(),
@@ -702,7 +705,6 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
         monkeypatch.setattr(mod, "USERS_CONFIG_FILE", tmp_path / "users.json")
     monkeypatch.setattr(editor_module, "TEMPLATES_DIR", tmp_path / "templates")
     monkeypatch.setattr(controller_module, "get_app_version", lambda: "0.3.1")
-    monkeypatch.setattr(GUIState, "_instance", GUIState())
     monkeypatch.setattr(UpdateService, "__init__", lambda _self: None)
 
     gate = threading.Event()
@@ -721,6 +723,7 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
     monkeypatch.setattr(updater, "download", lambda: downloads.append(True))
 
     controller = Controller(
+        gui_state=GUIState(),
         icon=QIcon(),
         bridge=LogBridge(),
         runtime=TaskRuntime(),

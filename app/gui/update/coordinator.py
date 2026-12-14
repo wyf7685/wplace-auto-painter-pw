@@ -10,6 +10,7 @@ lazy from app.version import UNKNOWN_VERSION, get_app_version
 
 lazy from ..configuration_actions import ConfigurationActions
 lazy from ..main_window import MainWindow
+lazy from ..state import GUIState
 lazy from .cache import ReleaseNotesCache
 lazy from .controller import GuiUpdateController
 lazy from .model import UpdateSnapshot
@@ -23,6 +24,7 @@ class UpdateCoordinator:
         updater: GuiUpdateController,
         actions: ConfigurationActions,
         show_tray_message: Callable[[str, QSystemTrayIcon.MessageIcon, int], bool],
+        gui_state: GUIState,
     ) -> None:
         self.window = window
         self.updater = updater
@@ -30,7 +32,7 @@ class UpdateCoordinator:
         self.actions = actions
         self.notifications = UpdateNotifications(window, show_tray_message, self.show_release_notes)
         self._startup_notes_pending = False
-        self._cache = ReleaseNotesCache()
+        self._cache = ReleaseNotesCache(gui_state)
         self.window.dismissal_changed.connect(self._set_dismissed)
         self.window.set_dismissed_version(self._cache.dismissed_version)
         self.window.shown.connect(self._flush_pending_notifications)

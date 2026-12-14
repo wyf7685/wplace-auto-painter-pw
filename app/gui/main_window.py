@@ -16,7 +16,7 @@ lazy from .config import ConfigEditorWidget
 lazy from .logging import AnsiLogViewer, LogEntry
 lazy from .release_notes import ReleaseNotesDialog, ReleaseNotesHost
 lazy from .runtime import runtime_active
-lazy from .state import GUIState
+lazy from .state import MainWindowState
 lazy from .tool_row import ToolRowWidget
 lazy from .update import UpdateSnapshot, UpdateState
 
@@ -38,8 +38,10 @@ class MainWindow(FluentWindow):
         on_update: Callable[[], None],
         on_exit: Callable[[], None],
         on_show_release_notes: Callable[[bool], None] | None = None,
+        window_state: MainWindowState | None = None,
     ) -> None:
         super().__init__()
+        self._window_state = window_state if window_state is not None else MainWindowState()
         self._allow_close = False
         self._window_properties_loaded = False
         self._close_to_tray = True
@@ -248,13 +250,13 @@ class MainWindow(FluentWindow):
         return any(screen.availableGeometry().contains(point) for screen in QApplication.screens())
 
     def _load_window_properties(self) -> None:
-        state = GUIState.load().main_window
+        size = self._window_state.size
+        if size is not None and size[0] > 200 and size[1] > 120:
+            self.resize(*size)
 
-        if (window_size := state.size_value) is not None and window_size.width() > 200 and window_size.height() > 120:
-            self.resize(window_size)
-
-        if (point := state.top_left_point) is not None and self._point_on_visible_screen(point):
-            self.move(point)
+        position = self._window_state.top_left
+        if position is not None and self._point_on_visible_screen(QPoint(*position)):
+            self.move(*position)
         else:
             self._move_to_screen_center()
 
@@ -294,9 +296,9 @@ class MainWindow(FluentWindow):
         self._allow_close = True
 
     def update_state(self) -> None:
-        state = GUIState.load().main_window
-        state.top_left_point = self.pos()
-        state.size_value = self.size()
+        point = self.pos()
+        self._window_state.top_left = (point.x(), point.y())
+        self._window_state.size = (self.width(), self.height())
 
     @override
     def closeEvent(self, event: QCloseEvent) -> None:

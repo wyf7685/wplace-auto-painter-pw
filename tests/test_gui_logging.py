@@ -72,16 +72,12 @@ def test_runtime_reports_config_section(
 
 
 def test_corrupt_gui_state_logs_failure_and_restores_defaults(
-    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     captured_logs: list[loguru.Message],
 ) -> None:
     state_file = tmp_path / "gui_state.json"
     state_file.write_text("{", encoding="utf-8")
-    monkeypatch.setattr(state_module, "_GUI_STATE_FILE", state_file)
-    monkeypatch.setattr(state_module.GUIState, "_instance", None)
-
-    state = state_module.GUIState.load()
+    state = state_module.GUIStateStore(state_file).load()
 
     assert state.main_window.top_left is None
     assert state.main_window.size is None

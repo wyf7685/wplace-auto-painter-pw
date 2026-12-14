@@ -19,6 +19,7 @@ lazy from .controller import Controller
 lazy from .logging import LogBridge
 lazy from .main_window import MainWindow
 lazy from .runtime import TaskRuntime
+lazy from .state import GUIStateStore
 lazy from .update import AutoUpdateScheduler, GuiUpdateController
 
 
@@ -95,8 +96,11 @@ class Application:
         updater = GuiUpdateController()
         bridge.start()
         try:
+            store = GUIStateStore(DATA_DIR / "gui_state.json")
+            state = store.load()
             controller = Controller(
                 icon=_load_icon(),
+                gui_state=state,
                 bridge=bridge,
                 runtime=runtime,
                 updater=updater,
@@ -110,7 +114,15 @@ class Application:
                 if self._marks is not None:
                     paint_filter = _StartupPaintFilter(controller.window, self._marks)
                     controller.window.installEventFilter(paint_filter)
-                self.app.aboutToQuit.connect(controller.save_gui_state)
+
+                def save_gui_state() -> None:
+                    controller.window.update_state()
+                    try:
+                        store.save(state)
+                    except OSError:
+                        logger.exception("Failed to save GUI state; state_file={!s}", store.path)
+
+                self.app.aboutToQuit.connect(save_gui_state)
                 self._mark("controller_ready")
                 logger.opt(colors=True).info(f"Starting GUI (version=<c>{get_version_display()}</>)")
                 controller.start()
@@ -120,7 +132,7 @@ class Application:
                 QTimer.singleShot(250, updater.cleanup_old_helpers)
                 return self.app.exec()
             finally:
-                self.app.aboutToQuit.disconnect(controller.save_gui_state)
+                self.app.aboutToQuit.disconnect(save_gui_state)
                 controller.close()
         finally:
             runtime.stop()

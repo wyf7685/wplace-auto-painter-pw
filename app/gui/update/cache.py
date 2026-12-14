@@ -5,8 +5,8 @@ lazy from .model import UpdateSnapshot
 
 
 class ReleaseNotesCache:
-    def __init__(self, state: GUIState | None = None) -> None:
-        self._state = state if state is not None else GUIState.load()
+    def __init__(self, state: GUIState) -> None:
+        self._state = state
 
     @property
     def dismissed_version(self) -> str | None:
