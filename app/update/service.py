@@ -131,6 +131,10 @@ class UpdateService:
             raise UpdateError("Local build metadata is unavailable")
         return self._client.check(local)
 
+    def fetch_release_notes(self, version: str) -> tuple[str, str]:
+        tag = version if version.startswith("v") else f"v{version}"
+        return self._client.fetch_release_notes(tag)
+
     def prepare(self, info: UpdateInfo, progress: ProgressCallback) -> PreparedUpdate:
         if not IS_FROZEN:
             raise UpdateError("Self-update is only available in a packaged application")

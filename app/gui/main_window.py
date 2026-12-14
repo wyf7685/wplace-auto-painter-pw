@@ -2,7 +2,7 @@ from typing import override
 lazy from collections.abc import Callable
 
 from PySide6.QtCore import Signal, Slot
-lazy from PySide6.QtCore import QPoint, Qt
+lazy from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
 lazy from PySide6.QtGui import QCloseEvent, QIcon
 lazy from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 lazy from qfluentwidgets import DotInfoBadge, FluentIcon, InfoBar, InfoBarPosition, NavigationItemPosition
@@ -14,6 +14,7 @@ from ._window import FluentWindow
 lazy from .about_page import AboutPage
 lazy from .config import ConfigEditorWidget
 lazy from .logging import AnsiLogViewer, LogEntry
+lazy from .release_notes_dialog import ReleaseNotesDialog
 lazy from .state import GUIState
 lazy from .tool_row import ToolRowWidget
 lazy from .update_controller import UpdateState, UpdateStateTuple
@@ -21,6 +22,8 @@ lazy from .update_controller import UpdateState, UpdateStateTuple
 
 class MainWindow(FluentWindow):
     hidden_to_tray = Signal()
+    shown = Signal()
+    obscured = Signal()
 
     def __init__(
         self,
@@ -32,6 +35,7 @@ class MainWindow(FluentWindow):
         on_save: Callable[[], None],
         on_update: Callable[[], None],
         on_exit: Callable[[], None],
+        on_show_release_notes: Callable[[bool], None] | None = None,
     ) -> None:
         super().__init__()
         self._allow_close = False
@@ -43,9 +47,12 @@ class MainWindow(FluentWindow):
         self._on_save = on_save
         self._on_update = on_update
         self._on_exit = on_exit
+        self._on_show_release_notes = on_show_release_notes
 
         self._tool_rows: list[ToolRowWidget] = []
         self._about_content: AboutPage | None = None
+        self._release_notes_dialog: ReleaseNotesDialog | None = None
+        self._has_current_release_notes = False
         self._update_state: UpdateStateTuple = ("idle", "", "", "")
         self._update_progress: tuple[int, int] | None = None
         self._notified_version = ""
@@ -103,11 +110,17 @@ class MainWindow(FluentWindow):
     @override
     def switchTo(self, interface: QWidget) -> None:
         if interface is self.about_page and self._about_content is None:
-            content = AboutPage(self.windowIcon(), self._on_update, self.about_page)
+            content = AboutPage(
+                self.windowIcon(),
+                self._on_update,
+                self.about_page,
+                on_show_release_notes=self._on_show_release_notes,
+            )
             layout = QVBoxLayout(self.about_page)
             layout.setContentsMargins(0, 0, 0, 0)
             layout.addWidget(content)
             self._about_content = content
+            content.set_current_release_notes_available(self._has_current_release_notes)
             content.set_update_state(*self._update_state)
             if self._update_progress is not None:
                 content.set_update_progress(*self._update_progress)
@@ -130,6 +143,98 @@ class MainWindow(FluentWindow):
     def goto_logs_page(self) -> None:
         self.switchTo(self.logs_page)
 
+    def _sync_update_badge(self) -> None:
+        state, version, _, _ = self._update_state
+        dismissed = bool(version) and GUIState.load().dismissed_update_version == version
+        visible = (
+            state in {"available", "downloading", "ready"}
+            and not dismissed
+            and self.stackedWidget.currentWidget() is not self.about_page
+        )
+        self._update_badge.setVisible(visible)
+
+    @property
+    def has_update_badge(self) -> bool:
+        return not self._update_badge.isHidden()
+
+    @property
+    def has_open_installed_notes_dialog(self) -> bool:
+        dialog = self._release_notes_dialog
+        return bool(dialog is not None and not dialog.is_closing and dialog.isVisible() and dialog.is_installed_mode)
+
+    def set_current_release_notes_available(self, available: bool) -> None:
+        self._has_current_release_notes = available
+        if self._about_content is not None:
+            self._about_content.set_current_release_notes_available(available)
+
+    def show_release_notes_dialog(
+        self,
+        *,
+        version: str,
+        release_notes: str,
+        state: UpdateState = "current",
+        latest_version: str = "",
+        release_url: str = "",
+        installed_mode: bool = False,
+    ) -> ReleaseNotesDialog:
+        dialog = self._release_notes_dialog
+        update_callback = None if installed_mode else self._on_update
+        if dialog is not None and not dialog.is_closing and dialog.isVisible():
+            dialog.set_content(
+                state=state,
+                version=version,
+                release_notes=release_notes,
+                latest_version=latest_version,
+                release_url=release_url,
+                installed_mode=installed_mode,
+                on_update=update_callback,
+            )
+            if not installed_mode and state == "downloading" and self._update_progress is not None:
+                dialog.set_update_progress(*self._update_progress)
+            dialog.raise_()
+            dialog.activateWindow()
+            return dialog
+
+        dialog = ReleaseNotesDialog(
+            self,
+            version=version,
+            release_notes=release_notes,
+            state=state,
+            latest_version=latest_version,
+            release_url=release_url,
+            installed_mode=installed_mode,
+            on_update=update_callback,
+        )
+        if not installed_mode and state == "downloading" and self._update_progress is not None:
+            dialog.set_update_progress(*self._update_progress)
+        dialog.dismissal_changed.connect(self._sync_update_badge)
+        self._release_notes_dialog = dialog
+
+        def cleanup(_result: int) -> None:
+            if self._release_notes_dialog is dialog:
+                self._release_notes_dialog = None
+                self.shown.emit()
+            dialog.deleteLater()
+
+        dialog.finished.connect(cleanup)
+        dialog.open()
+        return dialog
+
+    def _maybe_show_fallback_update_bar(self, version: str, latest_version: str) -> None:
+        target = latest_version or version
+        dismissed = bool(version) and GUIState.load().dismissed_update_version == version
+        if target == self._notified_version or dismissed:
+            return
+        self._notified_version = target
+        if self._on_show_release_notes is None and self.isVisible() and not self.isMinimized():
+            InfoBar.info(
+                tr("update.title"),
+                tr("update.state.available", version=target),
+                position=InfoBarPosition.TOP,
+                duration=3000,
+                parent=self,
+            )
+
     @Slot(str, str, str, str)
     def set_update_state(
         self, state: UpdateState, version: str = "", release_notes: str = "", latest_version: str = ""
@@ -141,19 +246,14 @@ class MainWindow(FluentWindow):
         self._update_progress = None
         if self._about_content is not None:
             self._about_content.set_update_state(*self._update_state)
+        if self._release_notes_dialog is not None:
+            self._release_notes_dialog.set_update_state(state, version, release_notes, latest_version)
+
         if state == "available":
-            target = latest_version or version
-            if target != self._notified_version:
-                self._notified_version = target
-                self._update_badge.setVisible(self.stackedWidget.currentWidget() is not self.about_page)
-                if self.isVisible() and not self.isMinimized():
-                    InfoBar.info(
-                        tr("update.title"),
-                        tr("update.state.available", version=target),
-                        position=InfoBarPosition.TOP,
-                        duration=3000,
-                        parent=self,
-                    )
+            self._maybe_show_fallback_update_bar(version, latest_version)
+            self._sync_update_badge()
+        elif state in {"downloading", "ready"}:
+            self._sync_update_badge()
         elif state != "checking":
             self._update_badge.hide()
 
@@ -164,6 +264,8 @@ class MainWindow(FluentWindow):
         self._update_progress = (downloaded, total)
         if self._about_content is not None:
             self._about_content.set_update_progress(downloaded, total)
+        if self._release_notes_dialog is not None:
+            self._release_notes_dialog.set_update_progress(downloaded, total)
 
     def _move_to_screen_center(self) -> None:
         geometry = self.screen().availableGeometry()
@@ -185,6 +287,27 @@ class MainWindow(FluentWindow):
             self.move(point)
         else:
             self._move_to_screen_center()
+
+    @property
+    def can_show_notification(self) -> bool:
+        return (
+            self.isVisible()
+            and not self.isMinimized()
+            and self._release_notes_dialog is None
+            and QApplication.activeModalWidget() is None
+        )
+
+    @override
+    def event(self, event: QEvent) -> bool:
+        kind = event.type()
+        handled = super().event(event)
+        minimized = kind == QEvent.Type.WindowStateChange and self.isMinimized()
+        if kind in (QEvent.Type.WindowBlocked, QEvent.Type.Hide) or minimized:
+            self.obscured.emit()
+        elif kind in (QEvent.Type.WindowStateChange, QEvent.Type.WindowUnblocked, QEvent.Type.Show):
+            # Qt may still be removing the modal widget from its stack.
+            QTimer.singleShot(0, self, self.shown.emit)
+        return handled
 
     def show_main_window(self) -> None:
         if not self._window_properties_loaded:

@@ -12,10 +12,10 @@ lazy from qfluentwidgets import (
     HyperlinkCard,
     PrimaryPushSettingCard,
     ProgressBar,
+    PushButton,
     SettingCard,
     SettingCardGroup,
     StrongBodyLabel,
-    TextBrowser,
     TitleLabel,
 )
 
@@ -23,6 +23,7 @@ lazy from app.const import APP_NAME, REPOSITORY_RELEASES_URL, REPOSITORY_URL
 lazy from app.i18n import tr
 lazy from app.version import get_commit_hash, get_version_display
 
+lazy from .release_notes import StyledMarkdownBrowser
 lazy from .update_controller import UpdateState
 
 UPDATE_BUTTON_ACTION_MAP: dict[UpdateState, str] = {
@@ -39,9 +40,17 @@ UPDATE_BUTTON_ACTION_MAP: dict[UpdateState, str] = {
 
 
 class AboutPage(SmoothScrollArea):
-    def __init__(self, icon: QIcon, on_update: Callable[[], None], parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        icon: QIcon,
+        on_update: Callable[[], None],
+        parent: QWidget | None = None,
+        *,
+        on_show_release_notes: Callable[[bool], None] | None = None,
+    ) -> None:
         super().__init__(parent)
         self._on_update = on_update
+        self._on_show_release_notes = on_show_release_notes
         self._download_content: tuple[str, str, str] | None = None
         self.setObjectName("AboutPage")
         self.setWidgetResizable(True)
@@ -93,6 +102,15 @@ class AboutPage(SmoothScrollArea):
         text_layout.addStretch()
 
         layout.addLayout(text_layout, stretch=1)
+
+        self.current_release_notes_button = PushButton(
+            FluentIcon.DOCUMENT,
+            tr("update.release_notes.view_current"),
+            card,
+        )
+        self.current_release_notes_button.hide()
+        self.current_release_notes_button.clicked.connect(lambda: self._request_release_notes(installed=True))
+        layout.addWidget(self.current_release_notes_button, alignment=Qt.AlignmentFlag.AlignVCenter)
         return card
 
     def _build_application_group(self) -> SettingCardGroup:
@@ -167,27 +185,49 @@ class AboutPage(SmoothScrollArea):
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(12)
 
+        header_row = QHBoxLayout()
+        header_row.setContentsMargins(0, 0, 0, 0)
+        header_row.setSpacing(12)
         self.release_notes_title = StrongBodyLabel("", card)
-        layout.addWidget(self.release_notes_title)
+        header_row.addWidget(self.release_notes_title, stretch=1)
 
-        self.release_notes_browser = TextBrowser(card)
-        self.release_notes_browser.setOpenExternalLinks(True)
+        self.expand_release_notes_button = PushButton(
+            FluentIcon.DOCUMENT,
+            tr("update.release_notes.expand"),
+            card,
+        )
+        self.expand_release_notes_button.setVisible(self._on_show_release_notes is not None)
+        self.expand_release_notes_button.clicked.connect(lambda: self._request_release_notes(installed=False))
+        header_row.addWidget(self.expand_release_notes_button)
+        layout.addLayout(header_row)
+
+        self.release_notes_browser = StyledMarkdownBrowser(card)
         self.release_notes_browser.setMinimumHeight(180)
-        self.release_notes_browser.setMaximumHeight(360)
+        self.release_notes_browser.setMaximumHeight(440)
         layout.addWidget(self.release_notes_browser)
 
         self.release_notes_card = card
         card.hide()
         return card
 
+    def _request_release_notes(self, *, installed: bool) -> None:
+        if self._on_show_release_notes is not None:
+            self._on_show_release_notes(installed)
+
+    def set_current_release_notes_available(self, available: bool) -> None:
+        self.current_release_notes_button.setVisible(available and self._on_show_release_notes is not None)
+
     def _set_release_notes(self, state: str, version: str, release_notes: str) -> None:
         if not version or state not in {"available", "downloading", "ready", "applying"}:
             self.release_notes_card.hide()
-            self.release_notes_browser.clear()
+            self.release_notes_browser.clear_markdown()
             return
 
         self.release_notes_title.setText(tr("update.release_notes.title", version=version))
-        self.release_notes_browser.setMarkdown(release_notes.strip() or tr("update.release_notes.empty"))
+        self.release_notes_browser.set_markdown(
+            release_notes,
+            empty_placeholder=tr("update.release_notes.empty"),
+        )
         self.release_notes_card.show()
 
     def set_update_state(

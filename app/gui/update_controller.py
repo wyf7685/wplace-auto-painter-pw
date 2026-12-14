@@ -37,6 +37,9 @@ def _error_detail(exc: Exception) -> str:
 class GuiUpdateController(QObject):
     state_changed = Signal(str, str, str, str)
     _operation_finished = Signal(str, object)
+    installed_notes_loaded = Signal(str, str, str)
+    installed_notes_failed = Signal(str, str)
+    _installed_notes_finished = Signal(str, str, str, object)
     progress_changed = Signal(int, int)
     error_occurred = Signal(str)
     restart_requested = Signal()
@@ -48,8 +51,10 @@ class GuiUpdateController(QObject):
         self._prepared: PreparedUpdate | None = None
         self._service: UpdateService | None = None
         self._thread: threading.Thread | None = None
+        self._notes_thread: threading.Thread | None = None
         self._lock = threading.Lock()
         self._operation_finished.connect(self._finish_operation)
+        self._installed_notes_finished.connect(self._finish_installed_notes)
 
     @staticmethod
     def cleanup_old_helpers() -> None:
@@ -67,9 +72,16 @@ class GuiUpdateController(QObject):
     def release_notes(self) -> str:
         return self._info.release_notes if self._info else ""
 
+    @property
+    def latest_version(self) -> str:
+        return self._info.latest_version if self._info else ""
+
+    @property
+    def release_url(self) -> str:
+        return self._info.release_url if self._info else ""
+
     def emit_current_state(self) -> None:
-        latest_version = self._info.latest_version if self._info else ""
-        self.state_changed.emit(self._state, self.version, self.release_notes, latest_version)
+        self.state_changed.emit(self._state, self.version, self.release_notes, self.latest_version)
 
     def check(self, *, notify_errors: bool) -> None:
         if not IS_FROZEN:
@@ -201,3 +213,40 @@ class GuiUpdateController(QObject):
     def _set_state(self, state: UpdateState) -> None:
         self._state = state
         self.emit_current_state()
+
+    def fetch_installed_release_notes(self, version: str) -> None:
+        if not version:
+            return
+        with self._lock:
+            if self._notes_thread is not None:
+                return
+            thread = threading.Thread(
+                target=self._installed_notes_worker,
+                args=(version,),
+                name="release-notes-fetch",
+                daemon=True,
+            )
+            self._notes_thread = thread
+        try:
+            thread.start()
+        except RuntimeError as exc:
+            logger.exception("Cannot start release notes worker; version={}", version)
+            self._finish_installed_notes(version, "", "", str(exc))
+
+    def _installed_notes_worker(self, version: str) -> None:
+        try:
+            notes, url = UpdateService().fetch_release_notes(version)
+        except Exception as exc:
+            logger.opt(exception=exc).warning("Failed to fetch installed version release notes; version={}", version)
+            self._installed_notes_finished.emit(version, "", "", _error_detail(exc))
+            return
+        self._installed_notes_finished.emit(version, notes, url, None)
+
+    @Slot(str, str, str, object)
+    def _finish_installed_notes(self, version: str, notes: str, url: str, detail: str | None) -> None:
+        with self._lock:
+            self._notes_thread = None
+        if detail is not None:
+            self.installed_notes_failed.emit(version, detail)
+        else:
+            self.installed_notes_loaded.emit(version, notes, url)

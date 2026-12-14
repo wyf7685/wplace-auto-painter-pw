@@ -114,6 +114,13 @@ class ReleaseClient:
             latest_version=latest.version,
         )
 
+    def fetch_release_notes(self, tag: str) -> tuple[str, str]:
+        with self._client() as client:
+            response = client.get(f"{REPOSITORY_API_URL}/releases/tags/{tag}")
+            response.raise_for_status()
+            release = GitHubRelease.model_validate(response.json())
+        return release.body or "", release.html_url
+
     @contextlib.contextmanager
     def stream_download(self, info: UpdateInfo) -> Generator[httpx2.Response]:
         with self._client() as client, client.stream("GET", info.asset_url) as response:
