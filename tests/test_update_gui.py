@@ -157,10 +157,15 @@ def test_intermediate_update_keeps_target_notes_and_latest(language: str) -> Non
 
 
 def _finish_worker(updater: GuiUpdateController) -> None:
+    pending = updater.snapshot
     worker = updater._thread
     assert worker is not None
     worker.join(timeout=5)
     assert not worker.is_alive()
+    # A completed worker must not expose new metadata before the GUI commits the result.
+    assert updater.snapshot == pending
+    updater.check(notify_errors=True)
+    assert updater._thread is worker
     QApplication.processEvents()
 
 
