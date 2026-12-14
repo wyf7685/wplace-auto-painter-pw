@@ -10,9 +10,10 @@ import loguru
 import pytest
 from PySide6.QtWidgets import QApplication
 
-import app.gui.logging.log_viewer as log_viewer_module
-import app.gui.state as state_module
-from app.gui.logging import AnsiLogViewer, LogEntry
+import app.gui.controller as controller_module
+import app.gui.main_window as main_window_module
+from app.gui.controller import LogEntry
+from app.gui.main_window import AnsiLogViewer
 from app.log import logger
 
 
@@ -26,7 +27,7 @@ def qt_app() -> Iterator[QApplication]:
 
 @pytest.fixture
 def log_viewer(qt_app: QApplication, monkeypatch: pytest.MonkeyPatch) -> Iterator[AnsiLogViewer]:
-    monkeypatch.setattr(log_viewer_module, "_MAX_BLOCK_COUNT", 8)
+    monkeypatch.setattr(main_window_module, "_MAX_BLOCK_COUNT", 8)
     viewer = AnsiLogViewer(latest_sequence=lambda: 0)
     try:
         yield viewer
@@ -54,7 +55,7 @@ def test_runtime_reports_config_section(
 
     import app.config as config
     from app.exception import ConfigError, ConfigParseFailed
-    from app.gui.runtime import TaskRuntime
+    from app.gui.controller import TaskRuntime
 
     monkeypatch.setattr(config, "GLOBAL_CONFIG_FILE", tmp_path / "global.json")
     monkeypatch.setattr(config, "USERS_CONFIG_FILE", tmp_path / "users.json")
@@ -79,7 +80,7 @@ def test_corrupt_gui_state_logs_failure_and_restores_defaults(
 ) -> None:
     state_file = tmp_path / "gui_state.json"
     state_file.write_text("{", encoding="utf-8")
-    state = state_module.GUIStateStore(state_file).load()
+    state = controller_module.GUIStateStore(state_file).load()
 
     assert state.main_window.top_left is None
     assert state.main_window.size is None
@@ -241,7 +242,8 @@ constants.LOGS_DIR = Path(sys.argv[1]) / "logs"
 constants.CONFIG_FILE = Path(sys.argv[1]) / "config.json"
 import app.log as log_module
 from app.log import logger
-from app.gui.logging import AnsiLogViewer, LogBridge
+from app.gui.controller import LogBridge
+from app.gui.main_window import AnsiLogViewer
 log_module.get_log_level = lambda: 50
 app = QApplication([])
 bridge = LogBridge()
@@ -285,7 +287,8 @@ constants.LOGS_DIR = Path(sys.argv[1]) / "logs"
 constants.CONFIG_FILE = Path(sys.argv[1]) / "config.json"
 import app.log as log_module
 from app.log import logger
-from app.gui.logging import AnsiLogViewer, LogBridge
+from app.gui.controller import LogBridge
+from app.gui.main_window import AnsiLogViewer
 log_module.get_log_level = lambda: 50
 app = QApplication([])
 bridge = LogBridge()
@@ -336,7 +339,8 @@ constants.LOGS_DIR = Path(sys.argv[1]) / "logs"
 constants.CONFIG_FILE = Path(sys.argv[1]) / "config.json"
 import app.log as log_module
 from app.log import logger
-from app.gui.logging import AnsiLogViewer, LogBridge
+from app.gui.controller import LogBridge
+from app.gui.main_window import AnsiLogViewer
 log_module.get_log_level = lambda: 50
 app = QApplication([])
 bridge = LogBridge()

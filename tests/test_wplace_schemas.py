@@ -4,8 +4,8 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-import app.schemas.wplace as wplace_schema
-from app.schemas.wplace import WplaceUserInfo
+import app.schemas as wplace_schema
+from app.schemas import WplaceUserInfo
 
 
 def _payload(**overrides: Any) -> dict[str, Any]:

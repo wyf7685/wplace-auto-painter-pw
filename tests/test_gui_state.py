@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from app.gui.state import GUIStateStore
+from app.gui.controller import GUIStateStore
 
 
 def test_legacy_geometry_and_pending_notes_survive_session_boundary(tmp_path: Path) -> None:

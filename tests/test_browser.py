@@ -8,8 +8,7 @@ import anyio
 import pytest
 lazy from playwright.async_api import BrowserType, Playwright
 
-import app.browser.install as install
-import app.browser.manager as manager
+import app.browser as browser
 
 
 class FakePlaywright:
@@ -22,10 +21,10 @@ class FakePlaywright:
 
 
 @pytest.fixture
-def playwright_state(monkeypatch: pytest.MonkeyPatch) -> manager._PlaywrightState:
-    state = manager._PlaywrightState()
-    monkeypatch.setattr(manager, "_get_state", lambda: state)
-    monkeypatch.setattr(manager, "logger", logging.getLogger(__name__))
+def playwright_state(monkeypatch: pytest.MonkeyPatch) -> browser._PlaywrightState:
+    state = browser._PlaywrightState()
+    monkeypatch.setattr(browser, "_get_state", lambda: state)
+    monkeypatch.setattr(browser, "logger", logging.getLogger(__name__))
     return state
 
 
@@ -34,16 +33,16 @@ def forbid_browser_start(monkeypatch: pytest.MonkeyPatch) -> None:
     async def initialize() -> tuple[BrowserType, str, str | None]:
         pytest.fail("Browser initialization must not run without a lifecycle context")
 
-    monkeypatch.setattr(manager, "_get_browser_type", initialize)
+    monkeypatch.setattr(browser, "_get_browser_type", initialize)
 
 
-def test_playwright_context_finishes_cleanup_when_cancelled(playwright_state: manager._PlaywrightState) -> None:
+def test_playwright_context_finishes_cleanup_when_cancelled(playwright_state: browser._PlaywrightState) -> None:
     playwright = FakePlaywright()
     playwright_state.instance = cast("Playwright", playwright)
 
     async def run() -> None:
         with anyio.CancelScope() as cancel_scope:
-            async with manager.create_playwright_context():
+            async with browser.create_playwright_context():
                 await anyio.lowlevel.checkpoint()
                 cancel_scope.cancel()
                 await anyio.sleep_forever()
@@ -57,9 +56,9 @@ def test_playwright_context_finishes_cleanup_when_cancelled(playwright_state: ma
 
 def test_playwright_context_waits_for_in_progress_idle_shutdown(
     monkeypatch: pytest.MonkeyPatch,
-    playwright_state: manager._PlaywrightState,
+    playwright_state: browser._PlaywrightState,
 ) -> None:
-    monkeypatch.setattr(manager, "PLAYWRIGHT_IDLE_TIMEOUT", 0)
+    monkeypatch.setattr(browser, "PLAYWRIGHT_IDLE_TIMEOUT", 0)
 
     async def run() -> None:
         stop_started = anyio.Event()
@@ -76,7 +75,7 @@ def test_playwright_context_waits_for_in_progress_idle_shutdown(
         playwright_state.instance = cast("Playwright", playwright)
 
         async def owner() -> None:
-            async with manager.create_playwright_context():
+            async with browser.create_playwright_context():
                 playwright_state.idle_event.set()
                 await stop_started.wait()
             assert playwright.stopped
@@ -99,7 +98,7 @@ def test_playwright_context_waits_for_in_progress_idle_shutdown(
 @pytest.mark.parametrize("persistent", [False, True])
 def test_browser_acquisition_requires_lifecycle_context(persistent: bool) -> None:
     async def run() -> None:
-        context = manager.get_persistent_context(Path("profile")) if persistent else manager.get_browser()
+        context = browser.get_persistent_context(Path("profile")) if persistent else browser.get_browser()
         with pytest.raises(RuntimeError):
             async with context:
                 pytest.fail("Browser acquisition must reject a missing lifecycle context")
@@ -116,13 +115,13 @@ def test_browser_rejects_task_outside_active_lifecycle_context() -> None:
         async def unrelated_task() -> None:
             await owner_ready.wait()
             with pytest.raises(RuntimeError):
-                async with manager.get_browser():
+                async with browser.get_browser():
                     pytest.fail("Another task's lifecycle context must not authorize browser acquisition")
             checked.set()
 
         async with anyio.create_task_group() as task_group:
             task_group.start_soon(unrelated_task)
-            async with manager.create_playwright_context():
+            async with browser.create_playwright_context():
                 owner_ready.set()
                 await checked.wait()
 
@@ -137,24 +136,24 @@ def test_browser_rejects_inherited_context_after_owner_exits() -> None:
         async def child_task() -> None:
             await owner_exited.wait()
             with pytest.raises(RuntimeError):
-                async with manager.get_browser():
+                async with browser.get_browser():
                     pytest.fail("An expired lifecycle context must not authorize browser acquisition")
 
         async with anyio.create_task_group() as task_group:
-            async with manager.create_playwright_context():
+            async with browser.create_playwright_context():
                 task_group.start_soon(child_task)
             owner_exited.set()
 
     anyio.run(run)
 
 
-def test_nested_playwright_context_stops_only_after_outer_exit(playwright_state: manager._PlaywrightState) -> None:
+def test_nested_playwright_context_stops_only_after_outer_exit(playwright_state: browser._PlaywrightState) -> None:
     playwright = FakePlaywright()
     playwright_state.instance = cast("Playwright", playwright)
 
     async def run() -> None:
-        async with manager.create_playwright_context():
-            async with manager.create_playwright_context():
+        async with browser.create_playwright_context():
+            async with browser.create_playwright_context():
                 await anyio.lowlevel.checkpoint()
             assert not playwright.stopped
         assert playwright.stopped
@@ -162,7 +161,7 @@ def test_nested_playwright_context_stops_only_after_outer_exit(playwright_state:
     anyio.run(run)
 
 
-def test_concurrent_playwright_context_keeps_remaining_owner_alive(playwright_state: manager._PlaywrightState) -> None:
+def test_concurrent_playwright_context_keeps_remaining_owner_alive(playwright_state: browser._PlaywrightState) -> None:
     playwright = FakePlaywright()
     playwright_state.instance = cast("Playwright", playwright)
 
@@ -172,7 +171,7 @@ def test_concurrent_playwright_context_keeps_remaining_owner_alive(playwright_st
         owner_exited = anyio.Event()
 
         async def other_owner() -> None:
-            async with manager.create_playwright_context():
+            async with browser.create_playwright_context():
                 owner_ready.set()
                 await release_owner.wait()
             owner_exited.set()
@@ -180,7 +179,7 @@ def test_concurrent_playwright_context_keeps_remaining_owner_alive(playwright_st
         async with anyio.create_task_group() as task_group:
             task_group.start_soon(other_owner)
             await owner_ready.wait()
-            async with manager.create_playwright_context():
+            async with browser.create_playwright_context():
                 release_owner.set()
                 await owner_exited.wait()
                 assert not playwright.stopped
@@ -200,10 +199,10 @@ def test_cancel_install_stops_download_worker(monkeypatch: pytest.MonkeyPatch, t
     async def no_mirror() -> None:
         return None
 
-    monkeypatch.setattr(install, "find_best_mirror", no_mirror)
-    monkeypatch.setattr(install, "PLAYWRIGHT_BROWSERS_PATH", tmp_path)
+    monkeypatch.setattr(browser, "find_best_mirror", no_mirror)
+    monkeypatch.setattr(browser, "PLAYWRIGHT_BROWSERS_PATH", tmp_path)
     monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))
-    monkeypatch.setattr(install, "compute_driver_executable", lambda: (sys.executable, str(driver)))
+    monkeypatch.setattr(browser, "compute_driver_executable", lambda: (sys.executable, str(driver)))
 
     async def run() -> None:
         port = 0
@@ -215,8 +214,8 @@ def test_cancel_install_stops_download_worker(monkeypatch: pytest.MonkeyPatch, t
                 scope.cancel()
 
         with anyio.fail_after(5), anyio.CancelScope() as scope:
-            monkeypatch.setattr(install.logger, "info", on_output)
-            await install.install_playwright_browser("chromium")
+            monkeypatch.setattr(browser.logger, "info", on_output)
+            await browser.install_playwright_browser("chromium")
         assert scope.cancelled_caught
         assert port
         with socket.socket() as probe:

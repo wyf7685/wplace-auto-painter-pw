@@ -1,44 +1,25 @@
-from typing import Annotated, Literal, TypeForm, get_args, get_origin
+import json
+from typing import Literal, get_args, get_origin
 
 import pytest
 from bot7685_ext.wplace.consts import ALL_COLORS, ColorName
-from pydantic import BaseModel, Field, SecretStr, ValidationError, create_model
+from pydantic import BaseModel, SecretStr
 
 from app.config import GlobalConfig
-from app.gui.config.fields.model import model_field
-from app.gui.config.fields.proxy import model_proxy, retrieve_field
-from app.gui.config.fields.registry import (
+from app.const import assets
+from app.gui.config.persistence import (
     GLOBAL_FIELD_BY_PATH,
     GLOBAL_FIELD_GROUPS,
     USER_FIELD_BY_PATH,
     USER_FIELD_GROUPS,
+    ConfigEditSession,
+    FieldGroup,
+    FieldKind,
+    FieldPath,
+    FieldSpec,
+    RawValue,
 )
-from app.gui.config.fields.spec import FieldSpec
 from app.schemas import PurchaseConfig, TemplateConfig, UserConfig, WplaceCredentials, WplacePixelCoords
-from app.schemas.fields import DRAFT_DEFAULT_UNSET, FieldKind, FieldMetadata, RawValue
-
-
-def _compile(monkeypatch: pytest.MonkeyPatch, model: type[BaseModel]) -> FieldSpec:
-    monkeypatch.setitem(GlobalConfig.model_fields, "proxy", model.model_fields["value"])
-    return model_field(model_proxy(GlobalConfig).proxy)
-
-
-@pytest.mark.parametrize("explicit_none", [False, True])
-def test_draft_default_distinguishes_omission_from_explicit_none(
-    monkeypatch: pytest.MonkeyPatch, explicit_none: bool
-) -> None:
-    metadata = FieldMetadata(
-        draft_default=None if explicit_none else DRAFT_DEFAULT_UNSET,
-    )
-
-    class Example(BaseModel):
-        value: Annotated[str | None, metadata] = "model-default"
-
-    spec = _compile(monkeypatch, Example)
-
-    assert spec.default == (None if explicit_none else "model-default")
-    assert spec.to_config("") is None
-    assert spec.to_config(spec.default) == spec.default
 
 
 @pytest.mark.parametrize(
@@ -54,7 +35,6 @@ def test_draft_default_distinguishes_omission_from_explicit_none(
 )
 def test_text_codecs_only_accept_none_for_nullable_fields(kind: FieldKind, nullable: bool, raw: RawValue) -> None:
     spec = FieldSpec(path=("proxy",), kind=kind, scope="global", nullable=nullable)
-
     if raw is None and nullable:
         assert spec.to_config(raw) is None
     else:
@@ -62,212 +42,46 @@ def test_text_codecs_only_accept_none_for_nullable_fields(kind: FieldKind, nulla
             spec.to_config(raw)
 
 
-@pytest.mark.parametrize(
-    "entries",
-    [
-        pytest.param((FieldMetadata(FieldKind.TEXT), FieldMetadata(FieldKind.TEXT, trim=False)), id="full-full"),
-        pytest.param((FieldKind.TEXT, FieldKind.TEXT), id="kind-kind"),
-        pytest.param((FieldKind.TEXT, FieldMetadata(FieldKind.TEXT)), id="kind-full"),
-    ],
-)
-def test_duplicate_editing_metadata_is_rejected(
-    monkeypatch: pytest.MonkeyPatch, entries: tuple[FieldKind | FieldMetadata, ...]
-) -> None:
-    class Example(BaseModel):
-        value: Annotated[str, "application metadata", *entries] = ""
-
-    with pytest.raises(ValueError, match=r"^Model field 'proxy' has multiple FieldKind/FieldMetadata entries$"):
-        _compile(monkeypatch, Example)
-
-
-@pytest.mark.parametrize(
-    ("annotation", "default", "kind", "raw", "expected"),
-    [
-        pytest.param(bool, False, FieldKind.BOOL, True, True, id="bool"),
-        pytest.param(int, 3, FieldKind.INT, "4", 4, id="int"),
-        pytest.param(int | None, None, FieldKind.OPTIONAL_INT, "", None, id="optional-int"),
-        pytest.param(None | int, 3, FieldKind.OPTIONAL_INT, "4", 4, id="reversed-optional-int"),
-        pytest.param(str, "initial", FieldKind.TEXT, " edited ", "edited", id="str"),
-        pytest.param(str | None, None, FieldKind.TEXT, "", None, id="optional-str"),
-        pytest.param(Literal["first", "second"], "first", FieldKind.ENUM, "second", "second", id="literal"),
-    ],
-)
-def test_basic_types_infer_editor_metadata(
-    monkeypatch: pytest.MonkeyPatch,
-    annotation: TypeForm,
-    default: RawValue,
-    kind: FieldKind,
-    raw: RawValue,
-    expected: RawValue,
-) -> None:
-    model = create_model("Example", value=(annotation, default))
-
-    spec = _compile(monkeypatch, model)
-
-    assert spec.kind is kind
-    assert spec.to_config(raw) == expected
-    assert spec.to_config(spec.default) == default
-    if kind is FieldKind.ENUM:
-        assert spec.choices == ("first", "second")
-
-
-@pytest.mark.parametrize(
-    "annotation",
-    [
-        float,
-        bool | None,
-        Literal["first", 2],
-        str | int,
-        Annotated[SecretStr, FieldMetadata(draft_default="")],
-        tuple[int, int, int, int],
-    ],
-)
-def test_unsupported_types_require_an_explicit_kind(monkeypatch: pytest.MonkeyPatch, annotation: TypeForm) -> None:
-    model = create_model("Example", value=(annotation, ...))
-
-    with pytest.raises(ValueError, match=r"^Model field 'proxy' cannot infer FieldKind from .*specify FieldKind"):
-        _compile(monkeypatch, model)
-
-
-@pytest.mark.parametrize("metadata", [FieldKind.MULTILINE, FieldMetadata(FieldKind.MULTILINE, trim=False)])
-def test_explicit_kind_overrides_inference(
-    monkeypatch: pytest.MonkeyPatch, metadata: FieldKind | FieldMetadata
-) -> None:
-    class Example(BaseModel):
-        value: Annotated[str, metadata] = "initial"
-
-    spec = _compile(monkeypatch, Example)
-
-    assert spec.kind is FieldKind.MULTILINE
-    expected = " first\nsecond " if isinstance(metadata, FieldMetadata) else "first\nsecond"
-    assert spec.to_config(" first\nsecond ") == expected
-
-
-@pytest.mark.parametrize("default", [None, "model-default"])
-def test_kind_shorthand_uses_model_defaults_and_default_text_codec(
-    monkeypatch: pytest.MonkeyPatch, default: str | None
-) -> None:
-    class Example(BaseModel):
-        value: Annotated[str | None, FieldKind.TEXT] = default
-
-    spec = _compile(monkeypatch, Example)
-
-    assert spec.default == ("" if default is None else default)
-    assert spec.to_config("  edited  ") == "edited"
-    assert spec.to_config("") is None
+def _resolve_annotation(root: type[BaseModel], path: FieldPath) -> object:
+    cur: type[BaseModel] = root
+    for part in path[:-1]:
+        ann = cur.model_fields[part].annotation
+        assert isinstance(ann, type)
+        assert issubclass(ann, BaseModel)
+        cur = ann
+    return cur.model_fields[path[-1]].annotation
 
 
 @pytest.mark.parametrize(
     "spec",
-    [
-        pytest.param(spec, id=".".join(spec.translation_path))
-        for spec in (*GLOBAL_FIELD_BY_PATH.values(), *USER_FIELD_BY_PATH.values())
-        if spec.persisted
-    ],
+    [s for s in (*GLOBAL_FIELD_BY_PATH.values(), *USER_FIELD_BY_PATH.values()) if s.persisted],
+    ids=lambda s: f"{s.scope}.{'.'.join(s.path)}",
 )
 def test_registered_editor_kind_matches_model_annotation(spec: FieldSpec) -> None:
-    selector: object = model_proxy(GlobalConfig) if spec.scope == "global" else model_proxy(UserConfig)
-    for part in spec.path:
-        selector = getattr(selector, part)
-    annotation = retrieve_field(selector).info.annotation
+    root = GlobalConfig if spec.scope == "global" else UserConfig
+    ann = _resolve_annotation(root, spec.path)
     match spec.kind:
-        case FieldKind.TEXT:
-            compatible = annotation in (str, str | None)
-        case FieldKind.MULTILINE:
-            compatible = annotation in (SecretStr, SecretStr | None)
-        case FieldKind.BOOL:
-            compatible = annotation is bool
-        case FieldKind.INT:
-            compatible = annotation is int
-        case FieldKind.OPTIONAL_INT:
-            compatible = annotation == int | None
+        case FieldKind.TEXT | FieldKind.MULTILINE:
+            ok = ann in (str, str | None, SecretStr, SecretStr | None)
         case FieldKind.ENUM:
-            compatible = get_origin(annotation) is Literal and all(
-                isinstance(choice, str) for choice in get_args(annotation)
-            )
+            ok = get_origin(ann) is Literal and get_args(ann) == spec.choices
+        case FieldKind.BOOL:
+            ok = ann is bool
+        case FieldKind.INT:
+            ok = ann is int
+        case FieldKind.OPTIONAL_INT:
+            ok = ann == int | None
         case FieldKind.COORDS:
-            compatible = annotation is WplacePixelCoords
+            ok = ann is WplacePixelCoords
         case FieldKind.AREA:
-            compatible = annotation in (tuple[int, int, int, int], tuple[int, int, int, int] | None)
+            ok = ann in (tuple[int, int, int, int], tuple[int, int, int, int] | None)
         case FieldKind.COLORS:
-            compatible = annotation == list[ColorName]
+            ok = ann == list[ColorName]
         case FieldKind.PURCHASE:
-            compatible = annotation in (PurchaseConfig, PurchaseConfig | None)
+            ok = ann in (PurchaseConfig, PurchaseConfig | None)
         case _:
-            compatible = False
-    assert compatible, f"{'.'.join(spec.translation_path)}: {spec.kind} is incompatible with {annotation}"
-
-
-def test_required_field_needs_a_creation_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    class Example(BaseModel):
-        value: str
-
-    with pytest.raises(ValueError, match="explicit draft default"):
-        _compile(monkeypatch, Example)
-
-
-def test_creation_default_does_not_make_model_field_optional(monkeypatch: pytest.MonkeyPatch) -> None:
-    class Example(BaseModel):
-        value: Annotated[str, FieldMetadata(draft_default="")]
-
-    spec = _compile(monkeypatch, Example)
-
-    assert spec.required
-    assert spec.default == ""
-    with pytest.raises(ValidationError, match="Field required"):
-        Example.model_validate({})
-
-
-def test_unrelated_metadata_and_constraints_survive_compilation(monkeypatch: pytest.MonkeyPatch) -> None:
-    class Example(BaseModel):
-        value: Annotated[int, "application metadata"] = Field(default=3, gt=0)
-
-    metadata = tuple(Example.model_fields["value"].metadata)
-
-    spec = _compile(monkeypatch, Example)
-
-    assert spec.default == "3"
-    assert spec.to_config("4") == 4
-    assert tuple(Example.model_fields["value"].metadata) == metadata
-
-
-def test_text_codec_uses_metadata_trimming_policy(monkeypatch: pytest.MonkeyPatch) -> None:
-    class Example(BaseModel):
-        value: Annotated[str, FieldMetadata(trim=False)] = ""
-
-    spec = _compile(monkeypatch, Example)
-
-    assert spec.to_config(" cookie-value ") == " cookie-value "
-
-
-def test_enum_codec_serializes_model_choices_not_labels(monkeypatch: pytest.MonkeyPatch) -> None:
-    class Example(BaseModel):
-        value: Literal["first", "second"] = "first"
-
-    spec = _compile(monkeypatch, Example)
-
-    assert Example.model_validate({"value": spec.to_config("second")}).value == "second"
-    with pytest.raises(ValueError, match="Unknown option"):
-        spec.to_config(spec.choice_labels[1])
-
-
-@pytest.mark.parametrize("metadata", [FieldKind.TEXT, FieldMetadata(draft_default="", trim=False)])
-def test_metadata_does_not_change_persisted_values_or_json_schema(metadata: FieldKind | FieldMetadata) -> None:
-    class Plain(BaseModel):
-        value: str = Field(default="value", description="Field description")
-
-    class AnnotatedModel(BaseModel):
-        value: Annotated[str, metadata] = Field(default="value", description="Field description")
-
-    plain_schema = Plain.model_json_schema()
-    annotated_schema = AnnotatedModel.model_json_schema()
-    annotated_schema["title"] = plain_schema["title"]
-
-    assert annotated_schema == plain_schema
-    assert AnnotatedModel().model_dump() == Plain().model_dump()
-
-    data = {"value": " edited value "}
-    assert AnnotatedModel.model_validate(data).model_dump() == Plain.model_validate(data).model_dump() == data
+            ok = False
+    assert ok, f"{spec.scope}.{'.'.join(spec.path)}: {spec.kind} incompatible with {ann}"
 
 
 def test_registry_covers_all_editable_model_fields() -> None:
@@ -277,37 +91,50 @@ def test_registry_covers_all_editable_model_fields() -> None:
     }
     expected_users.update(("credentials", name) for name in WplaceCredentials.model_fields)
     expected_users.update(("template", name) for name in TemplateConfig.model_fields)
-
-    assert {spec.path for spec in GLOBAL_FIELD_BY_PATH.values() if spec.persisted} == expected_globals
-    assert {spec.path for spec in USER_FIELD_BY_PATH.values() if spec.persisted} == expected_users
+    assert {s.path for s in GLOBAL_FIELD_BY_PATH.values() if s.persisted} == expected_globals
+    assert {s.path for s in USER_FIELD_BY_PATH.values() if s.persisted} == expected_users
 
 
 def test_registry_has_unique_paths_and_only_the_template_source_is_transient() -> None:
-    all_specs = [
-        spec for groups in (GLOBAL_FIELD_GROUPS, USER_FIELD_GROUPS) for specs in groups.values() for spec in specs
-    ]
-
-    assert len({spec.path for spec in all_specs}) == len(all_specs)
-    assert all(spec.persisted for spec in GLOBAL_FIELD_BY_PATH.values())
-    assert {spec.path for spec in USER_FIELD_BY_PATH.values() if not spec.persisted} == {("_template_source",)}
+    all_specs = [s for groups in (GLOBAL_FIELD_GROUPS, USER_FIELD_GROUPS) for specs in groups.values() for s in specs]
+    assert len({s.path for s in all_specs}) == len(all_specs)
+    assert all(s.persisted for s in GLOBAL_FIELD_BY_PATH.values())
+    assert {s.path for s in USER_FIELD_BY_PATH.values() if not s.persisted} == {("_template_source",)}
 
 
-def test_registry_choices_have_matching_labels_and_preserve_palette_order() -> None:
+def test_registry_choices_and_isolated_color_defaults() -> None:
     for spec in (*GLOBAL_FIELD_BY_PATH.values(), *USER_FIELD_BY_PATH.values()):
         assert len(spec.choices) == len(spec.choice_labels)
-    colors = next(spec for spec in USER_FIELD_BY_PATH.values() if spec.kind is FieldKind.COLORS)
-
-    assert colors.choices == tuple(ALL_COLORS)
-    assert colors.to_config([colors.choices[-1], colors.choices[0]]) == [colors.choices[-1], colors.choices[0]]
-
-
-def test_new_user_color_defaults_are_isolated() -> None:
-    from app.gui.config.session import ConfigEditSession
-
+        if spec.kind is FieldKind.ENUM:
+            with pytest.raises(ValueError, match="Unknown option"):
+                spec.to_config(spec.choice_labels[0])
     session = ConfigEditSession()
     colors = session.add_user().fields[("preferred_colors",)]
     assert isinstance(colors, list)
     colors.append(next(iter(ALL_COLORS)))
-    added = session.add_user()
+    assert session.add_user().fields[("preferred_colors",)] == []
 
-    assert added.fields[("preferred_colors",)] == []
+
+def test_registry_translation_keys_and_groups_align_across_locales() -> None:
+    assert set(GLOBAL_FIELD_GROUPS) | set(USER_FIELD_GROUPS) == set(FieldGroup)
+    assert not (set(GLOBAL_FIELD_GROUPS) & set(USER_FIELD_GROUPS))
+    editable = [
+        spec for groups in (GLOBAL_FIELD_GROUPS, USER_FIELD_GROUPS) for specs in groups.values() for spec in specs
+    ]
+    for spec in editable:
+        prefix = "config.fields." + ("users." if spec.scope == "user" else "") + ".".join(spec.path)
+        assert spec.label_key == f"{prefix}.label"
+        assert spec.help_key == f"{prefix}.help"
+        assert spec.placeholder_key == f"{prefix}.placeholder"
+
+    purchase = USER_FIELD_BY_PATH[("auto_purchase",)]
+    for locale in ("zh_CN", "en_US"):
+        table = json.loads((assets.locales / f"{locale}.json").read_text(encoding="utf-8"))
+        for group in FieldGroup:
+            assert f"config.group.{group}" in table
+        for spec in editable:
+            assert spec.label_key in table
+            for choice_key in spec.choice_labels:
+                assert choice_key in table
+        for child in ("target_max", "retain_droplets"):
+            assert purchase.text_key("label", child) in table

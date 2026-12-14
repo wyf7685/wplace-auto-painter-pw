@@ -7,8 +7,8 @@ from pydantic import ValidationError
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QImage
 
-import app.schemas.template as template_module
-import app.wplace.template as diff_module
+import app.schemas as template_module
+import app.wplace.paint as diff_module
 from app.schemas import TemplateConfig, WplacePixelCoords
 
 

@@ -19,17 +19,10 @@ from qfluentwidgets import BodyLabel, ComboBox, LineEdit
 import app.gui.config.editor as editor_module
 from app.config import UsersConfig
 from app.const import assets
-from app.gui.config.adapters import PurchaseAdapter
-from app.gui.config.editor import ConfigEditorWidget
-from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, FieldGroup
-from app.gui.config.form import ConfigForm
-from app.gui.config.help_hint import HelpHintButton
-from app.gui.config.persistence import SaveResult
-from app.gui.config.session import SaveSnapshot
-from app.gui.config.template_preview import TemplatePreview
+from app.gui.config.editor import ConfigEditorWidget, ConfigForm, HelpHintButton, PurchaseAdapter, TemplatePreview
+from app.gui.config.persistence import GLOBAL_FIELD_BY_PATH, FieldGroup, FieldPath, SaveResult, SaveSnapshot
 from app.i18n import Lang, tr
 from app.schemas import PurchaseMaxChargeConfig
-from app.schemas.fields import FieldPath
 
 
 @pytest.fixture
@@ -798,7 +791,7 @@ def test_nullable_text_default_stays_valid_before_and_after_editing(
     config_editor: tuple[QApplication, ConfigEditorWidget],
 ) -> None:
     app, editor = config_editor
-    spec = replace(GLOBAL_FIELD_BY_PATH[("proxy",)], _default=None)
+    spec = replace(GLOBAL_FIELD_BY_PATH[("proxy",)], default_value=None)
     form = ConfigForm({FieldGroup.NETWORK: (spec,)}, editor)
     try:
         form.bind({spec.path: spec.default})

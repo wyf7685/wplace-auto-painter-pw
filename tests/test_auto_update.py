@@ -6,7 +6,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtWidgets import QApplication
 
-from app.gui.update.scheduler import AutoUpdateScheduler
+from app.gui.update import AutoUpdateScheduler
 
 
 class Checker:

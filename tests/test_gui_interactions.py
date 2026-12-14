@@ -14,11 +14,10 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
 
 import app.gui.config.editor as editor_module
-import app.gui.runtime as runtime_module
-from app.gui.config.area_editor_dialog import AreaEditorDialog
-from app.gui.main_window import MainWindow
-from app.gui.runtime import TaskRuntime
-from app.gui.tray_icon import AppTrayIcon
+import app.gui.controller as controller_module
+from app.gui.config.editor import AreaEditorDialog
+from app.gui.controller import TaskRuntime
+from app.gui.main_window import AppTrayIcon, MainWindow
 
 
 @pytest.fixture
@@ -174,7 +173,7 @@ def test_runtime_reports_failed_painter_as_error(
     async def failed_painter(_on_user_failed: Any = None) -> bool:
         return False
 
-    monkeypatch.setattr(runtime_module, "run_painter", failed_painter)
+    monkeypatch.setattr(controller_module, "run_painter", failed_painter)
     runtime = TaskRuntime()
     states: list[str] = []
     runtime.state_changed.connect(states.append)
@@ -195,7 +194,7 @@ def test_runtime_emits_user_failure_without_error_state(
         on_user_failed("failed-user")
         return True
 
-    monkeypatch.setattr(runtime_module, "run_painter", partially_failed_painter)
+    monkeypatch.setattr(controller_module, "run_painter", partially_failed_painter)
     runtime = TaskRuntime()
     states: list[str] = []
     failed_users: list[str] = []
@@ -214,7 +213,7 @@ def test_runtime_stop_reserves_run_until_gui_completion(qt_app: QApplication, mo
     async def wait_for_stop(_on_user_failed: Any) -> None:
         await anyio.sleep_forever()
 
-    monkeypatch.setattr(runtime_module, "run_painter", wait_for_stop)
+    monkeypatch.setattr(controller_module, "run_painter", wait_for_stop)
     runtime = TaskRuntime()
     states: list[str] = []
     runtime.state_changed.connect(states.append)
@@ -236,7 +235,7 @@ def test_runtime_retry_and_restart_from_completion(qt_app: QApplication, monkeyp
     def reject_start(_thread: threading.Thread) -> None:
         raise RuntimeError("Cannot start thread")
 
-    monkeypatch.setattr(runtime_module, "run_painter", complete)
+    monkeypatch.setattr(controller_module, "run_painter", complete)
     runtime = TaskRuntime()
     states: list[str] = []
 

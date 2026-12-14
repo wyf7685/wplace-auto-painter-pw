@@ -30,7 +30,7 @@ old_chunks.joinpath("stale.js").write_text("stale source", encoding="utf-8")
 
 async def resolve_js():
     from app.config import GlobalConfig, UsersConfig
-    from app.browser.const import PLAYWRIGHT_BROWSERS_PATH
+    from app.browser import PLAYWRIGHT_BROWSERS_PATH
     config = GlobalConfig.load()
     assert config.browser == "chromium"
     assert config.proxy is None

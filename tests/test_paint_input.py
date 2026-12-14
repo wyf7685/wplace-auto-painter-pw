@@ -12,9 +12,8 @@ import pytest
 import app.wplace.paint as paint_module
 from app.exception import PaintFinished, ResolveTemporarilyUnavailable, RetryableError, TokenExpired
 from app.wplace.page import WplacePage
-from app.wplace.paint_input.common import Pixel
-from app.wplace.paint_input.space_drag_retrace import plan_space_drag_strokes
-lazy from app.wplace.page import page as page_module
+from app.wplace.paint import Pixel, plan_space_drag_strokes
+lazy import app.wplace.page as page_module
 
 
 def test_space_drag_strokes_do_not_bridge_untargeted_pixels() -> None:

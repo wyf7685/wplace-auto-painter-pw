@@ -5,7 +5,7 @@ from zipfile import ZipFile
 
 import pytest
 
-from app import log_archive
+import app.log as log_archive
 
 
 def test_calendar_cutoff_and_backlog(tmp_path: Path) -> None:

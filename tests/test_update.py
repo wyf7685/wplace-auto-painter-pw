@@ -9,18 +9,21 @@ import pytest
 from packaging.version import Version
 
 import app.config as config_module
-import app.config_storage as storage
-import app.update.service as service
-from app.update.client import ReleaseClient, select_update_target, validate_target
-from app.update.model import (
+import app.update as update_module
+from app.update import (
     MigrationPendingError,
     PackageManifest,
+    ReleaseClient,
     UpdateError,
     UpdateManifest,
     UpdatePathError,
     UpdateProtocolError,
+    UpdateService,
+    _extract_archive,
+    _proxy_from_config,
+    select_update_target,
+    validate_target,
 )
-from app.update.service import UpdateService, _extract_archive, _proxy_from_config
 from app.update_helper import UpdatePlan, apply_update
 from app.version import BuildInfo
 
@@ -53,9 +56,8 @@ def test_update_proxy_does_not_migrate_legacy_config(
 ) -> None:
     settings = tmp_path / "global.json"
     users = tmp_path / "users.json"
-    for module in (config_module, storage):
-        monkeypatch.setattr(module, "GLOBAL_CONFIG_FILE", settings)
-        monkeypatch.setattr(module, "USERS_CONFIG_FILE", users)
+    monkeypatch.setattr(config_module, "GLOBAL_CONFIG_FILE", settings)
+    monkeypatch.setattr(config_module, "USERS_CONFIG_FILE", users)
     monkeypatch.setattr(config_module, "TEMPLATES_DIR", tmp_path / "templates")
     monkeypatch.setattr(config_module.GlobalConfig, "_cache", None)
     monkeypatch.setattr(config_module.UsersConfig, "_cache", None)
@@ -129,7 +131,7 @@ def test_archive_extraction_rejects_parent_directory_escape() -> None:
         with zipfile.ZipFile(archive, "w") as file:
             file.writestr("../escaped.txt", "unsafe")
 
-        with pytest.raises(UpdateError), patch("app.update.service.MAX_EXPANSION_RATIO", 100):
+        with pytest.raises(UpdateError), patch("app.update.MAX_EXPANSION_RATIO", 100):
             _extract_archive(archive, root / "staging", archive.stat().st_size)
         assert not root.joinpath("escaped.txt").exists()
 
@@ -226,7 +228,7 @@ def test_release_client_selects_newer_platform_asset() -> None:
     local = BuildInfo("1.0.0", "v1.0.0", "a" * 40, 1)
     with (
         patch.object(release_client, "_client", return_value=http_client),
-        patch("app.update.client.current_platform_key", return_value="windows-x86_64"),
+        patch("app.update.current_platform_key", return_value="windows-x86_64"),
     ):
         update = release_client.check(local)
 
@@ -304,7 +306,7 @@ def test_release_client_resolves_and_rechecks_bridge(mismatch: bool) -> None:
     local = BuildInfo("0.3.0", "v0.3.0", None, 2)
     with (
         patch.object(client, "_client", return_value=httpx2.Client(transport=httpx2.MockTransport(handle))),
-        patch("app.update.client.current_platform_key", return_value="linux-x86_64"),
+        patch("app.update.current_platform_key", return_value="linux-x86_64"),
     ):
         if mismatch:
             with pytest.raises(UpdateError, match="upgrade index"):
@@ -324,11 +326,11 @@ def test_install_blocks_protocol_and_migration_before_helper(monkeypatch: pytest
         validate_target(BuildInfo("0.3.0", "v0.3.0", None, 1), latest)
     with pytest.raises(UpdatePathError):
         validate_target(BuildInfo("0.2.7", "v0.2.7", None, 2), latest)
-    monkeypatch.setattr(service, "IS_FROZEN", True)
-    monkeypatch.setattr(service, "get_build_info", lambda: local)
-    monkeypatch.setattr(service, "migration_complete", lambda: False)
-    monkeypatch.setattr(service, "assets", MagicMock(update_helper=Path("missing-helper")))
-    monkeypatch.setattr(service, "_proxy_from_config", lambda: None)
+    monkeypatch.setattr(update_module, "IS_FROZEN", True)
+    monkeypatch.setattr(update_module, "get_build_info", lambda: local)
+    monkeypatch.setattr(update_module, "migration_complete", lambda: False)
+    monkeypatch.setattr(update_module, "assets", MagicMock(update_helper=Path("missing-helper")))
+    monkeypatch.setattr(update_module, "_proxy_from_config", lambda: None)
     updater = UpdateService()
     prepared = MagicMock()
     prepared.info.manifest = latest

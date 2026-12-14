@@ -23,7 +23,7 @@ def main() -> None:
     const.ensure_runtime_directories()
 
     from app.gui import application, run_gui
-    from app.gui.update.controller import GuiUpdateController
+    from app.gui.update import GuiUpdateController
 
     class ProbeUpdater(GuiUpdateController):
         def __init__(self) -> None:
@@ -42,7 +42,7 @@ def main() -> None:
     patch = pytest.MonkeyPatch()
     patch.setattr(application, "GuiUpdateController", ProbeUpdater)
     patch.setattr(QSystemTrayIcon, "isSystemTrayAvailable", staticmethod(lambda: False))
-    patch.setattr(ProbeUpdater, "cleanup_old_helpers", staticmethod(lambda: None))
+    patch.setattr(ProbeUpdater, "cleanup_old_helpers", staticmethod(lambda *_args, **_kwargs: None))
     run_gui(root / "update" / "ready", [("entry", perf_counter())])
 
 

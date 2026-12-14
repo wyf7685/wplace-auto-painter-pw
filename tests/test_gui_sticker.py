@@ -7,25 +7,26 @@ from types import SimpleNamespace
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QByteArray, QPointF, QRectF, Qt
+from PySide6.QtCore import QByteArray, QRectF, Qt
 from PySide6.QtGui import QIcon, QImage, QPainter
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from qfluentwidgets import Theme, qconfig
 
-import app.browser.manager as browser_manager
+import app.browser as browser_manager
 from app.const import assets
-from app.gui.about_page import AboutPage
-from app.gui.main_window import MainWindow
-from app.gui.release_notes.browser import StyledMarkdownBrowser
-from app.gui.release_notes.dialog import ReleaseNotesDialog
-from app.gui.sticker import COFFEE_STICKER_NAME, PixelStickerWidget, build_coffee_sticker_svg
-from app.gui.tool_row import ToolRowWidget
-from app.gui.update.model import UpdateSnapshot
+from app.gui.main_window import (
+    COFFEE_STICKER_NAME,
+    AboutPage,
+    MainWindow,
+    PixelStickerWidget,
+    ToolRowWidget,
+    build_coffee_sticker_svg,
+)
+from app.gui.update import ReleaseNotesDialog, StyledMarkdownBrowser
 from app.log import escape_tag, logger
-from app.update.model import PackageManifest, UpdateError
-from app.update.service import _copy_bounded, _extract_archive
+from app.update import PackageManifest, UpdateError, _copy_bounded, _extract_archive
 
 
 def _render_svg_image(svg_bytes: bytes) -> QImage:
@@ -130,8 +131,9 @@ def test_security_and_pr36_regressions(tmp_path: Path, monkeypatch: pytest.Monke
     )
     app.processEvents()
     assert browser.toPlainText().startswith("Read Config")
-    plan = browser._build_paint_plan(QPointF(0.0, 0.0), 260.0, dark=False)
-    assert [color.name() for _, color in plan.quote_bars] == ["#d0d7de", "#bf8700"]
+    html_doc = browser.toHtml().lower()
+    assert "#d0d7de" in html_doc
+    assert "#bf8700" in html_doc
     browser.deleteLater()
 
     # 2. Hidden-to-tray ReleaseNotesHost preserves installed_visible, avoids stacked dialogs, and syncs dismissal.
@@ -153,11 +155,12 @@ def test_security_and_pr36_regressions(tmp_path: Path, monkeypatch: pytest.Monke
         win.hide()
         app.processEvents()
         assert win.has_open_installed_notes_dialog
-        reused = win.release_notes.show(
-            UpdateSnapshot("available", "0.3.2", "Upgrade notes"),
-            installed=False,
-            dismissed_version="0.3.2",
-            progress=None,
+        win.set_dismissed_version("0.3.2")
+        reused = win.show_release_notes_dialog(
+            version="0.3.2",
+            release_notes="Upgrade notes",
+            state="available",
+            installed_mode=False,
         )
         win.show()
         app.processEvents()

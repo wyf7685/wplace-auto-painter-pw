@@ -86,7 +86,7 @@ def main() -> int:
     import anyio
 
     from app import const
-    from app.browser.const import PLAYWRIGHT_BROWSERS_PATH
+    from app.browser import PLAYWRIGHT_BROWSERS_PATH
 
     # Initialize the shared browser path before isolating all mutable probe data.
     # These overrides belong to this CLI process and must precede application imports.

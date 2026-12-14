@@ -6,22 +6,16 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from ctypes import wintypes
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
-WAIT_TIMEOUT = 258
-WAIT_FAILED = 0xFFFFFFFF
-SYNCHRONIZE = 0x00100000
-MOVE_RETRY_TIMEOUT = 30.0
-POLL_INTERVAL = 0.2
-_WINDOWS_RESERVED_RE = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$", re.IGNORECASE)
+WAIT_TIMEOUT, WAIT_FAILED, SYNCHRONIZE, MOVE_RETRY_TIMEOUT, POLL_INTERVAL = 258, 0xFFFFFFFF, 0x100000, 30.0, 0.2
+_WIN_RES = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$", re.IGNORECASE)
 
 
-@dataclass(frozen=True)
-class UpdatePlan:
+class UpdatePlan(NamedTuple):
     parent_pid: int
     install_dir: Path
     staging_dir: Path
@@ -34,120 +28,63 @@ class UpdatePlan:
     readiness_timeout: float
 
 
-def _require(data: dict[str, Any], name: str, expected: type[Any]) -> Any:
-    value = data.get(name)
-    if not isinstance(value, expected):
-        raise TypeError(f"Invalid update plan field: {name}")
-    return value
-
-
-def _is_safe_managed_entry(entry: str) -> bool:
-    if (
-        not entry
-        or entry.lower() in {".", "..", "data", "logs"}
-        or entry.rstrip(" .") != entry
-        or any(sep in entry for sep in ("/", "\\", ":", "\x00"))
-        or _WINDOWS_RESERVED_RE.match(entry) is not None
-        or Path(entry).name != entry
-    ):
-        return False
-    return not any(ord(ch) < 0x20 for ch in entry)
-
-
-def _validate_entries(value: Any, name: str) -> tuple[str, ...]:
-    if not isinstance(value, list) or not value:
-        raise ValueError(f"Invalid update plan field: {name}")
-
-    entries: list[str] = []
-    for entry in value:
-        if not isinstance(entry, str) or not _is_safe_managed_entry(entry):
-            raise ValueError(f"Unsafe managed entry: {entry!r}")
-        entries.append(entry)
-    return tuple(dict.fromkeys(entries))
-
-
 def load_plan(path: Path) -> UpdatePlan:
-    data = json.loads(path.read_text("utf-8"))
-    if not isinstance(data, dict) or data.get("schema_version") != 1:
+    if not isinstance(data := json.loads(path.read_text("utf-8")), dict) or data.get("schema_version") != 1:
         raise ValueError("Unsupported update plan schema")
 
-    helper_dir = Path(sys.executable).resolve().parent
-    install_dir = Path(_require(data, "install_dir", str)).resolve()
-    updates_dir = install_dir / "data" / "updates"
-    if helper_dir != updates_dir:
-        raise ValueError(f"Update helper is outside the expected directory: {helper_dir}")
+    def req(name: str, typ: type[Any]) -> Any:
+        if not isinstance(v := data.get(name), typ):
+            raise TypeError(f"Invalid update plan field: {name}")
+        return v
 
-    staging_dir = Path(_require(data, "staging_dir", str)).resolve()
-    backup_dir = Path(_require(data, "backup_dir", str)).resolve()
-    ready_file = Path(_require(data, "ready_file", str)).resolve()
-    log_file = Path(_require(data, "log_file", str)).resolve()
-    for candidate in (staging_dir, backup_dir, ready_file, log_file, path.resolve()):
-        if not candidate.is_relative_to(updates_dir):
-            raise ValueError(f"Update path is outside the update directory: {candidate}")
+    def entries(name: str) -> tuple[str, ...]:
+        if not isinstance(val := data.get(name), list) or not val:
+            raise ValueError(f"Invalid update plan field: {name}")
+        for e in val:
+            if not isinstance(e, str) or not e or e.lower() in {".", "..", "data", "logs"} or e.rstrip(" .") != e:
+                raise ValueError(f"Unsafe managed entry: {e!r}")
+            if _WIN_RES.match(e) or Path(e).name != e or any(c in "/\\:" or ord(c) < 0x20 for c in e):
+                raise ValueError(f"Unsafe managed entry: {e!r}")
+        return tuple(dict.fromkeys(val))
 
-    parent_pid = _require(data, "parent_pid", int)
-    readiness_timeout = data.get("readiness_timeout", 45.0)
-    if (
-        isinstance(parent_pid, bool)
-        or parent_pid <= 0
-        or isinstance(readiness_timeout, bool)
-        or not isinstance(readiness_timeout, int | float)
-        or readiness_timeout <= 0
-    ):
+    hdir, install_dir = Path(sys.executable).resolve().parent, Path(req("install_dir", str)).resolve()
+    if hdir != (updates_dir := install_dir / "data" / "updates"):
+        raise ValueError(f"Update helper is outside the expected directory: {hdir}")
+    s, b, r, log = (Path(req(k, str)).resolve() for k in ("staging_dir", "backup_dir", "ready_file", "log_file"))
+    if any(not c.is_relative_to(updates_dir) for c in (s, b, r, log, path.resolve())):
+        raise ValueError("Update path is outside the update directory")
+    pid, t = req("parent_pid", int), data.get("readiness_timeout", 45.0)
+    if isinstance(pid, bool) or pid <= 0 or isinstance(t, bool) or not isinstance(t, int | float) or t <= 0:
         raise ValueError("Invalid update process settings")
-
-    executable = _require(data, "executable", str)
-    old_entries = _validate_entries(data.get("old_managed_entries"), "old_managed_entries")
-    new_entries = _validate_entries(data.get("new_managed_entries"), "new_managed_entries")
-    if executable not in new_entries:
+    exe, old_e = req("executable", str), entries("old_managed_entries")
+    if exe not in (new_e := entries("new_managed_entries")):
         raise ValueError("Executable is not managed by the new package")
-
-    return UpdatePlan(
-        parent_pid=parent_pid,
-        install_dir=install_dir,
-        staging_dir=staging_dir,
-        backup_dir=backup_dir,
-        executable=executable,
-        ready_file=ready_file,
-        log_file=log_file,
-        old_managed_entries=old_entries,
-        new_managed_entries=new_entries,
-        readiness_timeout=float(readiness_timeout),
-    )
+    return UpdatePlan(pid, install_dir, s, b, exe, r, log, old_e, new_e, float(t))
 
 
-def write_log(plan: UpdatePlan, message: str) -> None:
-    plan.log_file.parent.mkdir(parents=True, exist_ok=True)
-    timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
-    with plan.log_file.open("a", encoding="utf-8") as file:
-        file.write(f"{timestamp} {message}\n")
+def _log(log_file: Path, msg: str) -> None:
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    with log_file.open("a", encoding="utf-8") as f:
+        f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}\n")
 
 
 def wait_for_process_exit(pid: int, timeout: float) -> None:
     if sys.platform == "win32":
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        kernel32.OpenProcess.restype = wintypes.HANDLE
-        kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-        kernel32.WaitForSingleObject.restype = wintypes.DWORD
-        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-        kernel32.CloseHandle.restype = wintypes.BOOL
-
-        handle = kernel32.OpenProcess(SYNCHRONIZE, False, pid)
-        if not handle:
-            return
-        try:
-            result = kernel32.WaitForSingleObject(handle, int(timeout * 1000))
-            if result == WAIT_TIMEOUT:
-                raise TimeoutError(f"Process {pid} did not exit in time")
-            if result == WAIT_FAILED:
-                raise ctypes.WinError(ctypes.get_last_error())
-        finally:
-            kernel32.CloseHandle(handle)
+        k, dw, hd = ctypes.WinDLL("kernel32", use_last_error=True), wintypes.DWORD, wintypes.HANDLE
+        k.OpenProcess.argtypes, k.OpenProcess.restype = [dw, wintypes.BOOL, dw], hd
+        k.WaitForSingleObject.argtypes, k.WaitForSingleObject.restype = [hd, dw], dw
+        k.CloseHandle.argtypes, k.CloseHandle.restype = [hd], wintypes.BOOL
+        if h := k.OpenProcess(SYNCHRONIZE, False, pid):
+            try:
+                if (res := k.WaitForSingleObject(h, int(timeout * 1000))) == WAIT_TIMEOUT:
+                    raise TimeoutError(f"Process {pid} did not exit in time")
+                if res == WAIT_FAILED:
+                    raise ctypes.WinError(ctypes.get_last_error())
+            finally:
+                k.CloseHandle(h)
         return
-
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
         try:
             os.kill(pid, 0)
         except ProcessLookupError, PermissionError:
@@ -156,160 +93,108 @@ def wait_for_process_exit(pid: int, timeout: float) -> None:
     raise TimeoutError(f"Process {pid} did not exit in time")
 
 
-def retry_file_operation(action: Callable[[], object], *, timeout: float = MOVE_RETRY_TIMEOUT) -> None:
-    deadline = time.monotonic() + timeout
-    while True:
+def _terminate(proc: subprocess.Popen[bytes]) -> None:
+    if proc.poll() is None:
+        proc.terminate()
         try:
-            action()
-        except OSError:
-            if time.monotonic() >= deadline:
-                raise
-            time.sleep(POLL_INTERVAL)
-        else:
-            return
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=10)
 
 
-def remove_path(path: Path) -> None:
-    if not path.exists() and not path.is_symlink():
-        return
-    if path.is_dir() and not path.is_symlink():
-        retry_file_operation(lambda: shutil.rmtree(path))
-    else:
-        retry_file_operation(path.unlink)
-
-
-def move_path(source: Path, destination: Path) -> None:
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    retry_file_operation(lambda: source.replace(destination))
-
-
-def _validate_payload(plan: UpdatePlan) -> None:
-    for entry in plan.new_managed_entries:
-        source = plan.staging_dir / entry
-        if not source.exists():
-            raise FileNotFoundError(f"Staged package entry is missing: {source}")
-
-    old_entry_set = {entry.lower() for entry in plan.old_managed_entries}
-    for entry in plan.new_managed_entries:
-        destination = plan.install_dir / entry
-        if destination.exists() and entry.lower() not in old_entry_set:
-            raise FileExistsError(f"Unmanaged install entry would be overwritten: {destination}")
-
-
-def _terminate(process: subprocess.Popen[bytes]) -> None:
-    if process.poll() is not None:
-        return
-    process.terminate()
-    try:
-        process.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait(timeout=10)
-
-
-def _wait_until_ready(process: subprocess.Popen[bytes], ready_file: Path, timeout: float) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if ready_file.is_file():
-            return
-        if process.poll() is not None:
-            raise RuntimeError(f"Updated application exited with code {process.returncode}")
+def _wait_until_ready(proc: subprocess.Popen[bytes], ready_file: Path, timeout: float) -> None:
+    end = time.monotonic() + timeout
+    while not ready_file.is_file():
+        if proc.poll() is not None:
+            raise RuntimeError(f"Updated application exited with code {proc.returncode}")
+        if time.monotonic() >= end:
+            raise TimeoutError("Updated application did not report readiness")
         time.sleep(POLL_INTERVAL)
-    raise TimeoutError("Updated application did not report readiness")
 
 
-def _restore_backup(plan: UpdatePlan, activated_entries: Iterable[str]) -> None:
-    for entry in reversed(tuple(activated_entries)):
-        remove_path(plan.install_dir / entry)
-
-    for entry in plan.old_managed_entries:
-        backup = plan.backup_dir / entry
-        if backup.exists() or backup.is_symlink():
-            move_path(backup, plan.install_dir / entry)
-
-
-def _launch(executable: Path, *args: str) -> subprocess.Popen[bytes]:
-    return subprocess.Popen(  # noqa: S603
-        [str(executable), *args],
-        cwd=executable.parent,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+def _launch(exe: Path, *args: str) -> subprocess.Popen[bytes]:
+    n = subprocess.DEVNULL
+    return subprocess.Popen([str(exe), *args], cwd=exe.parent, stdin=n, stdout=n, stderr=n)  # noqa: S603
 
 
 def apply_update(plan: UpdatePlan) -> None:
-    write_log(plan, f"Waiting for parent process {plan.parent_pid}")
-    wait_for_process_exit(plan.parent_pid, timeout=60.0)
-    _validate_payload(plan)
+    def retry_io(action: Callable[[], object]) -> None:
+        end = time.monotonic() + MOVE_RETRY_TIMEOUT
+        while True:
+            try:
+                action()
+                break
+            except OSError:
+                if time.monotonic() >= end:
+                    raise
+                time.sleep(POLL_INTERVAL)
 
-    remove_path(plan.backup_dir)
+    def rm(path: Path) -> None:
+        if path.exists() or path.is_symlink():
+            retry_io((lambda: shutil.rmtree(path)) if path.is_dir() and not path.is_symlink() else path.unlink)
+
+    def mv(src: Path, dst: Path) -> None:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        retry_io(lambda: src.replace(dst))
+
+    _log(plan.log_file, f"Waiting for parent process {plan.parent_pid}")
+    wait_for_process_exit(plan.parent_pid, timeout=60.0)
+    old_set = {e.lower() for e in plan.old_managed_entries}
+    for e in plan.new_managed_entries:
+        if not (plan.staging_dir / e).exists():
+            raise FileNotFoundError(f"Staged package entry is missing: {plan.staging_dir / e}")
+        if (dst := plan.install_dir / e).exists() and e.lower() not in old_set:
+            raise FileExistsError(f"Unmanaged install entry would be overwritten: {dst}")
+    rm(plan.backup_dir)
     plan.backup_dir.mkdir(parents=True)
     plan.ready_file.unlink(missing_ok=True)
-
     activated: list[str] = []
-    new_process: subprocess.Popen[bytes] | None = None
+    proc: subprocess.Popen[bytes] | None = None
     try:
-        for entry in plan.old_managed_entries:
-            source = plan.install_dir / entry
-            if source.exists() or source.is_symlink():
-                move_path(source, plan.backup_dir / entry)
-
-        for entry in plan.new_managed_entries:
-            move_path(plan.staging_dir / entry, plan.install_dir / entry)
-            activated.append(entry)
-
-        executable = plan.install_dir / plan.executable
-        write_log(plan, f"Launching updated application: {executable}")
-        new_process = _launch(executable, "--update-ready-file", str(plan.ready_file))
-        _wait_until_ready(new_process, plan.ready_file, plan.readiness_timeout)
+        for e in plan.old_managed_entries:
+            if (src := plan.install_dir / e).exists() or src.is_symlink():
+                mv(src, plan.backup_dir / e)
+        for e in plan.new_managed_entries:
+            mv(plan.staging_dir / e, plan.install_dir / e)
+            activated.append(e)
+        _log(plan.log_file, f"Launching updated application: {(exe := plan.install_dir / plan.executable)}")
+        proc = _launch(exe, "--update-ready-file", str(plan.ready_file))
+        _wait_until_ready(proc, plan.ready_file, plan.readiness_timeout)
     except Exception:
-        write_log(plan, "Update failed; restoring previous version")
-        if new_process is not None:
-            _terminate(new_process)
-        _restore_backup(plan, activated)
-        old_executable = plan.install_dir / plan.executable
-        if old_executable.is_file():
-            _launch(old_executable)
+        _log(plan.log_file, "Update failed; restoring previous version")
+        if proc is not None:
+            _terminate(proc)
+        for e in reversed(activated):
+            rm(plan.install_dir / e)
+        for e in plan.old_managed_entries:
+            if (b := plan.backup_dir / e).exists() or b.is_symlink():
+                mv(b, plan.install_dir / e)
+        if (old_exe := plan.install_dir / plan.executable).is_file():
+            _launch(old_exe)
         raise
-
-    write_log(plan, "Updated application reported readiness")
-    remove_path(plan.backup_dir)
-    plan.ready_file.unlink(missing_ok=True)
-    remove_path(plan.staging_dir.parent.parent)
+    _log(plan.log_file, "Updated application reported readiness")
+    for p in (plan.backup_dir, plan.ready_file, plan.staging_dir.parent.parent):
+        rm(p)
 
 
 def main() -> int:
     if len(sys.argv) != 2:
         return 2
-
-    raw_arg = Path(sys.argv[1])
-    helper_dir = Path(sys.executable).resolve().parent
-    plan_path = raw_arg.resolve()
+    raw, pp, hdir = (r := Path(sys.argv[1])), r.resolve(), Path(sys.executable).resolve().parent
     plan: UpdatePlan | None = None
-    owns_plan_file = (
-        not raw_arg.is_symlink()
-        and plan_path.name == "update-plan.json"
-        and plan_path.parent.parent == helper_dir
-        and plan_path.is_relative_to(helper_dir)
-    )
+    owns = not raw.is_symlink() and pp.name == "update-plan.json" and pp.parent.parent == hdir
     try:
-        plan = load_plan(plan_path)
-        owns_plan_file = True
-        apply_update(plan)
+        apply_update(plan := load_plan(pp))
     except Exception as exc:
         try:
-            fallback_log = plan.log_file if plan is not None else helper_dir / "updater.log"
-            fallback_log.parent.mkdir(parents=True, exist_ok=True)
-            with fallback_log.open("a", encoding="utf-8") as file:
-                file.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} helper failed: {exc!r}\n")
-        except Exception as log_exc:
-            sys.stderr.write(f"Cannot write updater failure log: {log_exc!r}\n")
+            _log(plan.log_file if plan else hdir / "updater.log", f"helper failed: {exc!r}")
+        except Exception as le:
+            sys.stderr.write(f"Cannot write updater failure log: {le!r}\n")
         return 1
     finally:
-        if owns_plan_file:
-            plan_path.unlink(missing_ok=True)
-
+        if owns or plan is not None:
+            pp.unlink(missing_ok=True)
     return 0
 
 

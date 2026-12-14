@@ -4,10 +4,8 @@ from pathlib import Path
 import pytest
 
 import app.config as config_module
-from app.gui.config.session import ConfigEditSession
-from app.gui.config.validation import validate_globals, validate_users
+from app.gui.config.persistence import ConfigEditSession, FieldPath, RawValue, validate_globals, validate_users
 from app.schemas import PurchaseChargeConfig, PurchaseMaxChargeConfig, WplaceCredentials
-from app.schemas.fields import FieldPath, RawValue
 
 
 def _user(identifier: str, *, token: str = "cookie-value") -> dict[str, RawValue]:  # noqa: S107

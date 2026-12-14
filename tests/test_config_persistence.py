@@ -10,11 +10,8 @@ from uuid import UUID, uuid4
 import pytest
 
 import app.config as config_module
-import app.template_store as store
 from app.config import GlobalConfig, UsersConfig
-from app.gui.config.persistence import SaveRequest, SaveResult, save_session
-from app.gui.config.session import ConfigEditSession
-from app.gui.config.validation import validate_users
+from app.gui.config.persistence import ConfigEditSession, SaveRequest, SaveResult, save_session, validate_users
 
 
 @pytest.fixture(autouse=True)
@@ -395,7 +392,7 @@ def test_later_import_failure_rolls_back_all_attempted_targets(
     templates_dir.mkdir()
     first_target = templates_dir / "first.png"
     first_id, second_id = uuid4(), uuid4()
-    monkeypatch.setattr(store, "uuid4", iter((first_id, second_id)).__next__)
+    monkeypatch.setattr(config_module, "uuid4", iter((first_id, second_id)).__next__)
     second_target = templates_dir / f"{second_id}.png"
     original = b"original first template"
     first_target.write_bytes(original)
@@ -562,7 +559,7 @@ def test_import_rejects_occupied_uuid(tmp_path: Path, entry_kind: str, monkeypat
     source = tmp_path / "source.png"
     source.write_bytes(image)
     occupied = uuid4()
-    monkeypatch.setattr(store, "uuid4", lambda: occupied)
+    monkeypatch.setattr(config_module, "uuid4", lambda: occupied)
     target = templates_dir / f"{occupied}.png"
     original = _png(1, 1)
     if entry_kind == "file":
@@ -844,31 +841,33 @@ def test_migration_failure_keeps_original_config(tmp_path: Path, monkeypatch: py
 def test_split_only_writes_missing_sections(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing: str | None
 ) -> None:
-    import app.config_storage as storage
-
     settings = tmp_path / "global.json"
     users = tmp_path / "users.json"
     legacy = tmp_path / "config.json"
     raw = {"language": "en_US", "unknown": 1, "users": [{"credentials": {"token": " draft "}}]}
     legacy.write_text(json.dumps(raw), encoding="utf-8")
-    monkeypatch.setattr(storage, "GLOBAL_CONFIG_FILE", settings)
-    monkeypatch.setattr(storage, "USERS_CONFIG_FILE", users)
+    monkeypatch.setattr(config_module, "GLOBAL_CONFIG_FILE", settings)
+    monkeypatch.setattr(config_module, "USERS_CONFIG_FILE", users)
     if existing is not None:
         (tmp_path / existing).write_text("{}", encoding="utf-8")
-    storage.migrate_legacy_config()
+    config_module.migrate_legacy_config()
     assert set(tmp_path.iterdir()) == {settings, users, legacy}
     if existing == settings.name:
-        assert storage.read_document(settings) == {}
+        assert config_module.read_document(settings) == {}
     else:
-        assert storage.read_document(settings) == {"language": "en_US", "unknown": 1, "$schema": ".global.schema.json"}
+        assert config_module.read_document(settings) == {
+            "language": "en_US",
+            "unknown": 1,
+            "$schema": ".global.schema.json",
+        }
     if existing == users.name:
-        assert storage.read_document(users) == {}
+        assert config_module.read_document(users) == {}
     else:
-        assert storage.read_document(users)["users"] == raw["users"]
+        assert config_module.read_document(users)["users"] == raw["users"]
     users.write_text('{"users": []}', encoding="utf-8")
-    storage.migrate_legacy_config()
-    assert storage.read_document(users) == {"users": []}
-    assert storage.read_document(legacy) == raw
+    config_module.migrate_legacy_config()
+    assert config_module.read_document(users) == {"users": []}
+    assert config_module.read_document(legacy) == raw
 
 
 def test_partial_save_retries_only_settings(tmp_path: Path) -> None:

@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT))
 from packaging.version import Version
 from pydantic import Field, ValidationError, model_validator
 
-from app.update.model import STABLE_VERSION, ReleaseAssetSpec, ReleaseCompatibility, UpdateManifest
+from app.update import STABLE_VERSION, ReleaseAssetSpec, ReleaseCompatibility, UpdateManifest
 from app.version import UPDATER_PROTOCOL
 
 BASELINE = Version("0.2.0")

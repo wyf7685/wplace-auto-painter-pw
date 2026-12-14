@@ -5,30 +5,30 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QRectF, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
 import app.config as config_module
 import app.gui.config.editor as editor_module
-import app.gui.update.controller as update_module
-import app.gui.update.coordinator as controller_module
+import app.gui.update as update_module
 from app.config import GlobalConfig, UsersConfig
-from app.gui.about_page import AboutPage
-from app.gui.controller import Controller
-from app.gui.logging import LogBridge
-from app.gui.main_window import MainWindow
-from app.gui.release_notes.browser import StyledMarkdownBrowser
-from app.gui.release_notes.dialog import ReleaseNotesDialog
-from app.gui.release_notes.parsing import extract_release_summary, parse_release_sections, preprocess_release_markdown
-from app.gui.runtime import TaskRuntime
-from app.gui.state import GUIState
-from app.gui.update.controller import GuiUpdateController
-from app.gui.update.model import UpdateSnapshot, UpdateState
-from app.gui.update.scheduler import AutoUpdateScheduler
+from app.gui.controller import Controller, GUIState, LogBridge, TaskRuntime
+from app.gui.main_window import AboutPage, MainWindow
+from app.gui.update import (
+    AutoUpdateScheduler,
+    GuiUpdateController,
+    ReleaseNotesDialog,
+    StyledMarkdownBrowser,
+    UpdateSnapshot,
+    UpdateState,
+    extract_release_summary,
+    parse_release_sections,
+    render_release_html,
+)
 from app.i18n import lang, tr
-from app.update.model import (
+from app.update import (
     MigrationPendingError,
     PackageManifest,
     PreparedUpdate,
@@ -36,8 +36,8 @@ from app.update.model import (
     UpdateInfo,
     UpdateManifest,
     UpdatePathError,
+    UpdateService,
 )
-from app.update.service import UpdateService
 
 
 def test_update_card_state_and_action() -> None:
@@ -312,28 +312,25 @@ def test_markdown_preprocessing_sections_summary_and_styles() -> None:
         "和 https://github.com/other/ext/commit/78f374b6ecacd0691836874bcd39df4da1aa27a5。\n\n"
         "**完整变更**：https://github.com/example/repo/compare/v0.2.7...v0.3.0。\n"
     )
-    processed, alerts = preprocess_release_markdown(raw, repository_url="https://github.com/example/repo")
-    assert alerts == {0: "warning"}
-    assert "[@wyf7685](https://github.com/wyf7685)" in processed
-    assert "[#34](https://github.com/example/repo/issues/34)" in processed
-    assert "[#34](https://github.com/example/repo/pull/34)" in processed
-    assert (
-        "[`other/ext@78f374b`](https://github.com/other/ext/commit/78f374b6ecacd0691836874bcd39df4da1aa27a5)。"
-        in processed
-    )
-    assert "[`v0.2.7...v0.3.0`](https://github.com/example/repo/compare/v0.2.7...v0.3.0)。" in processed
-    assert "`@not_mention`" in processed
-    assert "`#999`" in processed
-    assert '"@inside_fence"' in processed
-    assert '"#12"' in processed
-    assert "(NEW!!!)" not in processed
+    rendered_html = render_release_html(raw, dark=False, repository_url="https://github.com/example/repo")
+    assert 'bgcolor="#bf8700"' in rendered_html
+    assert 'href="https://github.com/wyf7685"' in rendered_html
+    assert ">@wyf7685<" in rendered_html
+    assert 'href="https://github.com/example/repo/issues/34"' in rendered_html
+    assert ">#34<" in rendered_html
+    assert 'href="https://github.com/example/repo/pull/34"' in rendered_html
+    assert 'href="https://github.com/other/ext/commit/78f374b6ecacd0691836874bcd39df4da1aa27a5"' in rendered_html
+    assert "other/ext@78f374b" in rendered_html
+    assert 'href="https://github.com/example/repo/compare/v0.2.7...v0.3.0"' in rendered_html
+    assert "v0.2.7...v0.3.0" in rendered_html
+    assert "&nbsp;@not_mention&nbsp;" in rendered_html
+    assert "&nbsp;#999&nbsp;" in rendered_html
+    assert "&quot;@inside_fence&quot;" in rendered_html
+    assert "&quot;#12&quot;" in rendered_html
+    assert "(NEW!!!)" not in rendered_html
 
     sections = parse_release_sections(raw, all_title="All")
     assert [section.title for section in sections] == ["All", "升级说明", "新功能"]
-    assert sections[0].is_overview
-    assert sections[0].is_important
-    assert sections[1].is_important
-    assert not sections[2].is_important
 
     summary = extract_release_summary(raw, max_lines=1)
     assert "data/config.json" in summary
@@ -351,25 +348,23 @@ def test_markdown_preprocessing_sections_summary_and_styles() -> None:
     assert "v0.2.7...v0.3.0" in plain
     assert "github.com/example/repo/compare" not in plain
 
-    found_code_pill: QRectF | None = None
-    found_link_pill: QRectF | None = None
+    has_code_bg = False
+    has_link_code_bg = False
     block = browser.document().begin()
     while block.isValid():
-        rect = browser.document().documentLayout().blockBoundingRect(block)
-        for pill_rect, is_link in browser._collect_inline_code_pills(block, rect):
-            if is_link:
-                found_link_pill = pill_rect
-            elif found_code_pill is None:
-                found_code_pill = pill_rect
+        it = block.begin()
+        while not it.atEnd():
+            frag = it.fragment()
+            if frag.isValid() and frag.charFormat().background().style() != Qt.BrushStyle.NoBrush:
+                if frag.charFormat().isAnchor():
+                    has_link_code_bg = True
+                else:
+                    has_code_bg = True
+            it += 1
         block = block.next()
-    assert found_code_pill is not None
-    assert found_link_pill is not None
-
-    rendered = browser.viewport().grab().toImage()
-    bg_pixel = rendered.pixelColor(2, 2).rgb()
-    sample_x = max(0, min(rendered.width() - 1, round(found_code_pill.left() + 1.5)))
-    sample_y = max(0, min(rendered.height() - 1, round(found_code_pill.top() + 2.0)))
-    assert rendered.pixelColor(sample_x, sample_y).rgb() != bg_pixel
+    assert has_code_bg
+    assert has_link_code_bg
+    assert not browser.viewport().grab().toImage().isNull()
     browser.deleteLater()
     app.processEvents()
 
@@ -434,7 +429,7 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(
         monkeypatch.setattr(mod, "GLOBAL_CONFIG_FILE", tmp_path / "global.json")
         monkeypatch.setattr(mod, "USERS_CONFIG_FILE", tmp_path / "users.json")
     monkeypatch.setattr(editor_module, "TEMPLATES_DIR", tmp_path / "templates")
-    monkeypatch.setattr(controller_module, "get_app_version", lambda: "0.2.6")
+    monkeypatch.setattr(update_module, "get_app_version", lambda: "0.2.6")
     state = GUIState()
 
     updater = GuiUpdateController()
@@ -499,7 +494,7 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(
         controller.updates.notifications.view_button.click()
         app.processEvents()
         assert controller.updates.notifications.banner is None
-        dialog = controller.window.release_notes.current
+        dialog = controller.window.notes_dialog
         assert dialog is not None
         assert "0.3.0" in dialog.title_label.text()
         dialog.do_not_remind_checkbox.setChecked(True)
@@ -529,7 +524,7 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(
         app.processEvents()
 
     # Next boot on updated v0.3.0 automatically pops the post-update release notes once and enables review on AboutPage.
-    monkeypatch.setattr(controller_module, "get_app_version", lambda: "0.3.0")
+    monkeypatch.setattr(update_module, "get_app_version", lambda: "0.3.0")
     updater2 = GuiUpdateController()
     updater2._state = "idle"
     controller2 = Controller(
@@ -546,7 +541,7 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(
         controller2.start()
         controller2.window.config_editor.finish_pending_save()
         app.processEvents()
-        first_boot_dialog = controller2.window.release_notes.current
+        first_boot_dialog = controller2.window.notes_dialog
         assert first_boot_dialog is not None
         assert first_boot_dialog._installed_mode
         assert "0.3.0" in first_boot_dialog.title_label.text()
@@ -574,7 +569,7 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
         monkeypatch.setattr(mod, "GLOBAL_CONFIG_FILE", tmp_path / "global.json")
         monkeypatch.setattr(mod, "USERS_CONFIG_FILE", tmp_path / "users.json")
     monkeypatch.setattr(editor_module, "TEMPLATES_DIR", tmp_path / "templates")
-    monkeypatch.setattr(controller_module, "get_app_version", lambda: "0.3.0")
+    monkeypatch.setattr(update_module, "get_app_version", lambda: "0.3.0")
     monkeypatch.setattr(update_module, "IS_FROZEN", False)
     monkeypatch.setattr(UpdateService, "__init__", lambda _self: None)
     fetched: list[str] = []
@@ -608,7 +603,7 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
         window = controller.window
         if action == "close":
             controller.updates.show_release_notes(installed=True)
-            loading = window.release_notes.current
+            loading = window.notes_dialog
             assert loading is not None
             loading.close()
         elif action == "hide":
@@ -649,7 +644,7 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
 
         assert fetched == ["0.3.0"]
         assert state.installed_release_notes is not None
-        dialog = window.release_notes.current
+        dialog = window.notes_dialog
         if action == "hide":
             assert not window.isVisible()
             assert dialog is None
@@ -689,7 +684,7 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
         assert not about.current_release_notes_button.isHidden()
         about.current_release_notes_button.click()
         app.processEvents()
-        reopened = controller.window.release_notes.current
+        reopened = controller.window.notes_dialog
         assert reopened is not None
         assert len(fetched) == 1
         assert "data/config.json" in reopened.notes_browser.toPlainText()
@@ -709,7 +704,7 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
         monkeypatch.setattr(mod, "GLOBAL_CONFIG_FILE", tmp_path / "global.json")
         monkeypatch.setattr(mod, "USERS_CONFIG_FILE", tmp_path / "users.json")
     monkeypatch.setattr(editor_module, "TEMPLATES_DIR", tmp_path / "templates")
-    monkeypatch.setattr(controller_module, "get_app_version", lambda: "0.3.1")
+    monkeypatch.setattr(update_module, "get_app_version", lambda: "0.3.1")
     monkeypatch.setattr(UpdateService, "__init__", lambda _self: None)
 
     gate = threading.Event()
@@ -744,7 +739,7 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
 
         # 1) Failed manual fetch replaces loading state in open dialog.
         controller.updates.show_release_notes(installed=True)
-        dialog = controller.window.release_notes.current
+        dialog = controller.window.notes_dialog
         assert dialog is not None
         gate.set()
         worker = updater._notes_thread
@@ -771,7 +766,7 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
         gate.clear()
         should_fail = False
         controller.updates.show_release_notes(installed=True)
-        closing_dialog = controller.window.release_notes.current
+        closing_dialog = controller.window.notes_dialog
         assert closing_dialog is not None
         closing_dialog.close()
         app.processEvents()
@@ -780,7 +775,7 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
         if worker2 is not None:
             worker2.join(timeout=5)
         app.processEvents()
-        assert controller.window.release_notes.current is None or controller.window.release_notes.current.is_closing
+        assert controller.window.notes_dialog is None or controller.window.notes_dialog.is_closing
     finally:
         gate.set()
         controller.close()

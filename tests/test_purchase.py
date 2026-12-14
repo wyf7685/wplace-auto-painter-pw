@@ -6,10 +6,10 @@ lazy from collections.abc import AsyncGenerator
 
 import pytest
 
-import app.wplace.purchase as purchase_module
+import app.wplace.paint as purchase_module
 from app.exception import FetchFailed, TokenExpired
 from app.schemas import PurchaseMaxChargeConfig, WplaceUserInfo
-from app.wplace.purchase import WPLACE_APP_URL, WPLACE_PURCHASE_API_URL, _post_purchase
+from app.wplace.paint import WPLACE_APP_URL, WPLACE_PURCHASE_API_URL, _post_purchase
 lazy from app.wplace.page import UserContext
 
 

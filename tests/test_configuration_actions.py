@@ -2,9 +2,8 @@ from collections.abc import Callable
 
 import pytest
 
-from app.gui.config.persistence import SaveIntent, SaveResult
-from app.gui.config.validation import ValidationIssue
-from app.gui.configuration_actions import ConfigurationActions, Confirmation
+from app.gui.config.persistence import SaveIntent, SaveResult, ValidationIssue
+from app.gui.controller import ConfigurationActions, Confirmation
 
 FAILURE = SaveResult((ValidationIssue(None, (), "Cannot save"),))
 
