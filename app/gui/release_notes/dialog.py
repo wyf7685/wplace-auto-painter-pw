@@ -5,7 +5,7 @@ lazy from collections.abc import Callable
 from PySide6.QtCore import Signal
 from qfluentwidgets import MessageBoxBase
 lazy from PySide6.QtCore import Qt, QUrl
-lazy from PySide6.QtGui import QCloseEvent, QDesktopServices
+lazy from PySide6.QtGui import QCloseEvent
 lazy from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QWidget
 lazy from qfluentwidgets import (
     BodyLabel,
@@ -25,13 +25,24 @@ lazy from qfluentwidgets import (
 lazy from app.const import REPOSITORY_RELEASES_URL
 lazy from app.i18n import tr
 
-lazy from ..update import UPDATE_BUTTON_ACTION_MAP, UpdateSnapshot, UpdateState, download_percent, is_intermediate
-lazy from .browser import StyledMarkdownBrowser
+lazy from ..update import (
+    ACTIONABLE_UPDATE_STATES,
+    UPDATE_BUTTON_ACTION_MAP,
+    UpdateSnapshot,
+    UpdateState,
+    download_percent,
+    is_intermediate,
+)
+lazy from .browser import StyledMarkdownBrowser, is_safe_https_url, open_safe_https_url
 lazy from .parsing import ReleaseSection, parse_release_sections
 
 
+def _safe_release_url(url: str) -> str:
+    return url if url and is_safe_https_url(QUrl(url)) else REPOSITORY_RELEASES_URL
+
+
 class ReleaseNotesDialog(MessageBoxBase):
-    """Fluent release notes dialog with top segmented tabs, full-width Markdown view, and compact footer."""
+    """Fluent release notes dialog with top segmented tabs, Markdown view, and compact footer."""
 
     dismissal_changed = Signal(str, bool)
 
@@ -48,12 +59,12 @@ class ReleaseNotesDialog(MessageBoxBase):
         on_update: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(parent)
-        self._version = version
+        self._version = ""
         self._dismissed_version: str | None = None
-        self._release_notes = release_notes
+        self._release_notes = ""
         self._state: UpdateState = state
         self._latest_version = latest_version
-        self._release_url = release_url or REPOSITORY_RELEASES_URL
+        self._release_url = _safe_release_url(release_url)
         self._installed_mode = installed_mode
         self._on_update = on_update
         self._is_closing = False
@@ -161,7 +172,7 @@ class ReleaseNotesDialog(MessageBoxBase):
         self.status_label.setStyleSheet(f"color: {muted}; background: transparent;")
 
     def _open_release_url(self) -> None:
-        QDesktopServices.openUrl(QUrl(self._release_url))
+        open_safe_https_url(self._release_url)
 
     def _on_do_not_remind_toggled(self, checked: bool) -> None:
         if self._version and not self._installed_mode:
@@ -170,7 +181,7 @@ class ReleaseNotesDialog(MessageBoxBase):
     def set_dismissed_version(self, version: str | None) -> None:
         self._dismissed_version = version
         self.do_not_remind_checkbox.blockSignals(True)
-        self.do_not_remind_checkbox.setChecked(version == self._version)
+        self.do_not_remind_checkbox.setChecked(bool(self._version) and version == self._version)
         self.do_not_remind_checkbox.blockSignals(False)
 
     @property
@@ -198,8 +209,7 @@ class ReleaseNotesDialog(MessageBoxBase):
     def select_section(self, index: int) -> None:
         if not (0 <= index < len(self._sections)):
             return
-        route_key = f"section-{index}"
-        self.section_tabs.setCurrentItem(route_key)
+        self.section_tabs.setCurrentItem(f"section-{index}")
         self.notes_browser.set_markdown(
             self._sections[index].markdown,
             empty_placeholder=tr("update.release_notes.empty"),
@@ -207,17 +217,17 @@ class ReleaseNotesDialog(MessageBoxBase):
         self.notes_browser.verticalScrollBar().setValue(0)
 
     def _on_primary_clicked(self) -> None:
-        if self._installed_mode or self._on_update is None or self._state not in {"available", "ready"}:
+        if self._installed_mode or self._on_update is None or self._state not in {"available", "ready", "error"}:
             self.accept()
             return
-        if self._state == "available":
+        if self._state in {"available", "error"}:
             self._on_update()
             return
         self.accept()
         self._on_update()
 
     def _clear_section_tabs(self) -> None:
-        # QFluentWidgets Pivot.clear() calls global qrouter.remove(), which touches unrelated deleted StackedWidgets.
+        # QFluentWidgets Pivot.clear() touches global qrouter entries for unrelated widgets.
         self.section_tabs.slideAni.stop()
         for item in self.section_tabs.items.values():
             self.section_tabs.hBoxLayout.removeWidget(item)
@@ -239,29 +249,31 @@ class ReleaseNotesDialog(MessageBoxBase):
                 onClick=lambda _checked=False, row=idx: self.select_section(row),
             )
 
-        has_tabs = len(self._sections) > 1
-        self.section_tabs.setVisible(has_tabs)
+        self.section_tabs.setVisible(len(self._sections) > 1)
         if self._sections:
             self.select_section(0)
         else:
-            self.notes_browser.set_markdown(
-                release_notes,
-                empty_placeholder=tr("update.release_notes.empty"),
-            )
+            self.notes_browser.set_markdown(release_notes, empty_placeholder=tr("update.release_notes.empty"))
             self.notes_browser.verticalScrollBar().setValue(0)
 
-    def _sync_bridge_banner(self) -> bool:
+    def _sync_bridge_banner(self, percent: int = 0) -> bool:
         intermediate = (
             not self._installed_mode
             and is_intermediate(self._version, self._latest_version)
-            and self._state in {"available", "downloading", "ready", "applying"}
+            and self._state in ACTIONABLE_UPDATE_STATES
         )
         if not intermediate:
             self._bridge_banner.hide()
             self._bridge_text_label.clear()
             return False
-        content_key = f"update.intermediate.{self._state}"
-        self._bridge_text_label.setText(tr(content_key, version=self._version, latest=self._latest_version, percent=0))
+        self._bridge_text_label.setText(
+            tr(
+                f"update.intermediate.{self._state}",
+                version=self._version,
+                latest=self._latest_version,
+                percent=percent,
+            )
+        )
         self._bridge_banner.show()
         return True
 
@@ -281,7 +293,7 @@ class ReleaseNotesDialog(MessageBoxBase):
         self._version = version
         self._release_notes = release_notes
         self._latest_version = latest_version
-        self._release_url = release_url or REPOSITORY_RELEASES_URL
+        self._release_url = _safe_release_url(release_url)
         self._installed_mode = installed_mode
         self._on_update = None if installed_mode else (on_update if on_update is not None else self._on_update)
 
@@ -292,51 +304,46 @@ class ReleaseNotesDialog(MessageBoxBase):
 
         if notes_changed:
             self._rebuild_sections(release_notes)
-
         self._sync_state_controls()
 
     def set_update_state(self, snapshot: UpdateSnapshot) -> None:
         if self._installed_mode:
             return
-        state, version = snapshot.state, snapshot.version
-        release_notes, latest_version = snapshot.release_notes, snapshot.latest_version
-        if version and version != self._version:
+        if snapshot.version and snapshot.version != self._version:
             self.set_content(
-                state=state,
-                version=version,
-                release_notes=release_notes,
-                latest_version=latest_version,
+                state=snapshot.state,
+                version=snapshot.version,
+                release_notes=snapshot.release_notes,
+                latest_version=snapshot.latest_version,
                 release_url=snapshot.release_url,
                 installed_mode=False,
             )
             return
-        self._state = state
-        if latest_version or state not in {"available", "downloading", "ready", "applying"}:
-            self._latest_version = latest_version
+        self._state = snapshot.state
+        if snapshot.latest_version or snapshot.state not in ACTIONABLE_UPDATE_STATES:
+            self._latest_version = snapshot.latest_version
         if snapshot.release_url:
-            self._release_url = snapshot.release_url
-        if release_notes and release_notes != self._release_notes:
-            self._release_notes = release_notes
-            self._rebuild_sections(release_notes)
+            self._release_url = _safe_release_url(snapshot.release_url)
+        if snapshot.release_notes and snapshot.release_notes != self._release_notes:
+            self._release_notes = snapshot.release_notes
+            self._rebuild_sections(snapshot.release_notes)
         self._sync_state_controls()
 
     def _sync_state_controls(self) -> None:
         has_bridge_banner = self._sync_bridge_banner()
-        actionable = (
+        can_act = (
             not self._installed_mode
             and self._on_update is not None
-            and self._state in {"available", "downloading", "ready", "applying"}
+            and (self._state in ACTIONABLE_UPDATE_STATES or (self._state == "error" and bool(self._version)))
         )
-
         is_downloading = not self._installed_mode and self._state == "downloading"
         self.progress_bar.setVisible(is_downloading)
         if is_downloading:
             self.progress_bar.setValue(0)
 
-        show_dismiss = not self._installed_mode and bool(self._version) and actionable and not is_downloading
+        show_dismiss = not self._installed_mode and bool(self._version) and can_act and not is_downloading
         self.do_not_remind_checkbox.setVisible(show_dismiss)
-        if show_dismiss:
-            self.set_dismissed_version(self._dismissed_version)
+        self.set_dismissed_version(self._dismissed_version)
 
         if self._installed_mode:
             self.status_label.setText(tr("update.state.current"))
@@ -348,11 +355,12 @@ class ReleaseNotesDialog(MessageBoxBase):
             self.status_label.clear()
             self.status_label.hide()
         else:
-            state_key = f"update.state.{self._state}"
-            self.status_label.setText(tr(state_key, version=self._version, latest=self._latest_version, percent=0))
+            self.status_label.setText(
+                tr(f"update.state.{self._state}", version=self._version, latest=self._latest_version, percent=0)
+            )
             self.status_label.show()
 
-        if not actionable:
+        if not can_act:
             self.cancelButton.hide()
             self.yesButton.setText(tr("update.release_notes.close"))
             self.yesButton.setEnabled(True)
@@ -362,23 +370,13 @@ class ReleaseNotesDialog(MessageBoxBase):
         self.cancelButton.setText(tr("update.release_notes.later"))
         action_key = f"update.action.{UPDATE_BUTTON_ACTION_MAP[self._state]}"
         self.yesButton.setText(tr(action_key, version=self._version))
-        self.yesButton.setEnabled(self._state in {"available", "ready"})
+        self.yesButton.setEnabled(self._state in {"available", "ready", "error"})
 
     def set_update_progress(self, downloaded: int, total: int) -> None:
         if self._installed_mode or self._state != "downloading":
             return
         percent = download_percent(downloaded, total)
-        intermediate = is_intermediate(self._version, self._latest_version)
-        if intermediate:
-            self._bridge_text_label.setText(
-                tr(
-                    "update.intermediate.downloading",
-                    version=self._version,
-                    latest=self._latest_version,
-                    percent=percent,
-                )
-            )
-            self._bridge_banner.show()
+        self._sync_bridge_banner(percent=percent)
         self.do_not_remind_checkbox.hide()
         self.status_label.setText(tr("update.state.downloading", version=self._version, percent=percent))
         self.status_label.show()

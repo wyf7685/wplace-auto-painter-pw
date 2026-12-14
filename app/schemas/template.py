@@ -1,7 +1,7 @@
 from typing import Annotated
 lazy from pathlib import Path, PureWindowsPath
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 lazy from bot7685_ext.wplace import template_dimensions
 
 lazy from app.const import TEMPLATES_DIR
@@ -10,7 +10,18 @@ from .fields import FieldKind, FieldMetadata
 lazy from .coords import WplacePixelCoords
 
 
+def validate_area_box(area: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+    x, y, w, h = area
+    if x < 0 or y < 0:
+        raise ValueError("selected_area x/y must be >= 0")
+    if w <= 0 or h <= 0:
+        raise ValueError("selected_area width/height must be > 0")
+    return area
+
+
 class TemplateConfig(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     file_id: Annotated[str, FieldMetadata(draft_default="")] = Field(
         description="Stored template image identifier, managed by the importer"
     )
@@ -73,12 +84,7 @@ class CroppedTemplateConfig(TemplateConfig):
     @field_validator("selected")
     @classmethod
     def validate_selected(cls, value: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
-        x, y, w, h = value
-        if x < 0 or y < 0:
-            raise ValueError("selected_area x/y must be >= 0")
-        if w <= 0 or h <= 0:
-            raise ValueError("selected_area width/height must be > 0")
-        return value
+        return validate_area_box(value)
 
     @model_validator(mode="after")
     def clip_selected(self) -> CroppedTemplateConfig:
@@ -102,5 +108,4 @@ class CroppedTemplateConfig(TemplateConfig):
     def crop(self, selected: tuple[int, int, int, int]) -> CroppedTemplateConfig:
         x0, y0, _, _ = self.selected
         x1, y1, w, h = selected
-        x, y = x0 + x1, y0 + y1
-        return super().crop((x, y, w, h))
+        return super().crop((x0 + x1, y0 + y1, w, h))

@@ -67,17 +67,18 @@ async def process_purchase(context: UserContext, user_info: WplaceUserInfo) -> b
     if cfg.auto_purchase is None:
         return False
 
+    log = getattr(context, "log", None)
+    info_log = log.info if log is not None else logger.opt(colors=True).info
+
     match cfg.auto_purchase:
         case PurchaseMaxChargeConfig(target_max=target, retain_droplets=retain):
             if target is not None and user_info.charges.max >= target:
                 return False
-
             max_amount = (user_info.droplets - retain) // 500
             amount = min((target - user_info.charges.max) // 5, max_amount) if target is not None else max_amount
             if amount <= 0:
                 return False
-
-            logger.opt(colors=True).info(
+            info_log(
                 "Auto-purchasing max charges: "
                 f"current_max=<y>{user_info.charges.max}</>, target_max=<y>{target}</>, amount=<y>{amount}</>"
             )
@@ -88,10 +89,7 @@ async def process_purchase(context: UserContext, user_info: WplaceUserInfo) -> b
             amount = (user_info.droplets - retain) // 500
             if amount <= 0:
                 return False
-
-            logger.opt(colors=True).info(
-                f"Auto-purchasing charges: current=<y>{user_info.charges.count:.2f}</>, amount=<y>{amount}</>"
-            )
+            info_log(f"Auto-purchasing charges: current=<y>{user_info.charges.count:.2f}</>, amount=<y>{amount}</>")
             await _post_purchase(context, "charges", amount)
             return True
 

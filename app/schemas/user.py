@@ -1,11 +1,11 @@
 lazy from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, SecretStr, ValidationInfo, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationInfo, field_validator
 lazy from bot7685_ext.wplace.consts import ALL_COLORS, COLORS_ID, ColorName
 lazy from playwright._impl._api_structures import SetCookieParam
 
 from .fields import FieldKind, FieldMetadata
-lazy from .template import TemplateConfig
+lazy from .template import TemplateConfig, validate_area_box
 
 
 def _construct_pw_cookie(name: str, value: str) -> SetCookieParam:
@@ -21,6 +21,8 @@ def _construct_pw_cookie(name: str, value: str) -> SetCookieParam:
 
 
 class WplaceCredentials(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     token: Annotated[SecretStr, FieldMetadata(FieldKind.MULTILINE, draft_default="")] = Field(
         description="WPlace cookie 'j' value"
     )
@@ -43,12 +45,16 @@ class WplaceCredentials(BaseModel):
 
 
 class PurchaseMaxChargeConfig(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     type: Literal["max_charges"]
     target_max: int | None = Field(default=None, ge=0)
     retain_droplets: int = Field(default=0, ge=0)
 
 
 class PurchaseChargeConfig(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     type: Literal["charges"]
     retain_droplets: int = Field(default=0, ge=0)
 
@@ -57,6 +63,8 @@ type PurchaseConfig = PurchaseMaxChargeConfig | PurchaseChargeConfig
 
 
 class UserConfig(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     identifier: Annotated[str, FieldMetadata(draft_default="user-1")] = Field(
         description="User identifier, for logging purposes"
     )
@@ -101,14 +109,7 @@ class UserConfig(BaseModel):
     @field_validator("selected_area")
     @classmethod
     def validate_selected_area(cls, value: tuple[int, int, int, int] | None) -> tuple[int, int, int, int] | None:
-        if value is None:
-            return value
-        x, y, w, h = value
-        if x < 0 or y < 0:
-            raise ValueError("selected_area x/y must be >= 0")
-        if w <= 0 or h <= 0:
-            raise ValueError("selected_area width/height must be > 0")
-        return value
+        return None if value is None else validate_area_box(value)
 
     @field_validator("max_paint_charges")
     @classmethod

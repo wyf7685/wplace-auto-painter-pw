@@ -1,0 +1,198 @@
+"""Preflight configuration saves, publish immutable templates, then commit the configuration."""
+
+from dataclasses import dataclass
+from typing import Literal
+lazy from pathlib import Path
+
+lazy from app.config import UsersConfig, users_lock
+lazy from app.i18n import tr
+lazy from app.log import logger
+lazy from app.template_store import TemplatePlan, TemplateSaveError, TemplateTransaction, image_dimensions, read_image
+
+lazy from .session import ConfigEditSession, SaveSnapshot, UserDraft, sync_user_credentials
+lazy from .validation import ValidationIssue, validate_globals, validate_users
+
+type Section = Literal["global", "users"]
+type SaveIntent = Literal["global", "users", "all", "start"]
+
+__all__ = ["SaveIntent", "SaveRequest", "SaveResult", "save_session"]
+
+
+@dataclass(frozen=True, slots=True)
+class SaveRequest:
+    intent: SaveIntent
+    write: tuple[Section, ...]
+    runtime_active: bool
+
+    @property
+    def check(self) -> tuple[Section, ...]:
+        return ("global", "users") if self.intent == "start" else self.write
+
+    @classmethod
+    def resolve(cls, session: ConfigEditSession, intent: SaveIntent, *, runtime_active: bool = False) -> SaveRequest:
+        if intent in ("global", "users"):
+            return cls(intent, (intent,), runtime_active)
+        sections: list[Section] = []
+        if session.has_global_changes():
+            sections.append("global")
+        if session.has_users_changes():
+            sections.append("users")
+        return cls(intent, tuple(sections), runtime_active)
+
+
+@dataclass(frozen=True)
+class SaveResult:
+    issues: tuple[ValidationIssue, ...] = ()
+    saved_scopes: frozenset[Section] = frozenset()
+
+    @property
+    def success(self) -> bool:
+        return not self.issues
+
+    @property
+    def error(self) -> str | None:
+        return self.issues[0].message if self.issues else None
+
+
+@dataclass(frozen=True, slots=True)
+class _SavePlan:
+    config: UsersConfig
+    imports: tuple[TemplatePlan, ...]
+
+
+def _source_for(user: UserDraft) -> str:
+    value = user.fields.get(("_template_source",))
+    return value.strip() if isinstance(value, str) and value.strip() else ""
+
+
+def _read_template_image(path: Path, user_key: str) -> tuple[bytes, tuple[int, int]] | ValidationIssue:
+    try:
+        data = read_image(path)
+    except OSError as exc:
+        logger.opt(exception=exc).error("Failed to read template image; user_key={!r}, path={!s}", user_key, path)
+        return ValidationIssue(user_key, ("_template_source",), tr("config.save.template_read_failed"))
+    size = image_dimensions(data)
+    if size is None:
+        return ValidationIssue(user_key, ("_template_source",), tr("config.save.template_invalid"))
+    return data, size
+
+
+def _build_save_plan(snapshot: SaveSnapshot, templates_dir: Path) -> _SavePlan | SaveResult:
+    sources: dict[Path, bytes] = {}
+    imports: list[TemplatePlan] = []
+    dimensions: dict[Path, tuple[int, int]] = {}
+    issues: list[ValidationIssue] = []
+
+    for draft in snapshot.users:
+        source = _source_for(draft)
+        if not source:
+            continue
+        path = Path(source)
+        if path not in sources:
+            loaded = _read_template_image(path, draft.key)
+            if isinstance(loaded, ValidationIssue):
+                issues.append(loaded)
+                continue
+            sources[path], dimensions[path] = loaded
+        plan = TemplatePlan.from_content(templates_dir, draft.key, sources[path])
+        if plan.target.exists(follow_symlinks=False) or plan.target in dimensions:
+            issues.append(ValidationIssue(draft.key, ("_template_source",), tr("config.save.template_import_conflict")))
+            continue
+        imports.append(plan)
+        dimensions[plan.target] = dimensions[path]
+        draft.fields[("template", "file_id")] = plan.target.stem
+
+    if issues:
+        return SaveResult(tuple(issues))
+    validated = validate_users(snapshot)
+    if not validated.success or validated.config is None:
+        return SaveResult(validated.issues or (ValidationIssue(None, (), tr("config.save.validation_failed")),))
+
+    for draft, user in zip(snapshot.users, validated.config.users, strict=True):
+        target = templates_dir / f"{user.template.file_id}.png"
+        if target not in dimensions:
+            loaded = _read_template_image(target, draft.key)
+            if isinstance(loaded, ValidationIssue):
+                issues.append(loaded)
+                continue
+            _, dimensions[target] = loaded
+        if user.selected_area is not None:
+            x, y, _, _ = user.selected_area
+            width, height = dimensions[target]
+            if x >= width or y >= height:
+                issues.append(
+                    ValidationIssue(
+                        draft.key,
+                        ("selected_area",),
+                        tr("config.save.selected_area_no_overlap", width=width, height=height),
+                    )
+                )
+    return SaveResult(tuple(issues)) if issues else _SavePlan(validated.config, tuple(imports))
+
+
+def _save_failure(exc: Exception, rollback_errors: list[str], config_file: Path, saved: SaveResult) -> SaveResult:
+    template = exc.template if isinstance(exc, TemplateSaveError) else None
+    error = exc.error if isinstance(exc, TemplateSaveError) else exc
+    user_key = template.import_user_key if template is not None else None
+    issue_path = ("_template_source",) if template is not None else ()
+    message_key = "config.save.template_stage_failed" if template is not None else "config.save.failed"
+    message = tr(message_key, detail=str(error))
+    if isinstance(error, OSError):
+        logger.opt(exception=error).error(
+            "Configuration save file operation failed; user_key={!r}, config_file={!s}, template_file_id={!r}",
+            user_key,
+            config_file,
+            template.target.stem if template is not None else None,
+        )
+    if rollback_errors:
+        message += " " + tr("config.save.rollback_failed", detail="; ".join(rollback_errors))
+    if saved.saved_scopes:
+        message = tr("config.save.partial") + " " + message
+    return SaveResult((ValidationIssue(user_key, issue_path, message),), saved.saved_scopes)
+
+
+def save_session(
+    snapshot: SaveSnapshot,
+    *,
+    global_file: Path,
+    users_file: Path,
+    templates_dir: Path,
+    request: SaveRequest,
+) -> SaveResult:
+    issues: list[ValidationIssue] = []
+    globals_config = None
+    if "global" in request.check:
+        validated = validate_globals(snapshot)
+        globals_config = validated.config
+        if not validated.success or globals_config is None:
+            issues.extend(validated.issues or (ValidationIssue(None, (), tr("config.save.validation_failed")),))
+
+    saved = SaveResult()
+    if "users" in request.check:
+        if request.intent == "start" and not snapshot.users:
+            issues.append(ValidationIssue(None, (), tr("config.save.no_users")))
+        with users_lock:
+            if request.runtime_active:
+                sync_user_credentials(snapshot.users, UsersConfig.committed_credentials(users_file))
+            plan = _build_save_plan(snapshot, templates_dir)
+            if isinstance(plan, SaveResult):
+                return SaveResult((*issues, *plan.issues))
+            if "users" in request.write and not issues:
+                transaction = TemplateTransaction(templates_dir)
+                try:
+                    with transaction.publish(plan.imports, users_file):
+                        plan.config.save(path=users_file)
+                except Exception as exc:
+                    return _save_failure(exc, transaction.rollback_errors, users_file, saved)
+                saved = SaveResult(saved_scopes=frozenset({"users"}))
+
+    if issues:
+        return SaveResult(tuple(issues))
+    if "global" in request.write and globals_config is not None:
+        try:
+            globals_config.save(path=global_file)
+        except Exception as exc:
+            return _save_failure(exc, [], global_file, saved)
+        saved = SaveResult(saved_scopes=frozenset((*saved.saved_scopes, "global")))
+
+    return saved

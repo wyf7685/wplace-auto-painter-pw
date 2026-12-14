@@ -3,8 +3,9 @@ from typing import Any, ClassVar, Literal
 lazy import contextlib
 lazy from collections import Counter
 lazy from pathlib import Path
+lazy from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.schemas import UserConfig
 from app.schemas.user import WplaceCredentials
@@ -47,6 +48,34 @@ class GlobalConfig(BaseModel):
         default="zh_CN",
         description="Application language code",
     )
+
+    @field_validator("proxy")
+    @classmethod
+    def validate_proxy(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        candidate = value.strip()
+        if not candidate:
+            return None
+        if any(ord(ch) < 0x20 or ch.isspace() for ch in candidate):
+            raise ValueError("invalid proxy URL")
+        if "://" in candidate:
+            parsed = urlsplit(candidate)
+            allowed = {"http", "https", "socks", "socks4", "socks4a", "socks5", "socks5h"}
+            try:
+                port = parsed.port
+            except ValueError as exc:
+                raise ValueError("invalid proxy port") from exc
+            if (
+                parsed.scheme.lower() not in allowed
+                or not parsed.hostname
+                or (port is not None and not (1 <= port <= 65535))
+                or parsed.path not in {"", "/"}
+                or parsed.query
+                or parsed.fragment
+            ):
+                raise ValueError("invalid proxy URL")
+        return candidate
 
     @classmethod
     def load(cls) -> GlobalConfig:

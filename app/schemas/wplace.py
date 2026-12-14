@@ -13,11 +13,11 @@ def alias_generator(name: str) -> str:
 
 
 class Charges(BaseModel):
-    model_config = ConfigDict(frozen=True, alias_generator=alias_generator)
+    model_config = ConfigDict(frozen=True, hide_input_in_errors=True, alias_generator=alias_generator)
 
-    cooldown_ms: int = Field(ge=0)
-    count: float = Field(ge=0, allow_inf_nan=False)
-    max: int = Field(ge=0)
+    cooldown_ms: int = Field(ge=0, le=1_000_000_000)
+    count: float = Field(ge=0, le=1_000_000_000, allow_inf_nan=False)
+    max: int = Field(ge=0, le=1_000_000_000)
 
     def remaining_secs(self) -> float:
         """Seconds until charges are fully replenished."""
@@ -29,7 +29,7 @@ class Charges(BaseModel):
 
 
 class WplaceUserInfo(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="ignore", alias_generator=alias_generator)
+    model_config = ConfigDict(frozen=True, extra="ignore", hide_input_in_errors=True, alias_generator=alias_generator)
 
     charges: Charges
     droplets: int = Field(ge=0)

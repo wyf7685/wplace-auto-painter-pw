@@ -8,8 +8,7 @@ lazy from app.i18n import tr
 
 lazy from ..main_window import MainWindow
 lazy from ..release_notes import extract_release_summary
-lazy from .model import UpdateSnapshot
-lazy from .presentation import is_intermediate
+lazy from .model import UpdateSnapshot, is_intermediate
 
 
 class UpdateNotifications:
@@ -35,22 +34,22 @@ class UpdateNotifications:
         self._notified_version = version
         self.close()
 
-    def defer(self) -> None:
+    def defer(self, *, requeue_active_banner: bool = False) -> None:
         if self.banner is not None:
-            self._pending_version = self._notified_version
+            if requeue_active_banner:
+                self._pending_version = self._notified_version
             self._close_banner()
 
     def update(self, snapshot: UpdateSnapshot, dismissed: str | None) -> None:
         version = snapshot.version
         if snapshot.state != "available" or not version:
             self._pending_version = None
-            if snapshot.state not in {"available", "ready"}:
-                self._close_banner()
+            self._close_banner()
             return
         if version in {self._notified_version, self._pending_version, dismissed}:
             return
         self._pending_version = version
-        if not self.window.isVisible():
+        if not self.window.isVisible() or self.window.isMinimized():
             title, summary = self._message(snapshot)
             self._show_tray_message(f"{title}\n{summary}", QSystemTrayIcon.MessageIcon.Information, 10000)
         self.flush(snapshot, dismissed)

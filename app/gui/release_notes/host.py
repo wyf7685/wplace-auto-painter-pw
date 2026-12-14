@@ -1,6 +1,6 @@
 lazy from collections.abc import Callable
 
-lazy from PySide6.QtWidgets import QWidget
+lazy from PySide6.QtWidgets import QApplication, QWidget
 
 lazy from ..update import UpdateSnapshot
 lazy from .dialog import ReleaseNotesDialog
@@ -26,13 +26,14 @@ class ReleaseNotesHost:
 
     @property
     def blocks_notifications(self) -> bool:
-        # Keep notifications deferred until the closing dialog emits finished.
         return self._current is not None
 
     @property
     def installed_visible(self) -> bool:
+        # MessageBoxBase is an embedded child widget; hiding MainWindow to tray makes isVisible() False
+        # even while the dialog remains mounted and awaiting background fetch results.
         dialog = self._current
-        return bool(dialog is not None and not dialog.is_closing and dialog.isVisible() and dialog.is_installed_mode)
+        return bool(dialog is not None and not dialog.is_closing and dialog.is_installed_mode)
 
     def set_dismissed_version(self, version: str | None) -> None:
         if self._current is not None:
@@ -56,7 +57,7 @@ class ReleaseNotesHost:
     ) -> ReleaseNotesDialog:
         callback = None if installed else self._on_update
         dialog = self._current
-        if dialog is not None and not dialog.is_closing and dialog.isVisible():
+        if dialog is not None and not dialog.is_closing:
             dialog.set_content(
                 state=snapshot.state,
                 version=snapshot.version,
@@ -66,10 +67,12 @@ class ReleaseNotesHost:
                 installed_mode=installed,
                 on_update=callback,
             )
+            dialog.set_dismissed_version(dismissed_version)
             if not installed and snapshot.state == "downloading" and progress is not None:
                 dialog.set_update_progress(*progress)
-            dialog.raise_()
-            dialog.activateWindow()
+            if self._parent.isVisible():
+                dialog.raise_()
+                dialog.activateWindow()
             return dialog
 
         dialog = ReleaseNotesDialog(
@@ -82,17 +85,21 @@ class ReleaseNotesHost:
             installed_mode=installed,
             on_update=callback,
         )
+        dialog.set_dismissed_version(dismissed_version)
         if not installed and snapshot.state == "downloading" and progress is not None:
             dialog.set_update_progress(*progress)
-        dialog.set_dismissed_version(dismissed_version)
         dialog.dismissal_changed.connect(self._on_dismissal)
         self._current = dialog
 
         def cleanup(_result: int) -> None:
-            # A closing dialog can finish after its replacement has opened.
             if self._current is dialog:
                 self._current = None
-                self._on_closed()
+                if (
+                    self._parent.isVisible()
+                    and not self._parent.isMinimized()
+                    and QApplication.activeModalWidget() is None
+                ):
+                    self._on_closed()
             dialog.deleteLater()
 
         dialog.finished.connect(cleanup)

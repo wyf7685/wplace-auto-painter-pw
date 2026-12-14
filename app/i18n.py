@@ -15,15 +15,12 @@ def _load_language(language: LanguageCode) -> Translations:
     locale_file = assets.locales / f"{language}.json"
     if not locale_file.is_file():
         return {}
-
     try:
         loaded = json.loads(locale_file.read_text(encoding="utf-8"))
     except Exception:
         return {}
-
     if not isinstance(loaded, dict):
         return {}
-
     return {key: value for key, value in loaded.items() if isinstance(key, str) and isinstance(value, str)}
 
 
@@ -35,9 +32,6 @@ def field_text_key(path: tuple[str, ...], part: Literal["label", "help", "placeh
 class Lang:
     _translations: ClassVar[dict[LanguageCode, Translations]] = {}
     _current_language: LanguageCode = _DEFAULT_LANGUAGE
-
-    def __init__(self) -> None:
-        raise NotImplementedError
 
     @classmethod
     def _ensure_loaded(cls, language: LanguageCode) -> None:
@@ -80,12 +74,11 @@ class Lang:
         text = self._ensure_key(key)
         if not kwargs:
             return text
-
         try:
             return text.format(**kwargs)
         except Exception:
             return text
 
 
-lang = object.__new__(Lang)
+lang = Lang()
 tr = lang.translate

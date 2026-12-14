@@ -4,7 +4,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 lazy import errno
 lazy import os
-lazy import tempfile
 lazy from collections.abc import Generator
 lazy from contextlib import suppress
 lazy from pathlib import Path
@@ -12,7 +11,10 @@ lazy from uuid import UUID, uuid4
 
 lazy from bot7685_ext.wplace import template_dimensions
 
+lazy from app.config_storage import write_temp_bytes
 lazy from app.log import logger
+
+MAX_TEMPLATE_FILE_BYTES = 32 * 1024 * 1024
 
 
 def is_template_id(name: str) -> bool:
@@ -47,6 +49,9 @@ def prune_orphan_templates(directory: Path, referenced: set[str]) -> None:
 def read_image(path: Path) -> bytes:
     if not path.is_file():
         raise OSError(f"Not a regular template file: {path}")
+    size = path.stat().st_size
+    if size > MAX_TEMPLATE_FILE_BYTES:
+        raise OSError(f"Template file exceeds {MAX_TEMPLATE_FILE_BYTES} bytes: {path}")
     return path.read_bytes()
 
 
@@ -55,9 +60,7 @@ def image_dimensions(data: bytes) -> tuple[int, int] | None:
         width, height = template_dimensions(data)
     except Exception:
         return None
-    if width <= 0 or height <= 0:
-        return None
-    return width, height
+    return (width, height) if width > 0 and height > 0 else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,25 +82,6 @@ def _config_identity(path: Path) -> tuple[int, int] | None:
     return stat.st_dev, stat.st_ino
 
 
-def _write_temp(directory: Path, *, prefix: str, suffix: str, data: bytes) -> Path:
-    fd, name = tempfile.mkstemp(prefix=prefix, suffix=suffix, dir=directory)
-    temporary = Path(name)
-    try:
-        stream = os.fdopen(fd, "wb")
-        fd = -1
-        with stream:
-            stream.write(data)
-            stream.flush()
-    except Exception:
-        if fd >= 0:
-            os.close(fd)
-        with suppress(OSError):
-            temporary.unlink(missing_ok=True)
-        raise
-    else:
-        return temporary
-
-
 def _created_directories(path: Path) -> list[Path]:
     missing: list[Path] = []
     current = path
@@ -108,12 +92,6 @@ def _created_directories(path: Path) -> list[Path]:
             break
         current = parent
     return missing
-
-
-def _remove_empty_directories(directories: list[Path]) -> None:
-    for directory in directories:
-        with suppress(OSError):
-            directory.rmdir()
 
 
 @dataclass(slots=True)
@@ -194,7 +172,7 @@ class TemplateTransaction:
             self.created_directories = _created_directories(self.directory)
             self.directory.mkdir(parents=True, exist_ok=True)
             for template in templates:
-                stage = _write_temp(self.directory, prefix=".template.", suffix=".stage", data=template.data)
+                stage = write_temp_bytes(self.directory, prefix=".template.", suffix=".stage", data=template.data)
                 self.changes.append(TemplateChange(template, stage))
         except Exception as exc:
             raise TemplateSaveError(template, exc) from exc
@@ -223,7 +201,9 @@ class TemplateTransaction:
                 errors.append(f"{target.name}: {exc}")
                 logger.opt(exception=exc).error("Configuration save rollback failed; target={!s}", target)
         self.cleanup()
-        _remove_empty_directories(self.created_directories)
+        for directory in self.created_directories:
+            with suppress(OSError):
+                directory.rmdir()
         return errors
 
     def cleanup(self) -> None:

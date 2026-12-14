@@ -55,6 +55,7 @@ class MainWindow(FluentWindow):
 
         self._tool_rows: list[ToolRowWidget] = []
         self._about_content: AboutPage | None = None
+        self._runtime_state: RuntimeState = "stopped"
         self.release_notes = ReleaseNotesHost(self, on_update, self.dismissal_changed.emit, self.shown.emit)
         self._has_current_release_notes = False
         self._update_state = UpdateSnapshot("idle")
@@ -109,6 +110,7 @@ class MainWindow(FluentWindow):
             on_save=self._on_save,
             on_exit=self._on_exit,
         )
+
         self._tool_rows.append(tool_row)
         return tool_row
 
@@ -125,6 +127,7 @@ class MainWindow(FluentWindow):
             layout.setContentsMargins(0, 0, 0, 0)
             layout.addWidget(content)
             self._about_content = content
+            content.set_runtime_state(self._runtime_state)
             content.set_current_release_notes_available(self._has_current_release_notes)
             content.set_update_state(self._update_state)
             if self._update_progress is not None:
@@ -134,7 +137,10 @@ class MainWindow(FluentWindow):
             self._update_badge.hide()
 
     def set_runtime_state(self, state: RuntimeState) -> None:
+        self._runtime_state = state
         self.config_editor.set_runtime_active(runtime_active(state))
+        if self._about_content is not None:
+            self._about_content.set_runtime_state(state)
         for tool_row in self._tool_rows:
             tool_row.state_changed.emit(state)
 

@@ -1,5 +1,4 @@
 lazy import hashlib
-lazy import json
 lazy import os
 lazy import shutil
 lazy import stat
@@ -10,10 +9,12 @@ lazy import uuid
 lazy import zipfile
 lazy from collections.abc import Callable
 lazy from pathlib import Path, PurePosixPath
+lazy from typing import IO
 
 lazy from packaging.version import Version
 
 lazy from app.config import GlobalConfig, migration_complete
+lazy from app.config_storage import write_document
 lazy from app.const import APP_NAME, INSTALL_DIR, IS_FROZEN, PACKAGE_MANIFEST_FILE, UPDATES_DIR, assets
 lazy from app.utils import subprocess_options
 lazy from app.version import UNKNOWN_VERSION, get_build_info
@@ -26,6 +27,7 @@ lazy from .model import (
     UpdateError,
     UpdateInfo,
     expected_executable_name,
+    is_safe_filename_segment,
 )
 
 type ProgressCallback = Callable[[int, int], None]
@@ -42,43 +44,66 @@ def _proxy_from_config() -> str | None:
 
 
 def _safe_member_path(root: Path, member_name: str) -> Path:
-    if "\\" in member_name:
+    if "\\" in member_name or ":" in member_name or "\x00" in member_name:
         raise UpdateError(f"Archive member uses an invalid separator: {member_name!r}")
 
     member = PurePosixPath(member_name)
-    if member.is_absolute() or not member.parts or any(part in {"", ".", ".."} for part in member.parts):
+    if member.is_absolute() or not member.parts or any(not is_safe_filename_segment(part) for part in member.parts):
         raise UpdateError(f"Unsafe archive member: {member_name!r}")
 
+    resolved_root = root.resolve()
     target = root.joinpath(*member.parts).resolve()
-    try:
-        target.relative_to(root.resolve())
-    except ValueError as exc:
-        raise UpdateError(f"Archive member escapes staging directory: {member_name!r}") from exc
+    if not target.is_relative_to(resolved_root) or target == resolved_root:
+        raise UpdateError(f"Archive member escapes staging directory: {member_name!r}")
     return target
 
 
-def _validate_unpacked_size(total: int, archive_size: int) -> None:
-    maximum = min(MAX_UNPACKED_SIZE, archive_size * MAX_EXPANSION_RATIO)
+def _max_unpacked_bytes(archive_size: int) -> int:
+    return min(MAX_UNPACKED_SIZE, archive_size * MAX_EXPANSION_RATIO)
+
+
+def _validate_unpacked_size(total: int, archive_size: int) -> int:
+    maximum = _max_unpacked_bytes(archive_size)
     if total > maximum:
         raise UpdateError(f"Archive expands beyond the allowed size: {total} > {maximum}")
+    return maximum
+
+
+def _copy_bounded(source: IO[bytes], output: IO[bytes], *, written: int, maximum: int) -> int:
+    while chunk := source.read(CHUNK_SIZE):
+        written += len(chunk)
+        if written > maximum:
+            raise UpdateError(f"Archive expands beyond the allowed size: {written} > {maximum}")
+        output.write(chunk)
+    return written
 
 
 def _extract_zip(archive: Path, destination: Path, archive_size: int) -> None:
     with zipfile.ZipFile(archive) as file:
         infos = file.infolist()
-        _validate_unpacked_size(sum(info.file_size for info in infos), archive_size)
+        maximum = _validate_unpacked_size(sum(info.file_size for info in infos), archive_size)
+        written = 0
+        seen_files: set[str] = set()
         for info in infos:
             target = _safe_member_path(destination, info.filename)
             mode = info.external_attr >> 16
+            file_type = stat.S_IFMT(mode)
             if stat.S_ISLNK(mode):
                 raise UpdateError(f"Archive contains a symbolic link: {info.filename}")
+            if file_type not in {0, stat.S_IFREG, stat.S_IFDIR}:
+                raise UpdateError(f"Archive contains a non-regular entry: {info.filename}")
             if info.is_dir():
                 target.mkdir(parents=True, exist_ok=True)
                 continue
 
+            folded = str(target).casefold()
+            if folded in seen_files:
+                raise UpdateError(f"Archive contains colliding file entries: {info.filename}")
+            seen_files.add(folded)
+
             target.parent.mkdir(parents=True, exist_ok=True)
             with file.open(info) as source, target.open("wb") as output:
-                shutil.copyfileobj(source, output)
+                written = _copy_bounded(source, output, written=written, maximum=maximum)
             if mode and os.name != "nt":
                 target.chmod(mode & 0o777)
 
@@ -86,7 +111,9 @@ def _extract_zip(archive: Path, destination: Path, archive_size: int) -> None:
 def _extract_tar(archive: Path, destination: Path, archive_size: int) -> None:
     with tarfile.open(archive, "r:gz") as file:
         members = file.getmembers()
-        _validate_unpacked_size(sum(member.size for member in members), archive_size)
+        maximum = _validate_unpacked_size(sum(member.size for member in members), archive_size)
+        written = 0
+        seen_files: set[str] = set()
         for member in members:
             target = _safe_member_path(destination, member.name)
             if member.isdir():
@@ -95,12 +122,17 @@ def _extract_tar(archive: Path, destination: Path, archive_size: int) -> None:
             if not member.isfile():
                 raise UpdateError(f"Archive contains a non-file entry: {member.name}")
 
+            folded = str(target).casefold()
+            if folded in seen_files:
+                raise UpdateError(f"Archive contains colliding file entries: {member.name}")
+            seen_files.add(folded)
+
             source = file.extractfile(member)
             if source is None:
                 raise UpdateError(f"Cannot read archive member: {member.name}")
             target.parent.mkdir(parents=True, exist_ok=True)
             with source, target.open("wb") as output:
-                shutil.copyfileobj(source, output)
+                written = _copy_bounded(source, output, written=written, maximum=maximum)
             if os.name != "nt":
                 target.chmod(member.mode & 0o777)
 
@@ -239,7 +271,7 @@ class UpdateService:
             "new_managed_entries": prepared.package_manifest.managed_entries,
             "readiness_timeout": 45.0,
         }
-        plan_file.write_text(json.dumps(plan, indent=2), encoding="utf-8")
+        write_document(plan_file, plan)
 
         try:
             return subprocess.Popen(  # noqa: S603
@@ -264,11 +296,20 @@ class UpdateService:
             raise UpdateError(f"Application directory is not writable: {INSTALL_DIR}") from exc
 
     @staticmethod
-    def cleanup_old_helpers() -> None:
+    def cleanup_old_helpers(*, active_ready_file: Path | None = None) -> None:
         if not UPDATES_DIR.is_dir():
             return
-        for path in UPDATES_DIR.glob("helper-*"):
+        protected_root = active_ready_file.resolve().parent if active_ready_file is not None else None
+        for path in UPDATES_DIR.iterdir():
             try:
-                path.unlink()
+                if path.name.startswith("helper-") and (path.is_file() or path.is_symlink()):
+                    path.unlink()
+                elif (
+                    path.is_dir()
+                    and not path.is_symlink()
+                    and not path.is_junction()
+                    and path.resolve() != protected_root
+                ):
+                    shutil.rmtree(path, ignore_errors=True)
             except OSError:
                 continue

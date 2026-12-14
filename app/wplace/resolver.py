@@ -32,9 +32,14 @@ CHUNK_DISCOVERY_TIMEOUT = 30
 MAX_CHUNK_RETRIES = 3
 CHUNK_RETRY_DELAY = 1
 RESOLVE_RETRY_DELAY = 60
+MAX_DISCOVERED_CHUNKS = 512
+MAX_CHUNK_BYTES = 16 * 1024 * 1024
 
 _CHUNK_ETAGS_ADAPTER = TypeAdapter(dict[str, str], config=ConfigDict(hide_input_in_errors=True))
-
+_SAFE_CHUNK_NAME_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*/[A-Za-z0-9_-][A-Za-z0-9._-]*\.js\Z")
+_WINDOWS_RESERVED_STEMS = frozenset(
+    {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
+)
 
 type ModuleReference = tuple[str, str]
 
@@ -53,6 +58,8 @@ class _ResolveCooldown:
 
 
 class _ChunkDiscoveryResult(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     chunk_names: list[str]
     resource: str | None = None
     status: int | None = None
@@ -109,7 +116,14 @@ def iter_chunk_files(root: Path) -> Iterator[Path]:
 
 
 def _chunk_path(root: Path, name: str) -> Path:
-    if not re.fullmatch(r"[^/\\:]+/[^/\\:]+\.js", name) or name.partition("/")[0] in {".", ".."}:
+    directory, _, filename = name.partition("/")
+    stem = filename.removesuffix(".js").split(".", 1)[0].lower()
+    if (
+        _SAFE_CHUNK_NAME_RE.fullmatch(name) is None
+        or ".." in name
+        or directory.split(".", 1)[0].lower() in _WINDOWS_RESERVED_STEMS
+        or stem in _WINDOWS_RESERVED_STEMS
+    ):
         raise _UnsafeChunkPath(f"Invalid JS chunk path: {name}")
     path = root / name
     _reject_link(root)
@@ -118,12 +132,17 @@ def _chunk_path(root: Path, name: str) -> Path:
     return path
 
 
+def _valid_header_value(value: str) -> bool:
+    return bool(value) and not any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
 async def load_chunk_etags() -> dict[str, str]:
     try:
         _reject_link(CHUNK_ETAG_FILE.parent)
         _reject_link(CHUNK_ETAG_FILE)
         content = await ayafileio.read_text(CHUNK_ETAG_FILE, encoding="utf-8")
-        return _CHUNK_ETAGS_ADAPTER.validate_json(content, strict=True)
+        raw = _CHUNK_ETAGS_ADAPTER.validate_json(content, strict=True)
+        return {k: v for k, v in raw.items() if _valid_header_value(v)}
     except FileNotFoundError:
         return {}
     except OSError, UnicodeError, ValidationError, _UnsafeChunkPath:
@@ -135,11 +154,16 @@ async def load_chunk_etags() -> dict[str, str]:
 
 
 async def save_chunk_etags(etags: dict[str, str]) -> None:
+    temp_file = CHUNK_ETAG_FILE.with_name(f".{CHUNK_ETAG_FILE.name}.tmp")
     try:
         _reject_link(CHUNK_ETAG_FILE.parent)
         _reject_link(CHUNK_ETAG_FILE)
-        await ayafileio.write_text(CHUNK_ETAG_FILE, json.dumps(etags, indent=2), encoding="utf-8")
+        _reject_link(temp_file)
+        await ayafileio.write_text(temp_file, json.dumps(etags, indent=2), encoding="utf-8")
+        _reject_link(CHUNK_ETAG_FILE)
+        temp_file.replace(CHUNK_ETAG_FILE)
     except Exception:
+        temp_file.unlink(missing_ok=True)
         logger.opt(exception=True).warning(
             "Failed to save JS chunk ETag cache; cache_file={!s}; keeping the download outcome unchanged",
             CHUNK_ETAG_FILE,
@@ -152,19 +176,14 @@ class Chunks:
         self._cached: dict[str, str] = {}
 
     def read(self, chunk_path: str) -> str:
-        if chunk_path in self._cached:
-            return self._cached[chunk_path]
-
-        file = self.path(chunk_path)
-        content = file.read_text(encoding="utf-8")
-        self._cached[chunk_path] = content
-        return content
+        if chunk_path not in self._cached:
+            self._cached[chunk_path] = self.path(chunk_path).read_text(encoding="utf-8")
+        return self._cached[chunk_path]
 
     def match(self, pattern: re.Pattern[str]) -> tuple[str, re.Match[str]] | None:
         for file in iter_chunk_files(self.root):
             chunk_path = file.relative_to(self.root).as_posix()
-            content = self.read(chunk_path)
-            if match := pattern.search(content):
+            if match := pattern.search(self.read(chunk_path)):
                 return chunk_path, match
         return None
 
@@ -187,9 +206,8 @@ CHUNK_DISCOVERY_SCRIPT = r"""(async () => {
         if (parsed.origin !== location.origin || !parsed.pathname.startsWith(immutablePrefix)) {
             return null;
         }
-
         const path = parsed.pathname.slice(immutablePrefix.length);
-        return /^(?:chunks|nodes|entry)\/[^/]+\.js$/.test(path) ? path : null;
+        return /^(?:chunks|nodes|entry)\/[A-Za-z0-9_-][A-Za-z0-9._-]*\.js$/.test(path) ? path : null;
     };
 
     const addScript = url => {
@@ -197,7 +215,6 @@ CHUNK_DISCOVERY_SCRIPT = r"""(async () => {
         if (path === null || scripts.has(path)) {
             return;
         }
-
         scripts.add(path);
         if (path.startsWith("nodes/") && !visitedNodes.has(path)) {
             pendingNodes.push(path);
@@ -224,7 +241,6 @@ CHUNK_DISCOVERY_SCRIPT = r"""(async () => {
                     retry_after: response.headers.get("Retry-After")
                 };
             }
-
             const source = await response.text();
             for (const match of source.matchAll(dependencyPattern)) {
                 addScript(new URL(match[0], nodeUrl).href);
@@ -256,7 +272,10 @@ class ChunkDownloader:
         result = _ChunkDiscoveryResult.model_validate(await page.evaluate(CHUNK_DISCOVERY_SCRIPT))
         if result.resource is not None:
             raise _temporarily_unavailable(result.resource, status=result.status, retry_after=result.retry_after)
-        return set(result.chunk_names)
+        chunks = set(result.chunk_names)
+        if len(chunks) > MAX_DISCOVERED_CHUNKS:
+            raise ResolveFailed(f"Discovered JS chunk count exceeds limit ({len(chunks)} > {MAX_DISCOVERED_CHUNKS})")
+        return chunks
 
     @classmethod
     async def find_chunk_names(cls) -> set[str]:
@@ -294,9 +313,13 @@ class ChunkDownloader:
         _reject_link(temp_path)
         chunk_path.parent.mkdir(parents=True, exist_ok=True)
 
+        etag_cached = self.etags.get(chunk_name)
         headers = (
-            {"If-None-Match": self.etags[chunk_name]}
-            if chunk_name in self.etags and chunk_path.exists() and chunk_path.stat().st_size > 0
+            {"If-None-Match": etag_cached}
+            if etag_cached
+            and _valid_header_value(etag_cached)
+            and chunk_path.exists()
+            and chunk_path.stat().st_size > 0
             else {}
         )
         url = f"https://wplace.live/_app/immutable/{chunk_name}"
@@ -304,15 +327,20 @@ class ChunkDownloader:
         try:
             async with self.client.stream("GET", url, headers=headers) as response:
                 if response.status_code == 304:
-                    return  # Not modified
+                    return
                 response.raise_for_status()
                 logger.opt(colors=True).debug(f"Downloading JS chunk: <i><c>{escape_tag(chunk_name)}</></>")
+                written = 0
                 async with ayafileio.open(temp_path, "wb") as file:
                     async for chunk in response.aiter_bytes(1024 * 1024):
+                        written += len(chunk)
+                        if written > MAX_CHUNK_BYTES:
+                            raise ResolveFailed(f"JS chunk exceeds {MAX_CHUNK_BYTES} bytes: {chunk_name}")
                         await file.write(chunk)
 
             temp_path.replace(chunk_path)
-            if etag := response.headers.get("ETag"):
+            etag = response.headers.get("ETag")
+            if etag and _valid_header_value(etag):
                 self.etags[chunk_name] = etag
             else:
                 self.etags.pop(chunk_name, None)
@@ -324,8 +352,7 @@ class ChunkDownloader:
         """Process ready chunks before waiting for scheduled retries."""
         while queue:
             ready_at, chunk_name, retries = heappop(queue)
-            delay = ready_at - time.monotonic()
-            if delay > 0:
+            if (delay := ready_at - time.monotonic()) > 0:
                 await anyio.sleep(delay)
             try:
                 await self.download_chunk(chunk_name)
@@ -360,8 +387,7 @@ class ChunkDownloader:
         for chunk_name in self.etags.keys() - chunk_names:
             del self.etags[chunk_name]
         for chunk_path in iter_chunk_files(CHUNKS_DIR):
-            chunk_name = chunk_path.relative_to(CHUNKS_DIR).as_posix()
-            if chunk_name not in chunk_names:
+            if chunk_path.relative_to(CHUNKS_DIR).as_posix() not in chunk_names:
                 chunk_path.unlink(missing_ok=True)
 
         queue = [(0.0, chunk_name, 0) for chunk_name in chunk_names]
@@ -374,30 +400,33 @@ class ChunkDownloader:
                 for _ in range(self.max_workers):
                     tg.start_soon(self.download_worker, queue)
         finally:
-            # Persist whatever completed: losing the whole ledger to one failed chunk
-            # would force a full re-download on the next cycle.
             with anyio.CancelScope(shield=True):
                 await save_chunk_etags(self.etags)
 
         logger.opt(colors=True).debug(
             f"Prepared JS chunks, <y>{self.downloaded}</> downloaded, <y>{len(chunk_names) - self.downloaded}</> cached"
         )
-
         return Chunks(CHUNKS_DIR)
 
     @classmethod
     async def download(cls) -> Chunks:
         chunk_names = await cls.find_chunk_names()
-        # Target eight chunks per worker, bounded to keep download concurrency predictable.
         max_workers = max(4, min(64, (len(chunk_names) + 7) // 8))
         logger.opt(colors=True).debug(
             f"Downloading <y>{len(chunk_names)}</> JS chunks with <y>{max_workers}</> workers"
         )
-        self = cls(max_workers=max_workers)
-        return await self.prepare_chunks(chunk_names)
+        return await cls(max_workers=max_workers).prepare_chunks(chunk_names)
 
 
 PATTERN_PAINT_FN = re.compile(r"await\s+(?P<name>[a-zA-Z0-9_$]+)\.paint\s*\(")
+PATTERN_WORKER_FN = re.compile(
+    r"(?:async\s+)?function\s+(?P<name>[a-zA-Z0-9_$]+)\((?P<arg>[a-zA-Z0-9_$]+)\)\s*\{\s*"
+    r"(?:return|await)\s+[a-zA-Z0-9_$]+\(\{\s*type:\s*(?P<quote>['\"`])paintPixels(?P=quote),"
+    r"\s*data:\s*(?P=arg)\s*\}\)"
+)
+PATTERN_SEASON_NUM_ASSIGN = re.compile(r",(?P<name>[a-zA-Z0-9_$]+)=[a-zA-Z0-9_$]+.seasons.length-1")
+PATTERN_EXPORT_BLOCK = re.compile(r"export\s*\{(?P<entries>[^}]*)\};")
+PATTERN_EXPORT_ENTRY = re.compile(r"(?P<local>[a-zA-Z0-9_$]+)(?:\s+as\s+(?P<exported>[a-zA-Z0-9_$]+))?")
 
 
 def find_paint_fn(chunks: Chunks) -> tuple[str, str]:
@@ -407,33 +436,18 @@ def find_paint_fn(chunks: Chunks) -> tuple[str, str]:
     chunk_path, match = found
     obj_name = match.group("name")
 
-    pattern = (
+    import_re = (
         r"import\s*\{[^}]*?\b(?P<source>[a-zA-Z0-9_$]+)\s+as\s+"
         + re.escape(obj_name)
         + r"[^}]*?\}\s*from\s*[\"'](?P<chunk>[^\"']+)[\"'];"
     )
-    match = re.search(pattern, chunks.read(chunk_path))
-    if match is None:
+    import_match = re.search(import_re, chunks.read(chunk_path))
+    if import_match is None:
         raise ResolveFailed("import source for paint function object not found")
 
-    source_name = match.group("source")
-    source_chunk = match.group("chunk")
-    # This is a module URL, not a local filesystem lookup.
-    source_chunk_path = posixpath.normpath(posixpath.join(posixpath.dirname(chunk_path), source_chunk))
+    source_chunk_path = posixpath.normpath(posixpath.join(posixpath.dirname(chunk_path), import_match.group("chunk")))
     chunks.path(source_chunk_path)
-
-    return source_name, chunks.url(source_chunk_path)
-
-
-PATTERN_WORKER_FN = re.compile(
-    r"(?:async\s+)?function\s+(?P<name>[a-zA-Z0-9_$]+)\((?P<arg>[a-zA-Z0-9_$]+)\)\s*\{\s*"
-    r"(?:return|await)\s+[a-zA-Z0-9_$]+\(\{\s*type:\s*(?P<quote>['\"`])paintPixels(?P=quote),"
-    r"\s*data:\s*(?P=arg)\s*\}\)"
-)
-
-
-PATTERN_EXPORT_BLOCK = re.compile(r"export\s*\{(?P<entries>[^}]*)\};")
-PATTERN_EXPORT_ENTRY = re.compile(r"(?P<local>[a-zA-Z0-9_$]+)(?:\s+as\s+(?P<exported>[a-zA-Z0-9_$]+))?")
+    return import_match.group("source"), chunks.url(source_chunk_path)
 
 
 def _find_exported_name(content: str, local_name: str) -> str | None:
@@ -445,40 +459,48 @@ def _find_exported_name(content: str, local_name: str) -> str | None:
     return None
 
 
-def find_worker_fn(chunks: Chunks) -> tuple[str, str]:
-    found = chunks.match(PATTERN_WORKER_FN)
+def _find_exported_module(
+    chunks: Chunks,
+    pattern: re.Pattern[str],
+    *,
+    missing_error: str,
+    export_error: str,
+) -> tuple[str, str]:
+    found = chunks.match(pattern)
     if found is None:
-        raise ResolveFailed("service worker wrapper not found")
+        raise ResolveFailed(missing_error)
     chunk_path, match = found
-    wrapper_name = match.group("name")
-
-    export_name = _find_exported_name(chunks.read(chunk_path), wrapper_name)
+    export_name = _find_exported_name(chunks.read(chunk_path), match.group("name"))
     if export_name is None:
-        raise ResolveFailed("exported name for wrapper not found")
-
+        raise ResolveFailed(export_error)
     return export_name, chunks.url(chunk_path)
 
 
-PATTERN_SEASON_NUM_ASSIGN = re.compile(r",(?P<name>[a-zA-Z0-9_$]+)=[a-zA-Z0-9_$]+.seasons.length-1")
+def find_worker_fn(chunks: Chunks) -> tuple[str, str]:
+    return _find_exported_module(
+        chunks,
+        PATTERN_WORKER_FN,
+        missing_error="service worker wrapper not found",
+        export_error="exported name for wrapper not found",
+    )
 
 
 def find_season_num(chunks: Chunks) -> tuple[str, str]:
-    found = chunks.match(PATTERN_SEASON_NUM_ASSIGN)
-    if found is None:
-        raise ResolveFailed("season number assignment not found")
-    chunk_path, match = found
-    obj_name = match.group("name")
-
-    export_name = _find_exported_name(chunks.read(chunk_path), obj_name)
-    if export_name is None:
-        raise ResolveFailed("exported name for season number not found")
-
-    return export_name, chunks.url(chunk_path)
+    return _find_exported_module(
+        chunks,
+        PATTERN_SEASON_NUM_ASSIGN,
+        missing_error="season number assignment not found",
+        export_error="exported name for season number not found",
+    )
 
 
 JS_STRING = r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`"""
 OBJECT_ASSIGN_OBJECT = re.compile(
     rf"(?:{JS_STRING})|//[^\r\n]*|/\*.*?\*/|(?P<object>\bObject\s*\.\s*assign\s*\(\s*\{{)",
+    re.DOTALL,
+)
+_JS_OBJECT_TOKEN_RE = re.compile(
+    rf"(?:{JS_STRING})|//[^\r\n]*|(?P<unclosed>/\*)(?!(?:.|\n)*?\*/)|/\*.*?\*/|(?P<punct>[{{}}\[\](),])",
     re.DOTALL,
 )
 OBJECT_STRING_KEY = re.compile(r"(?P<quote>['\"`])(?P<key>(?:\\.|(?!(?P=quote))[^\\\r\n])*)(?P=quote)\s*:")
@@ -489,75 +511,46 @@ def _object_entries(content: str, opening_brace: int) -> list[str] | None:
     entries: list[str] = []
     entry_start = opening_brace + 1
     brace_depth = 1
-    bracket_depth = 0
-    parenthesis_depth = 0
-    quote: str | None = None
-    index = entry_start
+    nested_depth = 0
 
-    while index < len(content):
-        char = content[index]
-        if quote is not None:
-            if char == "\\":
-                index += 2
-                continue
-            if char == quote:
-                quote = None
-        elif content.startswith("//", index):
-            newline = content.find("\n", index + 2)
-            index = len(content) if newline == -1 else newline + 1
+    for tok in _JS_OBJECT_TOKEN_RE.finditer(content, entry_start):
+        if tok.group("unclosed") is not None:
+            return None
+        punct = tok.group("punct")
+        if punct is None:
             continue
-        elif content.startswith("/*", index):
-            closing = content.find("*/", index + 2)
-            if closing == -1:
-                return None
-            index = closing + 2
-            continue
-        elif char in "'\"`":
-            quote = char
-        elif char == "{":
+        if punct == "{":
             brace_depth += 1
-        elif char == "}":
+        elif punct == "}":
             brace_depth -= 1
             if brace_depth == 0:
-                entries.append(content[entry_start:index])
+                entries.append(content[entry_start : tok.start()])
                 return entries
-        elif char == "[":
-            bracket_depth += 1
-        elif char == "]":
-            bracket_depth -= 1
-        elif char == "(":
-            parenthesis_depth += 1
-        elif char == ")":
-            parenthesis_depth -= 1
-        elif char == "," and brace_depth == 1 and bracket_depth == 0 and parenthesis_depth == 0:
-            entries.append(content[entry_start:index])
-            entry_start = index + 1
-        index += 1
+        elif punct in "[(":
+            nested_depth += 1
+        elif punct in "])":
+            nested_depth -= 1
+        elif punct == "," and brace_depth == 1 and nested_depth == 0:
+            entries.append(content[entry_start : tok.start()])
+            entry_start = tok.end()
 
     return None
 
 
 def find_patch_version(chunks: Chunks) -> str:
     versions: list[tuple[tuple[int, int, int], str]] = []
-
     for file in iter_chunk_files(chunks.root):
-        chunk_path = file.relative_to(chunks.root).as_posix()
-        content = chunks.read(chunk_path)
+        content = chunks.read(file.relative_to(chunks.root).as_posix())
         for match in OBJECT_ASSIGN_OBJECT.finditer(content):
-            if match.group("object") is None:
-                continue
-            entries = _object_entries(content, match.end() - 1)
-            if entries is None:
+            if match.group("object") is None or (entries := _object_entries(content, match.end() - 1)) is None:
                 continue
             for entry in entries:
-                key_match = OBJECT_STRING_KEY.match(entry.lstrip())
-                if key_match is None:
+                if (key_match := OBJECT_STRING_KEY.match(entry.lstrip())) is None:
                     continue
                 key = key_match.group("key")
                 if not key.startswith("./markdown/"):
                     continue
-                filename_match = PATCH_VERSION_FILENAME.fullmatch(key.rsplit("/", 1)[-1])
-                if filename_match is None:
+                if (filename_match := PATCH_VERSION_FILENAME.fullmatch(key.rsplit("/", 1)[-1])) is None:
                     continue
                 version = filename_match.group("version")
                 major, minor, patch = map(int, version.split("."))
@@ -594,10 +587,7 @@ async def resolve_js() -> ResolvedJs:
             patch_version=find_patch_version(chunks),
         )
     except* ResolveTemporarilyUnavailable as exc_group:
-        latest = max(
-            (exc for exc in flatten_exception_group(exc_group)),
-            key=lambda exc: exc.retry_at,
-        )
+        latest = max(flatten_exception_group(exc_group), key=lambda exc: exc.retry_at)
         _resolve_cooldown = _ResolveCooldown(latest.resource, latest.retry_at, latest.status)
         raise
     _resolve_cooldown = None

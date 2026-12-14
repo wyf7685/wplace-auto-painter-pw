@@ -276,5 +276,6 @@
   "preferred.add": "Add ->",
   "preferred.remove": "<- Remove",
   "preferred.clear": "Clear",
-  "preferred.rgb_tooltip": "RGB: {r}, {g}, {b}"
+  "preferred.rgb_tooltip": "RGB: {r}, {g}, {b}",
+  "sticker.coffee.tooltip": "Chill Coffee Canvas (click for an espresso boost ✨)"
 }

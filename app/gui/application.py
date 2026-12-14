@@ -94,17 +94,23 @@ class Application:
         setTheme(Theme.AUTO)
         with ExitStack() as resources:
             updater = GuiUpdateController()
+            resources.callback(updater.join, timeout=5)
             controller = self._assemble(resources, updater)
             if self._marks is not None:
                 paint_filter = _StartupPaintFilter(controller.window, self._marks)
                 controller.window.installEventFilter(paint_filter)
             self._mark("controller_ready")
-            logger.opt(colors=True).info(f"Starting GUI (version=<c>{get_version_display()}</>)")
+            logger.opt(colors=True).info("Starting GUI (version=<c>{}</>)", get_version_display())
             controller.start()
             self._mark("show_returned")
-            if self._ready_file is not None:
+            ready_file = self._ready_file
+            if ready_file is not None:
                 QTimer.singleShot(0, controller.window, self._mark_update_ready)
-            QTimer.singleShot(250, controller.window, updater.cleanup_old_helpers)
+            QTimer.singleShot(
+                250,
+                controller.window,
+                lambda: updater.cleanup_old_helpers(active_ready_file=ready_file),
+            )
             return self.app.exec()
 
     def _assemble(self, resources: ExitStack, updater: GuiUpdateController) -> Controller:
@@ -116,6 +122,18 @@ class Application:
 
         store = GUIStateStore(DATA_DIR / "gui_state.json")
         state = store.load()
+
+        def persist_state(*, include_geometry: bool = False) -> None:
+            if include_geometry and store.load_failed:
+                # Do not overwrite an unreadable gui_state.json solely to flush window geometry on exit.
+                return
+            if include_geometry:
+                controller.window.update_state()
+            try:
+                store.save(state)
+            except OSError:
+                logger.exception("Failed to save GUI state; state_file={!s}", store.path)
+
         controller = Controller(
             icon=_load_icon(),
             gui_state=state,
@@ -126,21 +144,18 @@ class Application:
             tray_available=QSystemTrayIcon.isSystemTrayAvailable(),
             on_exit=self._quit,
             fetch_installed_notes_on_startup=True,
+            on_persist_state=persist_state,
         )
-        # Stop while the UI can still receive state changes; keep logging through join.
+        # Join worker threads before releasing the single-instance data/ lock in run().
         resources.callback(controller.close)
         resources.callback(runtime.stop)
         self._mark("window_construction")
 
-        def save_gui_state() -> None:
-            controller.window.update_state()
-            try:
-                store.save(state)
-            except OSError:
-                logger.exception("Failed to save GUI state; state_file={!s}", store.path)
+        def save_gui_state_on_quit() -> None:
+            persist_state(include_geometry=True)
 
-        self.app.aboutToQuit.connect(save_gui_state)
-        resources.callback(self.app.aboutToQuit.disconnect, save_gui_state)
+        self.app.aboutToQuit.connect(save_gui_state_on_quit)
+        resources.callback(self.app.aboutToQuit.disconnect, save_gui_state_on_quit)
         return controller
 
     def _quit(self, source: str) -> None:

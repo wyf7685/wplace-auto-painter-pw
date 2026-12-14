@@ -16,7 +16,6 @@ lazy from app.config import UsersConfig
 lazy from app.const import APP_NAME_HUMAN_READABLE, USER_CONTEXT_DIR, assets
 lazy from app.exception import FetchFailed, TokenExpired
 lazy from app.i18n import tr
-lazy from app.log import logger
 lazy from app.schemas import UserConfig, WplaceCredentials, WplaceUserInfo
 lazy from app.utils import Highlight, logger_wrapper, toast
 
@@ -37,7 +36,7 @@ class UserContext:
     def __init__(self, user: UserConfig) -> None:
         self.user = user
         self.log = logger_wrapper(self.user.identifier)
-        self._context = None
+        self._context: BrowserContext | None = None
         self._stack = contextlib.AsyncExitStack()
         self._context_lock = anyio.Lock()
 
@@ -49,7 +48,6 @@ class UserContext:
     @contextlib.asynccontextmanager
     async def create(cls, user: UserConfig) -> AsyncGenerator[Self]:
         self = cls(user)
-
         try:
             async with self._stack:
                 yield self
@@ -97,17 +95,20 @@ class UserContext:
         self.log.debug("New page created")
 
         if close_others:
-            for _page in filter(lambda p: p is not page, context.pages):
-                with contextlib.suppress(Exception):
-                    await _page.close()
+            for other in context.pages:
+                if other is not page:
+                    with contextlib.suppress(Exception):
+                        await other.close()
 
         try:
             yield page
         finally:
-            if close_others:
-                # avoid closing context
-                await context.new_page()
-            await page.close()
+            with anyio.CancelScope(shield=True):
+                if close_others:
+                    with contextlib.suppress(Exception):
+                        await context.new_page()
+                with contextlib.suppress(Exception):
+                    await page.close()
 
     @contextlib.asynccontextmanager
     async def new_background_page(self) -> AsyncGenerator[tuple[BrowserContext, Page]]:
@@ -134,7 +135,9 @@ class UserContext:
         expected = credentials
         credentials = expected.model_copy()
         update = False
-        for ck in filter(lambda ck: ck.get("domain", "").endswith("wplace.live"), cookies):
+        for ck in cookies:
+            if not ck.get("domain", "").endswith("wplace.live"):
+                continue
             match ck:
                 case {"name": "j", "value": str(ck_val)} if ck_val != credentials.token.get_secret_value():
                     credentials.token = SecretStr(ck_val)
@@ -147,27 +150,25 @@ class UserContext:
 
         if update and UsersConfig.update_credentials(self.user.identifier, credentials, expected=expected):
             self.user.credentials = credentials
-            logger.info("Updated credentials from fetched cookies")
+            self.log.info("Updated credentials from fetched cookies")
 
         try:
             data = json.loads(text)
         except json.JSONDecodeError as e:
-            logger.opt(colors=True).warning(f"Failed to decode user info JSON: {Highlight.apply(text)}")
+            self.log.warning(f"Failed to decode user info JSON: {Highlight.apply(text[:300])}")
             raise FetchFailed("Failed to decode user info") from e
 
         if isinstance(data, dict):
-            if data.get("status") == 401:  # {'error': 'Unauthorized', 'status': 401}
-                logger.error("Unauthorized response when fetching user info")
+            if data.get("status") == 401:
+                self.log.error("Unauthorized response when fetching user info")
                 raise TokenExpired("Authentication token has expired")
-            if data.get("error"):
-                logger.opt(colors=True).error(
-                    f"Unrecognized error response when fetching user info: {Highlight.apply(data)}"
-                )
-                raise TokenExpired(f"Unrecognized error: {data!r}")
+            if err := data.get("error"):
+                preview = str(err)[:200]
+                self.log.error(f"Unrecognized error response when fetching user info: {Highlight.apply(preview)}")
+                raise TokenExpired(f"Unrecognized error: {preview}")
 
-        logger.opt(colors=True).debug(f"Fetched user info: {Highlight.apply(data)}")
         try:
             return WplaceUserInfo.model_validate(data)
         except ValueError as e:
-            logger.opt(colors=True).warning("Failed to parse user info")
+            self.log.warning("Failed to parse user info")
             raise FetchFailed("Failed to parse user info") from e

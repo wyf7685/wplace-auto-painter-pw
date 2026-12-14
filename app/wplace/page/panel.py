@@ -58,6 +58,18 @@ class PaintPanel:
         await color_btn.click()
         self.log.debug(f"Selected color <g>{COLORS_NAME[color_id]}</>(id=<c>{color_id}</>)")
 
+    async def _await_bridge_detached(self, selector: str, *, timeout_ms: int, timeout_warning: str) -> bool:
+        try:
+            await self.page.wait_for_selector(selector, timeout=timeout_ms, state="detached")
+        except pw_timeout_error():
+            self.log.warning(timeout_warning)
+            detached = False
+        else:
+            detached = True
+        await self.wplace_page.wait_for_paint_responses()
+        self.wplace_page.raise_for_paint_error()
+        return detached
+
     async def submit(self) -> None:
         selector = self.wplace_page.submit_bridge_selector
         bridge = await self.page.query_selector(selector)
@@ -69,49 +81,33 @@ class PaintPanel:
         self.log.info("Triggered submit bridge")
 
         self.log.debug("Waiting for submit to complete...")
-        try:
-            await self.page.wait_for_selector(selector, timeout=10_000, state="detached")
-        except pw_timeout_error():
-            self.log.warning("Submit bridge still present after timeout")
-        else:
-            await self.wplace_page.wait_for_paint_responses()
-            self.wplace_page.raise_for_paint_error()
+        if await self._await_bridge_detached(
+            selector, timeout_ms=10_000, timeout_warning="Submit bridge still present after timeout"
+        ):
             self.wplace_page.ensure_submit_succeeded()
             self.log.info("Submit completed")
             return
 
-        await self.wplace_page.wait_for_paint_responses()
-        self.wplace_page.raise_for_paint_error()
         await self.check_captcha()
-
         self.log.debug("Waiting for submit to complete after captcha resolution...")
-        try:
-            await self.page.wait_for_selector(selector, timeout=5_000, state="detached")
-        except pw_timeout_error():
-            self.log.warning("Submit bridge still present after captcha resolution")
-        else:
-            await self.wplace_page.wait_for_paint_responses()
-            self.wplace_page.raise_for_paint_error()
-            self.wplace_page.ensure_submit_succeeded()
-            self.log.info("Submit completed after captcha resolution")
-            return
-
-        await self.wplace_page.wait_for_paint_responses()
-        self.wplace_page.raise_for_paint_error()
+        detached = await self._await_bridge_detached(
+            selector,
+            timeout_ms=5_000,
+            timeout_warning="Submit bridge still present after captcha resolution",
+        )
         self.wplace_page.ensure_submit_succeeded()
+        if detached:
+            self.log.info("Submit completed after captcha resolution")
 
     async def check_captcha(self) -> None:
         if not self.wplace_page.has_captcha:
             return
-
         self.log.warning("Captcha detected after triggering submit, manual intervention is required")
-
         self.log.debug("Notifying user to resolve captcha...")
         toast.notify(
             APP_NAME_HUMAN_READABLE,
             tr("notification.captcha.body"),
             duration=toast.Duration.Long,
         )
-
         self.log.info("Waiting for captcha to be resolved...")
         await self.wplace_page.captcha_resolved.wait()

@@ -1,4 +1,5 @@
 import contextlib
+import re
 lazy import asyncio
 lazy import itertools
 lazy import json
@@ -87,7 +88,7 @@ class WplacePage:
             return
 
         topic, _, message = msg.text.removeprefix(self._key).lstrip().partition(" ")
-        message = message.strip()
+        message = re.sub(r"[\x00-\x1f\x7f]+", " ", message).strip()[:500]
         match topic:
             case "version":
                 self.log.info(f"WPlace Version: <y>{escape_tag(message)}</>")
@@ -136,9 +137,10 @@ class WplacePage:
             self.log.exception("Failed to read paint response")
             return
 
-        data: object = text
+        data: object = text[:300]
         with contextlib.suppress(Exception):
-            data = json.loads(text)
+            parsed = json.loads(text)
+            data = parsed if isinstance(parsed, dict) else str(parsed)[:300]
         self.log.debug(f"Paint Response: {Highlight.apply(data)}")
         self._handle_paint_response(response, data)
 

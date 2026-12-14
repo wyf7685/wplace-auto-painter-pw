@@ -8,7 +8,7 @@ from qfluentwidgets import InfoBar, InfoBarPosition, LineEdit, TextEdit
 
 from app.i18n import tr
 from app.schemas.fields import FieldPath, RawValue
-from app.schemas.template import TemplateConfig
+from app.schemas.template import TemplateConfig, validate_area_box
 
 from .area_editor_dialog import AreaEditorDialog
 from .fields import USER_FIELD_GROUPS, FieldGroup
@@ -72,9 +72,12 @@ class UserDetailCard(ConfigForm):
         except ValueError, TypeError:
             self.preview.set_source(None, None, tr("config.validation.selected_area_format"))
             return
-        if area is not None and (min(area[:2]) < 0 or min(area[2:]) <= 0):
-            self.preview.set_source(None, None, tr("config.template_preview.invalid_area"))
-            return
+        if area is not None:
+            try:
+                validate_area_box(area)
+            except ValueError:
+                self.preview.set_source(None, None, tr("config.template_preview.invalid_area"))
+                return
         self.preview.set_source(self._image_path(), area)
 
     def _handle_action(self, path: FieldPath) -> None:

@@ -8,11 +8,15 @@ lazy from app.log import logger
 
 
 class MainWindowState(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     top_left: tuple[int, int] | None = None
     size: tuple[int, int] | None = None
 
 
 class CachedReleaseNotes(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     version: str
     release_notes: str
     release_url: str = ""
@@ -33,16 +37,22 @@ class GUIState(BaseModel):
 class GUIStateStore:
     def __init__(self, path: Path) -> None:
         self.path = path
+        self.load_failed = False
 
     def load(self) -> GUIState:
         try:
-            return GUIState.model_validate_json(self.path.read_bytes())
+            state = GUIState.model_validate_json(self.path.read_bytes())
         except FileNotFoundError:
+            self.load_failed = False
             return GUIState()
         except OSError, ValidationError:
-            logger.exception("Failed to load GUI state; state_file={!s}; restoring defaults", self.path)
+            self.load_failed = True
+            logger.exception("Failed to load GUI state; state_file={!s}; restoring defaults in memory", self.path)
             return GUIState()
+        self.load_failed = False
+        return state
 
     def save(self, state: GUIState) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         write_document(self.path, state.model_dump(mode="json"))
+        self.load_failed = False

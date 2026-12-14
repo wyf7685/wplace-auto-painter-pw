@@ -18,27 +18,34 @@ def read_document(path: Path) -> dict[str, Any]:
     return document
 
 
-def write_document(target: Path, document: dict[str, Any]) -> None:
-    contents = json.dumps(document, indent=2, ensure_ascii=False, cls=SecretStrEncoder)
-    fd = -1
-    temporary: Path | None = None
+def write_temp_bytes(directory: Path, *, prefix: str, suffix: str, data: bytes, fsync: bool = False) -> Path:
+    fd, name = tempfile.mkstemp(prefix=prefix, suffix=suffix, dir=directory)
+    temporary = Path(name)
     try:
-        fd, name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
-        temporary = Path(name)
-        stream = os.fdopen(fd, "w", encoding="utf-8")
-        fd = -1
-        with stream:
-            stream.write(contents)
+        with os.fdopen(fd, "wb") as stream:
+            fd = -1
+            stream.write(data)
             stream.flush()
-            os.fsync(stream.fileno())
-        temporary.replace(target)
-        temporary = None
-    finally:
+            if fsync:
+                os.fsync(stream.fileno())
+    except Exception:
         if fd >= 0:
             os.close(fd)
-        if temporary is not None:
-            with contextlib.suppress(OSError):
-                temporary.unlink()
+        with contextlib.suppress(OSError):
+            temporary.unlink(missing_ok=True)
+        raise
+    return temporary
+
+
+def write_document(target: Path, document: dict[str, Any]) -> None:
+    payload = json.dumps(document, indent=2, ensure_ascii=False, cls=SecretStrEncoder).encode("utf-8")
+    temporary = write_temp_bytes(target.parent, prefix=f".{target.name}.", suffix=".tmp", data=payload, fsync=True)
+    try:
+        temporary.replace(target)
+    except Exception:
+        with contextlib.suppress(OSError):
+            temporary.unlink(missing_ok=True)
+        raise
 
 
 # TODO(v0.4.0): Remove the legacy config.json split after the v0.3.x compatibility window.
@@ -46,6 +53,9 @@ def migrate_legacy_config() -> None:
     legacy = GLOBAL_CONFIG_FILE.with_name("config.json")
     if not legacy.exists():
         return
+    if os.name != "nt":
+        with contextlib.suppress(OSError):
+            legacy.chmod(0o600)
     need_global = not GLOBAL_CONFIG_FILE.exists()
     need_users = not USERS_CONFIG_FILE.exists()
     if not need_global and not need_users:

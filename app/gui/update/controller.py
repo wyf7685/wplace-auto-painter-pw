@@ -1,6 +1,7 @@
 import threading
 from dataclasses import dataclass
 lazy from collections.abc import Callable
+lazy from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal, Slot
 
@@ -10,6 +11,7 @@ lazy from app.log import logger
 lazy from app.update import PreparedUpdate, UpdateInfo
 lazy from app.update.model import MigrationPendingError, UpdatePathError
 lazy from app.update.service import UpdateService
+lazy from app.utils.func import redact_url_credentials
 lazy from app.version import get_version_display
 
 lazy from .model import UpdateSnapshot, UpdateState
@@ -20,7 +22,7 @@ def _error_detail(exc: Exception) -> str:
         return tr("update.error.migration_pending")
     if isinstance(exc, UpdatePathError):
         return tr("update.error.no_path")
-    return str(exc)
+    return redact_url_credentials(str(exc))
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,7 +42,6 @@ class _Failed:
     detail: str | None
 
 
-# Only a successful helper launch returns None.
 type _Result = _Checked | _Downloaded | _Failed | None
 
 
@@ -66,12 +67,16 @@ class GuiUpdateController(QObject):
         self._installed_notes_finished.connect(self._finish_installed_notes)
 
     @staticmethod
-    def cleanup_old_helpers() -> None:
-        UpdateService.cleanup_old_helpers()
+    def cleanup_old_helpers(*, active_ready_file: Path | None = None) -> None:
+        UpdateService.cleanup_old_helpers(active_ready_file=active_ready_file)
 
     @property
     def state(self) -> UpdateState:
         return self._state
+
+    @property
+    def has_checked_update(self) -> bool:
+        return self._info is not None
 
     @property
     def snapshot(self) -> UpdateSnapshot:
@@ -85,6 +90,11 @@ class GuiUpdateController(QObject):
             latest_version=info.latest_version,
             release_url=info.release_url,
         )
+
+    def join(self, timeout: float | None = None) -> None:
+        for thread in (self._thread, self._notes_thread):
+            if thread is not None:
+                thread.join(timeout=timeout)
 
     def emit_current_state(self) -> None:
         self.state_changed.emit(self.snapshot)
@@ -148,7 +158,6 @@ class GuiUpdateController(QObject):
     def _start_operation(
         self, name: str, state: UpdateState, target: Callable[[], _Result], *, notify_errors: bool = True
     ) -> None:
-        # Reserve through Qt delivery, not just until the worker returns. Signals can reenter this method.
         if self._thread is not None or self._state == "applying":
             return
 
@@ -162,7 +171,7 @@ class GuiUpdateController(QObject):
             thread.start()
         except RuntimeError as exc:
             logger.exception("Cannot start GUI update worker; operation={}", name)
-            self._finish_operation(_Failed(str(exc) if notify_errors else None))
+            self._finish_operation(_Failed(_error_detail(exc) if notify_errors else None))
 
     @Slot(object)
     def _finish_operation(self, result: _Result) -> None:
@@ -239,7 +248,7 @@ class GuiUpdateController(QObject):
             thread.start()
         except RuntimeError as exc:
             logger.exception("Cannot start release notes worker; version={}", version)
-            self._finish_installed_notes(version, "", "", str(exc))
+            self._finish_installed_notes(version, "", "", _error_detail(exc))
 
     def _installed_notes_worker(self, version: str) -> None:
         try:
