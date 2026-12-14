@@ -35,6 +35,10 @@ def main() -> None:
             (root / "check").write_text(str(notify_errors), encoding="utf-8")
             QApplication.quit()
 
+        @override
+        def fetch_installed_release_notes(self, version: str) -> None:
+            self.installed_notes_failed.emit(version, "Offline startup probe")
+
     patch = pytest.MonkeyPatch()
     patch.setattr(application, "GuiUpdateController", ProbeUpdater)
     patch.setattr(QSystemTrayIcon, "isSystemTrayAvailable", staticmethod(lambda: False))
