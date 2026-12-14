@@ -112,6 +112,12 @@ def test_about_page_initializes_with_latest_update_state() -> None:
         assert "2.0.0" not in page.update_card.contentLabel.text()
         assert page.update_progress_bar.isHidden()
         assert "Changes" in page.release_notes_browser.toPlainText()
+        dialog = window.show_release_notes_dialog(version="1.2.3", release_notes="Old", state="ready")
+        url = "https://example.com/releases/v2.0.0"
+        window.set_update_state(UpdateSnapshot("available", "2.0.0", "New", release_url=url))
+        assert dialog._release_url == url
+        assert "New" in dialog.notes_browser.toPlainText()
+        dialog.close()
     finally:
         window.deleteLater()
         app.processEvents()
@@ -490,6 +496,11 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(
         assert "0.3.0" in dialog.title_label.text()
         dialog.do_not_remind_checkbox.setChecked(True)
         assert not controller.window.has_update_badge
+        assert state.dismissed_update_version == "0.3.0"
+        dialog.do_not_remind_checkbox.setChecked(False)
+        assert state.dismissed_update_version is None
+        assert controller.window.has_update_badge
+        dialog.do_not_remind_checkbox.setChecked(True)
         dialog.close()
         app.processEvents()
 
