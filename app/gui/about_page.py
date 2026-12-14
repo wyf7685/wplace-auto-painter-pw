@@ -23,20 +23,9 @@ lazy from app.const import APP_NAME, REPOSITORY_RELEASES_URL, REPOSITORY_URL
 lazy from app.i18n import tr
 lazy from app.version import get_commit_hash, get_version_display
 
-lazy from .release_notes import StyledMarkdownBrowser
+lazy from .markdown_browser import StyledMarkdownBrowser
 lazy from .update_controller import UpdateState
-
-UPDATE_BUTTON_ACTION_MAP: dict[UpdateState, str] = {
-    "idle": "check",
-    "unsupported": "open_releases",
-    "checking": "checking",
-    "current": "check_again",
-    "available": "download",
-    "downloading": "downloading",
-    "ready": "restart",
-    "applying": "applying",
-    "error": "retry",
-}
+lazy from .update_presentation import UPDATE_BUTTON_ACTION_MAP, download_percent, is_intermediate
 
 
 class AboutPage(SmoothScrollArea):
@@ -235,7 +224,7 @@ class AboutPage(SmoothScrollArea):
     ) -> None:
         button_key = f"update.action.{UPDATE_BUTTON_ACTION_MAP.get(state, 'check')}"
         content_key = f"update.state.{state}"
-        intermediate = version and latest_version and version != latest_version
+        intermediate = is_intermediate(version, latest_version)
         if intermediate and state in {"available", "downloading", "ready", "applying"}:
             content_key = f"update.intermediate.{state}"
         self.update_card.button.setText(tr(button_key, version=version))
@@ -252,7 +241,7 @@ class AboutPage(SmoothScrollArea):
         if self._download_content is None:
             return
         key, version, latest = self._download_content
-        percent = max(0, min(100, round(downloaded * 100 / total))) if total > 0 else 0
+        percent = download_percent(downloaded, total)
         self.update_card.contentLabel.setText(tr(key, version=version, latest=latest, percent=percent))
         self.update_progress_bar.show()
         self.update_progress_bar.setValue(percent)

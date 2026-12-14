@@ -20,12 +20,8 @@ from app.gui.auto_update import AutoUpdateScheduler
 from app.gui.controller import Controller
 from app.gui.logging import LogBridge
 from app.gui.main_window import MainWindow
-from app.gui.release_notes import (
-    StyledMarkdownBrowser,
-    extract_release_summary,
-    parse_release_sections,
-    preprocess_release_markdown,
-)
+from app.gui.markdown_browser import StyledMarkdownBrowser
+from app.gui.release_notes import extract_release_summary, parse_release_sections, preprocess_release_markdown
 from app.gui.release_notes_dialog import ReleaseNotesDialog
 from app.gui.runtime import TaskRuntime
 from app.gui.state import GUIState

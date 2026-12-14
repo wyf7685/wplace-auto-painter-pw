@@ -25,9 +25,11 @@ lazy from qfluentwidgets import (
 lazy from app.const import REPOSITORY_RELEASES_URL
 lazy from app.i18n import tr
 
-lazy from .release_notes import ReleaseSection, StyledMarkdownBrowser, parse_release_sections
+lazy from .markdown_browser import StyledMarkdownBrowser
+lazy from .release_notes import ReleaseSection, parse_release_sections
 lazy from .state import GUIState
 lazy from .update_controller import UpdateState
+lazy from .update_presentation import UPDATE_BUTTON_ACTION_MAP, download_percent, is_intermediate
 
 
 class ReleaseNotesDialog(MessageBoxBase):
@@ -252,9 +254,7 @@ class ReleaseNotesDialog(MessageBoxBase):
     def _sync_bridge_banner(self) -> bool:
         intermediate = (
             not self._installed_mode
-            and bool(self._version)
-            and bool(self._latest_version)
-            and self._version != self._latest_version
+            and is_intermediate(self._version, self._latest_version)
             and self._state in {"available", "downloading", "ready", "applying"}
         )
         if not intermediate:
@@ -369,21 +369,15 @@ class ReleaseNotesDialog(MessageBoxBase):
 
         self.cancelButton.show()
         self.cancelButton.setText(tr("update.release_notes.later"))
-        action_map: dict[UpdateState, str] = {
-            "available": "download",
-            "downloading": "downloading",
-            "ready": "restart",
-            "applying": "applying",
-        }
-        action_key = f"update.action.{action_map.get(self._state, 'check')}"
+        action_key = f"update.action.{UPDATE_BUTTON_ACTION_MAP[self._state]}"
         self.yesButton.setText(tr(action_key, version=self._version))
         self.yesButton.setEnabled(self._state in {"available", "ready"})
 
     def set_update_progress(self, downloaded: int, total: int) -> None:
         if self._installed_mode or self._state != "downloading":
             return
-        percent = max(0, min(100, round(downloaded * 100 / total))) if total > 0 else 0
-        intermediate = bool(self._version) and bool(self._latest_version) and self._version != self._latest_version
+        percent = download_percent(downloaded, total)
+        intermediate = is_intermediate(self._version, self._latest_version)
         if intermediate:
             self._bridge_text_label.setText(
                 tr(
