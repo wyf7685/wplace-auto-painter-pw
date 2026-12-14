@@ -18,13 +18,14 @@ lazy from .release_notes_dialog import ReleaseNotesDialog
 lazy from .runtime import runtime_active
 lazy from .state import GUIState
 lazy from .tool_row import ToolRowWidget
-lazy from .update_controller import UpdateState, UpdateStateTuple
+lazy from .update_controller import UpdateSnapshot, UpdateState
 
 
 class MainWindow(FluentWindow):
     hidden_to_tray = Signal()
     shown = Signal()
     obscured = Signal()
+    dismissal_changed = Signal(str, bool)
 
     def __init__(
         self,
@@ -54,8 +55,9 @@ class MainWindow(FluentWindow):
         self._about_content: AboutPage | None = None
         self._release_notes_dialog: ReleaseNotesDialog | None = None
         self._has_current_release_notes = False
-        self._update_state: UpdateStateTuple = ("idle", "", "", "")
+        self._update_state = UpdateSnapshot("idle")
         self._update_progress: tuple[int, int] | None = None
+        self._dismissed_version: str | None = None
         self._notified_version = ""
 
         self.setWindowTitle(tr("main.window_title", app_name=APP_NAME))
@@ -122,7 +124,7 @@ class MainWindow(FluentWindow):
             layout.addWidget(content)
             self._about_content = content
             content.set_current_release_notes_available(self._has_current_release_notes)
-            content.set_update_state(*self._update_state)
+            content.set_update_state(self._update_state)
             if self._update_progress is not None:
                 content.set_update_progress(*self._update_progress)
         super().switchTo(interface)
@@ -145,8 +147,8 @@ class MainWindow(FluentWindow):
         self.switchTo(self.logs_page)
 
     def _sync_update_badge(self) -> None:
-        state, version, _, _ = self._update_state
-        dismissed = bool(version) and GUIState.load().dismissed_update_version == version
+        state, version = self._update_state.state, self._update_state.version
+        dismissed = bool(version) and self._dismissed_version == version
         visible = (
             state in {"available", "downloading", "ready"}
             and not dismissed
@@ -208,7 +210,8 @@ class MainWindow(FluentWindow):
         )
         if not installed_mode and state == "downloading" and self._update_progress is not None:
             dialog.set_update_progress(*self._update_progress)
-        dialog.dismissal_changed.connect(self._sync_update_badge)
+        dialog.set_dismissed_version(self._dismissed_version)
+        dialog.dismissal_changed.connect(self.dismissal_changed.emit)
         self._release_notes_dialog = dialog
 
         def cleanup(_result: int) -> None:
@@ -223,7 +226,7 @@ class MainWindow(FluentWindow):
 
     def _maybe_show_fallback_update_bar(self, version: str, latest_version: str) -> None:
         target = latest_version or version
-        dismissed = bool(version) and GUIState.load().dismissed_update_version == version
+        dismissed = bool(version) and self._dismissed_version == version
         if target == self._notified_version or dismissed:
             return
         self._notified_version = target
@@ -236,22 +239,26 @@ class MainWindow(FluentWindow):
                 parent=self,
             )
 
-    @Slot(str, str, str, str)
-    def set_update_state(
-        self, state: UpdateState, version: str = "", release_notes: str = "", latest_version: str = ""
-    ) -> None:
+    def set_dismissed_version(self, version: str | None) -> None:
+        self._dismissed_version = version
+        if self._release_notes_dialog is not None:
+            self._release_notes_dialog.set_dismissed_version(version)
+        self._sync_update_badge()
+
+    def set_update_state(self, snapshot: UpdateSnapshot) -> None:
+        state = snapshot.state
         # Prevent new drafts after the user has approved saving or discarding changes.
-        if state == "applying" or self._update_state[0] == "applying":
+        if state == "applying" or self._update_state.state == "applying":
             self.config_page.setEnabled(state != "applying")
-        self._update_state = (state, version, release_notes, latest_version)
+        self._update_state = snapshot
         self._update_progress = None
         if self._about_content is not None:
-            self._about_content.set_update_state(*self._update_state)
+            self._about_content.set_update_state(snapshot)
         if self._release_notes_dialog is not None:
-            self._release_notes_dialog.set_update_state(state, version, release_notes, latest_version)
+            self._release_notes_dialog.set_update_state(snapshot)
 
         if state == "available":
-            self._maybe_show_fallback_update_bar(version, latest_version)
+            self._maybe_show_fallback_update_bar(snapshot.version, snapshot.latest_version)
             self._sync_update_badge()
         elif state in {"downloading", "ready"}:
             self._sync_update_badge()
@@ -260,7 +267,7 @@ class MainWindow(FluentWindow):
 
     @Slot(int, int)
     def set_update_progress(self, downloaded: int, total: int) -> None:
-        if self._update_state[0] != "downloading":
+        if self._update_state.state != "downloading":
             return
         self._update_progress = (downloaded, total)
         if self._about_content is not None:

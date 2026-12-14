@@ -13,7 +13,8 @@ lazy from .configuration_actions import ConfigurationActions
 lazy from .main_window import MainWindow
 lazy from .release_notes import extract_release_summary
 lazy from .state import CachedReleaseNotes, GUIState
-lazy from .update_controller import GuiUpdateController, UpdateState
+lazy from .update_controller import GuiUpdateController, UpdateSnapshot
+lazy from .update_presentation import is_intermediate
 
 
 class UpdateCoordinator:
@@ -26,6 +27,7 @@ class UpdateCoordinator:
     ) -> None:
         self.window = window
         self.updater = updater
+        self._snapshot = updater.snapshot
         self.actions = actions
         self._show_tray_message = show_tray_message
         self._notified_update_version: str | None = None
@@ -33,6 +35,8 @@ class UpdateCoordinator:
         self._update_info_bar_button: PushButton | None = None
         self._startup_notes_pending = False
         self._pending_update_version: str | None = None
+        self.window.dismissal_changed.connect(self._set_dismissed)
+        self.window.set_dismissed_version(GUIState.load().dismissed_update_version)
         self.window.shown.connect(self._flush_pending_notifications)
         self.window.obscured.connect(self._defer_notifications)
         updater.state_changed.connect(self._handle_update_state)
@@ -76,15 +80,8 @@ class UpdateCoordinator:
 
     def prepare_restart(self) -> None:
         gui_state = GUIState.load()
-        version = self.updater.version
-        if version:
-            gui_state.cached_release_notes = CachedReleaseNotes(
-                version=version,
-                release_notes=self.updater.release_notes,
-                release_url=self.updater.release_url,
-                latest_version=self.updater.latest_version,
-                pending_first_boot=True,
-            )
+        if self._snapshot.version:
+            gui_state.cached_release_notes = self._cache_record(self._snapshot, pending_first_boot=True)
         elif gui_state.cached_release_notes is not None:
             gui_state.cached_release_notes.pending_first_boot = True
 
@@ -114,6 +111,7 @@ class UpdateCoordinator:
         current = get_app_version()
         if state.dismissed_update_version == current:
             state.dismissed_update_version = None
+            self.window.set_dismissed_version(None)
         if not current or current == UNKNOWN_VERSION or cached.version != current:
             return False
         state.last_seen_version = current
@@ -162,13 +160,13 @@ class UpdateCoordinator:
             return
         self._pending_update_version = None
         if (
-            self.updater.state != "available"
-            or self.updater.version != version
+            self._snapshot.state != "available"
+            or self._snapshot.version != version
             or GUIState.load().dismissed_update_version == version
         ):
             return
         self._notified_update_version = version
-        self._show_update_info_bar(*self._update_message(version))
+        self._show_update_info_bar(*self._update_message(self._snapshot))
 
     def _close_update_info_bar(self) -> None:
         self._update_info_bar_button = None
@@ -177,12 +175,13 @@ class UpdateCoordinator:
             self._update_info_bar = None
             bar.close()
 
-    def _update_message(self, version: str) -> tuple[str, str]:
-        latest = self.updater.latest_version
-        intermediate = bool(latest and latest != version)
+    @staticmethod
+    def _update_message(snapshot: UpdateSnapshot) -> tuple[str, str]:
+        version, latest = snapshot.version, snapshot.latest_version
+        intermediate = is_intermediate(version, latest)
         title_key = "update.notification.intermediate_title" if intermediate else "update.notification.available_title"
         title = tr(title_key, version=version, latest=latest)
-        summary = extract_release_summary(self.updater.release_notes) or tr("update.notification.available_body")
+        summary = extract_release_summary(snapshot.release_notes) or tr("update.notification.available_body")
         return title, summary
 
     def _show_update_info_bar(self, title: str, summary: str) -> None:
@@ -208,26 +207,34 @@ class UpdateCoordinator:
 
         bar.closedSignal.connect(clear_ref)
 
-    def _handle_update_state(
-        self,
-        state: UpdateState,
-        version: str = "",
-        release_notes: str = "",
-        latest_version: str = "",
-    ) -> None:
-        self.window.set_update_state(state, version, release_notes, latest_version)
+    @staticmethod
+    def _cache_record(snapshot: UpdateSnapshot, *, pending_first_boot: bool) -> CachedReleaseNotes:
+        return CachedReleaseNotes(
+            version=snapshot.version,
+            release_notes=snapshot.release_notes,
+            release_url=snapshot.release_url,
+            latest_version=snapshot.latest_version,
+            pending_first_boot=pending_first_boot,
+        )
+
+    def _set_dismissed(self, version: str, checked: bool) -> None:
+        state = GUIState.load()
+        if checked:
+            state.dismissed_update_version = version
+        elif state.dismissed_update_version == version:
+            state.dismissed_update_version = None
+        self.window.set_dismissed_version(state.dismissed_update_version)
+
+    def _handle_update_state(self, snapshot: UpdateSnapshot) -> None:
+        self._snapshot = snapshot
+        state, version = snapshot.state, snapshot.version
+        self.window.set_update_state(snapshot)
         gui_state = GUIState.load()
 
         if version and state in {"available", "downloading", "ready", "applying"}:
             existing = gui_state.cached_release_notes
             keep_first_boot = existing.pending_first_boot if (existing and existing.version == version) else False
-            gui_state.cached_release_notes = CachedReleaseNotes(
-                version=version,
-                release_notes=release_notes,
-                release_url=self.updater.release_url,
-                latest_version=latest_version,
-                pending_first_boot=keep_first_boot,
-            )
+            gui_state.cached_release_notes = self._cache_record(snapshot, pending_first_boot=keep_first_boot)
         elif state not in {"available", "downloading", "ready"}:
             self._close_update_info_bar()
 
@@ -242,7 +249,7 @@ class UpdateCoordinator:
 
         self._pending_update_version = version
         if not self.window.isVisible():
-            title, summary = self._update_message(version)
+            title, summary = self._update_message(snapshot)
             self._show_tray_message(f"{title}\n{summary}", QSystemTrayIcon.MessageIcon.Information, 10000)
         self._flush_pending_notifications()
 
@@ -273,25 +280,21 @@ class UpdateCoordinator:
         self.updater.fetch_installed_release_notes(current)
 
     def _show_available_release_notes(self) -> None:
-        cached = GUIState.load().cached_release_notes
-        has_live = bool(self.updater.version)
-        version = self.updater.version if has_live else (cached.version if cached is not None else "")
-        if not version:
+        snapshot = self._snapshot
+        record = snapshot if snapshot.version else GUIState.load().cached_release_notes
+        if record is None or not record.version:
             return
         self._pending_update_version = None
-        self._notified_update_version = version
+        self._notified_update_version = record.version
         self._close_update_info_bar()
-        notes = self.updater.release_notes if has_live else (cached.release_notes if cached is not None else "")
-        latest = self.updater.latest_version if has_live else (cached.latest_version if cached is not None else "")
-        url = self.updater.release_url if has_live else (cached.release_url if cached is not None else "")
         if not self.window.isVisible():
             self.window.show_main_window()
         self.window.show_release_notes_dialog(
-            version=version,
-            release_notes=notes,
-            state=self.updater.state,
-            latest_version=latest,
-            release_url=url,
+            version=record.version,
+            release_notes=record.release_notes,
+            state=snapshot.state,
+            latest_version=record.latest_version,
+            release_url=record.release_url,
             installed_mode=False,
         )
 

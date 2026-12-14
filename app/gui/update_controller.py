@@ -1,4 +1,5 @@
 import threading
+from dataclasses import dataclass
 from typing import Literal
 lazy from collections.abc import Callable
 
@@ -23,7 +24,15 @@ type UpdateState = Literal[
     "applying",
     "error",
 ]
-type UpdateStateTuple = tuple[UpdateState, str, str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class UpdateSnapshot:
+    state: UpdateState
+    version: str = ""
+    release_notes: str = ""
+    latest_version: str = ""
+    release_url: str = ""
 
 
 def _error_detail(exc: Exception) -> str:
@@ -35,7 +44,7 @@ def _error_detail(exc: Exception) -> str:
 
 
 class GuiUpdateController(QObject):
-    state_changed = Signal(str, str, str, str)
+    state_changed = Signal(object)
     _operation_finished = Signal(str, object)
     installed_notes_loaded = Signal(str, str, str)
     installed_notes_failed = Signal(str, str)
@@ -65,23 +74,20 @@ class GuiUpdateController(QObject):
         return self._state
 
     @property
-    def version(self) -> str:
-        return self._info.manifest.version if self._info else ""
-
-    @property
-    def release_notes(self) -> str:
-        return self._info.release_notes if self._info else ""
-
-    @property
-    def latest_version(self) -> str:
-        return self._info.latest_version if self._info else ""
-
-    @property
-    def release_url(self) -> str:
-        return self._info.release_url if self._info else ""
+    def snapshot(self) -> UpdateSnapshot:
+        info = self._info
+        if info is None:
+            return UpdateSnapshot(self._state)
+        return UpdateSnapshot(
+            self._state,
+            version=info.manifest.version,
+            release_notes=info.release_notes,
+            latest_version=info.latest_version,
+            release_url=info.release_url,
+        )
 
     def emit_current_state(self) -> None:
-        self.state_changed.emit(self._state, self.version, self.release_notes, self.latest_version)
+        self.state_changed.emit(self.snapshot)
 
     def check(self, *, notify_errors: bool) -> None:
         if not IS_FROZEN:
@@ -108,7 +114,7 @@ class GuiUpdateController(QObject):
                 "Cannot install GUI update: prepared update or service is unavailable; state={}, "
                 "target_version={!r}, has_prepared_update={}, has_service={}, install_dir={!s}",
                 self._state,
-                self.version,
+                self.snapshot.version,
                 prepared is not None,
                 service is not None,
                 INSTALL_DIR,

@@ -25,7 +25,7 @@ from app.gui.release_notes import extract_release_summary, parse_release_section
 from app.gui.release_notes_dialog import ReleaseNotesDialog
 from app.gui.runtime import TaskRuntime
 from app.gui.state import GUIState
-from app.gui.update_controller import GuiUpdateController, UpdateState
+from app.gui.update_controller import GuiUpdateController, UpdateSnapshot, UpdateState
 from app.i18n import lang, tr
 from app.update.model import (
     MigrationPendingError,
@@ -46,7 +46,7 @@ def test_update_card_state_and_action() -> None:
     assert page.update_progress_bar.isHidden()
     assert page.release_notes_card.isHidden()
 
-    page.set_update_state("available", "1.2.3", "## Highlights\n\n- Faster updates")
+    page.set_update_state(UpdateSnapshot("available", "1.2.3", "## Highlights\n\n- Faster updates"))
     assert "1.2.3" in page.update_card.button.text()
     assert page.update_card.button.isEnabled()
     assert not page.release_notes_card.isHidden()
@@ -57,7 +57,7 @@ def test_update_card_state_and_action() -> None:
     page.update_card.clicked.emit()
     assert invoked == [True]
 
-    page.set_update_state("downloading", "1.2.3", "## Highlights\n\n- Faster updates")
+    page.set_update_state(UpdateSnapshot("downloading", "1.2.3", "## Highlights\n\n- Faster updates"))
     assert not page.update_progress_bar.isHidden()
     assert page.update_progress_bar.value() == 0
     page.set_update_progress(50, 100)
@@ -65,11 +65,11 @@ def test_update_card_state_and_action() -> None:
     assert page.update_progress_bar.value() == 50
     assert not page.update_card.button.isEnabled()
 
-    page.set_update_state("ready", "1.2.3", "## Highlights\n\n- Faster updates")
+    page.set_update_state(UpdateSnapshot("ready", "1.2.3", "## Highlights\n\n- Faster updates"))
     assert page.update_progress_bar.isHidden()
     assert not page.release_notes_card.isHidden()
 
-    page.set_update_state("current")
+    page.set_update_state(UpdateSnapshot("current"))
     assert page.release_notes_card.isHidden()
 
     page.deleteLater()
@@ -91,7 +91,7 @@ def test_about_page_initializes_with_latest_update_state() -> None:
         on_exit=lambda: None,
     )
     try:
-        window.set_update_state("downloading", "1.2.3", "## Changes", "2.0.0")
+        window.set_update_state(UpdateSnapshot("downloading", "1.2.3", "## Changes", "2.0.0"))
         window.set_update_progress(25, 100)
         window.show_main_window()
         app.processEvents()
@@ -107,7 +107,7 @@ def test_about_page_initializes_with_latest_update_state() -> None:
         assert "1.2.3" in page.update_card.contentLabel.text()
         assert "2.0.0" in page.update_card.contentLabel.text()
 
-        window.set_update_state("ready", "1.2.3", "## Changes")
+        window.set_update_state(UpdateSnapshot("ready", "1.2.3", "## Changes"))
         window.set_update_progress(99, 100)
         assert "2.0.0" not in page.update_card.contentLabel.text()
         assert page.update_progress_bar.isHidden()
@@ -126,7 +126,7 @@ def test_intermediate_update_keeps_target_notes_and_latest(language: str) -> Non
     try:
         states: tuple[UpdateState, ...] = ("available", "downloading", "ready", "applying")
         for state in states:
-            page.set_update_state(state, "0.3.0", "Bridge notes", "0.4.0")
+            page.set_update_state(UpdateSnapshot(state, "0.3.0", "Bridge notes", "0.4.0"))
             if state == "downloading":
                 page.set_update_progress(1, 0)
                 assert "0%" in page.update_card.contentLabel.text()
@@ -140,7 +140,7 @@ def test_intermediate_update_keeps_target_notes_and_latest(language: str) -> Non
             assert "0.3.0" in page.release_notes_title.text()
             assert "Bridge notes" in page.release_notes_browser.toPlainText()
             assert page.update_card.button.isEnabled() == (state in {"available", "ready"})
-        page.set_update_state("available", "0.4.0", "", "0.4.0")
+        page.set_update_state(UpdateSnapshot("available", "0.4.0", "", "0.4.0"))
         assert page.update_card.contentLabel.text() == tr("update.state.available", version="0.4.0")
         assert "Bridge notes" not in page.release_notes_browser.toPlainText()
     finally:
@@ -387,19 +387,19 @@ def test_release_notes_dialog_sections_progress_and_dismissal(monkeypatch: pytes
         assert "data/config.json" not in dialog.notes_browser.toPlainText()
 
         dialog.do_not_remind_checkbox.setChecked(True)
-        assert GUIState.load().dismissed_update_version == "0.3.0"
+        assert GUIState.load().dismissed_update_version is None
 
         dialog.yesButton.click()
         assert actions == ["triggered"]
 
-        dialog.set_update_state("downloading", "0.3.0", notes, "0.4.0")
+        dialog.set_update_state(UpdateSnapshot("downloading", "0.3.0", notes, "0.4.0"))
         assert not dialog.yesButton.isEnabled()
         dialog.set_update_progress(40, 100)
         assert not dialog.progress_bar.isHidden()
         assert dialog.progress_bar.value() == 40
         assert "40%" in dialog._bridge_text_label.text()
 
-        dialog.set_update_state("ready", "0.3.0", notes, "0.4.0")
+        dialog.set_update_state(UpdateSnapshot("ready", "0.3.0", notes, "0.4.0"))
         assert dialog.progress_bar.isHidden()
         assert dialog.yesButton.isEnabled()
         dialog.yesButton.click()

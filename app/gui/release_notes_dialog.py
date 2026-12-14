@@ -27,15 +27,14 @@ lazy from app.i18n import tr
 
 lazy from .markdown_browser import StyledMarkdownBrowser
 lazy from .release_notes import ReleaseSection, parse_release_sections
-lazy from .state import GUIState
-lazy from .update_controller import UpdateState
+lazy from .update_controller import UpdateSnapshot, UpdateState
 lazy from .update_presentation import UPDATE_BUTTON_ACTION_MAP, download_percent, is_intermediate
 
 
 class ReleaseNotesDialog(MessageBoxBase):
     """Fluent release notes dialog with top segmented tabs, full-width Markdown view, and compact footer."""
 
-    dismissal_changed = Signal()
+    dismissal_changed = Signal(str, bool)
 
     def __init__(
         self,
@@ -51,6 +50,7 @@ class ReleaseNotesDialog(MessageBoxBase):
     ) -> None:
         super().__init__(parent)
         self._version = version
+        self._dismissed_version: str | None = None
         self._release_notes = release_notes
         self._state: UpdateState = state
         self._latest_version = latest_version
@@ -165,14 +165,14 @@ class ReleaseNotesDialog(MessageBoxBase):
         QDesktopServices.openUrl(QUrl(self._release_url))
 
     def _on_do_not_remind_toggled(self, checked: bool) -> None:
-        if not self._version:
-            return
-        gui_state = GUIState.load()
-        if checked:
-            gui_state.dismissed_update_version = self._version
-        elif gui_state.dismissed_update_version == self._version:
-            gui_state.dismissed_update_version = None
-        self.dismissal_changed.emit()
+        if self._version and not self._installed_mode:
+            self.dismissal_changed.emit(self._version, checked)
+
+    def set_dismissed_version(self, version: str | None) -> None:
+        self._dismissed_version = version
+        self.do_not_remind_checkbox.blockSignals(True)
+        self.do_not_remind_checkbox.setChecked(version == self._version)
+        self.do_not_remind_checkbox.blockSignals(False)
 
     @property
     def is_closing(self) -> bool:
@@ -282,8 +282,7 @@ class ReleaseNotesDialog(MessageBoxBase):
         self._version = version
         self._release_notes = release_notes
         self._latest_version = latest_version
-        if release_url:
-            self._release_url = release_url
+        self._release_url = release_url or REPOSITORY_RELEASES_URL
         self._installed_mode = installed_mode
         self._on_update = None if installed_mode else (on_update if on_update is not None else self._on_update)
 
@@ -297,31 +296,26 @@ class ReleaseNotesDialog(MessageBoxBase):
 
         self._sync_state_controls()
 
-    def set_update_state(
-        self,
-        state: UpdateState,
-        version: str = "",
-        release_notes: str = "",
-        latest_version: str = "",
-        release_url: str = "",
-    ) -> None:
+    def set_update_state(self, snapshot: UpdateSnapshot) -> None:
         if self._installed_mode:
             return
+        state, version = snapshot.state, snapshot.version
+        release_notes, latest_version = snapshot.release_notes, snapshot.latest_version
         if version and version != self._version:
             self.set_content(
                 state=state,
                 version=version,
                 release_notes=release_notes,
                 latest_version=latest_version,
-                release_url=release_url,
+                release_url=snapshot.release_url,
                 installed_mode=False,
             )
             return
         self._state = state
         if latest_version or state not in {"available", "downloading", "ready", "applying"}:
             self._latest_version = latest_version
-        if release_url:
-            self._release_url = release_url
+        if snapshot.release_url:
+            self._release_url = snapshot.release_url
         if release_notes and release_notes != self._release_notes:
             self._release_notes = release_notes
             self._rebuild_sections(release_notes)
@@ -343,9 +337,7 @@ class ReleaseNotesDialog(MessageBoxBase):
         show_dismiss = not self._installed_mode and bool(self._version) and actionable and not is_downloading
         self.do_not_remind_checkbox.setVisible(show_dismiss)
         if show_dismiss:
-            self.do_not_remind_checkbox.blockSignals(True)
-            self.do_not_remind_checkbox.setChecked(GUIState.load().dismissed_update_version == self._version)
-            self.do_not_remind_checkbox.blockSignals(False)
+            self.set_dismissed_version(self._dismissed_version)
 
         if self._installed_mode:
             self.status_label.setText(tr("update.state.current"))

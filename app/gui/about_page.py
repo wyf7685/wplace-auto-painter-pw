@@ -24,7 +24,7 @@ lazy from app.i18n import tr
 lazy from app.version import get_commit_hash, get_version_display
 
 lazy from .markdown_browser import StyledMarkdownBrowser
-lazy from .update_controller import UpdateState
+lazy from .update_controller import UpdateSnapshot
 lazy from .update_presentation import UPDATE_BUTTON_ACTION_MAP, download_percent, is_intermediate
 
 
@@ -219,9 +219,8 @@ class AboutPage(SmoothScrollArea):
         )
         self.release_notes_card.show()
 
-    def set_update_state(
-        self, state: UpdateState, version: str = "", release_notes: str = "", latest_version: str = ""
-    ) -> None:
+    def set_update_state(self, snapshot: UpdateSnapshot) -> None:
+        state, version, latest_version = snapshot.state, snapshot.version, snapshot.latest_version
         button_key = f"update.action.{UPDATE_BUTTON_ACTION_MAP.get(state, 'check')}"
         content_key = f"update.state.{state}"
         intermediate = is_intermediate(version, latest_version)
@@ -235,7 +234,7 @@ class AboutPage(SmoothScrollArea):
         if is_downloading:
             self.update_progress_bar.setValue(0)
         self.update_card.button.setEnabled(state not in {"checking", "downloading", "applying"})
-        self._set_release_notes(state, version, release_notes)
+        self._set_release_notes(state, version, snapshot.release_notes)
 
     def set_update_progress(self, downloaded: int, total: int) -> None:
         if self._download_content is None:
