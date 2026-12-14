@@ -18,12 +18,33 @@ class ReleaseNotesHost:
         self._on_update = on_update
         self._on_dismissal = on_dismissal
         self._on_closed = on_closed
-        self.current: ReleaseNotesDialog | None = None
+        self._current: ReleaseNotesDialog | None = None
+
+    @property
+    def current(self) -> ReleaseNotesDialog | None:
+        return self._current
+
+    @property
+    def blocks_notifications(self) -> bool:
+        # Keep notifications deferred until the closing dialog emits finished.
+        return self._current is not None
 
     @property
     def installed_visible(self) -> bool:
-        dialog = self.current
+        dialog = self._current
         return bool(dialog is not None and not dialog.is_closing and dialog.isVisible() and dialog.is_installed_mode)
+
+    def set_dismissed_version(self, version: str | None) -> None:
+        if self._current is not None:
+            self._current.set_dismissed_version(version)
+
+    def set_update_state(self, snapshot: UpdateSnapshot) -> None:
+        if self._current is not None:
+            self._current.set_update_state(snapshot)
+
+    def set_update_progress(self, downloaded: int, total: int) -> None:
+        if self._current is not None:
+            self._current.set_update_progress(downloaded, total)
 
     def show(
         self,
@@ -34,7 +55,7 @@ class ReleaseNotesHost:
         progress: tuple[int, int] | None,
     ) -> ReleaseNotesDialog:
         callback = None if installed else self._on_update
-        dialog = self.current
+        dialog = self._current
         if dialog is not None and not dialog.is_closing and dialog.isVisible():
             dialog.set_content(
                 state=snapshot.state,
@@ -65,12 +86,12 @@ class ReleaseNotesHost:
             dialog.set_update_progress(*progress)
         dialog.set_dismissed_version(dismissed_version)
         dialog.dismissal_changed.connect(self._on_dismissal)
-        self.current = dialog
+        self._current = dialog
 
         def cleanup(_result: int) -> None:
             # A closing dialog can finish after its replacement has opened.
-            if self.current is dialog:
-                self.current = None
+            if self._current is dialog:
+                self._current = None
                 self._on_closed()
             dialog.deleteLater()
 

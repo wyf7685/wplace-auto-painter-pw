@@ -205,8 +205,7 @@ class MainWindow(FluentWindow):
 
     def set_dismissed_version(self, version: str | None) -> None:
         self._dismissed_version = version
-        if self.release_notes.current is not None:
-            self.release_notes.current.set_dismissed_version(version)
+        self.release_notes.set_dismissed_version(version)
         self._sync_update_badge()
 
     def set_update_state(self, snapshot: UpdateSnapshot) -> None:
@@ -218,8 +217,7 @@ class MainWindow(FluentWindow):
         self._update_progress = None
         if self._about_content is not None:
             self._about_content.set_update_state(snapshot)
-        if self.release_notes.current is not None:
-            self.release_notes.current.set_update_state(snapshot)
+        self.release_notes.set_update_state(snapshot)
 
         if state == "available":
             self._maybe_show_fallback_update_bar(snapshot.version, snapshot.latest_version)
@@ -236,8 +234,7 @@ class MainWindow(FluentWindow):
         self._update_progress = (downloaded, total)
         if self._about_content is not None:
             self._about_content.set_update_progress(downloaded, total)
-        if self.release_notes.current is not None:
-            self.release_notes.current.set_update_progress(downloaded, total)
+        self.release_notes.set_update_progress(downloaded, total)
 
     def _move_to_screen_center(self) -> None:
         geometry = self.screen().availableGeometry()
@@ -265,7 +262,7 @@ class MainWindow(FluentWindow):
         return (
             self.isVisible()
             and not self.isMinimized()
-            and self.release_notes.current is None
+            and not self.release_notes.blocks_notifications
             and QApplication.activeModalWidget() is None
         )
 
