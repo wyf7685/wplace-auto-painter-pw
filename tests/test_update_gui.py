@@ -12,8 +12,8 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 import app.config as config_module
 import app.gui.config.editor as editor_module
-import app.gui.controller as controller_module
 import app.gui.update_controller as update_module
+import app.gui.update_coordinator as controller_module
 from app.config import GlobalConfig, UsersConfig
 from app.gui.about_page import AboutPage
 from app.gui.auto_update import AutoUpdateScheduler
@@ -250,14 +250,14 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
         page = window._about_content
         assert page is not None
         for attempt in range(2):
-            controller.handle_update_action()
+            controller.updates.handle_update_action()
             _finish_worker(updater)
             assert "0.4.0" in page.update_card.button.text()
             assert "0.5.0" in page.update_card.contentLabel.text()
-            controller.handle_update_action()
+            controller.updates.handle_update_action()
             _finish_worker(updater)
             assert updater.state == "ready"
-            controller.handle_update_action()
+            controller.updates.handle_update_action()
             assert not editor.isEnabled()
             assert not page.update_card.button.isEnabled()
             if attempt == 0:
@@ -472,19 +472,19 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(
         assert controller.window.has_update_badge
         assert len(tray_messages) == 1
         assert "0.3.0" in tray_messages[0]
-        assert controller._update_info_bar is None
+        assert controller.updates._update_info_bar is None
 
         controller.window.show_main_window()
         app.processEvents()
-        assert controller._update_info_bar is not None
-        assert "0.3.0" in controller._update_info_bar.titleLabel.text()
-        assert "请先升级到 v0.3.0" in controller._update_info_bar.contentLabel.text()
+        assert controller.updates._update_info_bar is not None
+        assert "0.3.0" in controller.updates._update_info_bar.titleLabel.text()
+        assert "请先升级到 v0.3.0" in controller.updates._update_info_bar.contentLabel.text()
 
         # Clicking the notification's action button closes the banner and opens the dialog.
-        assert controller._update_info_bar_button is not None
-        controller._update_info_bar_button.click()
+        assert controller.updates._update_info_bar_button is not None
+        controller.updates._update_info_bar_button.click()
         app.processEvents()
-        assert controller._update_info_bar is None
+        assert controller.updates._update_info_bar is None
         dialog = controller.window._release_notes_dialog
         assert dialog is not None
         assert "0.3.0" in dialog.title_label.text()
@@ -494,10 +494,10 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(
         app.processEvents()
 
         # Dismissed version stays quiet (both banner and About badge).
-        controller._notified_update_version = None
+        controller.updates._notified_update_version = None
         updater._set_state("available")
         app.processEvents()
-        assert controller._update_info_bar is None
+        assert controller.updates._update_info_bar is None
         assert not controller.window.has_update_badge
 
         # Simulating update restart marks pending_first_boot for the target version.
@@ -587,7 +587,7 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
         notes_worker = updater._notes_thread
         window = controller.window
         if action == "close":
-            controller.show_release_notes(installed=True)
+            controller.updates.show_release_notes(installed=True)
             loading = window._release_notes_dialog
             assert loading is not None
             loading.close()
@@ -612,14 +612,14 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
                     monkeypatch.setattr("qframelesswindow.windows.win_utils.isMaximized", lambda _handle: False)
                 window.showMinimized()
             elif action == "modal":
-                controller.show_release_notes(installed=True)
+                controller.updates.show_release_notes(installed=True)
             updater._set_state("available")
             if action in {"minimize", "modal"}:
-                assert controller._update_info_bar is None
+                assert controller.updates._update_info_bar is None
             else:
-                assert controller._update_info_bar is not None
+                assert controller.updates._update_info_bar is not None
             if action == "download":
-                controller.show_release_notes()
+                controller.updates.show_release_notes()
                 updater._set_state("downloading")
                 updater.progress_changed.emit(42, 100)
         gate.set()
@@ -644,21 +644,21 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
             return
         if action == "minimize":
             assert dialog is None
-            assert controller._update_info_bar is None
+            assert controller.updates._update_info_bar is None
             window.showNormal()
             app.processEvents()
-            assert controller._update_info_bar is not None
+            assert controller.updates._update_info_bar is not None
             return
         assert state.last_seen_version == "0.3.0"
         assert dialog is not None
         assert dialog._installed_mode
         assert "data/config.json" in dialog.notes_browser.toPlainText()
         if action in {"notification", "modal"}:
-            assert controller._update_info_bar is None
+            assert controller.updates._update_info_bar is None
             dialog.accept()
             QTest.qWait(300)
-            assert controller._update_info_bar is not None
-            assert controller._update_info_bar.isVisible()
+            assert controller.updates._update_info_bar is not None
+            assert controller.updates._update_info_bar.isVisible()
             return
         dialog.close()
         app.processEvents()
@@ -723,7 +723,7 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
         app.processEvents()
 
         # 1) Failed manual fetch replaces loading state in open dialog.
-        controller.show_release_notes(installed=True)
+        controller.updates.show_release_notes(installed=True)
         dialog = controller.window._release_notes_dialog
         assert dialog is not None
         gate.set()
@@ -750,7 +750,7 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
         # 3) Closing manual loading dialog before slow fetch completes does not reopen it.
         gate.clear()
         should_fail = False
-        controller.show_release_notes(installed=True)
+        controller.updates.show_release_notes(installed=True)
         closing_dialog = controller.window._release_notes_dialog
         assert closing_dialog is not None
         closing_dialog.close()

@@ -239,7 +239,7 @@ def test_successful_save_and_inline_update_restart(
     editor = controller.window.config_editor
     _configure(editor, tmp_path)
     updater._set_state("ready")
-    controller.handle_update_action()
+    controller.updates.handle_update_action()
     assert not exits
     result = _save_result(editor, _dialog().button(QMessageBox.StandardButton.Save).click)
     assert result.success
