@@ -676,7 +676,11 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
         if action in {"notification", "modal"}:
             assert controller.updates.notifications.banner is None
             dialog.accept()
-            QTest.qWait(300)
+            for _ in range(150):
+                banner = controller.updates.notifications.banner
+                if banner is not None and banner.isVisible():
+                    break
+                QTest.qWait(20)
             assert controller.updates.notifications.banner is not None
             assert controller.updates.notifications.banner.isVisible()
             return
