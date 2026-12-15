@@ -29,7 +29,7 @@ class Charges(BaseModel):
 
 
 class WplaceUserInfo(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="ignore", alias_generator=alias_generator)
+    model_config = ConfigDict(frozen=True, extra="ignore", hide_input_in_errors=True, alias_generator=alias_generator)
 
     charges: Charges
     droplets: int = Field(ge=0)

@@ -89,7 +89,8 @@ def test_max_charge_purchase_respects_target(
     context = cast(
         "UserContext",
         SimpleNamespace(
-            user=SimpleNamespace(auto_purchase=PurchaseMaxChargeConfig(type="max_charges", target_max=target))
+            user=SimpleNamespace(auto_purchase=PurchaseMaxChargeConfig(type="max_charges", target_max=target)),
+            log=SimpleNamespace(info=lambda _: None),
         ),
     )
     user_info = WplaceUserInfo.model_validate(

@@ -3,8 +3,9 @@ from typing import Any, ClassVar, Literal
 lazy import contextlib
 lazy from collections import Counter
 lazy from pathlib import Path
+lazy from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.schemas import UserConfig
 from app.schemas.user import WplaceCredentials
@@ -27,6 +28,18 @@ users_lock = RLock()
 _global_lock = RLock()
 
 
+def proxy_url(value: str | None) -> str | None:
+    """Normalize browser shorthand without rewriting the user's saved proxy setting."""
+    if not value:
+        return None
+    if "://" not in value:
+        return f"http://{value}"
+    scheme, address = value.split("://", 1)
+    if scheme.lower() in {"socks", "socks5h"}:
+        return f"socks5://{address}"
+    return value
+
+
 class GlobalConfig(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
     _cache: ClassVar[GlobalConfig | None] = None
@@ -47,6 +60,32 @@ class GlobalConfig(BaseModel):
         default="zh_CN",
         description="Application language code",
     )
+
+    @field_validator("proxy")
+    @classmethod
+    def validate_proxy(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        candidate = value.strip()
+        if not candidate:
+            return None
+        if any(ord(ch) < 0x20 or ch.isspace() for ch in candidate):
+            raise ValueError("invalid proxy URL")
+        try:
+            parsed = urlsplit(proxy_url(candidate) or "")
+            port = parsed.port
+        except ValueError:
+            raise ValueError("invalid proxy URL") from None
+        if (
+            parsed.scheme not in {"http", "https", "socks5"}
+            or not parsed.hostname
+            or port == 0
+            or parsed.path not in {"", "/"}
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError("invalid proxy URL")
+        return candidate
 
     @classmethod
     def load(cls) -> GlobalConfig:

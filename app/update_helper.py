@@ -1,6 +1,8 @@
+import contextlib
 import ctypes
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -11,11 +13,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+ERROR_INVALID_PARAMETER = 87
 WAIT_TIMEOUT = 258
 WAIT_FAILED = 0xFFFFFFFF
 SYNCHRONIZE = 0x00100000
 MOVE_RETRY_TIMEOUT = 30.0
 POLL_INTERVAL = 0.2
+_WINDOWS_RESERVED_RE = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -39,24 +43,29 @@ def _require(data: dict[str, Any], name: str, expected: type[Any]) -> Any:
     return value
 
 
+def _is_safe_managed_entry(entry: str) -> bool:
+    if (
+        not entry
+        or entry.lower() in {".", "..", "data", "logs"}
+        or entry.rstrip(" .") != entry
+        or any(sep in entry for sep in ("/", "\\", ":", "\x00"))
+        or _WINDOWS_RESERVED_RE.match(entry) is not None
+        or Path(entry).name != entry
+    ):
+        return False
+    return not any(ord(ch) < 0x20 for ch in entry)
+
+
 def _validate_entries(value: Any, name: str) -> tuple[str, ...]:
     if not isinstance(value, list) or not value:
         raise ValueError(f"Invalid update plan field: {name}")
 
     entries: list[str] = []
     for entry in value:
-        if not isinstance(entry, str) or not entry or entry in {".", "..", "data", "logs"} or Path(entry).name != entry:
+        if not isinstance(entry, str) or not _is_safe_managed_entry(entry):
             raise ValueError(f"Unsafe managed entry: {entry!r}")
         entries.append(entry)
     return tuple(dict.fromkeys(entries))
-
-
-def _is_relative_to(path: Path, parent: Path) -> bool:
-    try:
-        path.relative_to(parent)
-    except ValueError:
-        return False
-    return True
 
 
 def load_plan(path: Path) -> UpdatePlan:
@@ -75,12 +84,18 @@ def load_plan(path: Path) -> UpdatePlan:
     ready_file = Path(_require(data, "ready_file", str)).resolve()
     log_file = Path(_require(data, "log_file", str)).resolve()
     for candidate in (staging_dir, backup_dir, ready_file, log_file, path.resolve()):
-        if not _is_relative_to(candidate, updates_dir):
+        if not candidate.is_relative_to(updates_dir):
             raise ValueError(f"Update path is outside the update directory: {candidate}")
 
     parent_pid = _require(data, "parent_pid", int)
     readiness_timeout = data.get("readiness_timeout", 45.0)
-    if parent_pid <= 0 or not isinstance(readiness_timeout, int | float) or readiness_timeout <= 0:
+    if (
+        isinstance(parent_pid, bool)
+        or parent_pid <= 0
+        or isinstance(readiness_timeout, bool)
+        or not isinstance(readiness_timeout, int | float)
+        or readiness_timeout <= 0
+    ):
         raise ValueError("Invalid update process settings")
 
     executable = _require(data, "executable", str)
@@ -122,7 +137,10 @@ def wait_for_process_exit(pid: int, timeout: float) -> None:
 
         handle = kernel32.OpenProcess(SYNCHRONIZE, False, pid)
         if not handle:
-            return
+            error = ctypes.get_last_error()
+            if error == ERROR_INVALID_PARAMETER:
+                return
+            raise ctypes.WinError(error)
         try:
             result = kernel32.WaitForSingleObject(handle, int(timeout * 1000))
             if result == WAIT_TIMEOUT:
@@ -178,22 +196,23 @@ def _validate_payload(plan: UpdatePlan) -> None:
         if not source.exists():
             raise FileNotFoundError(f"Staged package entry is missing: {source}")
 
-    old_entry_set = set(plan.old_managed_entries)
+    old_entries = set(plan.old_managed_entries)
     for entry in plan.new_managed_entries:
         destination = plan.install_dir / entry
-        if destination.exists() and entry not in old_entry_set:
+        if entry not in old_entries and (destination.exists() or destination.is_symlink()):
             raise FileExistsError(f"Unmanaged install entry would be overwritten: {destination}")
 
 
 def _terminate(process: subprocess.Popen[bytes]) -> None:
     if process.poll() is not None:
         return
-    process.terminate()
     try:
+        process.terminate()
         process.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait(timeout=10)
+    except OSError, subprocess.TimeoutExpired:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=10)
 
 
 def _wait_until_ready(process: subprocess.Popen[bytes], ready_file: Path, timeout: float) -> None:
@@ -253,16 +272,24 @@ def apply_update(plan: UpdatePlan) -> None:
         new_process = _launch(executable, "--update-ready-file", str(plan.ready_file))
         _wait_until_ready(new_process, plan.ready_file, plan.readiness_timeout)
     except Exception:
-        write_log(plan, "Update failed; restoring previous version")
+        # Diagnostics must not prevent recovery, even when the disk is full.
+        with contextlib.suppress(OSError):
+            write_log(plan, "Update failed; restoring previous version")
         if new_process is not None:
-            _terminate(new_process)
+            try:
+                _terminate(new_process)
+            except OSError, subprocess.TimeoutExpired:
+                # Never replace files underneath a process that may still be running.
+                if new_process.poll() is None:
+                    raise
         _restore_backup(plan, activated)
         old_executable = plan.install_dir / plan.executable
         if old_executable.is_file():
             _launch(old_executable)
         raise
 
-    write_log(plan, "Updated application reported readiness")
+    with contextlib.suppress(OSError):
+        write_log(plan, "Updated application reported readiness")
     remove_path(plan.backup_dir)
     plan.ready_file.unlink(missing_ok=True)
     remove_path(plan.staging_dir.parent.parent)
@@ -272,22 +299,32 @@ def main() -> int:
     if len(sys.argv) != 2:
         return 2
 
-    plan_path = Path(sys.argv[1]).resolve()
+    raw_arg = Path(sys.argv[1])
+    helper_dir = Path(sys.executable).resolve().parent
+    plan_path = raw_arg.resolve()
+    plan: UpdatePlan | None = None
+    owns_plan_file = (
+        not raw_arg.is_symlink()
+        and plan_path.name == "update-plan.json"
+        and plan_path.parent.parent == helper_dir
+        and plan_path.is_relative_to(helper_dir)
+    )
     try:
         plan = load_plan(plan_path)
+        owns_plan_file = True
         apply_update(plan)
     except Exception as exc:
         try:
-            data = json.loads(plan_path.read_text("utf-8"))
-            log_file = Path(data.get("log_file", plan_path.with_suffix(".log")))
-            log_file.parent.mkdir(parents=True, exist_ok=True)
-            with log_file.open("a", encoding="utf-8") as file:
+            fallback_log = plan.log_file if plan is not None else helper_dir / "updater.log"
+            fallback_log.parent.mkdir(parents=True, exist_ok=True)
+            with fallback_log.open("a", encoding="utf-8") as file:
                 file.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} helper failed: {exc!r}\n")
         except Exception as log_exc:
             sys.stderr.write(f"Cannot write updater failure log: {log_exc!r}\n")
         return 1
     finally:
-        plan_path.unlink(missing_ok=True)
+        if owns_plan_file:
+            plan_path.unlink(missing_ok=True)
 
     return 0
 

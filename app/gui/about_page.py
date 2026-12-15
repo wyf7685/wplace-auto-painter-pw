@@ -24,7 +24,13 @@ lazy from app.i18n import tr
 lazy from app.version import get_commit_hash, get_version_display
 
 lazy from .release_notes import StyledMarkdownBrowser
-lazy from .update import UPDATE_BUTTON_ACTION_MAP, UpdateSnapshot, download_percent, is_intermediate
+lazy from .update import (
+    ACTIONABLE_UPDATE_STATES,
+    UPDATE_BUTTON_ACTION_MAP,
+    UpdateSnapshot,
+    download_percent,
+    is_intermediate,
+)
 
 
 class AboutPage(SmoothScrollArea):
@@ -206,7 +212,7 @@ class AboutPage(SmoothScrollArea):
         self.current_release_notes_button.setVisible(available and self._on_show_release_notes is not None)
 
     def _set_release_notes(self, state: str, version: str, release_notes: str) -> None:
-        if not version or state not in {"available", "downloading", "ready", "applying"}:
+        if not version or state not in ACTIONABLE_UPDATE_STATES:
             self.release_notes_card.hide()
             self.release_notes_browser.clear_markdown()
             return
@@ -223,7 +229,7 @@ class AboutPage(SmoothScrollArea):
         button_key = f"update.action.{UPDATE_BUTTON_ACTION_MAP.get(state, 'check')}"
         content_key = f"update.state.{state}"
         intermediate = is_intermediate(version, latest_version)
-        if intermediate and state in {"available", "downloading", "ready", "applying"}:
+        if intermediate and state in ACTIONABLE_UPDATE_STATES:
             content_key = f"update.intermediate.{state}"
         self.update_card.button.setText(tr(button_key, version=version))
         self.update_card.contentLabel.setText(tr(content_key, version=version, latest=latest_version, percent=0))

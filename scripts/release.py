@@ -200,8 +200,8 @@ def upload_release_asset_data(release: dict[str, object], asset: ReleaseAsset) -
     if not isinstance(upload_url, str) or not upload_url:
         raise TypeError("GitHub release upload URL is unavailable")
     token = os.getenv("GH_TOKEN")
-    if not token:
-        raise RuntimeError("GH_TOKEN is unavailable")
+    if not token or any(ch in token for ch in ("\r", "\n", '"', "\\")):
+        raise RuntimeError("GH_TOKEN is unavailable or malformed")
     executable = shutil.which("curl")
     if executable is None:
         raise RuntimeError("curl is unavailable")
@@ -220,10 +220,10 @@ def upload_release_asset_data(release: dict[str, object], asset: ReleaseAsset) -
             str(UPLOAD_TIMEOUT_SECONDS),
             "--request",
             "POST",
+            "--config",
+            "-",
             "--header",
             "Accept: application/vnd.github+json",
-            "--header",
-            f"Authorization: Bearer {token}",
             "--header",
             "X-GitHub-Api-Version: 2022-11-28",
             "--header",
@@ -232,6 +232,7 @@ def upload_release_asset_data(release: dict[str, object], asset: ReleaseAsset) -
             f"@{asset.path}",
             endpoint,
         ],
+        input=f'header = "Authorization: Bearer {token}"\n',
         check=False,
         capture_output=True,
         text=True,

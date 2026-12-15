@@ -1,4 +1,3 @@
-import json
 import re
 from dataclasses import dataclass
 lazy import math
@@ -11,6 +10,7 @@ lazy from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 lazy import anyio
+lazy import anyio.to_thread
 lazy import ayafileio
 lazy import httpx2
 lazy from playwright.async_api import Error as PlaywrightError
@@ -20,7 +20,8 @@ from app.const import DATA_DIR
 from app.exception import ResolveFailed
 from app.utils import flatten_exception_group, with_semaphore
 lazy from app.browser import get_browser
-lazy from app.config import GlobalConfig
+lazy from app.config import GlobalConfig, proxy_url
+lazy from app.config_storage import write_document
 lazy from app.exception import ResolveTemporarilyUnavailable
 lazy from app.log import escape_tag, logger
 
@@ -34,7 +35,10 @@ CHUNK_RETRY_DELAY = 1
 RESOLVE_RETRY_DELAY = 60
 
 _CHUNK_ETAGS_ADAPTER = TypeAdapter(dict[str, str], config=ConfigDict(hide_input_in_errors=True))
-
+_SAFE_CHUNK_NAME_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*/[A-Za-z0-9_-][A-Za-z0-9._-]*\.js\Z")
+_WINDOWS_RESERVED_STEMS = frozenset(
+    {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
+)
 
 type ModuleReference = tuple[str, str]
 
@@ -53,6 +57,8 @@ class _ResolveCooldown:
 
 
 class _ChunkDiscoveryResult(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     chunk_names: list[str]
     resource: str | None = None
     status: int | None = None
@@ -109,7 +115,14 @@ def iter_chunk_files(root: Path) -> Iterator[Path]:
 
 
 def _chunk_path(root: Path, name: str) -> Path:
-    if not re.fullmatch(r"[^/\\:]+/[^/\\:]+\.js", name) or name.partition("/")[0] in {".", ".."}:
+    directory, _, filename = name.partition("/")
+    stem = filename.removesuffix(".js").split(".", 1)[0].lower()
+    if (
+        _SAFE_CHUNK_NAME_RE.fullmatch(name) is None
+        or ".." in name
+        or directory.split(".", 1)[0].lower() in _WINDOWS_RESERVED_STEMS
+        or stem in _WINDOWS_RESERVED_STEMS
+    ):
         raise _UnsafeChunkPath(f"Invalid JS chunk path: {name}")
     path = root / name
     _reject_link(root)
@@ -118,12 +131,17 @@ def _chunk_path(root: Path, name: str) -> Path:
     return path
 
 
+def _valid_header_value(value: str) -> bool:
+    return bool(value) and not any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
 async def load_chunk_etags() -> dict[str, str]:
     try:
         _reject_link(CHUNK_ETAG_FILE.parent)
         _reject_link(CHUNK_ETAG_FILE)
         content = await ayafileio.read_text(CHUNK_ETAG_FILE, encoding="utf-8")
-        return _CHUNK_ETAGS_ADAPTER.validate_json(content, strict=True)
+        raw = _CHUNK_ETAGS_ADAPTER.validate_json(content, strict=True)
+        return {k: v for k, v in raw.items() if _valid_header_value(v)}
     except FileNotFoundError:
         return {}
     except OSError, UnicodeError, ValidationError, _UnsafeChunkPath:
@@ -138,7 +156,7 @@ async def save_chunk_etags(etags: dict[str, str]) -> None:
     try:
         _reject_link(CHUNK_ETAG_FILE.parent)
         _reject_link(CHUNK_ETAG_FILE)
-        await ayafileio.write_text(CHUNK_ETAG_FILE, json.dumps(etags, indent=2), encoding="utf-8")
+        await anyio.to_thread.run_sync(write_document, CHUNK_ETAG_FILE, etags)
     except Exception:
         logger.opt(exception=True).warning(
             "Failed to save JS chunk ETag cache; cache_file={!s}; keeping the download outcome unchanged",
@@ -187,9 +205,8 @@ CHUNK_DISCOVERY_SCRIPT = r"""(async () => {
         if (parsed.origin !== location.origin || !parsed.pathname.startsWith(immutablePrefix)) {
             return null;
         }
-
         const path = parsed.pathname.slice(immutablePrefix.length);
-        return /^(?:chunks|nodes|entry)\/[^/]+\.js$/.test(path) ? path : null;
+        return /^(?:chunks|nodes|entry)\/[A-Za-z0-9_-][A-Za-z0-9._-]*\.js$/.test(path) ? path : null;
     };
 
     const addScript = url => {
@@ -197,7 +214,6 @@ CHUNK_DISCOVERY_SCRIPT = r"""(async () => {
         if (path === null || scripts.has(path)) {
             return;
         }
-
         scripts.add(path);
         if (path.startsWith("nodes/") && !visitedNodes.has(path)) {
             pendingNodes.push(path);
@@ -224,7 +240,6 @@ CHUNK_DISCOVERY_SCRIPT = r"""(async () => {
                     retry_after: response.headers.get("Retry-After")
                 };
             }
-
             const source = await response.text();
             for (const match of source.matchAll(dependencyPattern)) {
                 addScript(new URL(match[0], nodeUrl).href);
@@ -294,9 +309,13 @@ class ChunkDownloader:
         _reject_link(temp_path)
         chunk_path.parent.mkdir(parents=True, exist_ok=True)
 
+        etag_cached = self.etags.get(chunk_name)
         headers = (
-            {"If-None-Match": self.etags[chunk_name]}
-            if chunk_name in self.etags and chunk_path.exists() and chunk_path.stat().st_size > 0
+            {"If-None-Match": etag_cached}
+            if etag_cached
+            and _valid_header_value(etag_cached)
+            and chunk_path.exists()
+            and chunk_path.stat().st_size > 0
             else {}
         )
         url = f"https://wplace.live/_app/immutable/{chunk_name}"
@@ -304,7 +323,7 @@ class ChunkDownloader:
         try:
             async with self.client.stream("GET", url, headers=headers) as response:
                 if response.status_code == 304:
-                    return  # Not modified
+                    return
                 response.raise_for_status()
                 logger.opt(colors=True).debug(f"Downloading JS chunk: <i><c>{escape_tag(chunk_name)}</></>")
                 async with ayafileio.open(temp_path, "wb") as file:
@@ -312,7 +331,8 @@ class ChunkDownloader:
                         await file.write(chunk)
 
             temp_path.replace(chunk_path)
-            if etag := response.headers.get("ETag"):
+            etag = response.headers.get("ETag")
+            if etag and _valid_header_value(etag):
                 self.etags[chunk_name] = etag
             else:
                 self.etags.pop(chunk_name, None)
@@ -360,41 +380,35 @@ class ChunkDownloader:
         for chunk_name in self.etags.keys() - chunk_names:
             del self.etags[chunk_name]
         for chunk_path in iter_chunk_files(CHUNKS_DIR):
-            chunk_name = chunk_path.relative_to(CHUNKS_DIR).as_posix()
-            if chunk_name not in chunk_names:
+            if chunk_path.relative_to(CHUNKS_DIR).as_posix() not in chunk_names:
                 chunk_path.unlink(missing_ok=True)
 
         queue = [(0.0, chunk_name, 0) for chunk_name in chunk_names]
         heapify(queue)
         try:
             async with (
-                httpx2.AsyncClient(proxy=GlobalConfig.load().proxy, timeout=30) as self._client,
+                httpx2.AsyncClient(proxy=proxy_url(GlobalConfig.load().proxy), timeout=30) as self._client,
                 anyio.create_task_group() as tg,
             ):
                 for _ in range(self.max_workers):
                     tg.start_soon(self.download_worker, queue)
         finally:
-            # Persist whatever completed: losing the whole ledger to one failed chunk
-            # would force a full re-download on the next cycle.
             with anyio.CancelScope(shield=True):
                 await save_chunk_etags(self.etags)
 
         logger.opt(colors=True).debug(
             f"Prepared JS chunks, <y>{self.downloaded}</> downloaded, <y>{len(chunk_names) - self.downloaded}</> cached"
         )
-
         return Chunks(CHUNKS_DIR)
 
     @classmethod
     async def download(cls) -> Chunks:
         chunk_names = await cls.find_chunk_names()
-        # Target eight chunks per worker, bounded to keep download concurrency predictable.
         max_workers = max(4, min(64, (len(chunk_names) + 7) // 8))
         logger.opt(colors=True).debug(
             f"Downloading <y>{len(chunk_names)}</> JS chunks with <y>{max_workers}</> workers"
         )
-        self = cls(max_workers=max_workers)
-        return await self.prepare_chunks(chunk_names)
+        return await cls(max_workers=max_workers).prepare_chunks(chunk_names)
 
 
 PATTERN_PAINT_FN = re.compile(r"await\s+(?P<name>[a-zA-Z0-9_$]+)\.paint\s*\(")
@@ -430,8 +444,6 @@ PATTERN_WORKER_FN = re.compile(
     r"(?:return|await)\s+[a-zA-Z0-9_$]+\(\{\s*type:\s*(?P<quote>['\"`])paintPixels(?P=quote),"
     r"\s*data:\s*(?P=arg)\s*\}\)"
 )
-
-
 PATTERN_EXPORT_BLOCK = re.compile(r"export\s*\{(?P<entries>[^}]*)\};")
 PATTERN_EXPORT_ENTRY = re.compile(r"(?P<local>[a-zA-Z0-9_$]+)(?:\s+as\s+(?P<exported>[a-zA-Z0-9_$]+))?")
 
@@ -594,10 +606,7 @@ async def resolve_js() -> ResolvedJs:
             patch_version=find_patch_version(chunks),
         )
     except* ResolveTemporarilyUnavailable as exc_group:
-        latest = max(
-            (exc for exc in flatten_exception_group(exc_group)),
-            key=lambda exc: exc.retry_at,
-        )
+        latest = max(flatten_exception_group(exc_group), key=lambda exc: exc.retry_at)
         _resolve_cooldown = _ResolveCooldown(latest.resource, latest.retry_at, latest.status)
         raise
     _resolve_cooldown = None

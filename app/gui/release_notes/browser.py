@@ -3,9 +3,10 @@ from typing import override
 lazy import contextlib
 
 from qfluentwidgets import TextBrowser
-lazy from PySide6.QtCore import QPointF, QRectF, Qt
+lazy from PySide6.QtCore import QPointF, QRectF, Qt, QUrl
 lazy from PySide6.QtGui import (
     QColor,
+    QDesktopServices,
     QFont,
     QFontDatabase,
     QPainter,
@@ -23,6 +24,20 @@ lazy from PySide6.QtWidgets import QWidget
 lazy from qfluentwidgets import isDarkTheme, qconfig, themeColor
 
 lazy from .parsing import AlertKind, preprocess_release_markdown
+
+
+def is_safe_https_url(url: str | QUrl) -> bool:
+    if isinstance(url, str):
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in url):
+            return False
+        url = QUrl(url)
+    return url.isValid() and url.scheme().lower() == "https" and bool(url.host()) and "@" not in url.authority()
+
+
+def open_safe_https_url(url: str | QUrl) -> bool:
+    if not is_safe_https_url(url):
+        return False
+    return QDesktopServices.openUrl(QUrl(url) if isinstance(url, str) else url)
 
 
 def _quote_bar_color(kind: AlertKind | None, *, dark: bool) -> QColor:
@@ -265,17 +280,29 @@ class _PaintPlan:
 
 
 class StyledMarkdownBrowser(TextBrowser):
-    """GitHub-inspired Fluent Markdown viewer with rounded code pills, folded links, and heading dividers."""
+    """GitHub-inspired Fluent Markdown viewer with safe HTTPS navigation and zero-click resource isolation."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._raw_markdown = ""
         self._empty_placeholder = ""
         self._alert_groups: dict[int, AlertKind] = {}
-        self.setOpenExternalLinks(True)
+        self.setOpenLinks(False)
+        self.setOpenExternalLinks(False)
+        self.anchorClicked.connect(open_safe_https_url)
         self._apply_surface_style()
         qconfig.themeChanged.connect(self._refresh_theme)
         self.destroyed.connect(self._disconnect_theme)
+
+    @override
+    def setSource(self, name: QUrl | str, /, type: QTextDocument.ResourceType | int = 0) -> None:
+        # Never allow Markdown anchors to navigate to local filesystem documents.
+        return
+
+    @override
+    def loadResource(self, type: int, name: QUrl | str, /) -> object:
+        # Block local file and UNC/SMB resource fetches triggered by embedded images or HTML.
+        return None
 
     def _disconnect_theme(self) -> None:
         with contextlib.suppress(RuntimeError, TypeError):

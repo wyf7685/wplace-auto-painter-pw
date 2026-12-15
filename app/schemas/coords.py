@@ -9,7 +9,7 @@ SCALE_Y = -325949.3234522014
 OFFSET_X = 1023999.5
 OFFSET_Y = 1023999.4999999999
 
-WPLACE_TILE_SIZE = 1000  # 每个 tile 包含 1000x1000 像素
+WPLACE_TILE_SIZE = 1000  # Each tile spans 1000x1000 pixels
 
 
 class WplaceAbsCoords(NamedTuple):
@@ -61,15 +61,11 @@ class WplacePixelCoords:
 
     def to_lat_lon(self) -> LatLon:
         x, y = self.to_abs()
-
-        # 从像素坐标计算墨卡托坐标
+        # Convert absolute pixel coordinates into Web Mercator projection coordinates.
         merc_x = (x - OFFSET_X) / SCALE_X
         merc_y = (y - OFFSET_Y) / SCALE_Y
-
-        # 从墨卡托坐标计算经纬度
         lon = math.degrees(merc_x)
         lat = math.degrees(2 * math.atan(math.exp(merc_y)) - math.pi / 2)
-
         return LatLon(lat, lon)
 
     def to_share_url(self, zoom: float = 20) -> str:
@@ -81,14 +77,11 @@ class WplacePixelCoords:
 
     @classmethod
     def from_lat_lon(cls, lat: float, lon: float) -> WplacePixelCoords:
-        # 计算墨卡托坐标
+        # Project latitude/longitude into Web Mercator, then scale to absolute pixel coordinates.
         merc_x = math.radians(lon)
         merc_y = math.log(math.tan(math.pi / 4 + math.radians(lat) / 2))
-
-        # 计算像素绝对坐标
         abs_x = int(merc_x * SCALE_X + OFFSET_X)
         abs_y = int(merc_y * SCALE_Y + OFFSET_Y)
-
         return WplaceAbsCoords(abs_x, abs_y).to_pixel()
 
     @classmethod
@@ -96,7 +89,6 @@ class WplacePixelCoords:
         number_texts = re.findall(r"-?\d+", s)
         if len(number_texts) != 4:
             raise ValueError(f"Invalid coords: {s}")
-
         tlx, tly, pxx, pxy = (int(value) for value in number_texts)
         return cls(tlx, tly, pxx, pxy).validate_bounds()
 

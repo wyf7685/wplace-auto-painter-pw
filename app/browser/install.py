@@ -12,6 +12,7 @@ https://github.com/kexue-z/nonebot-plugin-htmlrender/blob/v0.7.0.a.3/nonebot_plu
 
 import contextlib
 lazy import asyncio
+lazy import codecs
 lazy import os
 lazy import signal
 lazy import sys
@@ -36,22 +37,16 @@ def setup_playwright_env() -> None:
     logger.opt(colors=True).debug(f'<g>PLAYWRIGHT_BROWSERS_PATH</> set to "<c>{escape_tag(path)}</>"')
 
 
-def clear_playwright_env() -> None:
-    removed = os.environ.pop("PLAYWRIGHT_BROWSERS_PATH", None)
-    if removed is not None:
-        logger.debug(f'PLAYWRIGHT_BROWSERS_PATH="{removed}" removed')
-
-
 async def _probe_mirror(mirror: MirrorSource, timeout: float) -> tuple[MirrorSource, float]:  # noqa: ASYNC109
-    """Return (mirror, latency) or (mirror, inf) on failure."""
+    """Return `(mirror, latency)` or `(mirror, inf)` on failure."""
     try:
         parsed = urlparse(mirror.url)
         host = parsed.hostname or ""
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
         loop = asyncio.get_event_loop()
         t0 = loop.time()
-        _r, _w = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=timeout)
-        _w.close()
+        _r, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=timeout)
+        writer.close()
         return mirror, loop.time() - t0
     except Exception as exc:
         logger.debug(f"Mirror {mirror.name!r} unreachable: {exc}")
@@ -77,7 +72,7 @@ async def find_best_mirror(timeout: float = 5.0) -> MirrorSource | None:  # noqa
 
 @contextlib.contextmanager
 def ensure_mirror_env(mirror: MirrorSource | None) -> Generator[None]:
-    """Context manager to set PLAYWRIGHT_DOWNLOAD_HOST to the mirror URL if given."""
+    """Set `PLAYWRIGHT_DOWNLOAD_HOST` to the selected mirror URL."""
     env_key = "PLAYWRIGHT_DOWNLOAD_HOST"
     had_prev = env_key in os.environ
     prev_value = os.environ.get(env_key)
@@ -99,40 +94,48 @@ async def read_stream(
     stream: asyncio.StreamReader | None,
     callback: Callable[[str], Awaitable[None]] | None = None,
 ) -> str:
-    """
-    Read lines from the given stream until EOF, optionally passing each line to a callback.
-
-    Returns the full output as a single string.
-    """
+    """Read `\r`- or `\n`-delimited lines in bounded chunks without `readline()` 64 KiB overruns."""
     if stream is None:
         return ""
 
-    output = []
+    output: list[str] = []
+    pending = ""
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    previous_cr = False
+
+    async def emit(raw_line: str) -> None:
+        line = raw_line.strip()
+        if callback is not None:
+            try:
+                await callback(line)
+            except UnicodeEncodeError:
+                await callback("".join(c if ord(c) < 128 else "?" for c in line))
+        if line:
+            output.append(line)
 
     while True:
         try:
-            line_data = await stream.readline()
-            if not line_data:
+            chunk = await stream.read(4096)
+            decoded = decoder.decode(chunk, final=not chunk)
+            if previous_cr and decoded.startswith("\n"):
+                decoded = decoded[1:]
+            previous_cr = decoded.endswith("\r")
+            lines = decoded.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+            pending += lines[0]
+            for line in lines[1:]:
+                await emit(pending)
+                pending = line
+            if len(pending) >= 65536:
+                await emit(pending)
+                pending = ""
+            if not chunk:
                 break
-
-            line = line_data.decode(errors="replace").strip()
-
-            if callback:
-                try:
-                    await callback(line)
-                except UnicodeEncodeError:
-                    safe_text = "".join(c if ord(c) < 128 else "?" for c in line)
-                    await callback(safe_text)
-
-            if line:
-                output.append(line)
-
-        except asyncio.IncompleteReadError:
-            break
-        except Exception as e:
-            logger.opt(exception=True).error(f"Error reading stream: {e!s}")
+        except Exception as err:
+            logger.opt(exception=True).error(f"Error reading stream: {err!s}")
             break
 
+    if pending:
+        await emit(pending)
     return "\n".join(output)
 
 
@@ -141,12 +144,14 @@ async def _stop_installer(process: asyncio.subprocess.Process) -> None:
     try:
         if sys.platform == "win32":
             if process.returncode is None:
+                system_root = Path(os.environ.get("SYSTEMROOT") or os.environ.get("WINDIR") or r"C:\Windows")
                 killer = await asyncio.create_subprocess_exec(
-                    Path(os.environ["SYSTEMROOT"]) / "System32" / "taskkill.exe",
+                    system_root / "System32" / "taskkill.exe",
                     "/PID",
                     str(process.pid),
                     "/T",
                     "/F",
+                    stdin=asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.DEVNULL,
                     stderr=asyncio.subprocess.DEVNULL,
                     **subprocess_options(),
@@ -168,14 +173,7 @@ async def _stop_installer(process: asyncio.subprocess.Process) -> None:
 
 @with_semaphore(1)
 async def install_playwright_browser(browser: str, timeout: float = 300.0) -> bool:  # noqa: ASYNC109
-    """Install *browser* via ``playwright install --with-deps``.
-
-    Selects the fastest available mirror and sets ``PLAYWRIGHT_DOWNLOAD_HOST``
-    before spawning the install subprocess.  The env var is always cleaned up
-    on exit.
-
-    Returns ``True`` on success, ``False`` on failure.
-    """
+    """Install the browser and its system dependencies using the fastest reachable mirror."""
     setup_playwright_env()
     PLAYWRIGHT_BROWSERS_PATH.mkdir(parents=True, exist_ok=True)
 
@@ -193,6 +191,7 @@ async def install_playwright_browser(browser: str, timeout: float = 300.0) -> bo
                     "install",
                     "--with-deps",
                     browser,
+                    stdin=asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                     start_new_session=sys.platform != "win32",
@@ -201,19 +200,12 @@ async def install_playwright_browser(browser: str, timeout: float = 300.0) -> bo
                 )
 
             async def stdout_callback(line: str) -> None:
-                line_stripped = line.strip()
-                if (
-                    not line_stripped.startswith("Progress:")
-                    and "|" not in line_stripped
-                    and "%" not in line_stripped
-                    and line_stripped
-                ):
-                    logger.info(line_stripped)
+                if line and not line.startswith("Progress:") and "|" not in line and "%" not in line:
+                    logger.info(line)
 
             async def stderr_callback(line: str) -> None:
-                line_stripped = line.strip()
-                if line_stripped:
-                    logger.warning(f"Install error: {line_stripped}")
+                if line:
+                    logger.warning(f"Install error: {line}")
 
             try:
                 with anyio.fail_after(timeout):
@@ -239,7 +231,6 @@ async def install_playwright_browser(browser: str, timeout: float = 300.0) -> bo
         except Exception:
             logger.exception("Unexpected error during Playwright browser installation")
             return False
-
         else:
             logger.success(f"Playwright browser {browser!r} installed successfully.")
             return True

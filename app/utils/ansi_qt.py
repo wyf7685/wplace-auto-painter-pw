@@ -155,9 +155,15 @@ def _consume_color(it: Iterator[int], selector: int, fmt: QTextCharFormat) -> No
     try:
         mode = next(it)
         if mode == 5:  # 256-colour
-            color = _palette_256(next(it))
+            index = next(it)
+            if not 0 <= index <= 255:
+                return
+            color = _palette_256(index)
         elif mode == 2:  # true-colour
-            color = QColor(next(it), next(it), next(it))
+            r, g, b = next(it), next(it), next(it)
+            if not (0 <= r <= 255 and 0 <= g <= 255 and 0 <= b <= 255):
+                return
+            color = QColor(r, g, b)
         else:
             return
     except StopIteration:
@@ -179,8 +185,9 @@ def _apply_sgr(params_str: str, fmt: QTextCharFormat) -> QTextCharFormat:
     for a bare reset ``ESC[m``).
     """
     fmt = QTextCharFormat(fmt)
-    raw = [int(p) for p in params_str.split(";") if p] if params_str else [0]
-    it: Iterator[int] = iter(raw)
+    # Keep an invalid component in place so later parameters cannot shift into its slot.
+    parts = params_str.split(";") if params_str else ["0"]
+    it = (int(part) if len(part) <= 3 else -1 for part in parts if part)
 
     for p in it:
         if p == Style.RESET_ALL:
@@ -233,10 +240,10 @@ def iter_segments(text: str) -> Iterable[tuple[str, QTextCharFormat]]:
             cursor.insertText(segment, fmt)
     """
     fmt = _base_fmt()
-    for token in _SGR_RE.split(text):
+    for index, token in enumerate(_SGR_RE.split(text)):
         if not token:
             continue
-        if token[0] == "\x1b":
+        if index % 2:
             # token is "ESC[…m"; strip the 2-char prefix ESC[ and trailing m
             fmt = _apply_sgr(token[2:-1], fmt)
         else:

@@ -1,4 +1,5 @@
 import inspect
+import re
 from json import JSONEncoder
 from typing import TYPE_CHECKING, Any, Literal, NotRequired, Self, TypedDict, cast, overload
 lazy import base64
@@ -11,7 +12,7 @@ lazy import time
 lazy import types
 lazy from collections.abc import Callable, Coroutine, Generator
 
-from pydantic import BaseModel, Field, SecretStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 lazy import anyio
 
 from app.log import escape_tag, logger
@@ -26,6 +27,14 @@ def copy_params[**P, R](
     return cast("Callable[P, R]", functools.update_wrapper(target, source))
 
 
+_URL_CREDENTIALS_RE = re.compile(r"\b([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s]+@")
+
+
+def redact_url_credentials(text: str) -> str:
+    """Strip embedded `user:pass@` credentials from URLs before logging or displaying errors."""
+    return _URL_CREDENTIALS_RE.sub(r"\1***@", text)
+
+
 class _SubprocessOptions(TypedDict):
     startupinfo: NotRequired[subprocess.STARTUPINFO]
     creationflags: NotRequired[int]
@@ -35,13 +44,11 @@ def subprocess_options() -> _SubprocessOptions:
     if sys.platform != "win32":
         return {}
 
-    # 在 Windows 下使用 pyinstaller console=False 打包时
-    # 隐藏启动 subprocess 的控制台窗口
+    # Hide spawned console windows when packaged with PyInstaller console=False on Windows.
     startupinfo = subprocess.STARTUPINFO()
     startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startupinfo.wShowWindow = subprocess.SW_HIDE
-    creationflags = subprocess.CREATE_NO_WINDOW
-    return {"startupinfo": startupinfo, "creationflags": creationflags}
+    return {"startupinfo": startupinfo, "creationflags": subprocess.CREATE_NO_WINDOW}
 
 
 def with_retry[**P, R](
@@ -49,15 +56,9 @@ def with_retry[**P, R](
     retries: int = 3,
     delay: float = 0,
 ) -> Callable[[AsyncCallable[P, R]], AsyncCallable[P, R]]:
-    assert retries >= 1, "retries must be at least 1"
-    assert delay >= 0, "delay must be non-negative"
-
-    if not exc:
-        exc_types = Exception
-    elif len(exc) == 1:
-        exc_types = exc[0]
-    else:
-        exc_types = (*exc,)
+    if retries < 1 or delay < 0:
+        raise ValueError("retries must be >= 1 and delay must be >= 0")
+    exc_types: tuple[type[Exception], ...] = exc or (Exception,)
 
     def decorator(func: AsyncCallable[P, R]) -> AsyncCallable[P, R]:
         func_name = escape_tag(getattr(func, "__name__", repr(func)))
@@ -65,20 +66,17 @@ def with_retry[**P, R](
         @functools.wraps(func)
         async def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
             caught: list[Exception] = []
-
-            for attempt in range(retries):
+            for attempt in range(1, retries + 1):
                 try:
                     return await func(*args, **kwargs)
-                except exc_types as e:
+                except exc_types as err:
+                    detail = escape_tag(redact_url_credentials(repr(err)))
                     logger.opt(colors=True).debug(
-                        f"函数 <g>{func_name}</> "
-                        f"第 <y>{attempt + 1}</>/<y>{retries}</> 次调用失败: "
-                        f"<r>{escape_tag(repr(e))}</>"
+                        f"Call <g>{func_name}</> attempt <y>{attempt}</>/<y>{retries}</> failed: <r>{detail}</>"
                     )
-                    caught.append(e)
+                    caught.append(err)
                     await anyio.sleep(delay)
-
-            raise ExceptionGroup(f"所有 {retries} 次尝试均失败", caught) from caught[0]
+            raise ExceptionGroup(f"All {retries} attempts failed", caught) from caught[0]
 
         return wrapper
 
@@ -115,7 +113,7 @@ class PerfLog:
         exc_value: BaseException | None,
         exc_traceback: types.TracebackType | None,
     ) -> None:
-        return self.__exit__(exc_type, exc_value, exc_traceback)
+        self.__exit__(exc_type, exc_value, exc_traceback)
 
     @property
     def start(self) -> float:
@@ -194,6 +192,8 @@ def with_semaphore[T: Callable](initial_value: int) -> Callable[[T], T]:
 
 
 class _TokenPayload(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     user_id: int = Field(alias="userId")
     session_id: str = Field(alias="sessionId")
     iss: str
@@ -219,12 +219,10 @@ def is_token_expired(token: str, ahead_secs: int = 60) -> bool:
         parts = token.split(".")
         if len(parts) != 3:
             return True
-
-        payload = parts[1]
-        if rem := len(payload) % 4:
-            payload += "=" * (4 - rem)
-
-        payload = _TokenPayload.model_validate_json(base64.urlsafe_b64decode(payload).decode())
+        payload_b64 = parts[1]
+        if rem := len(payload_b64) % 4:
+            payload_b64 += "=" * (4 - rem)
+        payload = _TokenPayload.model_validate_json(base64.urlsafe_b64decode(payload_b64).decode())
         return (payload.expires_at - dt.datetime.now(dt.UTC)).total_seconds() < ahead_secs
     except Exception:
         return True
@@ -239,29 +237,21 @@ class SecretStrEncoder(JSONEncoder):
 
 type _ValidLogLevel = Literal["TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"]
 type _ExceptionOpt = BaseException | bool | None
-_valid_log_levels: set[_ValidLogLevel] = {
-    "TRACE",
-    "DEBUG",
-    "INFO",
-    "SUCCESS",
-    "WARNING",
-    "ERROR",
-    "CRITICAL",
-}
-_valid_option_keys: set[str] = {param for param in inspect.signature(logger.opt).parameters if param != "self"}
+_VALID_OPTION_KEYS: frozenset[str] = frozenset(
+    param for param in inspect.signature(logger.opt).parameters if param != "self"
+)
 
 
 class LoggerWrapper:
-    def __init__(self, logger_name: str) -> None:
-        self.logger_name = escape_tag(logger_name)
+    def __init__(self, logger_name: str, *, _escaped: bool = False) -> None:
+        self.logger_name = logger_name if _escaped else escape_tag(logger_name)
         self.logger = logger
         self._opt: dict[str, Any] = {}
 
     def _opt_impl(self, **options: Any) -> LoggerWrapper:
-        opt = self._opt | {k: v for k, v in options.items() if k in _valid_option_keys}
-        new_wrapper = LoggerWrapper(self.logger_name)
-        new_wrapper._opt = opt
-        return new_wrapper
+        cloned = LoggerWrapper(self.logger_name, _escaped=True)
+        cloned._opt = self._opt | {k: v for k, v in options.items() if k in _VALID_OPTION_KEYS}
+        return cloned
 
     opt = copy_params(logger.opt, _opt_impl)
 
@@ -274,37 +264,36 @@ class LoggerWrapper:
     ) -> None:
         opt: dict[str, Any] = self._opt | {
             "colors": True,
-            "exception": exception,
+            "exception": self._opt.get("exception") if exception is None else exception,
             "depth": self._opt.get("depth", 0) + depth,
         }
         self.logger.opt(**opt).log(level, f"<lm>{self.logger_name}</lm> | {message}")
 
-    def exception(self, message: str, /) -> None:
-        self.log("ERROR", message, exception=True, depth=2)
-
     __call__ = log
 
-    if TYPE_CHECKING:
+    def trace(self, message: str, /, exception: _ExceptionOpt = None) -> None:
+        self.log("TRACE", message, exception=exception, depth=2)
 
-        def trace(self, message: str, /, exception: _ExceptionOpt = None) -> None: ...
-        def debug(self, message: str, /, exception: _ExceptionOpt = None) -> None: ...
-        def info(self, message: str, /, exception: _ExceptionOpt = None) -> None: ...
-        def success(self, message: str, /, exception: _ExceptionOpt = None) -> None: ...
-        def warning(self, message: str, /, exception: _ExceptionOpt = None) -> None: ...
-        def error(self, message: str, /, exception: _ExceptionOpt = None) -> None: ...
-        def critical(self, message: str, /, exception: _ExceptionOpt = None) -> None: ...
-    else:
+    def debug(self, message: str, /, exception: _ExceptionOpt = None) -> None:
+        self.log("DEBUG", message, exception=exception, depth=2)
 
-        def __getattr__(self, item: str) -> Callable[[str, _ExceptionOpt], None]:
-            level = item.upper()
-            if level not in _valid_log_levels:
-                raise AttributeError(f"Invalid log level: {item}")
+    def info(self, message: str, /, exception: _ExceptionOpt = None) -> None:
+        self.log("INFO", message, exception=exception, depth=2)
 
-            def method(message: str, exception: _ExceptionOpt = None) -> None:
-                self.log(level, message, exception=exception, depth=2)
+    def success(self, message: str, /, exception: _ExceptionOpt = None) -> None:
+        self.log("SUCCESS", message, exception=exception, depth=2)
 
-            setattr(self, item, method)
-            return method
+    def warning(self, message: str, /, exception: _ExceptionOpt = None) -> None:
+        self.log("WARNING", message, exception=exception, depth=2)
+
+    def error(self, message: str, /, exception: _ExceptionOpt = None) -> None:
+        self.log("ERROR", message, exception=exception, depth=2)
+
+    def critical(self, message: str, /, exception: _ExceptionOpt = None) -> None:
+        self.log("CRITICAL", message, exception=exception, depth=2)
+
+    def exception(self, message: str, /) -> None:
+        self.log("ERROR", message, exception=True, depth=2)
 
 
 def logger_wrapper(logger_name: str, /) -> LoggerWrapper:

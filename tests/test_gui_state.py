@@ -40,3 +40,32 @@ def test_failed_replace_preserves_previous_session(tmp_path: Path, monkeypatch: 
     with pytest.raises(PermissionError):
         store.save(state)
     assert store.load().last_seen_version == "1.0"
+
+
+def test_invalid_state_is_preserved_before_new_session_is_written(tmp_path: Path) -> None:
+    path = tmp_path / "gui_state.json"
+    path.write_bytes(b"{broken")
+    store = GUIStateStore(path)
+    state = store.load()
+    state.last_seen_version = "1.2.3"
+    store.save(state)
+    store.save(state)
+    (backup,) = tmp_path.glob("gui_state.json.*.bak")
+    assert backup.read_bytes() == b"{broken"
+    assert store.load().last_seen_version == "1.2.3"
+
+
+def test_transient_state_read_failure_disables_writes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "gui_state.json"
+    path.write_bytes(b'{"last_seen_version":"1.0"}')
+    store = GUIStateStore(path)
+
+    def deny_read(_path: Path) -> bytes:
+        raise PermissionError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", deny_read)
+        state = store.load()
+    state.last_seen_version = "2.0"
+    store.save(state)
+    assert store.load().last_seen_version == "1.0"

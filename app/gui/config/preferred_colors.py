@@ -16,7 +16,6 @@ class PreferredColorsEditor(QWidget):
         self._color_map: dict[ColorName, tuple[int, int, int]] = dict(ALL_COLORS)
 
         self._hint_label = BodyLabel(tr("preferred.hint"))
-
         self._filter_edit = LineEdit()
         self._filter_edit.setPlaceholderText(tr("preferred.filter.placeholder"))
         self._filter_edit.textChanged.connect(self._refresh_available_list)
@@ -35,10 +34,8 @@ class PreferredColorsEditor(QWidget):
 
         self._add_btn = PushButton(tr("preferred.add"))
         self._add_btn.clicked.connect(self._on_add_clicked)
-
         self._remove_btn = PushButton(tr("preferred.remove"))
         self._remove_btn.clicked.connect(self._on_remove_clicked)
-
         self._clear_btn = PushButton(tr("preferred.clear"))
         self._clear_btn.clicked.connect(self._on_clear_clicked)
 
@@ -76,7 +73,6 @@ class PreferredColorsEditor(QWidget):
         root.setSpacing(10)
         root.addWidget(self._hint_label)
         root.addLayout(list_row)
-
         self._refresh_available_list()
 
     @staticmethod
@@ -100,52 +96,38 @@ class PreferredColorsEditor(QWidget):
 
     def set_colors(self, colors: list[str]) -> None:
         self._selected_list.clear()
-        seen: set[str] = set()
-        for color in colors:
-            value = str(color).strip()
-            if not value or value in seen or value not in self._color_map:
-                continue
-            self._selected_list.addItem(self._make_item(value))
-            seen.add(value)
+        unique = dict.fromkeys(str(color).strip() for color in colors)
+        for value in unique:
+            if value and value in self._color_map:
+                self._selected_list.addItem(self._make_item(value))
         self._refresh_available_list()
 
     def colors(self) -> list[str]:
-        result: list[str] = []
-        seen: set[str] = set()
-        for idx in range(self._selected_list.count()):
-            item = self._selected_list.item(idx)
-            raw = item.data(Qt.ItemDataRole.UserRole)
-            value = str(raw).strip() if raw is not None else ""
-            if not value or value in seen:
-                continue
-            result.append(value)
-            seen.add(value)
-        return result
+        names = (
+            str(raw).strip()
+            for idx in range(self._selected_list.count())
+            if (raw := self._selected_list.item(idx).data(Qt.ItemDataRole.UserRole)) is not None
+        )
+        return [name for name in dict.fromkeys(names) if name]
 
     def _refresh_available_list(self) -> None:
         query = self._filter_edit.text().strip().lower()
         selected = set(self.colors())
         self._available_list.clear()
-
         for name, rgb in self._color_map.items():
             if name in selected:
                 continue
-
-            hex_value = self._hex_of(rgb).lower()
-            if query and query not in name.lower() and query not in hex_value:
+            if query and query not in name.lower() and query not in self._hex_of(rgb).lower():
                 continue
-
             self._available_list.addItem(self._make_item(name))
 
     def _on_add_clicked(self) -> None:
         if (item := self._available_list.currentItem()) is None:
             return
-
         raw = item.data(Qt.ItemDataRole.UserRole)
         name = str(raw).strip() if raw is not None else ""
         if not name or name in set(self.colors()):
             return
-
         self._selected_list.addItem(self._make_item(name))
         self._selected_list.setCurrentRow(self._selected_list.count() - 1)
         self._refresh_available_list()
@@ -154,17 +136,12 @@ class PreferredColorsEditor(QWidget):
         row = self._selected_list.currentRow()
         if row < 0:
             return
-
         self._selected_list.takeItem(row)
-        if self._selected_list.count() == 0:
-            self._refresh_available_list()
-            return
-
-        self._selected_list.setCurrentRow(min(row, self._selected_list.count() - 1))
+        if self._selected_list.count() > 0:
+            self._selected_list.setCurrentRow(min(row, self._selected_list.count() - 1))
         self._refresh_available_list()
 
     def _on_clear_clicked(self) -> None:
-        if self._selected_list.count() == 0:
-            return
-        self._selected_list.clear()
-        self._refresh_available_list()
+        if self._selected_list.count() > 0:
+            self._selected_list.clear()
+            self._refresh_available_list()

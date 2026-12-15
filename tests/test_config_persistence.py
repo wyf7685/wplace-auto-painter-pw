@@ -953,3 +953,29 @@ def test_refresh_preserves_unknown_fields_and_only_publishes_successful_writes(
     saved = json.loads(users.read_bytes())["users"][0]["credentials"]
     assert saved["extension"] == 42
     assert saved["token"] == updated.token.get_secret_value()
+
+
+def test_large_legacy_template_can_migrate_and_start(tmp_path: Path) -> None:
+    users = tmp_path / "users.json"
+    session = _session(file_id="legacy")
+    config = validate_users(session).config
+    assert config is not None
+    config.save(path=users)
+    source = tmp_path / "legacy.png"
+    source.write_bytes(_png())
+    with source.open("ab") as stream:
+        stream.truncate(32 * 1024 * 1024 + 1)
+    document = config_module.read_users_document(users, tmp_path)
+    migrated = config_module.UsersConfig.model_validate(document)
+    file_id = migrated.users[0].template.file_id
+    assert file_id != "legacy"
+    assert (tmp_path / f"{file_id}.png").stat().st_size == source.stat().st_size
+    session = _session(file_id=file_id)
+    result = save_session(
+        session.snapshot(),
+        request=SaveRequest.resolve(session, "start"),
+        global_file=tmp_path / "global.json",
+        users_file=users,
+        templates_dir=tmp_path,
+    )
+    assert result.success, result.error

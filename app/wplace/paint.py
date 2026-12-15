@@ -30,9 +30,7 @@ lazy from app.wplace.template import calc_template_diff
 
 logger = logger.opt(colors=True)
 
-# Colors currently being painted, so concurrent users don't fight over the same
-# ones. Guarded by `COLORS_CLAIMER_LOCK`; a plain set avoids the task-ownership
-# semantics of `anyio.Lock`, which would reject a re-claim from the same task.
+# Colors currently being painted across concurrent users, guarded by `COLORS_CLAIMER_LOCK`.
 COLORS_CLAIMER_LOCK = anyio.Lock()
 CLAIMED_COLORS: set[ColorName] = set()
 
@@ -42,8 +40,7 @@ class Painter:
         self.user = user
         self.log = logger_wrapper(self.user.identifier)
         self._context: UserContext | None = None
-        # Upper bound on pixels per cycle. Unbounded except for the captcha-bait
-        # first cycle of each context; see `run`.
+        # Only the first cycle of each context has an additional batch limit; see `run`.
         self._paint_charge_limit = float("inf")
         self._user_info_cache: tuple[WplaceUserInfo, datetime] | None = None
 
@@ -93,41 +90,33 @@ class Painter:
                 CLAIMED_COLORS.update(claimed)
             yield frozenset(claimed)
         finally:
-            # No lock: set mutation is atomic under the event loop, and awaiting
-            # here would fail during cancellation.
             CLAIMED_COLORS.difference_update(claimed)
 
     async def select_paint_color(self, user_info: WplaceUserInfo) -> tuple[TemplateConfig, list[ColorEntry]] | None:
+        preferred = self.user.preferred_colors
+
         def sort_key(entry: ColorEntry) -> tuple[int, ...]:
-            return (
-                -(
-                    self.user.preferred_colors.index(entry.name)
-                    if entry.name in self.user.preferred_colors
-                    else len(self.user.preferred_colors) + 1
-                ),
-                entry.is_paid,
-                entry.name in user_info.own_colors,
-                entry.count,
-            )
+            rank = preferred.index(entry.name) if entry.name in preferred else len(preferred) + 1
+            return (-rank, entry.is_paid, entry.name in user_info.own_colors, entry.count)
 
         async def select(template: TemplateConfig) -> list[ColorEntry] | None:
             diff = await calc_template_diff(template, include_pixels=True)
             entries: list[ColorEntry] = []
+            total = 0
             for entry in sorted(diff, key=sort_key, reverse=True):
                 if entry.count > 0 and entry.name in user_info.own_colors and entry.name not in CLAIMED_COLORS:
                     self.log.info(f"Select color: <g>{entry.name}</> with <y>{entry.count}</> pixels to paint.")
                     entries.append(entry)
-                total = sum(e.count for e in entries)
+                    total += entry.count
                 if total >= user_info.charges.count * 0.9 or total >= self._paint_charge_limit:
                     break
             return entries or None
 
         if self.user.selected_area is not None:
             self.log.info(f"Using selected area for painting: <g>{self.user.selected_area}</>")
-            template = self.user.template.crop(self.user.selected_area)
-            if entries := await select(template):
-                return template, entries
-
+            cropped = self.user.template.crop(self.user.selected_area)
+            if entries := await select(cropped):
+                return cropped, entries
             self.log.warning("No available colors to paint in the selected area, falling back to full template.")
 
         if entries := await select(self.user.template):
@@ -173,8 +162,10 @@ class Painter:
                 self.log.warning("All selected colors were claimed by other painters, skipping this cycle.")
                 return False
 
-            entries = [entry for entry in entries if entry.name in claimed]
-            pixels = await self.prepare_pixels(entries, int(user_info.charges.count))
+            pixels = await self.prepare_pixels(
+                [entry for entry in entries if entry.name in claimed],
+                int(user_info.charges.count),
+            )
             if not pixels:
                 return False
 
@@ -217,7 +208,6 @@ class Painter:
         if user_info.charges.count >= self.user.min_paint_charges:
             painted = await self.paint_pixels(user_info)
             if painted:
-                # Painting mutates server-side charges; force a fresh snapshot.
                 self._user_info_cache = None
                 user_info = await self.get_user_info()
             else:
@@ -230,17 +220,12 @@ class Painter:
             self.log.info(f"Checking auto-purchase: {Highlight.apply(self.user.auto_purchase)}")
             if await process_purchase(self.context, user_info):
                 self.log.info("Purchase completed, refetching user info...")
-                # A successful purchase mutates charges/droplets; do not reuse stale data.
+                # A successful purchase mutates charges/droplets
                 self._user_info_cache = None
                 user_info = await self.get_user_info()
             else:
                 self.log.info("No purchase made.")
 
-        # Computed once from the freshest user info, after any purchase.
-        # Painted: wait for a meaningful refill. Otherwise either charges were
-        # short (wait until `min_paint_charges` is back) or something blocked the
-        # cycle with charges untouched (`secs_until` is 0, so the floor applies
-        # and we retry in ~10min instead of busy-spinning).
         wait_secs = (
             min(
                 60 * 60 * 4 + random.uniform(-10, 10) * 60,  # 4hrs +/- 10min
@@ -262,11 +247,11 @@ class Painter:
             return 0
 
         if painted and self.user.selected_area is not None:
-            template = self.user.template.crop(self.user.selected_area)
-            diff = await calc_template_diff(template, include_pixels=False)
-            if diff := sorted(filter(lambda e: e.count, diff), key=lambda e: e.count, reverse=True)[:5]:
-                self.log.info(f"Top {len(diff)} colors needed in selected area:")
-                for idx, entry in enumerate(diff, 1):
+            cropped = self.user.template.crop(self.user.selected_area)
+            diff = await calc_template_diff(cropped, include_pixels=False)
+            if top := sorted((e for e in diff if e.count), key=lambda e: e.count, reverse=True)[:5]:
+                self.log.info(f"Top {len(top)} colors needed in selected area:")
+                for idx, entry in enumerate(top, 1):
                     self.log.info(f" {idx}. <g>{entry.name}</>: <y>{entry.count}</> pixels")
             else:
                 self.log.warning("Selected area is fully painted, consider changing it.")
@@ -276,11 +261,17 @@ class Painter:
         self.log.info(f"Next paint cycle at <g>{wakeup_at:%Y-%m-%d %H:%M:%S}</>.")
         return wait_secs
 
+    def _log_retry_error(self, title: str, wait_secs: float, *, hint: str = "") -> float:
+        self.log.exception(title)
+        prefix = f"{hint} " if hint else ""
+        self.log.warning(f"{prefix}Sleeping for <y>{wait_secs / 60:.2f}</> minutes before retrying...")
+        return wait_secs
+
     async def _run_once_with_catch(self) -> float | None:
         retry_at: float | None = None
         finished = False
         try:
-            wait_secs = await self._run_once()
+            wait_secs: float | None = await self._run_once()
         except* PaintFinished as exc_group:
             first_exc = next(flatten_exception_group(exc_group))
             self.log.warning(f"{type(first_exc).__name__}: {first_exc}; exiting paint loop")
@@ -290,21 +281,18 @@ class Painter:
             raise
         except* RetryableError as exc_group:
             retry_at = max(exc.retry_at for exc in flatten_exception_group(exc_group))
-            wait_secs = max(1.0, retry_at - time.monotonic())
-            self.log.exception("Recoverable error occurred")
-            self.log.warning(f"Sleeping for <y>{wait_secs / 60:.2f}</> minutes before retrying...")
+            wait_secs = self._log_retry_error("Recoverable error occurred", max(1.0, retry_at - time.monotonic()))
         except* PaintRequestFailed:
-            wait_secs = random.uniform(5, 10) * 60
-            self.log.exception("Paint request failed")
-            self.log.warning(f"Sleeping for <y>{wait_secs / 60:.2f}</> minutes before retrying...")
+            wait_secs = self._log_retry_error("Paint request failed", random.uniform(5, 10) * 60)
         except* httpx2.RequestError:
-            wait_secs = random.uniform(0.5, 1.5) * 60  # 0.5-1.5 minutes
-            self.log.exception("Request error occurred")
-            self.log.warning(f"Maybe network issue? Sleeping for <y>{wait_secs / 60:.2f}</> minutes before retrying...")
+            wait_secs = self._log_retry_error(
+                "Request error occurred",
+                random.uniform(0.5, 1.5) * 60,
+                hint="Maybe network issue?",
+            )
         except* Exception:
-            wait_secs = random.uniform(1, 3) * 60  # 1-3 minutes
-            self.log.exception("An error occurred")
-            self.log.warning(f"Sleeping for <y>{wait_secs / 60:.2f}</> minutes before retrying...")
+            wait_secs = self._log_retry_error("An error occurred", random.uniform(1, 3) * 60)
+
         if finished:
             return None
         # Other except* handlers must not shorten a server-requested wait.
@@ -355,7 +343,6 @@ async def setup_paint(on_user_failed: Callable[[str], None] | None = None) -> bo
 
     async def run_user(user: UserConfig) -> None:
         nonlocal failed
-
         try:
             await Painter(user).run()
         except Exception:

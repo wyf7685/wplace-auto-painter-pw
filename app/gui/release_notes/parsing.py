@@ -1,7 +1,7 @@
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, cast
 lazy from urllib.parse import unquote
 
 lazy from app.const import REPOSITORY_URL
@@ -9,24 +9,14 @@ lazy from app.i18n import tr
 
 type AlertKind = Literal["note", "tip", "important", "warning", "caution"]
 
+MAX_RELEASE_NOTES_CHARS = 256_000
 _NEW_MARKER = "(NEW!!!)"
-_ALERT_KIND_MAP: dict[str, AlertKind] = {
-    "note": "note",
-    "tip": "tip",
-    "important": "important",
-    "warning": "warning",
-    "caution": "caution",
-}
 _COMMENT_ANCHOR_PREFIXES = ("issuecomment-", "discussion_r", "pullrequestreview-")
 _TRAILING_URL_PUNCTUATION = ".,;:!?，。；：！？）)】"
-_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+_FENCE_RE = re.compile(r"^\s*(?:>\s*)*(`{3,}|~{3,})")
 _HEADING_RE = re.compile(r"^(#{1,3})\s+(.+?)\s*$")
 _ALERT_RE = re.compile(r"^(\s*>\s*)\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$", re.IGNORECASE)
 _QUOTE_RE = re.compile(r"^\s*>")
-_PROTECTED_INLINE_RE = re.compile(r"(`+[^`]*`+|\[[^\]]+\]\([^)]+\)|<https?://[^>]+>)")
-_MARKDOWN_LINK_RE = re.compile(r"^\[([^\]]+)\]\((https?://[^)\s]+)\)$")
-_ANGLE_URL_RE = re.compile(r"^<(https?://[^>]+)>$")
-_BARE_URL_RE = re.compile(r"(?<![(\[<])(https?://[^\s<>\])\"']+)")
 _GITHUB_REPO_RE = re.compile(r"^https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$", re.IGNORECASE)
 _GITHUB_URL_RE = re.compile(
     r"^https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/"
@@ -36,148 +26,134 @@ _GITHUB_URL_RE = re.compile(
     r"|releases/tag/([^\s/?#]+))/?$",
     re.IGNORECASE,
 )
-_MENTION_RE = re.compile(r"(?<![\w`/])@([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)(?![\w`])")
-_ISSUE_RE = re.compile(r"(?<![\w`/&#])#([1-9][0-9]{0,6})\b")
-_IMPORTANT_TITLE_RE = re.compile(
-    r"(升级|迁移|破坏|注意|警告|重要|必读|upgrade|migration|breaking|important|warning|caution)",
-    re.IGNORECASE,
+_INLINE_TOKEN_RE = re.compile(
+    r"(?P<code>`+[^`]*`+)"
+    r"|(?P<md_link>\[(?P<md_label>[^\]]+)\]\((?P<md_url>(?:\([^)\s]*\)|[^)\s])+)\))"
+    r"|(?P<angle><(?P<angle_url>https?://[^>]+)>)"
+    r"|(?P<bare>(?<![(\[<])https?://[^\s<>\])\"']+)"
+    r"|(?P<mention>(?<![\w`/])@[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?(?![\w`]))"
+    r"|(?P<issue>(?<![\w`/&#])#[1-9][0-9]{0,6}\b)"
 )
-_IMPORTANT_BODY_RE = re.compile(r"\[!(IMPORTANT|WARNING|CAUTION)\]", re.IGNORECASE)
+_MD_LABEL_ESCAPE_RE = re.compile(r"([\\`\[\]()<>])")
 
 
 @dataclass(frozen=True)
 class ReleaseSection:
     title: str
     markdown: str
-    is_important: bool = False
-    is_overview: bool = False
 
 
-def _normalize_newlines(text: str) -> str:
-    return text.replace("\r\n", "\n").replace("\r", "\n")
+def _normalize_markdown(text: str) -> str:
+    return text[:MAX_RELEASE_NOTES_CHARS].replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _iter_markdown_lines(normalized: str) -> Iterator[tuple[int, str, bool]]:
     fence_marker: str | None = None
     for idx, line in enumerate(normalized.split("\n")):
-        fence_match = _FENCE_RE.match(line)
-        if fence_match is not None:
+        if (fence_match := _FENCE_RE.match(line)) is not None:
             token = fence_match.group(1)
+            stripped = re.sub(r"^\s*(?:>\s*)*", "", line)
             if fence_marker is None:
                 fence_marker = token[0] * len(token)
-            elif line.lstrip().startswith(fence_marker):
+            elif stripped.startswith(fence_marker):
                 fence_marker = None
             yield idx, line, True
             continue
         yield idx, line, fence_marker is not None
 
 
-def _repo_slug(repository_url: str) -> str:
-    match = _GITHUB_REPO_RE.match(repository_url.strip())
-    return match.group(1).lower() if match is not None else ""
+def _sanitize_label(text: str, *, code: bool = False) -> str:
+    cleaned = re.sub(r"[\x00-\x1f\x7f]+", " ", text)
+    if code:
+        cleaned = cleaned.replace("`", "").replace("[", r"\[").replace("]", r"\]")
+        return f"`{cleaned}`" if cleaned else "`link`"
+    return _MD_LABEL_ESCAPE_RE.sub(r"\\\1", cleaned)
 
 
-def _qualify_repo_ref(target_slug: str, ref: str, *, same_repo: bool, separator: str = "@") -> str:
-    return ref if same_repo else f"{target_slug}{separator}{ref}"
+def _safe_md_url(url: str) -> str:
+    return url.replace("(", "%28").replace(")", "%29").replace("]", "%5D")
 
 
 def shorten_github_url(url: str, *, repository_url: str = "") -> str:
     """Fold GitHub compare, PR/issue, commit, and tag URLs like GitHub Release Notes."""
+    safe_target = _safe_md_url(url)
     match = _GITHUB_URL_RE.match(url)
     if match is None:
-        return f"[{url}]({url})"
+        return f"[{_sanitize_label(url)}]({safe_target})"
 
+    repo_match = _GITHUB_REPO_RE.match(repository_url.strip())
+    local_slug = repo_match.group(1).lower() if repo_match is not None else ""
     target_slug = match.group(1)
-    same_repo = bool(repository_url) and target_slug.lower() == _repo_slug(repository_url)
+    same_repo = bool(local_slug) and target_slug.lower() == local_slug
+
+    def qualify(ref: str, sep: str = "@") -> str:
+        return ref if same_repo else f"{target_slug}{sep}{ref}"
 
     if match.group(2) is not None:
-        label = _qualify_repo_ref(target_slug, unquote(match.group(3)), same_repo=same_repo)
-        return f"[`{label}`]({url})"
+        label = _sanitize_label(qualify(unquote(match.group(3))), code=True)
+        return f"[{label}]({safe_target})"
 
     if match.group(4) is not None:
         anchor = match.group(6) or ""
         suffix = " (comment)" if anchor.startswith(_COMMENT_ANCHOR_PREFIXES) else ""
         ref = f"{match.group(5)}{suffix}"
-        label = f"#{ref}" if same_repo else f"{target_slug}#{ref}"
-        return f"[{label}]({url})"
+        raw_label = f"#{ref}" if same_repo else f"{target_slug}#{ref}"
+        return f"[{_sanitize_label(raw_label)}]({safe_target})"
 
     if match.group(7) is not None:
         short_sha = match.group(8)[:7].lower()
-        label = _qualify_repo_ref(target_slug, short_sha, same_repo=same_repo)
-        return f"[`{label}`]({url})"
+        return f"[{_sanitize_label(qualify(short_sha), code=True)}]({safe_target})"
 
-    label = _qualify_repo_ref(target_slug, unquote(match.group(9)), same_repo=same_repo)
-    return f"[{label}]({url})"
+    label = _sanitize_label(qualify(unquote(match.group(9))))
+    return f"[{label}]({safe_target})"
 
 
-def _linkify_plain_chunk(chunk: str, repository_url: str) -> str:
-    linked = _MENTION_RE.sub(r"[@\1](https://github.com/\1)", chunk)
-    if not repository_url:
-        return linked
+def _linkify_line(line: str, repository_url: str) -> str:
     base = repository_url.rstrip("/")
-    return _ISSUE_RE.sub(rf"[#\1]({base}/issues/\1)", linked)
+
+    def replace(match: re.Match[str]) -> str:
+        if (code := match.group("code")) is not None:
+            return code
+        if (md_link := match.group("md_link")) is not None:
+            label, url = match.group("md_label"), match.group("md_url")
+            if label.strip() == url.strip() and url.lower().startswith(("https://", "http://")):
+                return shorten_github_url(url.strip(), repository_url=repository_url)
+            return md_link
+        if (angle_url := match.group("angle_url")) is not None:
+            return shorten_github_url(angle_url, repository_url=repository_url)
+        if (bare := match.group("bare")) is not None:
+            url = bare.rstrip(_TRAILING_URL_PUNCTUATION)
+            return f"{shorten_github_url(url, repository_url=repository_url)}{bare[len(url) :]}"
+        if (mention := match.group("mention")) is not None:
+            user = mention[1:]
+            return f"[@{user}](https://github.com/{user})"
+        issue = match.group("issue")
+        if issue is not None and base:
+            num = issue[1:]
+            return f"[#{num}]({base}/issues/{num})"
+        return match.group(0)
+
+    return _INLINE_TOKEN_RE.sub(replace, line)
 
 
-def _linkify_bare_url_chunk(chunk: str, repository_url: str) -> str:
-    url = chunk.rstrip(_TRAILING_URL_PUNCTUATION)
-    trailing = chunk[len(url) :]
-    return f"{shorten_github_url(url, repository_url=repository_url)}{trailing}"
-
-
-def _linkify_segment(segment: str, repository_url: str) -> str:
-    parts = _BARE_URL_RE.split(segment)
-    return "".join(
-        _linkify_bare_url_chunk(chunk, repository_url) if idx % 2 == 1 else _linkify_plain_chunk(chunk, repository_url)
-        for idx, chunk in enumerate(parts)
-    )
-
-
-def _format_protected_token(token: str, repository_url: str) -> str:
-    angle_match = _ANGLE_URL_RE.match(token)
-    if angle_match is not None:
-        return shorten_github_url(angle_match.group(1), repository_url=repository_url)
-
-    link_match = _MARKDOWN_LINK_RE.match(token)
-    if link_match is None:
-        return token
-    label, url = link_match.groups()
-    if label.strip() == url.strip():
-        return shorten_github_url(url.strip(), repository_url=repository_url)
-    return token
-
-
-def _linkify_outside_protected(line: str, repository_url: str) -> str:
-    parts = _PROTECTED_INLINE_RE.split(line)
-    return "".join(
-        _format_protected_token(part, repository_url) if index % 2 == 1 else _linkify_segment(part, repository_url)
-        for index, part in enumerate(parts)
-    )
-
-
-def _strip_new_marker(title: str) -> tuple[str, bool]:
-    if _NEW_MARKER.lower() not in title.lower():
-        return title.strip(), False
-    cleaned = re.sub(re.escape(_NEW_MARKER), "", title, flags=re.IGNORECASE).strip()
-    return cleaned, True
+def _strip_new_marker(title: str) -> str:
+    return re.sub(re.escape(_NEW_MARKER), "", title, flags=re.IGNORECASE).strip()
 
 
 def _transform_unfenced_line(raw_line: str, repo_url: str) -> tuple[str, AlertKind | None]:
-    alert_match = _ALERT_RE.match(raw_line)
-    if alert_match is not None:
+    if (alert_match := _ALERT_RE.match(raw_line)) is not None:
         prefix, raw_kind, rest = alert_match.groups()
-        typed_kind = _ALERT_KIND_MAP.get(raw_kind.lower())
-        if typed_kind is not None:
-            label = tr(f"update.alert.{typed_kind}")
-            tail = _linkify_outside_protected(rest.strip(), repo_url) if rest.strip() else ""
-            return f"{prefix}**[{label}]** {tail}".rstrip(), typed_kind
+        typed_kind = cast("AlertKind", raw_kind.lower())
+        label = tr(f"update.alert.{typed_kind}")
+        tail = _linkify_line(rest.strip(), repo_url) if rest.strip() else ""
+        return f"{prefix}**[{label}]** {tail}".rstrip(), typed_kind
 
-    heading_match = _HEADING_RE.match(raw_line)
-    if heading_match is not None:
+    if (heading_match := _HEADING_RE.match(raw_line)) is not None:
         hashes, heading_title = heading_match.groups()
-        cleaned_title, _ = _strip_new_marker(heading_title)
-        return f"{hashes} {_linkify_outside_protected(cleaned_title, repo_url)}", None
+        cleaned_title = _strip_new_marker(heading_title)
+        return f"{hashes} {_linkify_line(cleaned_title, repo_url)}", None
 
-    return _linkify_outside_protected(raw_line, repo_url), None
+    return _linkify_line(raw_line, repo_url), None
 
 
 def preprocess_release_markdown(markdown: str, *, repository_url: str = "") -> tuple[str, dict[int, AlertKind]]:
@@ -187,19 +163,24 @@ def preprocess_release_markdown(markdown: str, *, repository_url: str = "") -> t
     alert_groups: dict[int, AlertKind] = {}
     in_quote_group = False
     quote_group_index = -1
+    after_quote = False
 
-    for _idx, raw_line, in_fence in _iter_markdown_lines(_normalize_newlines(markdown)):
-        if in_fence:
-            in_quote_group = False
+    for _idx, raw_line, in_fence in _iter_markdown_lines(_normalize_markdown(markdown)):
+        is_quote = _QUOTE_RE.match(raw_line) is not None
+        if in_fence and not _FENCE_RE.match(raw_line):
             out_lines.append(raw_line)
             continue
-
-        is_quote = _QUOTE_RE.match(raw_line) is not None
         if is_quote and not in_quote_group:
-            in_quote_group = True
+            if after_quote:
+                # MD4C otherwise omits the non-quote block between adjacent quotations.
+                out_lines.extend(("&nbsp;", ""))
             quote_group_index += 1
-        elif not is_quote:
-            in_quote_group = False
+        in_quote_group = is_quote
+        if raw_line.strip():
+            after_quote = is_quote
+        if in_fence:
+            out_lines.append(raw_line)
+            continue
 
         transformed, alert_kind = _transform_unfenced_line(raw_line, repo_url)
         if alert_kind is not None:
@@ -220,14 +201,6 @@ def _collect_headings(normalized: str) -> list[tuple[int, int, str]]:
     return headings
 
 
-def _is_important_section(cleaned_title: str, body: str, *, marked_new: bool) -> bool:
-    if marked_new:
-        return True
-    if _IMPORTANT_TITLE_RE.search(cleaned_title) is not None:
-        return True
-    return _IMPORTANT_BODY_RE.search(body) is not None
-
-
 def _build_split_sections(
     lines: list[str], split_points: list[tuple[int, str]], all_title: str
 ) -> list[ReleaseSection]:
@@ -238,51 +211,29 @@ def _build_split_sections(
         chunk = "\n".join(lines[start_idx:end_idx]).strip()
         if pos == 0 and preamble:
             chunk = f"{preamble}\n\n{chunk}"
-        cleaned_title, marked_new = _strip_new_marker(raw_title)
-        sections.append(
-            ReleaseSection(
-                title=cleaned_title or all_title,
-                markdown=chunk,
-                is_important=_is_important_section(cleaned_title, chunk, marked_new=marked_new),
-            )
-        )
+        sections.append(ReleaseSection(_strip_new_marker(raw_title) or all_title, chunk))
     return sections
 
 
 def parse_release_sections(markdown: str, *, all_title: str) -> list[ReleaseSection]:
     """Split Markdown into navigable sections."""
-    normalized = _normalize_newlines(markdown).strip()
+    normalized = _normalize_markdown(markdown).strip()
     if not normalized:
         return []
 
     headings = _collect_headings(normalized)
     if not headings:
-        important = _IMPORTANT_BODY_RE.search(normalized) is not None
-        return [ReleaseSection(title=all_title, markdown=normalized, is_important=important, is_overview=True)]
+        return [ReleaseSection(all_title, normalized)]
 
     counts = {level: sum(1 for _, h_level, _ in headings if h_level == level) for level in (1, 2, 3)}
     split_level = next((level for level in (1, 2, 3) if counts[level] >= 2), headings[0][1])
     split_points = [(idx, raw_title) for idx, level, raw_title in headings if level == split_level]
 
     if len(split_points) < 2:
-        cleaned_title, marked_new = _strip_new_marker(split_points[0][1])
-        return [
-            ReleaseSection(
-                title=cleaned_title or all_title,
-                markdown=normalized,
-                is_important=_is_important_section(cleaned_title, normalized, marked_new=marked_new),
-                is_overview=True,
-            )
-        ]
+        return [ReleaseSection(_strip_new_marker(split_points[0][1]) or all_title, normalized)]
 
     sections = _build_split_sections(normalized.split("\n"), split_points, all_title)
-    overview = ReleaseSection(
-        title=all_title,
-        markdown=normalized,
-        is_important=any(section.is_important for section in sections),
-        is_overview=True,
-    )
-    return [overview, *sections]
+    return [ReleaseSection(all_title, normalized), *sections]
 
 
 def _clean_summary_line(raw_line: str) -> str:
@@ -307,7 +258,7 @@ def _clean_summary_line(raw_line: str) -> str:
 def extract_release_summary(markdown: str, *, max_lines: int = 2, max_chars: int = 120) -> str:
     """Extract a concise plain-text summary from release notes Markdown."""
     collected: list[str] = []
-    for _idx, raw_line, in_fence in _iter_markdown_lines(_normalize_newlines(markdown)):
+    for _idx, raw_line, in_fence in _iter_markdown_lines(_normalize_markdown(markdown)):
         if in_fence:
             continue
         cleaned = _clean_summary_line(raw_line)

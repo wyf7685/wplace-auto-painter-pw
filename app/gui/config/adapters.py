@@ -17,6 +17,17 @@ def display_text(value: RawValue) -> str:
     return "" if value is None else str(value)
 
 
+def _populate_combo(combo: ComboBox, spec: FieldSpec, current: str) -> list[str]:
+    combo.clear()
+    choices = list(spec.choices)
+    combo.addItems([tr(key) for key in spec.choice_labels])
+    if current not in choices:
+        choices.append(current)
+        combo.addItem(tr("config.value.unknown", value=current))
+    combo.setCurrentIndex(choices.index(current))
+    return choices
+
+
 class FieldAdapter(QWidget):
     """Keep the exact raw value until the user actually edits the control."""
 
@@ -36,15 +47,18 @@ class FieldAdapter(QWidget):
     changed = Signal(object)
     action_requested = Signal()
 
-    def __init__(self, spec: FieldSpec, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
+    def _init_base(self, spec: FieldSpec, parent: QWidget | None, *, default_raw: RawValue = None) -> None:
+        QWidget.__init__(self, parent)
         self.spec = spec
-        self._raw: RawValue = None
+        self._raw: RawValue = default_raw
         self._loading = False
         self._choice_values: list[str] = []
+        self.action_button: PushButton | None = None
+
+    def __init__(self, spec: FieldSpec, parent: QWidget | None = None) -> None:
+        self._init_base(spec, parent)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        self.action_button: PushButton | None = None
         self.control: QWidget
         if spec.kind == FieldKind.BOOL:
             control = CheckBox()
@@ -63,7 +77,7 @@ class FieldAdapter(QWidget):
             control.textChanged.connect(self._text_changed)
         self.control = control
         self.control.setObjectName("configField." + ".".join(spec.path))
-        if isinstance(control, (LineEdit, TextEdit)) and lang.has_translation(spec.placeholder_key):
+        if isinstance(control, LineEdit | TextEdit) and lang.has_translation(spec.placeholder_key):
             control.setPlaceholderText(tr(spec.placeholder_key))
         layout.addWidget(control, 1)
         if spec.kind in {FieldKind.SOURCE, FieldKind.AREA}:
@@ -93,14 +107,7 @@ class FieldAdapter(QWidget):
                 self.control.setChecked(value is True)
                 self.control.setText("" if isinstance(value, bool) else tr("config.value.invalid"))
             elif isinstance(self.control, ComboBox):
-                self.control.clear()
-                self._choice_values = list(self.spec.choices)
-                self.control.addItems([tr(key) for key in self.spec.choice_labels])
-                raw_text = display_text(value)
-                if raw_text not in self._choice_values:
-                    self._choice_values.append(raw_text)
-                    self.control.addItem(tr("config.value.unknown", value=raw_text))
-                self.control.setCurrentIndex(self._choice_values.index(raw_text))
+                self._choice_values = _populate_combo(self.control, self.spec, display_text(value))
             elif isinstance(self.control, TextEdit):
                 self.control.setPlainText(display_text(value))
             elif isinstance(self.control, LineEdit):
@@ -134,11 +141,7 @@ class PurchaseAdapter(FieldAdapter):
 
     @override
     def __init__(self, spec: FieldSpec, parent: QWidget | None = None) -> None:
-        QWidget.__init__(self, parent)
-        self.spec = spec
-        self._raw: RawValue = None
-        self._loading = False
-        self.action_button = None
+        self._init_base(spec, parent)
         self.mode = ComboBox()
         self.target = LineEdit()
         self.retain = LineEdit()
@@ -181,13 +184,7 @@ class PurchaseAdapter(FieldAdapter):
             self._raw = deepcopy(value)
             data = value if isinstance(value, dict) else {}
             choice = display_text(data.get("type", "none"))
-            self.mode.clear()
-            self._choice_values = list(self.spec.choices)
-            self.mode.addItems([tr(key) for key in self.spec.choice_labels])
-            if choice not in self._choice_values:
-                self._choice_values.append(choice)
-                self.mode.addItem(tr("config.value.unknown", value=choice))
-            self.mode.setCurrentIndex(self._choice_values.index(choice))
+            self._choice_values = _populate_combo(self.mode, self.spec, choice)
             self.target.setText(display_text(data.get("target_max", "")))
             self.retain.setText(display_text(data.get("retain_droplets", "0")))
             self._sync_visibility(choice)
@@ -214,10 +211,7 @@ class ColorsAdapter(FieldAdapter):
 
     @override
     def __init__(self, spec: FieldSpec, parent: QWidget | None = None) -> None:
-        QWidget.__init__(self, parent)
-        self.spec = spec
-        self._raw: RawValue = []
-        self._loading = False
+        self._init_base(spec, parent, default_raw=[])
         self.action_button = PushButton(tr("config.colors.edit"))
         self.summary = BodyLabel()
         self.summary.setWordWrap(True)

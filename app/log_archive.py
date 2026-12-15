@@ -13,6 +13,11 @@ lazy from app.log import logger
 ARCHIVE_DELAY_DAYS = 3
 
 
+def _reject_linked_archive(path: Path) -> None:
+    if path.is_symlink() or path.is_junction():
+        raise OSError(f"Refusing linked log archive path: {path}")
+
+
 def _verify(path: Path, expected: set[str], sources: list[Path]) -> None:
     with ZipFile(path) as archive:
         names = archive.namelist()
@@ -33,7 +38,11 @@ def _verify(path: Path, expected: set[str], sources: list[Path]) -> None:
 
 
 def _archive_month(target: Path, sources: list[Path]) -> None:
+    _reject_linked_archive(target.parent.parent)
     target.parent.mkdir(exist_ok=True)
+    _reject_linked_archive(target.parent)
+    _reject_linked_archive(target)
+
     existing: set[str] = set()
     if target.exists():
         with ZipFile(target) as archive:
@@ -50,6 +59,7 @@ def _archive_month(target: Path, sources: list[Path]) -> None:
                 for source in additions:
                     archive.write(source, source.name)
             _verify(temp, existing.union(source.name for source in additions), sources)
+            _reject_linked_archive(target)
             temp.replace(target)
         finally:
             temp.unlink(missing_ok=True)

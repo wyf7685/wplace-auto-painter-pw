@@ -18,7 +18,7 @@ lazy from .release_notes import ReleaseNotesDialog, ReleaseNotesHost
 lazy from .runtime import RuntimeState, runtime_active
 lazy from .state import MainWindowState
 lazy from .tool_row import ToolRowWidget
-lazy from .update import UpdateSnapshot, UpdateState
+lazy from .update import UpdateSnapshot
 
 
 class MainWindow(FluentWindow):
@@ -109,6 +109,7 @@ class MainWindow(FluentWindow):
             on_save=self._on_save,
             on_exit=self._on_exit,
         )
+
         self._tool_rows.append(tool_row)
         return tool_row
 
@@ -172,17 +173,10 @@ class MainWindow(FluentWindow):
             self._about_content.set_current_release_notes_available(available)
 
     def show_release_notes_dialog(
-        self,
-        *,
-        version: str,
-        release_notes: str,
-        state: UpdateState = "current",
-        latest_version: str = "",
-        release_url: str = "",
-        installed_mode: bool = False,
+        self, snapshot: UpdateSnapshot, *, installed_mode: bool = False
     ) -> ReleaseNotesDialog:
         return self.release_notes.show(
-            UpdateSnapshot(state, version, release_notes, latest_version, release_url),
+            snapshot,
             installed=installed_mode,
             dismissed_version=self._dismissed_version,
             progress=self._update_progress,

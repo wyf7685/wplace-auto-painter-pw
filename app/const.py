@@ -1,8 +1,9 @@
+import os
 import sys
 from pathlib import Path
 lazy import base64
+lazy import contextlib
 lazy import json
-lazy from typing import ClassVar, NoReturn
 
 IS_FROZEN = bool(getattr(sys, "frozen", False))
 APP_NAME = "wplace-auto-painter"
@@ -32,33 +33,34 @@ ASSETS_DIR = Path(__file__).parent.resolve() / "assets"
 
 def ensure_runtime_directories() -> None:
     for path in (DATA_DIR, LOGS_DIR, TEMPLATES_DIR, USER_CONTEXT_DIR, UPDATES_DIR):
-        path.mkdir(parents=True, exist_ok=True)
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if os.name != "nt":
+            with contextlib.suppress(OSError):
+                path.chmod(0o700)
 
 
 class Assets:
-    icon: ClassVar[Path] = ASSETS_DIR / "icon" / "gui.ico"
-    locales: ClassVar[Path] = ASSETS_DIR / "locales"
-    update_helper: ClassVar[Path] = (
+    icon: Path = ASSETS_DIR / "icon" / "gui.ico"
+    locales: Path = ASSETS_DIR / "locales"
+    update_helper: Path = (
         ASSETS_DIR / "updater" / f"wplace-auto-painter-updater{'.exe' if sys.platform == 'win32' else ''}"
     )
-    # Keyed by path, holding (mtime_ns, content) so edits are picked up without a restart.
-    _cache: ClassVar[dict[tuple[str, ...], tuple[int, str]]] = {}
 
-    def __init__(self) -> NoReturn:
-        raise NotImplementedError
+    def __init__(self) -> None:
+        # Keyed by path, holding (mtime_ns, content) so edits are picked up without a restart.
+        self._cache: dict[tuple[str, ...], tuple[int, str]] = {}
 
-    @classmethod
-    def _read(cls, *path: str) -> str:
+    def _read(self, *path: str) -> str:
         fp = ASSETS_DIR.joinpath(*path)
         if not fp.exists():
             raise FileNotFoundError(f"Asset not found: {fp}")
 
         mtime = fp.stat().st_mtime_ns
-        if (cached := cls._cache.get(path)) is not None and cached[0] == mtime:
+        if (cached := self._cache.get(path)) is not None and cached[0] == mtime:
             return cached[1]
 
         content = fp.read_text("utf-8")
-        cls._cache[path] = (mtime, content)
+        self._cache[path] = (mtime, content)
         return content
 
     def page_init(self) -> str:
@@ -70,4 +72,4 @@ class Assets:
         )
 
 
-assets = object.__new__(Assets)
+assets = Assets()

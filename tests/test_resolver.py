@@ -505,8 +505,21 @@ def test_prepare_chunks_preserves_download_outcome_when_etag_save_fails(
     download_errors: list[httpx2.RequestError] = []
     warnings: list[BaseException] = []
 
-    async def write_text(*_args: object, **_kwargs: object) -> None:
-        raise write_error
+    replace = Path.replace
+
+    def reject_metadata(path: Path, target: str | Path) -> Path:
+        if target == resolver.CHUNK_ETAG_FILE:
+            raise write_error
+        return replace(path, target)
+
+    unlink = Path.unlink
+
+    def fail_cleanup(path: Path, *, missing_ok: bool = False) -> None:
+        if path.name.startswith(".etag."):
+            raise PermissionError("temporary file is busy")
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", fail_cleanup)
 
     def handler(request: httpx2.Request) -> httpx2.Response:
         if download_fails:
@@ -520,7 +533,7 @@ def test_prepare_chunks_preserves_download_outcome_when_etag_save_fails(
         if record["level"].name == "WARNING" and record["exception"] is not None:
             warnings.append(record["exception"].value)
 
-    monkeypatch.setattr(resolver.ayafileio, "write_text", write_text)
+    monkeypatch.setattr(Path, "replace", reject_metadata)
     _mock_chunk_transport(monkeypatch, handler)
     sink = resolver.logger.add(capture_warning, level="WARNING", diagnose=False)
     try:
@@ -539,6 +552,7 @@ def test_prepare_chunks_preserves_download_outcome_when_etag_save_fails(
 
 
 @pytest.mark.parametrize("operation", ["read", "write"])
+@pytest.mark.usefixtures("isolated_downloader")
 def test_etag_cache_io_propagates_cancellation(monkeypatch: pytest.MonkeyPatch, operation: str) -> None:
     async def run() -> None:
         async def cache_io(*_args: object, **_kwargs: object) -> None:
@@ -546,15 +560,17 @@ def test_etag_cache_io_propagates_cancellation(monkeypatch: pytest.MonkeyPatch, 
             await anyio.lowlevel.checkpoint()
             raise AssertionError("Cancellation did not interrupt cache I/O")
 
-        monkeypatch.setattr(resolver.ayafileio, f"{operation}_text", cache_io)
         with anyio.CancelScope() as scope:
             if operation == "read":
+                monkeypatch.setattr(resolver.ayafileio, "read_text", cache_io)
                 await resolver.load_chunk_etags()
             else:
+                scope.cancel()
                 await resolver.save_chunk_etags({"chunks/target.js": '"etag"'})
         assert scope.cancelled_caught
 
     anyio.run(run)
+    assert not resolver.CHUNK_ETAG_FILE.exists()
 
 
 @pytest.mark.parametrize(

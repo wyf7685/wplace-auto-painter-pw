@@ -1,4 +1,5 @@
 import contextlib
+import re
 lazy import asyncio
 lazy import itertools
 lazy import json
@@ -20,7 +21,6 @@ lazy from app.exception import (
     TokenExpired,
 )
 lazy from app.log import escape_tag
-lazy from app.utils import Highlight
 
 lazy from .context import UserContext
 lazy from .panel import PaintPanel
@@ -87,7 +87,7 @@ class WplacePage:
             return
 
         topic, _, message = msg.text.removeprefix(self._key).lstrip().partition(" ")
-        message = message.strip()
+        message = re.sub(r"[\x00-\x1f\x7f]+", " ", message).strip()[:500]
         match topic:
             case "version":
                 self.log.info(f"WPlace Version: <y>{escape_tag(message)}</>")
@@ -137,9 +137,9 @@ class WplacePage:
             return
 
         data: object = text
-        with contextlib.suppress(Exception):
+        with contextlib.suppress(json.JSONDecodeError):
             data = json.loads(text)
-        self.log.debug(f"Paint Response: {Highlight.apply(data)}")
+        self.log.debug(f"Paint response: HTTP {response.status}, {len(text)} characters")
         self._handle_paint_response(response, data)
 
     def _handle_paint_response(self, response: Response, data: object) -> None:
@@ -186,7 +186,7 @@ class WplacePage:
             )
         else:
             error = PaintRequestFailed(
-                f"Paint request failed with HTTP {response.status}: {data!r}",
+                f"Paint request failed with HTTP {response.status}",
                 status=response.status,
             )
         self._record_paint_error(error)

@@ -1,8 +1,6 @@
 import functools
-import logging
 import re
 import sys
-lazy import inspect
 lazy from collections.abc import Callable
 
 import loguru
@@ -13,34 +11,12 @@ lazy from app.config import GlobalConfig
 
 logger: loguru.Logger = loguru.logger
 
+_TAG_RE = re.compile(r"(\\*)(</?(?:[fb]g\s)?[^<>\s]*>)")
+
 
 def escape_tag(s: str) -> str:
-    """用于记录带颜色日志时转义 `<tag>` 类型特殊标签
-
-    参考: [loguru color 标签](https://loguru.readthedocs.io/en/stable/api/logger.html#color)
-
-    参数:
-        s: 需要转义的字符串
-    """
-    return re.sub(r"</?((?:[fb]g\s)?[^<>\s]*)>", r"\\\g<0>", s)
-
-
-# https://loguru.readthedocs.io/en/stable/overview.html#entirely-compatible-with-standard-logging
-class LoguruHandler(logging.Handler):  # pragma: no cover
-    """logging 与 loguru 之间的桥梁，将 logging 的日志转发到 loguru。"""
-
-    def emit(self, record: logging.LogRecord) -> None:
-        try:
-            level = logger.level(record.levelname).name
-        except ValueError:
-            level = record.levelno
-
-        frame, depth = inspect.currentframe(), 0
-        while frame and (depth == 0 or frame.f_code.co_filename == logging.__file__):
-            frame = frame.f_back
-            depth += 1
-
-        logger.opt(depth=depth, exception=record.exc_info).log(level, record.getMessage())
+    """Escape `<tag>` markup for colorized Loguru messages, preserving preceding backslashes."""
+    return _TAG_RE.sub(r"\1\1\\\2", s)
 
 
 log_format = "<g>{time:HH:mm:ss}</g> [<lvl>{level}</lvl>] <c><u>{name}</u></c> | {message}"
@@ -49,9 +25,11 @@ log_format = "<g>{time:HH:mm:ss}</g> [<lvl>{level}</lvl>] <c><u>{name}</u></c> |
 # stripped (loguru removes them before the text reaches the terminal). The
 # `{time:...}` spec is loguru's own, not `str.format`'s, so it is replaced by a
 # sample rendering of the same width rather than being formatted.
-_LOG_PREFIX_TEMPLATE = re.sub(r"\{time:[^}]*\}", "00:00:00", re.sub(r"</?[^<>\s]*>", "", log_format)).split(
-    "{message}"
-)[0]
+_LOG_PREFIX_TEMPLATE = re.sub(
+    r"\{time:[^}]*\}",
+    "00:00:00",
+    re.sub(r"</?[^<>\s]*>", "", log_format),
+).split("{message}")[0]
 
 
 def log_prefix_width(record_name: str, level: str, logger_name: str = "") -> int:

@@ -34,6 +34,7 @@ class Controller:
         on_exit: Callable[[str], None],
         gui_state: GUIState,
         fetch_installed_notes_on_startup: bool = False,
+        on_persist_state: Callable[[], None] | None = None,
     ) -> None:
         self.runtime = runtime
         self._scheduler = scheduler
@@ -53,7 +54,14 @@ class Controller:
             on_show_release_notes=lambda installed: self.updates.show_release_notes(installed=installed),
         )
         self.actions = ConfigurationActions(self.window.config_editor, runtime, updater, self)
-        self.updates = UpdateCoordinator(self.window, updater, self.actions, self._show_tray_message, gui_state)
+        self.updates = UpdateCoordinator(
+            self.window,
+            updater,
+            self.actions,
+            self._show_tray_message,
+            gui_state,
+            on_persist_state=on_persist_state,
+        )
         self.window.config_editor.config_saved.connect(self._sync_auto_update_checks)
         self.window.set_close_to_tray(tray_available)
         self.window.hidden_to_tray.connect(self._show_tray_hint)
@@ -84,7 +92,6 @@ class Controller:
         try:
             self.window.config_editor.finish_pending_save()
         finally:
-            # A completed save may resync the scheduler.
             self._scheduler.stop()
             self.window.allow_exit()
             self.window.close()
@@ -121,29 +128,32 @@ class Controller:
         self.tray.showMessage(APP_NAME, message, icon, timeout)
         return True
 
+    def _window_backgrounded(self) -> bool:
+        return not self.window.isVisible() or self.window.isMinimized()
+
+    def _show_top_bar(self, level: str, title: str, content: str, *, duration: int = 10000) -> None:
+        fn = getattr(InfoBar, level)
+        fn(
+            title,
+            content,
+            orient=Qt.Orientation.Horizontal,
+            position=InfoBarPosition.TOP,
+            duration=duration,
+            parent=self.window,
+        )
+
     def _handle_runtime_state(self, state: RuntimeState) -> None:
         self.window.set_runtime_state(state)
         self.tray.set_runtime_state(state)
-        if state == "error" and not self.window.isVisible():
-            self._show_tray_message(
-                tr("controller.runtime.failed"),
-                QSystemTrayIcon.MessageIcon.Warning,
-                10000,
-            )
+        if state == "error" and self._window_backgrounded():
+            self._show_tray_message(tr("controller.runtime.failed"), QSystemTrayIcon.MessageIcon.Warning, 10000)
 
     def _handle_user_failure(self, identifier: str) -> None:
         message = tr("controller.runtime.user_failed", identifier=identifier)
-        if not self.window.isVisible():
+        if self._window_backgrounded():
             self._show_tray_message(message, QSystemTrayIcon.MessageIcon.Warning, 10000)
             return
-        InfoBar.warning(
-            tr("controller.runtime.title"),
-            message,
-            orient=Qt.Orientation.Horizontal,
-            position=InfoBarPosition.TOP,
-            duration=10000,
-            parent=self.window,
-        )
+        self._show_top_bar("warning", tr("controller.runtime.title"), message)
 
     def _show_tray_hint(self) -> None:
         if not self._tray_hint_shown:
@@ -152,13 +162,8 @@ class Controller:
             )
 
     def show_update_blocked(self) -> None:
-        InfoBar.warning(
-            tr("controller.update_blocked.title"),
-            tr("controller.update_blocked.content"),
-            orient=Qt.Orientation.Horizontal,
-            position=InfoBarPosition.TOP,
-            duration=5000,
-            parent=self.window,
+        self._show_top_bar(
+            "warning", tr("controller.update_blocked.title"), tr("controller.update_blocked.content"), duration=5000
         )
 
     def handle_config_error(self, exc: ConfigError) -> None:
@@ -172,60 +177,35 @@ class Controller:
         if not self.window.isVisible():
             self.window.show_main_window()
         self.window.goto_config_page()
-        InfoBar.error(
-            tr("controller.config_error.title"),
-            tr("controller.config_error.content", detail=str(exc)),
-            orient=Qt.Orientation.Horizontal,
-            position=InfoBarPosition.TOP,
-            duration=10000,
-            parent=self.window,
+        self._show_top_bar(
+            "error", tr("controller.config_error.title"), tr("controller.config_error.content", detail=str(exc))
         )
 
     def show_start_error(self, result: SaveResult) -> None:
         if not self.window.isVisible():
             self.window.show_main_window()
         self.window.goto_config_page()
-        InfoBar.warning(
+        self._show_top_bar(
+            "warning",
             tr("controller.invalid_config.title"),
             result.error or tr("controller.invalid_config.content"),
-            orient=Qt.Orientation.Horizontal,
-            position=InfoBarPosition.TOP,
             duration=-1,
-            parent=self.window,
         )
         self.window.config_editor.focus_save_error(result)
 
     def show_logs(self, started: bool) -> None:
         if not started and self.runtime.state == "error":
-            InfoBar.error(
-                tr("controller.runtime.title"),
-                tr("controller.runtime.failed"),
-                position=InfoBarPosition.TOP,
-                duration=10000,
-                parent=self.window,
-            )
+            self._show_top_bar("error", tr("controller.runtime.title"), tr("controller.runtime.failed"))
         elif not started:
-            InfoBar.info(
-                tr("controller.runtime.title"),
-                tr("controller.runtime.already_running"),
-                orient=Qt.Orientation.Horizontal,
-                position=InfoBarPosition.TOP,
-                duration=5000,
-                parent=self.window,
+            self._show_top_bar(
+                "info", tr("controller.runtime.title"), tr("controller.runtime.already_running"), duration=5000
             )
         self.window.goto_logs_page()
 
     def show_busy(self) -> None:
         if not self.window.isVisible():
             self.window.show_main_window()
-        InfoBar.info(
-            tr("config.unsaved.title"),
-            tr("config.save.busy"),
-            orient=Qt.Orientation.Horizontal,
-            position=InfoBarPosition.TOP,
-            duration=5000,
-            parent=self.window,
-        )
+        self._show_top_bar("info", tr("config.unsaved.title"), tr("config.save.busy"), duration=5000)
 
     def confirm_unsaved(self, callback: Callable[[Confirmation], None]) -> None:
         self.window.show_main_window()

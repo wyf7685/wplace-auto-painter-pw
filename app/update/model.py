@@ -1,13 +1,30 @@
+import re
 from dataclasses import dataclass
 lazy import platform
 lazy import sys
-lazy from pathlib import Path
+lazy from pathlib import Path, PureWindowsPath
 lazy from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 lazy from packaging.version import InvalidVersion, Version
 
 lazy from app.const import APP_NAME
+
+_WINDOWS_RESERVED_RE = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$", re.IGNORECASE)
+
+
+def is_safe_filename_segment(segment: str) -> bool:
+    if (
+        not segment
+        or segment in {".", ".."}
+        or segment.rstrip(" .") != segment
+        or any(sep in segment for sep in ("/", "\\", ":", "\x00"))
+        or _WINDOWS_RESERVED_RE.match(segment) is not None
+        or Path(segment).name != segment
+        or PureWindowsPath(segment).name != segment
+    ):
+        return False
+    return not any(ord(ch) < 0x20 for ch in segment)
 
 
 class UpdateError(Exception):
@@ -34,7 +51,7 @@ class ReleaseAssetSpec(BaseModel):
     @field_validator("name")
     @classmethod
     def validate_name(cls, name: str) -> str:
-        if Path(name).name != name or not name:
+        if not is_safe_filename_segment(name):
             raise ValueError(f"Unsafe release asset name: {name!r}")
         return name
 
@@ -91,7 +108,7 @@ class PackageManifest(BaseModel):
     def validate_managed_entries(cls, entries: list[str]) -> list[str]:
         unique_entries = list(dict.fromkeys(entries))
         for entry in unique_entries:
-            if not entry or entry in {".", "..", "data", "logs"} or Path(entry).name != entry:
+            if entry.lower() in {"data", "logs"} or not is_safe_filename_segment(entry):
                 raise ValueError(f"Unsafe managed entry: {entry!r}")
         return unique_entries
 

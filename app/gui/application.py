@@ -2,6 +2,7 @@ import sys
 from pathlib import Path
 from time import perf_counter
 from typing import NoReturn, override
+lazy from concurrent.futures import ThreadPoolExecutor
 lazy from contextlib import ExitStack
 
 from PySide6.QtCore import QObject
@@ -20,7 +21,7 @@ lazy from .controller import Controller
 lazy from .logging import LogBridge
 lazy from .main_window import MainWindow
 lazy from .runtime import TaskRuntime
-lazy from .state import GUIStateStore
+lazy from .state import GUIState, GUIStateStore
 lazy from .update import AutoUpdateScheduler, GuiUpdateController
 
 
@@ -99,7 +100,7 @@ class Application:
                 paint_filter = _StartupPaintFilter(controller.window, self._marks)
                 controller.window.installEventFilter(paint_filter)
             self._mark("controller_ready")
-            logger.opt(colors=True).info(f"Starting GUI (version=<c>{get_version_display()}</>)")
+            logger.opt(colors=True).info("Starting GUI (version=<c>{}</>)", get_version_display())
             controller.start()
             self._mark("show_returned")
             if self._ready_file is not None:
@@ -111,11 +112,25 @@ class Application:
         bridge = LogBridge()
         bridge.start()
         resources.callback(bridge.stop)
+        resources.callback(updater.close)
         runtime = TaskRuntime()
-        resources.callback(runtime.join, timeout=10)
+        resources.callback(runtime.join)
 
         store = GUIStateStore(DATA_DIR / "gui_state.json")
         state = store.load()
+
+        writer = resources.enter_context(ThreadPoolExecutor(max_workers=1, thread_name_prefix="gui-state"))
+
+        def save_snapshot(snapshot: GUIState) -> None:
+            try:
+                store.save(snapshot)
+            except OSError:
+                logger.exception("Failed to save GUI state; state_file={!s}", store.path)
+
+        def persist_state() -> None:
+            # Never share mutable window/cache models with the writer. The exit stack drains writes in order.
+            writer.submit(save_snapshot, state.model_copy(deep=True))
+
         controller = Controller(
             icon=_load_icon(),
             gui_state=state,
@@ -126,21 +141,19 @@ class Application:
             tray_available=QSystemTrayIcon.isSystemTrayAvailable(),
             on_exit=self._quit,
             fetch_installed_notes_on_startup=True,
+            on_persist_state=persist_state,
         )
-        # Stop while the UI can still receive state changes; keep logging through join.
+        # Join worker threads before releasing the single-instance data/ lock in run().
         resources.callback(controller.close)
         resources.callback(runtime.stop)
         self._mark("window_construction")
 
-        def save_gui_state() -> None:
+        def save_gui_state_on_quit() -> None:
             controller.window.update_state()
-            try:
-                store.save(state)
-            except OSError:
-                logger.exception("Failed to save GUI state; state_file={!s}", store.path)
+            persist_state()
 
-        self.app.aboutToQuit.connect(save_gui_state)
-        resources.callback(self.app.aboutToQuit.disconnect, save_gui_state)
+        self.app.aboutToQuit.connect(save_gui_state_on_quit)
+        resources.callback(self.app.aboutToQuit.disconnect, save_gui_state_on_quit)
         return controller
 
     def _quit(self, source: str) -> None:

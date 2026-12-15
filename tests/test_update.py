@@ -1,6 +1,9 @@
+import io
 import json
+import sys
 import tempfile
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -11,7 +14,7 @@ from packaging.version import Version
 import app.config as config_module
 import app.config_storage as storage
 import app.update.service as service
-from app.update.client import ReleaseClient, select_update_target, validate_target
+from app.update.client import ReleaseClient, _read_bounded, select_update_target, validate_target
 from app.update.model import (
     MigrationPendingError,
     PackageManifest,
@@ -20,8 +23,8 @@ from app.update.model import (
     UpdatePathError,
     UpdateProtocolError,
 )
-from app.update.service import UpdateService, _extract_archive, _proxy_from_config
-from app.update_helper import UpdatePlan, apply_update
+from app.update.service import UpdateService, _copy_bounded, _extract_archive, _proxy_from_config
+from app.update_helper import UpdatePlan, apply_update, wait_for_process_exit
 from app.version import BuildInfo
 
 MANAGED_ENTRIES = ("wplace-auto-painter.exe", "_internal", "package-manifest.json")
@@ -109,7 +112,8 @@ def make_plan(root: Path) -> UpdatePlan:
     )
 
 
-def test_package_manifest_rejects_user_data_as_managed_entry() -> None:
+@pytest.mark.parametrize("entry", ["data", "Data", "LOGS", "CON", "trailing."])
+def test_package_manifest_rejects_unsafe_managed_entry(entry: str) -> None:
     with pytest.raises(ValueError, match="Unsafe managed entry"):
         PackageManifest(
             schema_version=1,
@@ -118,7 +122,7 @@ def test_package_manifest_rejects_user_data_as_managed_entry() -> None:
             commit="a" * 40,
             updater_protocol=1,
             executable="wplace-auto-painter.exe",
-            managed_entries=["wplace-auto-painter.exe", "data"],
+            managed_entries=["wplace-auto-painter.exe", entry],
         )
 
 
@@ -132,6 +136,19 @@ def test_archive_extraction_rejects_parent_directory_escape() -> None:
         with pytest.raises(UpdateError), patch("app.update.service.MAX_EXPANSION_RATIO", 100):
             _extract_archive(archive, root / "staging", archive.stat().st_size)
         assert not root.joinpath("escaped.txt").exists()
+
+
+def test_archive_extraction_rejects_ntfs_stream_member(tmp_path: Path) -> None:
+    archive = tmp_path / "ads.zip"
+    with zipfile.ZipFile(archive, "w") as file:
+        file.writestr("wplace-auto-painter/file.txt:hidden", b"payload")
+    with pytest.raises(UpdateError, match="invalid separator"):
+        _extract_archive(archive, tmp_path / "out", archive.stat().st_size)
+
+
+def test_copy_bounded_rejects_stream_beyond_byte_budget() -> None:
+    with pytest.raises(UpdateError, match="expands beyond the allowed size"):
+        _copy_bounded(io.BytesIO(b"A" * 4096), io.BytesIO(), written=0, maximum=512)
 
 
 def test_helper_success_replaces_managed_entries_and_preserves_data() -> None:
@@ -155,7 +172,21 @@ def test_helper_success_replaces_managed_entries_and_preserves_data() -> None:
         assert not plan.backup_dir.exists()
 
 
-def test_helper_failed_new_version_restores_old_package() -> None:
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows process handles")
+@pytest.mark.parametrize("error", [5, 87])
+def test_parent_wait_only_accepts_missing_windows_process(error: int) -> None:
+    with patch("ctypes.WinDLL") as kernel, patch("ctypes.get_last_error", return_value=error):
+        kernel.return_value.OpenProcess.return_value = None
+        if error == 5:
+            with pytest.raises(PermissionError):
+                wait_for_process_exit(123, 1)
+        else:
+            wait_for_process_exit(123, 1)
+        kernel.return_value.WaitForSingleObject.assert_not_called()
+
+
+@pytest.mark.parametrize("logging_fails", [False, True])
+def test_helper_failed_new_version_restores_old_package(logging_fails: bool) -> None:
     with tempfile.TemporaryDirectory() as directory:
         plan = make_plan(Path(directory))
         process = MagicMock()
@@ -163,7 +194,10 @@ def test_helper_failed_new_version_restores_old_package() -> None:
             patch("app.update_helper.wait_for_process_exit"),
             patch("app.update_helper._launch", return_value=process) as launch,
             patch("app.update_helper._wait_until_ready", side_effect=RuntimeError("startup failed")),
-            patch("app.update_helper._terminate"),
+            patch(
+                "app.update_helper.write_log", side_effect=[None, None, OSError("disk full") if logging_fails else None]
+            ),
+            patch("app.update_helper._terminate", side_effect=ProcessLookupError),
             pytest.raises(RuntimeError),
         ):
             apply_update(plan)
@@ -222,7 +256,7 @@ def test_release_client_selects_newer_platform_asset() -> None:
         return httpx2.Response(200, json=manifest)
 
     http_client = httpx2.Client(transport=httpx2.MockTransport(handle_request))
-    release_client = ReleaseClient()
+    release_client = ReleaseClient(allowed_hosts=frozenset({"downloads.test"}))
     local = BuildInfo("1.0.0", "v1.0.0", "a" * 40, 1)
     with (
         patch.object(release_client, "_client", return_value=http_client),
@@ -300,7 +334,7 @@ def test_release_client_resolves_and_rechecks_bridge(mismatch: bool) -> None:
             },
         )
 
-    client = ReleaseClient()
+    client = ReleaseClient(allowed_hosts=frozenset({"example.test"}))
     local = BuildInfo("0.3.0", "v0.3.0", None, 2)
     with (
         patch.object(client, "_client", return_value=httpx2.Client(transport=httpx2.MockTransport(handle))),
@@ -337,3 +371,55 @@ def test_install_blocks_protocol_and_migration_before_helper(monkeypatch: pytest
     prepared.info.manifest = _manifest("0.3.8", "0.2.0", protocol=1)
     with pytest.raises(UpdateError, match="helper is missing"):
         updater.launch_helper(prepared)
+
+
+def test_cleanup_preserves_unowned_and_incomplete_updates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(service, "UPDATES_DIR", tmp_path)
+    backup = tmp_path / "transaction" / "backup" / "old"
+    backup.parent.mkdir(parents=True)
+    backup.write_bytes(b"recoverable")
+    unrelated = tmp_path / "helper-user-files"
+    unrelated.mkdir()
+    helper = tmp_path / "helper-previous.exe"
+    helper.touch()
+    UpdateService.cleanup_old_helpers()
+    assert backup.read_bytes() == b"recoverable"
+    assert unrelated.is_dir()
+    assert not helper.exists()
+
+
+def test_helper_rejects_case_variant_of_unmanaged_file(tmp_path: Path) -> None:
+    plan = make_plan(tmp_path)
+    plan = replace(plan, old_managed_entries=(*MANAGED_ENTRIES, "lib"), new_managed_entries=(*MANAGED_ENTRIES, "Lib"))
+    (plan.install_dir / "Lib").write_bytes(b"user")
+    (plan.staging_dir / "Lib").write_bytes(b"package")
+    with patch("app.update_helper.wait_for_process_exit"), pytest.raises(FileExistsError, match="Unmanaged"):
+        apply_update(plan)
+    assert (plan.install_dir / "Lib").read_bytes() == b"user"
+    assert not plan.backup_dir.exists()
+
+
+@pytest.mark.parametrize("url", ["http://github.com/x", "https://untrusted.test/x", "https://user@github.com/x"])
+def test_release_download_rejects_untrusted_redirects(url: str) -> None:
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        assert request.url.path == "/original"
+        return httpx2.Response(302, headers={"Location": url})
+
+    factory = httpx2.Client
+    with (
+        patch(
+            "app.update.client.httpx2.Client",
+            side_effect=lambda **kw: factory(**kw, transport=httpx2.MockTransport(respond), trust_env=False),
+        ),
+        ReleaseClient()._client() as client,
+        pytest.raises(UpdateError, match="redirect"),
+    ):
+        client.get("https://github.com/original")
+
+
+def test_release_metadata_limit_applies_to_received_bytes() -> None:
+    with (
+        httpx2.Client(transport=httpx2.MockTransport(lambda _: httpx2.Response(200, content=b"12345"))) as client,
+        pytest.raises(UpdateError, match="exceeded"),
+    ):
+        _read_bounded(client, "https://github.com/metadata", limit=4)
