@@ -10,17 +10,19 @@ from uuid import UUID, uuid4
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QEvent, QEventLoop, Qt, QTimer
-from PySide6.QtGui import QFocusEvent, QImage
+from PySide6.QtCore import QEvent, QEventLoop, QRect, Qt, QTimer
+from PySide6.QtGui import QFocusEvent, QImage, QPainter
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
-from qfluentwidgets import BodyLabel, CheckBox, ComboBox, LineEdit, MessageBoxBase
+from qfluentwidgets import BodyLabel, ComboBox, LineEdit, MessageBoxBase
 
 import app.gui.config.editor as editor_module
+import app.gui.config.feedback as feedback_module
 from app.config import UsersConfig
 from app.const import assets
 from app.gui.config.adapters import PurchaseAdapter
 from app.gui.config.editor import ConfigEditorWidget
+from app.gui.config.feedback import ErrorCheckBox
 from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, FieldGroup
 from app.gui.config.form import ConfigForm
 from app.gui.config.help_hint import HelpHintButton
@@ -135,7 +137,10 @@ def test_initial_validation_and_scoped_reload(
             (None, ("proxy",)),
             ("user-1", ("min_paint_charges",)),
         }
-        assert editor.users_list.item(0).text().startswith("! ")
+        item = editor.users_list.item(0)
+        assert item.data(Qt.ItemDataRole.UserRole) == 1
+        assert editor.global_button.toolTip() == tr("config.errors.count", count=1)
+        assert item.toolTip() == tr("config.errors.count", count=1)
         assert editor.user_detail_card._errors[("min_paint_charges",)].isVisible()
         editor.global_file.write_text("{}", encoding="utf-8")
         editor.reload_from_disk("global")
@@ -164,20 +169,29 @@ def test_proxy_focus_out_and_save_share_feedback(config_editor: tuple[QApplicati
     assert not editor.error_summary.isVisible()
     editor.save_global_button.setFocus()
     app.processEvents()
-    assert form._errors[("proxy",)].isVisible()
-    assert form._errors[("proxy",)].text() == tr("config.validation.proxy_https")
+    error = form._errors[("proxy",)]
+    assert error.isVisible()
+    assert error.text() == tr("config.validation.proxy_https")
+    assert error.sizeHint().height() == error.heightForWidth(error.width())
+    assert error.height() == error.heightForWidth(error.width())
+    assert control.isError()
+    assert editor.global_button.toolTip() == tr("config.errors.count", count=1)
     assert editor.status_label.text() == tr("config.status.modified_invalid")
     before = editor._issues
     editor.request_save(scope="global", show_message=False)
     editor.finish_pending_save()
     assert editor._issues == before
     control.setText("localhost:99999")
+    assert not control.isError()
     assert not editor.error_button.isVisible()
+    assert not editor.global_button.toolTip()
     QApplication.sendEvent(control, QFocusEvent(QEvent.Type.FocusOut))
-    assert form._errors[("proxy",)].text() == tr("config.validation.proxy_port")
+    assert error.text() == tr("config.validation.proxy_port")
+    assert editor.global_button.toolTip() == tr("config.errors.count", count=1)
     control.clear()
     QApplication.sendEvent(control, QFocusEvent(QEvent.Type.FocusOut))
     assert not editor.error_summary.isVisible()
+    assert not editor.global_button.toolTip()
     assert not editor.global_file.exists()
 
 
@@ -272,15 +286,24 @@ def test_template_change_only_clears_overlap_error(
 
 
 def test_boolean_repair_clears_control_warning(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
-    _, editor = config_editor
+    app, editor = config_editor
     editor.global_file.write_text('{"check_update":0}', encoding="utf-8")
     editor.reload_from_disk("global")
     editor.finish_pending_save()
     editor.select_globals()
-    control = cast("CheckBox", editor.global_form.adapters[("check_update",)].control)
+    app.processEvents()
+    control = editor.global_form.adapters[("check_update",)].control
+    assert isinstance(control, ErrorCheckBox)
     assert control.text() == tr("config.value.invalid")
+    assert control.is_error()
+    error = editor.global_form._errors[("check_update",)]
+    assert error.isVisible()
+    line_height = error.heightForWidth(error.width())
+    assert error.sizeHint().height() == line_height
+    assert error.height() < line_height * 2
     control.click()
     assert not control.text()
+    assert not control.is_error()
     assert not editor._issues
 
 
@@ -637,6 +660,12 @@ def test_next_purchase_error_focuses_each_invalid_parameter(
         ("auto_purchase", "retain_droplets"),
     ]
     assert QApplication.focusWidget() is purchase.target
+    form = editor.user_detail_card
+    _preview_image(form.preview)
+    app.processEvents()
+    viewport = form.scroll_area.viewport()
+    for widget in (purchase.target, form._errors[("auto_purchase", "target_max")]):
+        assert viewport.rect().contains(widget.rect().translated(widget.mapTo(viewport, widget.rect().topLeft())))
     assert editor.error_button.text() == tr("config.errors.next")
     assert editor.status_label.text() == tr("config.status.modified_invalid")
     editor.error_button.click()
@@ -647,6 +676,8 @@ def test_next_purchase_error_focuses_each_invalid_parameter(
 
     purchase.target.setText("0")
     assert editor._issues == (result.issues[1],)
+    assert not purchase.target.isError()
+    assert purchase.retain.isError()
     assert editor.error_button.isVisible()
     assert editor.error_button.text() == tr("config.errors.locate")
     purchase.target.setFocus()
@@ -780,9 +811,10 @@ def test_identifier_conflicts_refresh_related_users_without_discarding_other_err
     assert {issue.user_key for issue in editor._issues if issue.user_key in keys} == expected_conflicts
     assert tuple(issue for issue in editor._issues if issue.user_key == other.key) == other_issues
     for index, user in enumerate(editor.session.users):
-        assert editor.users_list.item(index).text().startswith("! ") is (
-            user.key in expected_conflicts or user.key == other.key
-        )
+        item = editor.users_list.item(index)
+        assert bool(item.data(Qt.ItemDataRole.UserRole)) == (user.key in expected_conflicts or user.key == other.key)
+        if user.key == other.key:
+            assert item.toolTip() == tr("config.errors.count", count=len(other_issues))
     editor.select_user(other.key)
     form = editor.user_detail_card
     assert form.value(("identifier",)) == ""
@@ -1159,6 +1191,35 @@ def test_save_settings_with_incomplete_user(config_editor: tuple[QApplication, C
     editor.request_save(results.append, scope="start", show_message=False)
     _wait_until(lambda: bool(results))
     assert results[0].error == tr("config.save.no_users")
+    assert not editor.global_button.toolTip()
+    assert editor.global_button._count == 0
+
+
+def test_long_user_identifier_keeps_error_badge_in_viewport(
+    config_editor: tuple[QApplication, ConfigEditorWidget],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app, editor = config_editor
+    assert editor.users_list.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+    assert editor.users_list.textElideMode() == Qt.TextElideMode.ElideRight
+    editor.user_detail_card.set_value(("identifier",), "very_long_user_identifier_" * 4)
+    editor.user_detail_card.set_value(("min_paint_charges",), "bad")
+    QApplication.sendEvent(
+        editor.user_detail_card.adapters[("min_paint_charges",)].control,
+        QFocusEvent(QEvent.Type.FocusOut),
+    )
+    app.processEvents()
+    painted: list[tuple[int, int]] = []
+    paint_count = feedback_module._paint_count
+
+    def record(painter: QPainter, rect: QRect, count: int) -> None:
+        painted.append((rect.right(), count))
+        paint_count(painter, rect, count)
+
+    monkeypatch.setattr(feedback_module, "_paint_count", record)
+    editor.users_list.grab()
+    assert painted
+    assert all(count == 1 and right <= editor.users_list.viewport().rect().right() for right, count in painted)
 
 
 @pytest.mark.parametrize("global_section", [True, False])

@@ -104,6 +104,8 @@ class TemplatePreview(QWidget):
         if self._error or self._path is None:
             self.image.setText(self._error or tr("config.template_preview.empty"))
             return
+        # Keep lower fields in view when a preview finishes after error navigation.
+        self.image.setMinimumHeight(_MAX_PREVIEW_HEIGHT)
         self.image.setText(tr("config.template_preview.loading"))
         self._timer.start(150)
 
@@ -127,6 +129,7 @@ class TemplatePreview(QWidget):
         if generation != self._generation:
             return
         if image is None:
+            self.image.setMinimumHeight(0)
             self.image.setText(tr(error_key))
         else:
             # A wrapping label can otherwise collapse to zero height in the scroll form.

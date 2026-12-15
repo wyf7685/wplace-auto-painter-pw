@@ -1,5 +1,5 @@
 from copy import deepcopy
-from typing import ClassVar, cast, override
+from typing import ClassVar, LiteralString, cast, override
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QFormLayout, QHBoxLayout, QVBoxLayout, QWidget
@@ -8,6 +8,7 @@ from qfluentwidgets import BodyLabel, CheckBox, ComboBox, LineEdit, MessageBoxBa
 from app.i18n import lang, tr
 from app.schemas.fields import FieldKind, FieldPath, RawValue
 
+from .feedback import ErrorCheckBox, ErrorLabel
 from .fields import FieldSpec
 from .help_hint import HelpFieldLabel
 from .preferred_colors import PreferredColorsEditor
@@ -61,7 +62,7 @@ class FieldAdapter(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         self.control: QWidget
         if spec.kind == FieldKind.BOOL:
-            control = CheckBox()
+            control = ErrorCheckBox()
             control.toggled.connect(self._boolean_changed)
         elif spec.kind == FieldKind.ENUM:
             control = ComboBox()
@@ -159,9 +160,16 @@ class PurchaseAdapter(FieldAdapter):
         )
         layout = QFormLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setVerticalSpacing(5)
         layout.addRow(self.mode)
-        layout.addRow(self.target_label, self.target)
-        layout.addRow(self.retain_label, self.retain)
+        self.child_errors: dict[LiteralString, ErrorLabel] = {}
+        for name, label, control in (
+            ("target_max", self.target_label, self.target),
+            ("retain_droplets", self.retain_label, self.retain),
+        ):
+            layout.addRow(label, control)
+            self.child_errors[name] = ErrorLabel()
+            layout.setWidget(layout.rowCount(), QFormLayout.ItemRole.FieldRole, self.child_errors[name])
         self._choice_values: list[str] = list(spec.choices)
         self.mode.addItems([tr(key) for key in spec.choice_labels])
         self.mode.currentIndexChanged.connect(self._purchase_changed)

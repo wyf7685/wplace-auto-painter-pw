@@ -1,11 +1,29 @@
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal, override
 
 from PySide6.QtCore import Qt, QThread, Signal, Slot
 from PySide6.QtGui import QCloseEvent
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QMessageBox, QSplitter, QStackedWidget, QVBoxLayout, QWidget
-from qfluentwidgets import BodyLabel, InfoBar, InfoBarPosition, ListWidget, PrimaryPushButton, PushButton, SubtitleLabel
+from PySide6.QtWidgets import (
+    QApplication,
+    QHBoxLayout,
+    QListWidgetItem,
+    QMessageBox,
+    QSplitter,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+from qfluentwidgets import (
+    BodyLabel,
+    InfoBar,
+    InfoBarPosition,
+    ListWidget,
+    PrimaryPushButton,
+    PushButton,
+    SubtitleLabel,
+)
 
 from app.config import UsersConfig, read_global_document, read_users_document
 from app.const import GLOBAL_CONFIG_FILE, TEMPLATES_DIR, USERS_CONFIG_FILE
@@ -14,6 +32,7 @@ from app.log import logger
 from app.schemas.errors import ValidationErrorCode
 from app.schemas.fields import FieldPath, RawValue
 
+from .feedback import ErrorBanner, GlobalSettingsButton, UserErrorDelegate
 from .fields import GLOBAL_FIELD_GROUPS
 from .form import ConfigForm
 from .help_hint import HelpHintButton
@@ -147,26 +166,25 @@ class ConfigEditorWidget(QWidget):
         self.runtime_hint.setWordWrap(True)
         self.runtime_hint.hide()
         root.addWidget(self.runtime_hint)
-        self.error_summary = BodyLabel()
-        self.error_summary.setWordWrap(True)
-        self.error_summary.setTextFormat(Qt.TextFormat.PlainText)
-        self.error_button = PushButton()
+        self._banner = ErrorBanner()
+        self.error_summary = self._banner.summary
+        self.error_button = self._banner.button
         self.error_button.clicked.connect(self._focus_next_issue)
-        feedback = QHBoxLayout()
-        feedback.addWidget(self.error_summary, 1)
-        feedback.addWidget(self.error_button)
-        root.addLayout(feedback)
+        root.addWidget(self._banner)
         self.editing_host = QSplitter(Qt.Orientation.Horizontal)
         self.editing_host.setChildrenCollapsible(False)
         navigation = QWidget()
         navigation.setMinimumWidth(170)
         nav = QVBoxLayout(navigation)
         nav.setContentsMargins(0, 0, 8, 0)
-        self.global_button = PushButton(tr("config.global.title"))
+        self.global_button = GlobalSettingsButton()
         self.global_button.clicked.connect(self.select_globals)
         nav.addWidget(self.global_button)
         nav.addWidget(BodyLabel(tr("config.users.title")))
         self.users_list = ListWidget()
+        self.users_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.users_list.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.users_list.setItemDelegate(UserErrorDelegate(self.users_list))
         self.users_list.currentRowChanged.connect(self._on_user_changed)
         nav.addWidget(self.users_list, 1)
         self.add_user_btn = PrimaryPushButton(tr("config.user.add"))
@@ -259,12 +277,17 @@ class ConfigEditorWidget(QWidget):
         self.users_list.blockSignals(True)
         try:
             self.users_list.clear()
-            invalid_keys = {issue.user_key for issue in self._issues}
+            error_counts = Counter(issue.user_key for issue in self._issues if issue.path)
+            self.global_button.set_error_count(error_counts[None])
             for user in self.session.users:
                 identifier = str(user.fields[("identifier",)] or tr("config.user.unnamed"))
-                if user.key in invalid_keys:
-                    identifier = "! " + identifier
-                self.users_list.addItem(identifier)
+                item = QListWidgetItem(identifier)
+                if count := error_counts[user.key]:
+                    summary = tr("config.errors.count", count=count)
+                    item.setData(Qt.ItemDataRole.UserRole, count)
+                    item.setToolTip(summary)
+                    item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, summary)
+                self.users_list.addItem(item)
             if self.session.selected_key is not None:
                 for row, user in enumerate(self.session.users):
                     if user.key == self.session.selected_key:
@@ -309,7 +332,11 @@ class ConfigEditorWidget(QWidget):
         if issues != self._issues:
             self._issues = issues
             self._issue_index = 0
-            if key is not None:
+            if key is None:
+                self.global_button.set_error_count(
+                    sum(issue.user_key is None and bool(issue.path) for issue in self._issues)
+                )
+            else:
                 self._refresh_users()
             self._show_current_issues()
             self._refresh_status()
@@ -432,7 +459,7 @@ class ConfigEditorWidget(QWidget):
             messages.append(tr("config.errors.count", count=len(self._issues)))
             messages.extend(dict.fromkeys(issue.message for issue in self._issues if not issue.path))
         self.error_summary.setText("\n".join(messages))
-        self.error_summary.setVisible(bool(messages))
+        self._banner.setVisible(bool(messages))
         self.error_button.setText(tr("config.errors.next" if field_count > 1 else "config.errors.locate"))
         self.error_button.setVisible(field_count > 0)
         self.error_button.setEnabled(not self.is_saving)
