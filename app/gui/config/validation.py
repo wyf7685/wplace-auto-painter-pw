@@ -1,7 +1,7 @@
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, LiteralString
 
 from pydantic import ValidationError
 
@@ -78,11 +78,22 @@ def _decode_message(spec: FieldSpec, raw: RawValue, identifier: str) -> str:
     return tr("config.validation.invalid_value", detail=tr(spec.label_key))
 
 
+_PROXY_MESSAGES: dict[str, LiteralString] = {
+    "proxy_https": "config.validation.proxy_https",
+    "proxy_scheme": "config.validation.proxy_scheme",
+    "proxy_host": "config.validation.proxy_host",
+    "proxy_port": "config.validation.proxy_port",
+    "proxy_components": "config.validation.proxy_components",
+    "proxy_characters": "config.validation.proxy_characters",
+    "proxy_format": "config.validation.proxy_format",
+}
+
+
 def _model_message(spec: FieldSpec | None, identifier: str, message: str, path: FieldPath, error_type: str) -> str:
     if spec is None:
         return tr("config.validation.user_invalid", identifier=identifier, detail=message)
-    if spec.path == ("proxy",) and error_type.startswith("proxy_"):
-        return tr("config.validation." + error_type)
+    if spec.path == ("proxy",) and (proxy_key := _PROXY_MESSAGES.get(error_type)):
+        return tr(proxy_key)
     if spec.path == ("identifier",) and "identifier cannot be empty" in message.lower():
         return tr("config.validation.identifier_empty")
     if spec.path in {("min_paint_charges",), ("max_paint_charges",)}:

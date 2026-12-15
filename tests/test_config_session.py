@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from typing import LiteralString
 
 import pytest
 
@@ -351,7 +352,7 @@ def test_loaded_config_cannot_request_template_import() -> None:
     ],
 )
 def test_proxy_error_is_actionable_and_redacted(
-    monkeypatch: pytest.MonkeyPatch, language: str, value: str, reason: str
+    monkeypatch: pytest.MonkeyPatch, language: str, value: str, reason: LiteralString
 ) -> None:
     monkeypatch.setattr(Lang, "_current_language", language)
     session = ConfigEditSession({"proxy": value})

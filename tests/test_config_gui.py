@@ -185,7 +185,7 @@ def test_blur_only_refreshes_related_constraints(config_editor: tuple[QApplicati
     _, editor = config_editor
     form = editor.user_detail_card
 
-    def blur(name: str, value: str) -> None:
+    def blur(name: LiteralString, value: str) -> None:
         form.set_value((name,), value)
         QApplication.sendEvent(form.adapters[(name,)].control, QFocusEvent(QEvent.Type.FocusOut))
 
