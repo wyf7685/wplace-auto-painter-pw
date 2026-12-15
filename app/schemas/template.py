@@ -3,20 +3,20 @@ lazy from pathlib import Path, PureWindowsPath
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 lazy from bot7685_ext.wplace import template_dimensions
-lazy from pydantic_core import PydanticCustomError
 
 lazy from app.const import TEMPLATES_DIR
 
 from .fields import FieldKind, FieldMetadata
 lazy from .coords import WplacePixelCoords
+lazy from .errors import ValidationErrorCode
 
 
 def validate_area_box(area: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
     x, y, w, h = area
     if x < 0 or y < 0:
-        raise PydanticCustomError("area_origin", "selected_area x/y must be >= 0")
+        raise ValidationErrorCode.SELECTED_AREA_ORIGIN.error()
     if w <= 0 or h <= 0:
-        raise PydanticCustomError("area_size", "selected_area width/height must be > 0")
+        raise ValidationErrorCode.SELECTED_AREA_SIZE.error()
     return area
 
 
@@ -35,7 +35,7 @@ class TemplateConfig(BaseModel):
     def validate_file_id(cls, value: str) -> str:
         file_id = value.strip()
         if not file_id:
-            raise PydanticCustomError("template_empty", "template.file_id cannot be empty")
+            raise ValidationErrorCode.TEMPLATE_FILE_ID_EMPTY.error()
         if (
             file_id in {".", ".."}
             or "/" in file_id
@@ -45,7 +45,7 @@ class TemplateConfig(BaseModel):
             or Path(file_id).name != file_id
             or PureWindowsPath(file_id).name != file_id
         ):
-            raise PydanticCustomError("template_invalid", "template.file_id must be a plain file name")
+            raise ValidationErrorCode.TEMPLATE_FILE_ID_INVALID.error()
         return file_id
 
     @field_validator("coords")

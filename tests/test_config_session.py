@@ -3,13 +3,15 @@ from pathlib import Path
 from typing import LiteralString
 
 import pytest
+from pydantic import ValidationError
 
 import app.config as config_module
 from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, USER_FIELD_BY_PATH
 from app.gui.config.session import ConfigEditSession
-from app.gui.config.validation import validate_field, validate_globals, validate_users
+from app.gui.config.validation import area_error_message, validate_field, validate_globals, validate_users
 from app.i18n import Lang, tr
 from app.schemas import PurchaseChargeConfig, PurchaseMaxChargeConfig, WplaceCredentials
+from app.schemas.errors import ValidationErrorCode
 from app.schemas.fields import FieldPath, RawValue
 
 
@@ -316,8 +318,8 @@ def test_empty_token_is_rejected_without_token_content_in_issues() -> None:
         (("credentials", "token"), {"value": "private-value"}, "text_required"),
         (("credentials", "cf_clearance"), ["private-value"], "optional_text"),
         (("template", "alias"), 42, "optional_text"),
-        (("template", "coords"), "", "template_coords_empty"),
-        (("template", "coords"), "  ", "template_coords_empty"),
+        (("template", "coords"), "", "coords_empty"),
+        (("template", "coords"), "  ", "coords_empty"),
         (("template", "coords"), "1,2", "coords_format"),
         (("template", "coords"), "0,-1,0,0", "coords_tile"),
         (("template", "coords"), "0,0,0,1000", "coords_pixel"),
@@ -385,6 +387,23 @@ def test_invalid_token_payload_is_not_echoed() -> None:
     assert all("private-token-value" not in issue.message for issue in result.issues)
 
 
+def test_duplicate_error_only_exposes_public_names() -> None:
+    raw = _raw(_user("second"), _user("first"), _user("second"), _user("first"))
+    with pytest.raises(ValidationError) as error:
+        config_module.UsersConfig.model_validate(raw)
+    (detail,) = error.value.errors(include_input=False)
+    assert detail["type"] == ValidationErrorCode.IDENTIFIER_DUPLICATE
+    assert detail.get("ctx") == {"names": "first, second"}
+    assert "first, second" in detail["msg"]
+    for secret in ("cookie-value", "clearance-value"):
+        assert secret not in str(error.value)
+        assert secret not in str(detail)
+
+
+def test_unknown_area_error_has_localized_fallback() -> None:
+    assert area_error_message("unknown_error") == tr("config.validation.selected_area_format")
+
+
 def test_duplicate_identifiers_report_each_stable_user_key() -> None:
     session = ConfigEditSession(_raw(_user("duplicate"), _user(" duplicate ")))
 
@@ -432,9 +451,12 @@ def test_proxy_error_is_actionable_and_redacted(
     key = f"config.validation.proxy_{reason}"
     assert issue.message == tr(key)
     assert issue.message != key
-    with pytest.raises(ValueError, match="invalid proxy URL") as error:
+    with pytest.raises(ValidationError, match="invalid proxy URL") as error:
         config_module.GlobalConfig(proxy=value)
-    for text in (issue.message, str(error.value)):
+    (detail,) = error.value.errors(include_input=False)
+    assert detail["type"] == f"proxy_{reason}"
+    assert not detail.get("ctx")
+    for text in (issue.message, str(error.value), str(detail)):
         assert "private-user" not in text
         assert "private-password" not in text
 

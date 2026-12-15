@@ -1,6 +1,28 @@
+import json
+
 import pytest
 
+from app.const import assets
 from app.i18n import Lang, lang
+from app.schemas.errors import ValidationErrorCode
+
+
+@pytest.mark.parametrize("language", lang.supported_languages)
+def test_validation_errors_have_complete_messages(language: str) -> None:
+    translations = json.loads((assets.locales / f"{language}.json").read_text(encoding="utf-8"))
+    for code in ValidationErrorCode:
+        key = f"config.validation.{code.value}"
+        template = translations[key]
+        if code is ValidationErrorCode.IDENTIFIER_DUPLICATE:
+            error = code.error(names="sample-user")
+            assert "sample-user" in str(error)
+            assert "sample-user" in template.format(identifier="sample-user")
+        else:
+            error = code.error()
+            assert template.format().strip(), key
+        assert error.type == code.value
+        assert str(error).strip(), code
+        assert "{" not in str(error), code
 
 
 @pytest.mark.parametrize(

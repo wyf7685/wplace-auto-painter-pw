@@ -236,7 +236,7 @@
   "config.validation.token_empty": "Token 不能为空。",
   "config.validation.template_file_id_empty": "请选择模板图片。",
   "config.validation.template_file_id_invalid": "已保存的模板无效，请重新选择图片。",
-  "config.validation.template_coords_empty": "模板坐标不能为空。",
+  "config.validation.coords_empty": "模板坐标不能为空。",
   "config.validation.identifier_duplicate": "用户标识符重复: {identifier}",
   "config.validation.coords_format": "请输入四个整数，依次为区块 X、区块 Y、像素 X、像素 Y。",
   "config.validation.coords_tile": "区块 X 和 Y 必须在 0 到 2047 之间。",

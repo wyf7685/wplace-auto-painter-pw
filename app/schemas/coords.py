@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import NamedTuple, Self
 lazy from collections.abc import Iterable
 
-lazy from pydantic_core import PydanticCustomError
+lazy from .errors import ValidationErrorCode
 
 SCALE_X = 325949.3234522017
 SCALE_Y = -325949.3234522014
@@ -44,9 +44,9 @@ class WplacePixelCoords:
 
     def validate_bounds(self) -> Self:
         if not (0 <= self.tlx <= 2047 and 0 <= self.tly <= 2047):
-            raise PydanticCustomError("coords_tile", "Invalid coords: tile coordinates must be between 0 and 2047")
+            raise ValidationErrorCode.COORDS_TILE.error()
         if not (0 <= self.pxx < WPLACE_TILE_SIZE and 0 <= self.pxy < WPLACE_TILE_SIZE):
-            raise PydanticCustomError("coords_pixel", "Invalid coords: pixel coordinates must be between 0 and 999")
+            raise ValidationErrorCode.COORDS_PIXEL.error()
         return self
 
     def human_repr(self) -> str:
@@ -91,8 +91,8 @@ class WplacePixelCoords:
         number_texts = re.findall(r"-?\d+", s)
         if len(number_texts) != 4:
             if not s.strip():
-                raise PydanticCustomError("coords_empty", "Invalid coords: coordinates cannot be empty")
-            raise PydanticCustomError("coords_format", "Invalid coords: expected four integers")
+                raise ValidationErrorCode.COORDS_EMPTY.error()
+            raise ValidationErrorCode.COORDS_FORMAT.error()
         tlx, tly, pxx, pxy = (int(value) for value in number_texts)
         return cls(tlx, tly, pxx, pxy).validate_bounds()
 

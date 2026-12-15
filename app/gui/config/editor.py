@@ -11,6 +11,7 @@ from app.config import UsersConfig, read_global_document, read_users_document
 from app.const import GLOBAL_CONFIG_FILE, TEMPLATES_DIR, USERS_CONFIG_FILE
 from app.i18n import lang, tr
 from app.log import logger
+from app.schemas.errors import ValidationErrorCode
 from app.schemas.fields import FieldPath, RawValue
 
 from .fields import GLOBAL_FIELD_GROUPS
@@ -349,8 +350,9 @@ class ConfigEditorWidget(QWidget):
         self._refresh_status()
 
     def _refresh_identifier_issues(self) -> None:
-        if any(issue.code == "identifier_duplicate" for issue in self._issues):
-            self._issues = tuple(issue for issue in self._issues if issue.code != "identifier_duplicate")
+        duplicate = ValidationErrorCode.IDENTIFIER_DUPLICATE
+        if any(issue.code is duplicate for issue in self._issues):
+            self._issues = tuple(issue for issue in self._issues if issue.code is not duplicate)
             self._issues += duplicate_identifier_issues(self.session)
             self._issue_index = 0
 

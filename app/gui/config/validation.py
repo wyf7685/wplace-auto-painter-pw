@@ -8,6 +8,7 @@ from pydantic_core import PydanticCustomError
 
 from app.config import GlobalConfig, UsersConfig
 from app.i18n import tr
+from app.schemas.errors import ValidationErrorCode
 from app.schemas.fields import FieldKind, FieldPath, RawValue
 
 from .fields import GLOBAL_FIELD_BY_PATH, USER_FIELD_BY_PATH, FieldSpec
@@ -20,7 +21,7 @@ class ValidationIssue:
     user_key: str | None
     path: FieldPath
     message: str
-    code: Literal["identifier_duplicate", "area_no_overlap"] | None = None
+    code: ValidationErrorCode | Literal["area_no_overlap"] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,24 +56,21 @@ def _field_for_location(specs: Iterable[FieldSpec], location: tuple[Any, ...]) -
 
 
 _ERROR_MESSAGES: dict[str, LiteralString] = {
-    "token_empty": "config.validation.token_empty",
-    "identifier_empty": "config.validation.identifier_empty",
-    "template_empty": "config.validation.template_file_id_empty",
-    "template_invalid": "config.validation.template_file_id_invalid",
-    "coords_empty": "config.validation.template_coords_empty",
-    "coords_format": "config.validation.coords_format",
-    "coords_tile": "config.validation.coords_tile",
-    "coords_pixel": "config.validation.coords_pixel",
-    "area_origin": "config.validation.selected_area_origin",
-    "area_size": "config.validation.selected_area_size",
-    "charges_order": "config.validation.max_charges_too_low",
-    "proxy_https": "config.validation.proxy_https",
-    "proxy_scheme": "config.validation.proxy_scheme",
-    "proxy_host": "config.validation.proxy_host",
-    "proxy_port": "config.validation.proxy_port",
-    "proxy_components": "config.validation.proxy_components",
-    "proxy_characters": "config.validation.proxy_characters",
-    "proxy_format": "config.validation.proxy_format",
+    code.value: f"config.validation.{code.value}" for code in ValidationErrorCode
+}
+
+_DECODE_MESSAGES: dict[FieldKind, LiteralString] = {
+    FieldKind.COORDS: _ERROR_MESSAGES[ValidationErrorCode.COORDS_FORMAT],
+    FieldKind.AREA: "config.validation.selected_area_format",
+    FieldKind.COLORS: "config.validation.colors_list",
+    FieldKind.BOOL: "config.validation.boolean_required",
+}
+
+_LABELED_DECODE_MESSAGES: dict[FieldKind, LiteralString] = {
+    FieldKind.ENUM: "config.validation.unknown_choice",
+    FieldKind.PURCHASE: "config.validation.unknown_choice",
+    FieldKind.INT: "config.validation.integer_required",
+    FieldKind.OPTIONAL_INT: "config.validation.integer_required",
 }
 
 
@@ -84,21 +82,14 @@ def _decode_message(spec: FieldSpec, error: TypeError | ValueError) -> str:
     if isinstance(error, PydanticCustomError) and (key := _ERROR_MESSAGES.get(error.type)):
         return tr(key)
     if spec.path == ("template", "file_id"):
-        return tr("config.validation.template_file_id_invalid")
-    if spec.kind == FieldKind.COORDS:
-        return tr("config.validation.coords_format")
-    if spec.kind == FieldKind.AREA:
-        return tr("config.validation.selected_area_format")
-    if spec.kind == FieldKind.COLORS:
-        return tr("config.validation.colors_list")
-    if spec.kind == FieldKind.BOOL:
-        return tr("config.validation.boolean_required")
-    label = tr(spec.label_key)
-    if spec.kind in {FieldKind.ENUM, FieldKind.PURCHASE}:
-        return tr("config.validation.unknown_choice", field=label)
-    if spec.kind in {FieldKind.INT, FieldKind.OPTIONAL_INT}:
-        return tr("config.validation.integer_required", field=label)
-    return tr("config.validation.optional_text" if spec.nullable else "config.validation.text_required", field=label)
+        return tr(_ERROR_MESSAGES[ValidationErrorCode.TEMPLATE_FILE_ID_INVALID])
+    if key := _DECODE_MESSAGES.get(spec.kind):
+        return tr(key)
+
+    key = _LABELED_DECODE_MESSAGES.get(spec.kind)
+    if key is None:
+        key = "config.validation.optional_text" if spec.nullable else "config.validation.text_required"
+    return tr(key, field=tr(spec.label_key))
 
 
 def _model_message(spec: FieldSpec, path: FieldPath, error_type: str) -> str:
@@ -159,7 +150,11 @@ def _append_model_issues(
             path = (*spec.path, relative[-1])
         if (user_key, spec.path if spec is not None else path) in conversion_failures:
             continue
-        if duplicate_identifiers_found and not location and error_type == "identifier_duplicate":
+        if (
+            duplicate_identifiers_found
+            and not location
+            and error_type == ValidationErrorCode.IDENTIFIER_DUPLICATE.value
+        ):
             continue
 
         if spec is None:
@@ -182,8 +177,9 @@ def duplicate_identifier_issues(session: ConfigEditSession | SaveSnapshot) -> tu
     issues: list[ValidationIssue] = []
     for identifier, keys in identifiers.items():
         if len(keys) > 1:
-            message = tr("config.validation.identifier_duplicate", identifier=identifier)
-            issues.extend(ValidationIssue(key, ("identifier",), message, code="identifier_duplicate") for key in keys)
+            code = ValidationErrorCode.IDENTIFIER_DUPLICATE
+            message = tr(_ERROR_MESSAGES[code], identifier=identifier)
+            issues.extend(ValidationIssue(key, ("identifier",), message, code=code) for key in keys)
     return tuple(issues)
 
 
@@ -300,7 +296,7 @@ def validate_field(
         updated += duplicate_identifier_issues(session)
 
     def affected(issue: ValidationIssue) -> bool:
-        return matches(issue) or (identifiers and issue.code == "identifier_duplicate")
+        return matches(issue) or (identifiers and issue.code is ValidationErrorCode.IDENTIFIER_DUPLICATE)
 
     if tuple(issue for issue in current if affected(issue)) == updated:
         return current

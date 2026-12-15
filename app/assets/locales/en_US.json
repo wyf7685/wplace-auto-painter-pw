@@ -236,7 +236,7 @@
   "config.validation.token_empty": "Token cannot be empty.",
   "config.validation.template_file_id_empty": "Select a template image.",
   "config.validation.template_file_id_invalid": "The saved template is invalid. Select an image again.",
-  "config.validation.template_coords_empty": "Template coordinates cannot be empty.",
+  "config.validation.coords_empty": "Template coordinates cannot be empty.",
   "config.validation.identifier_duplicate": "Duplicate user identifier: {identifier}",
   "config.validation.coords_format": "Enter four integers in order: tile X, tile Y, pixel X, pixel Y.",
   "config.validation.coords_tile": "Tile X and Y must each be between 0 and 2047.",
