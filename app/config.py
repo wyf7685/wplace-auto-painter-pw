@@ -3,7 +3,7 @@ from typing import Any, ClassVar, Literal
 lazy import contextlib
 lazy from collections import Counter
 lazy from pathlib import Path
-lazy from urllib.parse import urlsplit
+lazy from urllib.parse import SplitResult, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -40,6 +40,30 @@ def proxy_url(value: str | None) -> str | None:
     return value
 
 
+DEFAULT_PROXY_PORTS = {"http": 80, "socks5": 1080}
+
+
+def parse_proxy(value: str) -> SplitResult:
+    """Validate the endpoint without including credentials in errors."""
+    if any(ord(ch) < 0x20 or ch.isspace() for ch in value):
+        raise ValueError("invalid proxy URL")
+    try:
+        parsed = urlsplit(proxy_url(value) or "")
+        port = parsed.port
+    except ValueError:
+        raise ValueError("invalid proxy URL") from None
+    if (
+        parsed.scheme not in DEFAULT_PROXY_PORTS
+        or not parsed.hostname
+        or port == 0
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("invalid proxy URL")
+    return parsed
+
+
 class GlobalConfig(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
     _cache: ClassVar[GlobalConfig | None] = None
@@ -47,7 +71,7 @@ class GlobalConfig(BaseModel):
     browser: Literal["chromium", "firefox", "webkit", "chrome", "msedge"] = Field(
         default="chromium", description="Playwright browser type to use"
     )
-    proxy: str | None = Field(default=None, description="Optional proxy server URL to access wplace")
+    proxy: str | None = Field(default=None, description="Optional HTTP or SOCKS5 proxy URL")
     log_level: Literal["TRACE", "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = Field(
         default="DEBUG", description="Logging level for console"
     )
@@ -69,22 +93,7 @@ class GlobalConfig(BaseModel):
         candidate = value.strip()
         if not candidate:
             return None
-        if any(ord(ch) < 0x20 or ch.isspace() for ch in candidate):
-            raise ValueError("invalid proxy URL")
-        try:
-            parsed = urlsplit(proxy_url(candidate) or "")
-            port = parsed.port
-        except ValueError:
-            raise ValueError("invalid proxy URL") from None
-        if (
-            parsed.scheme not in {"http", "https", "socks5"}
-            or not parsed.hostname
-            or port == 0
-            or parsed.path not in {"", "/"}
-            or parsed.query
-            or parsed.fragment
-        ):
-            raise ValueError("invalid proxy URL")
+        parse_proxy(candidate)
         return candidate
 
     @classmethod

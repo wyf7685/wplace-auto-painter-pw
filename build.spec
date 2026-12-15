@@ -27,7 +27,6 @@ GENERATED_DIR = ROOT / "build" / "generated"
 BUILD_INFO_FILE = GENERATED_DIR / "build_info.json"
 WINDOWS_UNUSED_PYSIDE6_TARGETS = frozenset(
     {
-        "PySide6/Qt6Network.dll",
         "PySide6/Qt6OpenGL.dll",
         "PySide6/Qt6Pdf.dll",
         "PySide6/Qt6Qml.dll",
@@ -36,7 +35,6 @@ WINDOWS_UNUSED_PYSIDE6_TARGETS = frozenset(
         "PySide6/Qt6QmlWorkerScript.dll",
         "PySide6/Qt6Quick.dll",
         "PySide6/Qt6VirtualKeyboard.dll",
-        "PySide6/QtNetwork.pyd",
         "PySide6/opengl32sw.dll",
         "PySide6/plugins/generic/qtuiotouchplugin.dll",
         "PySide6/plugins/imageformats/qgif.dll",
@@ -52,9 +50,6 @@ WINDOWS_UNUSED_PYSIDE6_TARGETS = frozenset(
         "PySide6/plugins/platforms/qminimal.dll",
         "PySide6/plugins/platforms/qoffscreen.dll",
         "PySide6/plugins/styles/qmodernwindowsstyle.dll",
-        "PySide6/plugins/tls/qcertonlybackend.dll",
-        "PySide6/plugins/tls/qopensslbackend.dll",
-        "PySide6/plugins/tls/qschannelbackend.dll",
     }
 )
 WINDOWS_UNUSED_PYSIDE6_PREFIXES = ("PySide6/translations/",)
@@ -63,7 +58,6 @@ LINUX_UNUSED_PYSIDE6_TARGETS = frozenset(
     f"{prefix}{library}"
     for prefix in ("", "PySide6/Qt/lib/")
     for library in (
-        "libQt6Network.so.6",
         "libQt6OpenGL.so.6",
         "libQt6Pdf.so.6",
         "libQt6Qml.so.6",
@@ -76,7 +70,6 @@ LINUX_UNUSED_PYSIDE6_TARGETS = frozenset(
     )
 ) | frozenset(
     {
-        "PySide6/QtNetwork.abi3.so",
         "PySide6/Qt/plugins/generic/libqtuiotouchplugin.so",
         "PySide6/Qt/plugins/imageformats/libqgif.so",
         "PySide6/Qt/plugins/imageformats/libqicns.so",
@@ -93,7 +86,6 @@ LINUX_UNUSED_PYSIDE6_TARGETS = frozenset(
 LINUX_UNUSED_PYSIDE6_PREFIXES = (
     "PySide6/Qt/translations/",
     "PySide6/Qt/plugins/networkinformation/",
-    "PySide6/Qt/plugins/tls/",
 )
 
 type TocEntry = tuple[str, str, str]
@@ -218,7 +210,7 @@ def build_app(updater_file: Path) -> COLLECT:
         hookspath=[],
         hooksconfig={},
         runtime_hooks=[],
-        excludes=["PySide6.QtNetwork"] if sys.platform in {"win32", "linux"} else [],
+        excludes=[],
         noarchive=False,
         optimize=0,
     )

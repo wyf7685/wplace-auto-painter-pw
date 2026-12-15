@@ -27,6 +27,7 @@ from app.gui.runtime import TaskRuntime
 from app.gui.state import GUIState
 from app.gui.update.controller import GuiUpdateController
 from app.gui.update.model import UpdateSnapshot, UpdateState
+from app.gui.update.network import Metadata
 from app.gui.update.scheduler import AutoUpdateScheduler
 from app.i18n import lang, tr
 from app.update.model import (
@@ -39,6 +40,7 @@ from app.update.model import (
     UpdatePathError,
 )
 from app.update.service import UpdateService
+from app.version import BuildInfo
 
 
 def test_update_card_state_and_action() -> None:
@@ -173,12 +175,8 @@ def _finish_worker(updater: GuiUpdateController) -> None:
 def test_incompatible_check_localizes_only_manual_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     app = QApplication.instance() or QApplication([])
     monkeypatch.setattr(update_module, "IS_FROZEN", True)
-    monkeypatch.setattr(UpdateService, "__init__", lambda _self: None)
-
-    def check(_service: UpdateService) -> None:
-        raise UpdatePathError("internal path detail")
-
-    monkeypatch.setattr(UpdateService, "check", check)
+    monkeypatch.setattr(update_module, "get_build_info", lambda: BuildInfo("0.3.0", "v0.3.0", None, 2))
+    monkeypatch.setattr(Metadata, "start", lambda job, _url: job._fail(UpdatePathError("internal path detail")))
     updater = GuiUpdateController()
     errors: list[str] = []
     updater.error_occurred.connect(errors.append)
@@ -219,30 +217,28 @@ def prepared(tmp_path: Path) -> PreparedUpdate:
 
 
 @pytest.mark.parametrize("stage", ["downloaded", "backup", "handed_off", "rechecked"])
-def test_download_uses_saved_proxy_and_discards_only_unclaimed_staging(
+def test_download_discards_only_unclaimed_staging(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, prepared: PreparedUpdate, stage: str
 ) -> None:
     app = QApplication.instance() or QApplication([])
     monkeypatch.setattr(update_module, "IS_FROZEN", True)
     monkeypatch.setattr(service_module, "UPDATES_DIR", tmp_path)
     monkeypatch.setattr(GlobalConfig, "_cache", GlobalConfig())
-    monkeypatch.setattr(UpdateService, "check", lambda _self: prepared.info)
+    monkeypatch.setattr(update_module, "get_build_info", lambda: BuildInfo("0.3.0", "v0.3.0", None, 2))
+    monkeypatch.setattr(Metadata, "start", lambda job, _url: job._finish(prepared.info))
     root = tmp_path / "transaction"
     payload = root / "staging" / service_module.APP_NAME
     payload.mkdir(parents=True)
     unrelated = tmp_path / "other"
     unrelated.mkdir()
-    proxies: list[str | None] = []
 
-    def prepare(service: UpdateService, info: UpdateInfo, _progress: object) -> PreparedUpdate:
-        proxies.append(service._client._proxy)
+    def prepare(_service: UpdateService, info: UpdateInfo, _chunks: object, _progress: object) -> PreparedUpdate:
         return PreparedUpdate(info, root / "app.zip", payload, prepared.package_manifest)
 
     monkeypatch.setattr(UpdateService, "prepare", prepare)
     updater = GuiUpdateController()
     updater.check(notify_errors=True)
     _finish_worker(updater)
-    monkeypatch.setattr(GlobalConfig, "_cache", GlobalConfig(proxy="localhost:8080"))
     updater.download()
     if stage == "backup":
         (root / "backup").mkdir()
@@ -258,7 +254,6 @@ def test_download_uses_saved_proxy_and_discards_only_unclaimed_staging(
         assert not root.exists()
     updater.close()
     app.processEvents()
-    assert proxies == ["http://localhost:8080"]
     assert root.exists() == (stage in {"backup", "handed_off"})
     assert unrelated.is_dir()
 
@@ -278,24 +273,14 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
     monkeypatch.setattr(editor_module, "GLOBAL_CONFIG_FILE", tmp_path / "config.json")
     monkeypatch.setattr(editor_module, "USERS_CONFIG_FILE", tmp_path / "users.json")
     monkeypatch.setattr(update_module, "IS_FROZEN", True)
-    monkeypatch.setattr(UpdateService, "__init__", lambda _self: None)
-    monkeypatch.setattr(UpdateService, "check", lambda _self: prepared.info)
-    monkeypatch.setattr(UpdateService, "prepare", lambda _self, _info, _progress: prepared)
+    monkeypatch.setattr(update_module, "get_build_info", lambda: BuildInfo("0.3.0", "v0.3.0", None, 2))
+    monkeypatch.setattr(Metadata, "start", lambda job, _url: job._finish(prepared.info))
+    monkeypatch.setattr(UpdateService, "prepare", lambda _self, _info, _chunks, _progress: prepared)
     entered = threading.Event()
     release = threading.Event()
     gui_thread = threading.current_thread()
     attempts: list[threading.Thread] = []
-    notes_started = threading.Event()
-    notes_finished = threading.Event()
-    finish_notes = threading.Event()
-
-    def fetch(_service: UpdateService, _version: str) -> tuple[str, str]:
-        notes_started.set()
-        assert finish_notes.wait(5)
-        notes_finished.set()
-        raise RuntimeError("offline")
-
-    monkeypatch.setattr(UpdateService, "fetch_release_notes", fetch)
+    notes_cancelled = threading.Event()
 
     def launch(_service: UpdateService, update: PreparedUpdate) -> None:
         assert update is prepared
@@ -304,7 +289,7 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
             entered.set()
             assert release.wait(timeout=5)
             raise MigrationPendingError("internal migration detail")
-        assert notes_finished.is_set()
+        assert notes_cancelled.is_set()
 
     monkeypatch.setattr(UpdateService, "launch_helper", launch)
     updater = GuiUpdateController()
@@ -337,11 +322,11 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
             _finish_worker(updater)
             assert updater.state == "ready"
             if attempt == 1:
+                monkeypatch.setattr(Metadata, "start", lambda _job, _url: None)
                 updater.fetch_installed_release_notes("0.3.0")
-                assert notes_started.wait(5)
+                assert updater._notes is not None
+                monkeypatch.setattr(updater._notes, "cancel", notes_cancelled.set)
             controller.updates.handle_update_action()
-            if attempt == 1:
-                finish_notes.set()
             assert not editor.isEnabled()
             assert not page.update_card.button.isEnabled()
             if attempt == 0:
@@ -717,16 +702,8 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
     monkeypatch.setattr(editor_module, "TEMPLATES_DIR", tmp_path / "templates")
     monkeypatch.setattr(controller_module, "get_app_version", lambda: "0.3.0")
     monkeypatch.setattr(update_module, "IS_FROZEN", False)
-    monkeypatch.setattr(UpdateService, "__init__", lambda _self: None)
     fetched: list[str] = []
-    gate = threading.Event()
-
-    def fetch_notes(_service: UpdateService, version: str) -> tuple[str, str]:
-        fetched.append(version)
-        assert gate.wait(timeout=5)
-        return "## 升级说明\n\n- 拆分 `data/config.json`", "https://example.com/releases/tag/v0.3.0"
-
-    monkeypatch.setattr(UpdateService, "fetch_release_notes", fetch_notes)
+    monkeypatch.setattr(Metadata, "start", lambda _job, url: fetched.append(url))
     state = GUIState()
 
     updater = GuiUpdateController()
@@ -745,7 +722,8 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
     try:
         controller.start()
         controller.window.config_editor.finish_pending_save()
-        notes_worker = updater._notes_thread
+        notes_job = updater._notes
+        assert notes_job is not None
         window = controller.window
         if action == "close":
             controller.updates.show_release_notes(installed=True)
@@ -783,12 +761,11 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
                 controller.updates.show_release_notes()
                 updater._set_state("downloading")
                 updater.progress_changed.emit(42, 100)
-        gate.set()
-        if notes_worker is not None:
-            notes_worker.join(timeout=5)
+        notes_job._finish(("## Changes\n\n- Split `data/config.json`", "https://example.com/releases/tag/v0.3.0"))
         app.processEvents()
 
-        assert fetched == ["0.3.0"]
+        assert len(fetched) == 1
+        assert fetched[0].endswith("/releases/tags/v0.3.0")
         assert state.installed_release_notes is not None
         dialog = window.release_notes.current
         if action == "hide":
@@ -860,7 +837,6 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
         assert len(fetched) == 1
         assert "data/config.json" in reopened.notes_browser.toPlainText()
     finally:
-        gate.set()
         controller.close()
         app.processEvents()
 
@@ -876,18 +852,8 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
         monkeypatch.setattr(mod, "USERS_CONFIG_FILE", tmp_path / "users.json")
     monkeypatch.setattr(editor_module, "TEMPLATES_DIR", tmp_path / "templates")
     monkeypatch.setattr(controller_module, "get_app_version", lambda: "0.3.1")
-    monkeypatch.setattr(UpdateService, "__init__", lambda _self: None)
 
-    gate = threading.Event()
-    should_fail = True
-
-    def slow_fetch(_service: UpdateService, _version: str) -> tuple[str, str]:
-        assert gate.wait(timeout=5)
-        if should_fail:
-            raise RuntimeError("network offline")
-        return "## Notes\n\n- Fixed", "https://example.com/releases/tag/v0.3.1"
-
-    monkeypatch.setattr(UpdateService, "fetch_release_notes", slow_fetch)
+    monkeypatch.setattr(Metadata, "start", lambda _job, _url: None)
     updater = GuiUpdateController()
     updater._state = "idle"
     downloads: list[bool] = []
@@ -912,10 +878,8 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
         controller.updates.show_release_notes(installed=True)
         dialog = controller.window.release_notes.current
         assert dialog is not None
-        gate.set()
-        worker = updater._notes_thread
-        if worker is not None:
-            worker.join(timeout=5)
+        assert updater._notes is not None
+        updater._notes._fail(RuntimeError("network offline"))
         app.processEvents()
         assert "network offline" in dialog.notes_browser.toPlainText()
 
@@ -929,21 +893,16 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
         app.processEvents()
 
         # 3) Closing manual loading dialog before slow fetch completes does not reopen it.
-        gate.clear()
-        should_fail = False
         controller.updates.show_release_notes(installed=True)
         closing_dialog = controller.window.release_notes.current
         assert closing_dialog is not None
         closing_dialog.close()
         app.processEvents()
-        gate.set()
-        worker2 = updater._notes_thread
-        if worker2 is not None:
-            worker2.join(timeout=5)
+        assert updater._notes is not None
+        updater._notes._finish(("## Notes\n\n- Fixed", "https://example.com/releases/tag/v0.3.1"))
         app.processEvents()
         assert controller.window.release_notes.current is None or controller.window.release_notes.current.is_closing
     finally:
-        gate.set()
         controller.close()
         app.processEvents()
 

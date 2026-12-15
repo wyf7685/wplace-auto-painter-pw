@@ -7,19 +7,19 @@ lazy import tarfile
 lazy import tempfile
 lazy import uuid
 lazy import zipfile
-lazy from collections.abc import Callable
+lazy from collections.abc import Callable, Iterable
 lazy from pathlib import Path, PurePosixPath
 lazy from typing import IO
 
 lazy from packaging.version import Version
 
-lazy from app.config import GlobalConfig, migration_complete, proxy_url
+lazy from app.config import migration_complete
 lazy from app.config_storage import write_document
 lazy from app.const import APP_NAME, INSTALL_DIR, IS_FROZEN, PACKAGE_MANIFEST_FILE, UPDATES_DIR, assets
 lazy from app.utils import subprocess_options
 lazy from app.version import UNKNOWN_VERSION, get_build_info
 
-lazy from .client import ReleaseClient, validate_target
+lazy from .client import validate_target
 lazy from .model import (
     MigrationPendingError,
     PackageManifest,
@@ -34,10 +34,6 @@ type ProgressCallback = Callable[[int, int], None]
 CHUNK_SIZE = 1024 * 1024
 MAX_UNPACKED_SIZE = 2 * 1024 * 1024 * 1024
 MAX_EXPANSION_RATIO = 12
-
-
-def _proxy_from_config() -> str | None:
-    return proxy_url(GlobalConfig.load().proxy)
 
 
 def _safe_member_path(root: Path, member_name: str) -> Path:
@@ -151,20 +147,7 @@ def load_package_manifest(path: Path) -> PackageManifest:
 
 
 class UpdateService:
-    def __init__(self) -> None:
-        self._client = ReleaseClient(proxy=_proxy_from_config())
-
-    def check(self) -> UpdateInfo | None:
-        local = get_build_info()
-        if local is None or local.version == UNKNOWN_VERSION:
-            raise UpdateError("Local build metadata is unavailable")
-        return self._client.check(local)
-
-    def fetch_release_notes(self, version: str) -> tuple[str, str]:
-        tag = version if version.startswith("v") else f"v{version}"
-        return self._client.fetch_release_notes(tag)
-
-    def prepare(self, info: UpdateInfo, progress: ProgressCallback) -> PreparedUpdate:
+    def prepare(self, info: UpdateInfo, chunks: Iterable[memoryview], progress: ProgressCallback) -> PreparedUpdate:
         if not IS_FROZEN:
             raise UpdateError("Self-update is only available in a packaged application")
 
@@ -181,12 +164,9 @@ class UpdateService:
         digest = hashlib.sha256()
         downloaded = 0
         try:
-            with (
-                self._client.stream_download(info) as response,
-                archive_path.with_suffix(f"{archive_path.suffix}.part").open("wb") as output,
-            ):
-                partial_path = Path(output.name)
-                for chunk in response.iter_raw(CHUNK_SIZE):
+            partial_path = archive_path.with_suffix(f"{archive_path.suffix}.part")
+            with partial_path.open("wb") as output:
+                for chunk in chunks:
                     downloaded += len(chunk)
                     if downloaded > info.asset.size:
                         raise UpdateError("Downloaded update is larger than the release manifest")

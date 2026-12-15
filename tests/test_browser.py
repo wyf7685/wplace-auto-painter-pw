@@ -11,6 +11,7 @@ lazy from playwright.async_api import BrowserType, Playwright
 
 import app.browser.install as install
 import app.browser.manager as manager
+from app.config import proxy_url
 
 
 class FakePlaywright:
@@ -264,12 +265,19 @@ def test_installer_preserves_split_utf8_and_line_endings() -> None:
     anyio.run(run)
 
 
-@pytest.mark.parametrize("value", ["http://host:0", "host:99999", "socks4a://localhost", "http://host/path"])
+@pytest.mark.parametrize(
+    "value", ["http://host:0", "host:99999", "socks4a://localhost", "http://host/path", "https://host:443"]
+)
 def test_proxy_settings_reject_invalid_addresses(value: str) -> None:
     with pytest.raises(ValueError, match="invalid proxy"):
         manager.GlobalConfig(proxy=value)
 
 
-def test_proxy_shorthand_has_consistent_http_endpoint() -> None:
-    settings = manager.GlobalConfig(proxy="localhost:8080")
-    assert manager.proxy_url(settings.proxy) == "http://localhost:8080"
+@pytest.mark.parametrize(
+    ("raw", "endpoint"),
+    [("localhost:8080", "http://localhost:8080"), ("socks://user:pass@host", "socks5://user:pass@host")],
+)
+def test_proxy_shorthand_preserves_saved_value(raw: str, endpoint: str) -> None:
+    settings = manager.GlobalConfig(proxy=raw)
+    assert settings.proxy == raw
+    assert proxy_url(settings.proxy) == endpoint
