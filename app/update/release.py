@@ -9,6 +9,8 @@ lazy from app.version import BuildInfo
 lazy from .compatibility import select_update_target, validate_target
 lazy from .model import GitHubRelease, UpdateError, UpdateInfo, UpdateManifest, current_platform_key
 
+type ReleaseWorkflow[T] = Generator[str, bytes, T]
+
 API_VERSION = "2026-03-10"
 MANIFEST_ASSET_NAME = "update-manifest.json"
 MAX_METADATA_BYTES = 4 * 1024 * 1024
@@ -44,14 +46,14 @@ def validate_url(url: str) -> str:
     return _require_https_url(url, label="update", allowed_hosts=TRUSTED_GITHUB_HOSTS)
 
 
-def _release(endpoint: str) -> Generator[str, bytes, GitHubRelease]:
+def _release(endpoint: str) -> ReleaseWorkflow[GitHubRelease]:
     raw_release = yield f"{REPOSITORY_API_URL}/releases/{endpoint}"
     release = GitHubRelease.model_validate_json(raw_release)
     _require_https_url(release.html_url, label="release page")
     return release
 
 
-def _fetch_release(endpoint: str) -> Generator[str, bytes, tuple[GitHubRelease, UpdateManifest]]:
+def _fetch_release(endpoint: str) -> ReleaseWorkflow[tuple[GitHubRelease, UpdateManifest]]:
     release = yield from _release(endpoint)
     if release.draft or release.prerelease:
         raise UpdateError("Release is not a stable published release")
@@ -68,7 +70,7 @@ def _fetch_release(endpoint: str) -> Generator[str, bytes, tuple[GitHubRelease, 
     return release, manifest
 
 
-def check_release(local: BuildInfo) -> Generator[str, bytes, UpdateInfo | None]:
+def check_release(local: BuildInfo) -> ReleaseWorkflow[UpdateInfo | None]:
     try:
         installed = Version(local.version)
     except InvalidVersion as exc:
@@ -106,7 +108,7 @@ def check_release(local: BuildInfo) -> Generator[str, bytes, UpdateInfo | None]:
     )
 
 
-def release_notes(version: str) -> Generator[str, bytes, tuple[str, str]]:
+def release_notes(version: str) -> ReleaseWorkflow[tuple[str, str]]:
     tag = version.strip().removeprefix("v")
     if not tag or tag in {".", ".."}:
         raise UpdateError(f"Invalid release tag: {version!r}")

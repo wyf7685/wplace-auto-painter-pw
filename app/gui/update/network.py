@@ -1,4 +1,4 @@
-from collections.abc import Buffer, Generator, Iterator
+from collections.abc import Buffer, Iterator
 from queue import SimpleQueue
 from typing import cast, override
 
@@ -8,7 +8,7 @@ from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequ
 lazy from app.config import GlobalConfig
 lazy from app.gui.proxy import network_proxy
 lazy from app.update.model import UpdateError
-lazy from app.update.release import API_VERSION, MAX_METADATA_BYTES, validate_url
+lazy from app.update.release import API_VERSION, MAX_METADATA_BYTES, ReleaseWorkflow, validate_url
 
 DOWNLOAD_BUFFER_SIZE = 1024 * 1024
 
@@ -99,7 +99,7 @@ class _Transfer(QObject):
 class Metadata(_Transfer):
     completed = Signal(object)
 
-    def __init__(self, manager: QNetworkAccessManager, workflow: Generator[str, bytes, object]) -> None:
+    def __init__(self, manager: QNetworkAccessManager, workflow: ReleaseWorkflow[object]) -> None:
         super().__init__(manager)
         self._workflow = workflow
         self._data = bytearray()

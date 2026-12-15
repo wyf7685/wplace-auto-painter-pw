@@ -1,7 +1,7 @@
 import re
 import threading
 from dataclasses import dataclass
-lazy from collections.abc import Callable, Generator
+lazy from collections.abc import Callable
 
 from PySide6.QtCore import QObject, Signal, Slot
 
@@ -13,7 +13,7 @@ lazy from app.update.model import MigrationPendingError, UpdatePathError
 lazy from app.update.release import check_release, release_notes
 lazy from app.update.service import UpdateService
 lazy from app.utils.func import redact_url_credentials
-lazy from app.version import UNKNOWN_VERSION, get_build_info, get_version_display
+lazy from app.version import UNKNOWN_VERSION, BuildInfo, get_build_info, get_version_display
 
 lazy from .model import UpdateSnapshot, UpdateState
 lazy from .network import Download, Metadata, create_manager
@@ -48,14 +48,8 @@ def _error_detail(exc: Exception) -> str:
 
 @dataclass(frozen=True, slots=True)
 class _CheckReady:
-    workflow: Generator[str, bytes, UpdateInfo | None]
+    local: BuildInfo
     notify_errors: bool
-
-
-@dataclass(frozen=True, slots=True)
-class _Downloaded:
-    service: UpdateService
-    prepared: PreparedUpdate
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,7 +57,7 @@ class _Failed:
     detail: str | None
 
 
-type _Result = _CheckReady | _Downloaded | _Failed | None
+type _Result = _CheckReady | PreparedUpdate | _Failed | None
 
 
 class GuiUpdateController(QObject):
@@ -80,7 +74,7 @@ class GuiUpdateController(QObject):
         self._state: UpdateState = "idle" if IS_FROZEN else "unsupported"
         self._info: UpdateInfo | None = None
         self._prepared: PreparedUpdate | None = None
-        self._service: UpdateService | None = None
+        self._service = UpdateService()
         # Only the serialized operation worker (or close after join) owns staging cleanup.
         self._owned_update: PreparedUpdate | None = None
         self._closing = threading.Event()
@@ -154,15 +148,10 @@ class GuiUpdateController(QObject):
         if self._state != "ready":
             return
         prepared = self._prepared
-        service = self._service
-        if prepared is None or service is None:
+        if prepared is None:
             logger.error(
-                "Cannot install GUI update: prepared update or service is unavailable; state={}, "
-                "target_version={!r}, has_prepared_update={}, has_service={}, install_dir={!s}",
-                self._state,
+                "Cannot install GUI update: prepared update is unavailable; target_version={!r}, install_dir={!s}",
                 self.snapshot.version,
-                prepared is not None,
-                service is not None,
                 INSTALL_DIR,
             )
             self._set_state("error")
@@ -172,13 +161,13 @@ class GuiUpdateController(QObject):
         if self._notes is not None:
             self._notes.cancel()
             self._notes = None
-        self._start_operation("update-install", "applying", lambda: self._install_worker(service, prepared))
+        self._start_operation("update-install", "applying", lambda: self._install_worker(prepared))
 
-    def _install_worker(self, service: UpdateService, prepared: PreparedUpdate) -> _Failed | None:
+    def _install_worker(self, prepared: PreparedUpdate) -> _Failed | None:
         try:
             if self._closing.is_set():
                 return _Failed(None)
-            service.launch_helper(prepared)
+            self._service.launch_helper(prepared)
             self._owned_update = None
         except Exception as exc:
             logger.opt(exception=_log_exception(exc)).error(
@@ -227,12 +216,11 @@ class GuiUpdateController(QObject):
             self._download.cancel()
             self._download = None
         if isinstance(result, _CheckReady):
-            self._check = Metadata(self._manager, result.workflow)
+            self._check = Metadata(self._manager, check_release(result.local))
             self._check.completed.connect(lambda value: self._finish_check(value, result.notify_errors))
             self._check.run()
-        elif isinstance(result, _Downloaded):
-            self._service = result.service
-            self._prepared = result.prepared
+        elif isinstance(result, PreparedUpdate):
+            self._prepared = result
             self._set_state("ready")
         elif isinstance(result, _Failed):
             self._set_state("error")
@@ -247,7 +235,7 @@ class GuiUpdateController(QObject):
             local = get_build_info()
             if local is None or local.version == UNKNOWN_VERSION:
                 raise UpdateError("Local build metadata is unavailable")
-            return _CheckReady(check_release(local), notify_errors)
+            return _CheckReady(local, notify_errors)
         except Exception as exc:
             logger.opt(exception=_log_exception(exc)).error(
                 "GUI update check failed; state={}, current_version={}, install_dir={!s}, notify_errors={}, thread={}",
@@ -265,7 +253,6 @@ class GuiUpdateController(QObject):
             logger.opt(exception=_log_exception(result)).error("GUI update check failed")
             self._finish_operation(_Failed(_error_detail(result) if notify_errors else None))
             return
-        self._service = None
         self._info = result
         self._prepared = None
         self._set_state("available" if result is not None else "current")
@@ -275,11 +262,10 @@ class GuiUpdateController(QObject):
             raise InterruptedError("Application is closing")
         self.progress_changed.emit(downloaded, total)
 
-    def _download_worker(self, info: UpdateInfo, transfer: Download) -> _Downloaded | _Failed:
+    def _download_worker(self, info: UpdateInfo, transfer: Download) -> PreparedUpdate | _Failed:
         try:
             self._discard_staged()
-            service = UpdateService()
-            prepared = service.prepare(info, transfer.chunks(), self._report_progress)
+            prepared = self._service.prepare(info, transfer.chunks(), self._report_progress)
             self._owned_update = prepared
         except Exception as exc:
             if self._closing.is_set() and isinstance(exc, InterruptedError):
@@ -297,7 +283,7 @@ class GuiUpdateController(QObject):
                 threading.current_thread().name,
             )
             return _Failed(_error_detail(exc))
-        return _Downloaded(service, prepared)
+        return prepared
 
     def _set_state(self, state: UpdateState) -> None:
         self._state = state
