@@ -5,6 +5,7 @@ lazy from collections import Counter
 lazy from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+lazy from pydantic_core import PydanticCustomError
 
 from app.schemas import UserConfig
 from app.schemas.user import WplaceCredentials
@@ -12,7 +13,7 @@ lazy from app.config_storage import read_document, write_document
 lazy from app.const import GLOBAL_CONFIG_FILE, GLOBAL_SCHEMA_FILE, TEMPLATES_DIR, USERS_CONFIG_FILE, USERS_SCHEMA_FILE
 lazy from app.exception import ConfigParseFailed, NoUsersConfigured, UserTemplateInvalid
 lazy from app.log import get_log_level, logger
-lazy from app.proxy import parse_proxy
+lazy from app.proxy import ProxyError, parse_proxy
 lazy from app.template_store import (
     TemplatePlan,
     TemplateSaveError,
@@ -56,7 +57,12 @@ class GlobalConfig(BaseModel):
         candidate = value.strip()
         if not candidate:
             return None
-        parse_proxy(candidate)
+        try:
+            parse_proxy(candidate)
+        except ProxyError as exc:
+            raise PydanticCustomError(
+                f"proxy_{exc.code}", "invalid proxy URL: {reason}", {"reason": exc.code}
+            ) from None
         return candidate
 
     @classmethod

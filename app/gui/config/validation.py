@@ -10,7 +10,7 @@ from app.i18n import tr
 from app.schemas.fields import FieldKind, FieldPath, RawValue
 
 from .fields import GLOBAL_FIELD_BY_PATH, USER_FIELD_BY_PATH, FieldSpec
-from .fields.codecs import FieldValueError
+from .fields.codecs import PurchaseValueError
 from .session import ConfigEditSession, SaveSnapshot, UserDraft
 
 
@@ -67,6 +67,8 @@ def _decode_message(spec: FieldSpec, raw: RawValue, identifier: str) -> str:
         return tr("config.validation.token_empty", identifier=identifier)
     if spec.path == ("template", "file_id") and isinstance(raw, str) and not raw.strip():
         return tr("config.validation.template_file_id_empty", identifier=identifier)
+    if spec.kind in {FieldKind.INT, FieldKind.OPTIONAL_INT}:
+        return tr("config.validation.integer_required", field=tr(spec.label_key))
     if spec.kind == FieldKind.COORDS:
         if isinstance(raw, str) and not raw.strip():
             return tr("config.validation.template_coords_empty", identifier=identifier)
@@ -79,6 +81,8 @@ def _decode_message(spec: FieldSpec, raw: RawValue, identifier: str) -> str:
 def _model_message(spec: FieldSpec | None, identifier: str, message: str, path: FieldPath, error_type: str) -> str:
     if spec is None:
         return tr("config.validation.user_invalid", identifier=identifier, detail=message)
+    if spec.path == ("proxy",) and error_type.startswith("proxy_"):
+        return tr("config.validation." + error_type)
     if spec.path == ("identifier",) and "identifier cannot be empty" in message.lower():
         return tr("config.validation.identifier_empty")
     if spec.path in {("min_paint_charges",), ("max_paint_charges",)}:
@@ -188,11 +192,17 @@ def duplicate_identifier_issues(session: ConfigEditSession | SaveSnapshot) -> tu
 
 
 def validate_globals(session: ConfigEditSession | SaveSnapshot) -> ValidationResult[GlobalConfig]:
+    return _validate_globals(session, GLOBAL_FIELD_BY_PATH.values())
+
+
+def _validate_globals(
+    session: ConfigEditSession | SaveSnapshot, specs: Iterable[FieldSpec]
+) -> ValidationResult[GlobalConfig]:
     issues: list[ValidationIssue] = []
     conversion_failures: set[tuple[str | None, FieldPath]] = set()
     config_payload: dict[str, Any] = {}
 
-    for spec in GLOBAL_FIELD_BY_PATH.values():
+    for spec in specs:
         raw = session.globals.get(spec.path, spec.default)
         try:
             value = spec.to_config(raw)
@@ -217,30 +227,31 @@ def validate_globals(session: ConfigEditSession | SaveSnapshot) -> ValidationRes
 
 
 def validate_users(session: ConfigEditSession | SaveSnapshot) -> ValidationResult[UsersConfig]:
+    return _validate_users(session, USER_FIELD_BY_PATH.values())
+
+
+def _validate_users(
+    session: ConfigEditSession | SaveSnapshot, specs: Iterable[FieldSpec]
+) -> ValidationResult[UsersConfig]:
     issues: list[ValidationIssue] = []
     conversion_failures: set[tuple[str | None, FieldPath]] = set()
     user_payloads: list[dict[str, Any]] = []
     for index, user in enumerate(session.users):
         identifier = _display_identifier(user, index)
         payload: dict[str, Any] = {}
-        for spec in USER_FIELD_BY_PATH.values():
+        for spec in specs:
             raw = _read_user_field(user, spec)
             try:
                 value = spec.to_config(raw)
-            except (TypeError, ValueError) as error:
-                path = (*spec.path, *error.path) if isinstance(error, FieldValueError) else spec.path
-                message = (
-                    tr("config.validation.integer_required", field=tr(spec.text_key("label", *error.path)))
-                    if isinstance(error, FieldValueError)
-                    else _decode_message(spec, raw, identifier)
-                )
+            except PurchaseValueError as error:
+                for name in error.fields:
+                    message = tr("config.validation.integer_required", field=tr(spec.text_key("label", name)))
+                    issues.append(ValidationIssue(user.key, (*spec.path, name), message))
+                value = error.decoded
+            except TypeError, ValueError:
                 conversion_failures.add((user.key, spec.path))
                 issues.append(
-                    ValidationIssue(
-                        user_key=user.key,
-                        path=_editable_path(path),
-                        message=message,
-                    )
+                    ValidationIssue(user.key, _editable_path(spec.path), _decode_message(spec, raw, identifier))
                 )
                 value = _fallback(spec, index)
 
@@ -262,3 +273,49 @@ def validate_users(session: ConfigEditSession | SaveSnapshot) -> ValidationResul
     if issues:
         return ValidationResult(config=None, issues=tuple(issues))
     return ValidationResult(config=config, issues=())
+
+
+_CHARGE_PATHS = (("min_paint_charges",), ("max_paint_charges",))
+
+
+def validate_field(
+    session: ConfigEditSession, key: str | None, path: FieldPath, current: tuple[ValidationIssue, ...]
+) -> tuple[ValidationIssue, ...]:
+    """Refresh only the edited constraint, without reading files or decoding other drafts."""
+    if key is None:
+        issues = _validate_globals(session, (GLOBAL_FIELD_BY_PATH[path],)).issues
+        paths = (path,)
+    else:
+        user = session.get_user(key)
+        paths = _CHARGE_PATHS if path in _CHARGE_PATHS else (path,)
+        if path in {("_template_source",), ("selected_area",)} and any(
+            issue.user_key == key and issue.path == path for issue in current
+        ):
+            # Unedited fields can still carry image checks from the last save.
+            return current
+        if path == ("_template_source",):
+            if user.fields[path]:
+                return current
+            specs = (USER_FIELD_BY_PATH[("template", "file_id")],)
+        elif path[0] == "auto_purchase":
+            specs = (USER_FIELD_BY_PATH[("auto_purchase",)],)
+        else:
+            specs = tuple(USER_FIELD_BY_PATH[item] for item in paths)
+        issues = _validate_users(SaveSnapshot({}, [user]), specs).issues
+
+    def matches(issue: ValidationIssue) -> bool:
+        return issue.user_key == key and any(issue.path[: len(item)] == item for item in paths)
+
+    # Partial user payloads also report missing required fields outside this constraint.
+    updated = tuple(issue for issue in issues if matches(issue))
+    identifiers = path == ("identifier",)
+    if identifiers:
+        updated += duplicate_identifier_issues(session)
+
+    def affected(issue: ValidationIssue) -> bool:
+        return matches(issue) or (identifiers and issue.code == "identifier_duplicate")
+
+    if tuple(issue for issue in current if affected(issue)) == updated:
+        return current
+    retained = tuple(issue for issue in current if not affected(issue))
+    return retained + updated

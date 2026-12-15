@@ -222,6 +222,33 @@ def test_exit_prompt_cancel_save_failure_and_discard(
         lang.set_language(previous)
 
 
+def test_start_with_saved_https_proxy(controller: Controller, tmp_path: Path, app: QApplication) -> None:
+    editor = controller.window.config_editor
+    _configure(editor, tmp_path)
+    assert _save_result(editor, lambda: editor.request_save(show_message=False, scope="users")).success
+    editor.global_file.write_text('{"proxy":"https://127.0.0.1:10809"}', encoding="utf-8")
+    editor.reload_from_disk("global")
+    editor.finish_pending_save()
+    assert not editor.has_unsaved_changes()
+    assert editor.status_label.text() == tr("config.status.saved_invalid")
+    assert editor.error_summary.text() == tr("config.errors.count", count=1)
+    assert not controller.window.findChildren(InfoBar)
+    result = _save_result(editor, controller.window._tool_rows[0].start_btn.click)
+    app.processEvents()
+    assert result.error == tr("config.validation.proxy_https")
+    assert editor.global_form._errors[("proxy",)].text() == result.error
+    assert QApplication.focusWidget() is editor.global_form.adapters[("proxy",)].control
+    assert editor.status_label.text() == tr("config.status.saved_invalid")
+    assert editor.error_button.text() == tr("config.errors.locate")
+    assert editor.error_summary.text() == tr("config.errors.count", count=1)
+    (bar,) = controller.window.findChildren(InfoBar)
+    assert bar.contentLabel.text() == tr("controller.invalid_config.content", count=1)
+    editor.global_form.set_value(("proxy",), "http://127.0.0.1:10809")
+    assert not editor.error_summary.isVisible()
+    assert not editor.error_button.isVisible()
+    assert editor.status_label.text() == tr("config.status.modified")
+
+
 def test_start_failure_focuses_invalid_field(controller: Controller, tmp_path: Path, app: QApplication) -> None:
     editor = controller.window.config_editor
     _configure(editor, tmp_path)

@@ -6,6 +6,7 @@ import pytest
 import app.config as config_module
 from app.gui.config.session import ConfigEditSession
 from app.gui.config.validation import validate_globals, validate_users
+from app.i18n import Lang, tr
 from app.schemas import PurchaseChargeConfig, PurchaseMaxChargeConfig, WplaceCredentials
 from app.schemas.fields import FieldPath, RawValue
 
@@ -329,6 +330,41 @@ def test_loaded_config_cannot_request_template_import() -> None:
     session = ConfigEditSession(_raw(user))
     assert session.snapshot().users[0].fields[("_template_source",)] == ""
     assert not session.has_unsaved_changes()
+
+
+@pytest.mark.parametrize("language", ["zh_CN", "en_US"])
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    [
+        ("https://127.0.0.1:10809", "https"),
+        ("socks4://localhost:1080", "scheme"),
+        ("http://:8080", "host"),
+        ("localhost:0", "port"),
+        ("localhost:99999", "port"),
+        ("http://private-user:private-password@localhost:abc", "port"),
+        ("http://localhost/path", "components"),
+        ("http://localhost?x=1", "components"),
+        ("http://localhost#fragment", "components"),
+        ("http://local host:8080", "characters"),
+        ("http://local\x7fhost", "characters"),
+        ("http://[invalid", "format"),
+    ],
+)
+def test_proxy_error_is_actionable_and_redacted(
+    monkeypatch: pytest.MonkeyPatch, language: str, value: str, reason: str
+) -> None:
+    monkeypatch.setattr(Lang, "_current_language", language)
+    session = ConfigEditSession({"proxy": value})
+    (issue,) = validate_globals(session).issues
+    assert issue.path == ("proxy",)
+    key = f"config.validation.proxy_{reason}"
+    assert issue.message == tr(key)
+    assert issue.message != key
+    with pytest.raises(ValueError, match="invalid proxy URL") as error:
+        config_module.GlobalConfig(proxy=value)
+    for text in (issue.message, str(error.value)):
+        assert "private-user" not in text
+        assert "private-password" not in text
 
 
 @pytest.mark.parametrize(("number", "flag"), [(1, True), (0, False)])

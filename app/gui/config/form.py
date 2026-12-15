@@ -8,7 +8,7 @@ from qfluentwidgets import BodyLabel, SimpleCardWidget, SmoothScrollArea, Strong
 from app.i18n import tr
 from app.schemas.fields import FieldKind, FieldPath, RawValue
 
-from .adapters import FieldAdapter
+from .adapters import FieldAdapter, PurchaseAdapter
 from .fields import FieldGroup, FieldSpec
 from .help_hint import HelpFieldLabel
 from .validation import ValidationIssue
@@ -18,6 +18,7 @@ class ConfigForm(QWidget):
     """Render declared fields without owning a configuration or user selection."""
 
     field_changed = Signal(object, object)
+    field_blurred = Signal(object)
     action_requested = Signal(object)
 
     def __init__(self, groups: Mapping[FieldGroup, tuple[FieldSpec, ...]], parent: QWidget | None = None) -> None:
@@ -71,8 +72,12 @@ class ConfigForm(QWidget):
                 self._errors[spec.path] = error
                 adapter.changed.connect(lambda value, path=spec.path: self._changed(path, value))
                 adapter.action_requested.connect(lambda path=spec.path: self.action_requested.emit(path))
-                adapter.control.installEventFilter(self)
                 self._control_paths[adapter.control] = spec.path
+                if isinstance(adapter, PurchaseAdapter):
+                    self._control_paths[adapter.target] = (*spec.path, "target_max")
+                    self._control_paths[adapter.retain] = (*spec.path, "retain_droplets")
+        for control in self._control_paths:
+            control.installEventFilter(self)
         groups_layout.addStretch()
         self.scroll_area.setWidget(host)
         root.addWidget(self.scroll_area)
@@ -136,12 +141,5 @@ class ConfigForm(QWidget):
     @override
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if event.type() == QEvent.Type.FocusOut and not self._loading and watched in self._control_paths:
-            path = self._control_paths[watched]
-            adapter = self.adapters[path]
-            try:
-                adapter.spec.to_config(adapter.value())
-            except ValueError, TypeError:
-                error = self._errors[path]
-                error.setText(tr("config.field.invalid_input"))
-                error.setVisible(True)
+            self.field_blurred.emit(self._control_paths[watched])
         return super().eventFilter(watched, event)

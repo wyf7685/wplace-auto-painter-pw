@@ -3,6 +3,12 @@ lazy from typing import Literal
 lazy from urllib.parse import unquote, urlsplit
 
 
+class ProxyError(ValueError):
+    def __init__(self, code: Literal["https", "scheme", "host", "port", "components", "characters", "format"]) -> None:
+        super().__init__(f"invalid proxy URL: {code}")
+        self.code = code
+
+
 @dataclass(frozen=True, slots=True)
 class ProxyEndpoint:
     scheme: Literal["http", "socks5"]
@@ -30,24 +36,26 @@ def proxy_url(value: str | None) -> str | None:
 
 def parse_proxy(value: str) -> ProxyEndpoint:
     """Validate the endpoint without including credentials in errors."""
-    if any(ord(ch) < 0x20 or ch.isspace() for ch in value):
-        raise ValueError("invalid proxy URL")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch.isspace() for ch in value):
+        raise ProxyError("characters")
     try:
         parsed = urlsplit(proxy_url(value) or "")
+    except ValueError:
+        raise ProxyError("format") from None
+    scheme = parsed.scheme
+    if scheme not in ("http", "socks5"):
+        raise ProxyError("https" if scheme == "https" else "scheme")
+    hostname = parsed.hostname
+    if not hostname:
+        raise ProxyError("host")
+    try:
         port = parsed.port
     except ValueError:
-        raise ValueError("invalid proxy URL") from None
-    scheme = parsed.scheme
-    hostname = parsed.hostname
-    if (
-        scheme not in ("http", "socks5")
-        or not hostname
-        or port == 0
-        or parsed.path not in {"", "/"}
-        or parsed.query
-        or parsed.fragment
-    ):
-        raise ValueError("invalid proxy URL")
+        raise ProxyError("port") from None
+    if port == 0:
+        raise ProxyError("port")
+    if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+        raise ProxyError("components")
     return ProxyEndpoint(
         scheme,
         hostname,

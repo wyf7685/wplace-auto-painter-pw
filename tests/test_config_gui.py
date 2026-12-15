@@ -113,6 +113,121 @@ def _preview_image(preview: TemplatePreview) -> QImage:
     pytest.fail(preview.image.text())
 
 
+def test_initial_validation_and_scoped_reload(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path
+) -> None:
+    app, source = config_editor
+    _valid_user(source, tmp_path)
+    assert _save(source).success
+    source.global_file.write_text('{"proxy":"https://localhost:10809"}', encoding="utf-8")
+    document = json.loads(source.users_file.read_bytes())
+    document["users"][0]["min_paint_charges"] = 0
+    source.users_file.write_text(json.dumps(document), encoding="utf-8")
+    editor = ConfigEditorWidget(
+        global_file=source.global_file, users_file=source.users_file, templates_dir=source.templates_dir
+    )
+    try:
+        editor.finish_pending_save()
+        editor.show()
+        app.processEvents()
+        assert not editor.has_unsaved_changes()
+        assert {(issue.user_key, issue.path) for issue in editor._issues} == {
+            (None, ("proxy",)),
+            ("user-1", ("min_paint_charges",)),
+        }
+        assert editor.users_list.item(0).text().startswith("! ")
+        assert editor.user_detail_card._errors[("min_paint_charges",)].isVisible()
+        editor.global_file.write_text("{}", encoding="utf-8")
+        editor.reload_from_disk("global")
+        editor.finish_pending_save()
+        assert [issue.path for issue in editor._issues] == [("min_paint_charges",)]
+        assert editor.error_button.text() == tr("config.errors.locate")
+        document["users"][0]["min_paint_charges"] = 30
+        editor.users_file.write_text(json.dumps(document), encoding="utf-8")
+        _reload(editor)
+        assert not editor.error_summary.isVisible()
+        assert not editor.has_unsaved_changes()
+    finally:
+        editor.finish_pending_save()
+        editor.close()
+        editor.deleteLater()
+        app.processEvents()
+
+
+def test_proxy_focus_out_and_save_share_feedback(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
+    app, editor = config_editor
+    editor.select_globals()
+    form = editor.global_form
+    control = cast("LineEdit", form.adapters[("proxy",)].control)
+    control.setFocus()
+    control.setText("https://localhost:10809")
+    assert not editor.error_summary.isVisible()
+    editor.save_global_button.setFocus()
+    app.processEvents()
+    assert form._errors[("proxy",)].isVisible()
+    assert form._errors[("proxy",)].text() == tr("config.validation.proxy_https")
+    assert editor.status_label.text() == tr("config.status.modified_invalid")
+    before = editor._issues
+    editor.request_save(scope="global", show_message=False)
+    editor.finish_pending_save()
+    assert editor._issues == before
+    control.setText("localhost:99999")
+    assert not editor.error_button.isVisible()
+    QApplication.sendEvent(control, QFocusEvent(QEvent.Type.FocusOut))
+    assert form._errors[("proxy",)].text() == tr("config.validation.proxy_port")
+    control.clear()
+    QApplication.sendEvent(control, QFocusEvent(QEvent.Type.FocusOut))
+    assert not editor.error_summary.isVisible()
+    assert not editor.global_file.exists()
+
+
+def test_blur_only_refreshes_related_constraints(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
+    _, editor = config_editor
+    form = editor.user_detail_card
+
+    def blur(name: str, value: str) -> None:
+        form.set_value((name,), value)
+        QApplication.sendEvent(form.adapters[(name,)].control, QFocusEvent(QEvent.Type.FocusOut))
+
+    blur("selected_area", "1,2,")
+    blur("max_paint_charges", "12")
+    assert [issue.path for issue in editor._issues] == [("selected_area",), ("max_paint_charges",)]
+    blur("min_paint_charges", "10")
+    assert [issue.path for issue in editor._issues] == [("selected_area",)]
+    second = editor.session.add_user()
+    editor.select_user(second.key)
+    blur("identifier", "user-1")
+    assert {issue.user_key for issue in editor._issues if issue.path == ("identifier",)} == {"user-1", second.key}
+    blur("identifier", "unique")
+    assert [issue.path for issue in editor._issues] == [("selected_area",)]
+    assert not form._errors[("selected_area",)].isVisible()
+    editor.error_button.click()
+    assert form.value(("selected_area",)) == "1,2,"
+    assert form._errors[("selected_area",)].isVisible()
+
+
+def test_purchase_blur_preserves_invalid_sibling(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path
+) -> None:
+    _, editor = config_editor
+    _valid_user(editor, tmp_path)
+    purchase = cast("PurchaseAdapter", editor.user_detail_card.adapters[("auto_purchase",)])
+    purchase.mode.setCurrentIndex(1)
+    purchase.target.setText("bad")
+    purchase.retain.setText("-1")
+    QApplication.sendEvent(purchase.target, QFocusEvent(QEvent.Type.FocusOut))
+    QApplication.sendEvent(purchase.retain, QFocusEvent(QEvent.Type.FocusOut))
+    assert [issue.path for issue in editor._issues] == [
+        ("auto_purchase", "target_max"),
+        ("auto_purchase", "retain_droplets"),
+    ]
+    before = editor._issues
+    assert _save(editor).issues == before
+    purchase.mode.setCurrentIndex(2)
+    assert [issue.path for issue in editor._issues] == [("auto_purchase", "retain_droplets")]
+    assert purchase.target.text() == "bad"
+
+
 def test_only_initial_load_prunes_templates(
     config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path
 ) -> None:
@@ -443,6 +558,8 @@ def test_next_purchase_error_focuses_each_invalid_parameter(
         ("auto_purchase", "retain_droplets"),
     ]
     assert QApplication.focusWidget() is purchase.target
+    assert editor.error_button.text() == tr("config.errors.next")
+    assert editor.status_label.text() == tr("config.status.modified_invalid")
     editor.error_button.click()
     app.processEvents()
     assert QApplication.focusWidget() is purchase.retain
@@ -452,6 +569,7 @@ def test_next_purchase_error_focuses_each_invalid_parameter(
     purchase.target.setText("0")
     assert editor._issues == (result.issues[1],)
     assert editor.error_button.isVisible()
+    assert editor.error_button.text() == tr("config.errors.locate")
     purchase.target.setFocus()
     editor.error_button.click()
     app.processEvents()
@@ -645,7 +763,7 @@ def test_corrupt_config_is_read_only_until_reload(
     assert editor.editing_host.isEnabled()
 
 
-def test_validation_error_is_persistent_and_focuses_owning_field(
+def test_save_summarizes_errors_and_keeps_detail_on_focused_field(
     config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path
 ) -> None:
     app, editor = config_editor
@@ -657,7 +775,12 @@ def test_validation_error_is_persistent_and_focuses_owning_field(
     assert result.issues[0].path == ("selected_area",)
     bars = editor.findChildren(editor_module.InfoBar)
     assert bars
-    assert bars[-1].duration < 0
+    assert bars[-1].duration > 0
+    assert bars[-1].contentLabel.text() == tr("config.errors.count", count=1)
+    bars[-1].close()
+    error = editor.user_detail_card._errors[("selected_area",)]
+    assert error.isVisible()
+    assert error.text() == result.error
     assert QApplication.focusWidget() is editor.user_detail_card.adapters[("selected_area",)].control
 
 
