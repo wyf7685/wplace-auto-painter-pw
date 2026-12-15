@@ -20,10 +20,11 @@ from app.const import DATA_DIR
 from app.exception import ResolveFailed
 from app.utils import flatten_exception_group, with_semaphore
 lazy from app.browser import get_browser
-lazy from app.config import GlobalConfig, proxy_url
+lazy from app.config import GlobalConfig
 lazy from app.config_storage import write_document
 lazy from app.exception import ResolveTemporarilyUnavailable
 lazy from app.log import escape_tag, logger
+lazy from app.proxy import proxy_url
 
 CHUNKS_DIR = DATA_DIR / "js_chunks"
 CHUNK_ETAG_FILE = CHUNKS_DIR / "etag.json"

@@ -7,14 +7,15 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import httpx2
 import pytest
 from packaging.version import Version
 
 import app.config as config_module
 import app.config_storage as storage
 import app.update.service as service
-from app.update.client import ReleaseClient, _read_bounded, select_update_target, validate_target
+from app.const import REPOSITORY_API_URL
+from app.proxy import proxy_url
+from app.update.compatibility import select_update_target, validate_target
 from app.update.model import (
     MigrationPendingError,
     PackageManifest,
@@ -23,31 +24,12 @@ from app.update.model import (
     UpdatePathError,
     UpdateProtocolError,
 )
-from app.update.service import UpdateService, _copy_bounded, _extract_archive, _proxy_from_config
+from app.update.release import MAX_METADATA_BYTES, check_release, release_notes, validate_url
+from app.update.service import UpdateService, _copy_bounded, _extract_archive
 from app.update_helper import UpdatePlan, apply_update, wait_for_process_exit
 from app.version import BuildInfo
 
 MANAGED_ENTRIES = ("wplace-auto-painter.exe", "_internal", "package-manifest.json")
-
-
-@pytest.mark.parametrize("explicit", [False, True])
-def test_update_socks_proxy(monkeypatch: pytest.MonkeyPatch, explicit: bool) -> None:
-    proxy = "socks5://127.0.0.1:1080"
-    monkeypatch.setenv("https_proxy", "http://127.0.0.1:8888" if explicit else proxy)
-    monkeypatch.setenv("no_proxy", "")
-    with (
-        patch("socket.create_connection", side_effect=ConnectionRefusedError) as connect,
-        ReleaseClient(proxy=proxy if explicit else None)._client() as client,
-        pytest.raises(httpx2.ConnectError),
-    ):
-        client.get("https://example.invalid/")
-    assert connect.call_args.args[0] == ("127.0.0.1", 1080)
-
-
-def test_update_client_never_retries_without_environment() -> None:
-    with patch.object(httpx2, "Client", side_effect=ImportError) as factory, pytest.raises(ImportError):
-        ReleaseClient()._client()
-    factory.assert_called_once()
 
 
 @pytest.mark.parametrize("split", [False, True], ids=["legacy-only", "split-files"])
@@ -76,7 +58,7 @@ def test_update_proxy_does_not_migrate_legacy_config(
     for path, content in files.items():
         path.write_text(content, encoding="utf-8")
 
-    assert _proxy_from_config() == (proxy if split else None)
+    assert proxy_url(config_module.GlobalConfig.load().proxy) == (proxy if split else None)
     assert set(tmp_path.iterdir()) == set(files)
     for path, content in files.items():
         assert path.read_text(encoding="utf-8") == content
@@ -208,66 +190,79 @@ def test_helper_failed_new_version_restores_old_package(logging_fails: bool) -> 
         assert launch.call_count == 2
 
 
-def test_release_client_selects_newer_platform_asset() -> None:
-    archive_name = "wplace-auto-painter-v1.1.0-windows-x86_64.zip"
-    manifest = {
-        "schema_version": 1,
-        "version": "1.1.0",
-        "min_upgrade_version": "1.0.0",
-        "compatible_releases": [],
-        "tag": "v1.1.0",
-        "commit": "b" * 40,
-        "updater_protocol": 1,
-        "assets": {
-            "windows-x86_64": {
-                "name": archive_name,
-                "size": 123,
-                "sha256": "c" * 64,
-            }
-        },
-    }
-
-    def handle_request(request: httpx2.Request) -> httpx2.Response:
-        if request.url.path.endswith("/releases/latest"):
-            return httpx2.Response(
-                200,
-                json={
-                    "tag_name": "v1.1.0",
-                    "html_url": "https://github.test/releases/v1.1.0",
-                    "body": "## Highlights\n\n- Faster updates",
-                    "draft": False,
-                    "prerelease": False,
-                    "assets": [
-                        {
-                            "name": "update-manifest.json",
-                            "browser_download_url": "https://downloads.test/update-manifest.json",
-                            "size": 100,
-                            "state": "uploaded",
-                        },
-                        {
-                            "name": archive_name,
-                            "browser_download_url": f"https://downloads.test/{archive_name}",
-                            "size": 123,
-                            "state": "uploaded",
-                        },
-                    ],
+def _release_json(version: str, *, host: str = "github.com", manifest_size: int = 100) -> bytes:
+    return json.dumps(
+        {
+            "tag_name": f"v{version}",
+            "html_url": f"https://github.com/releases/v{version}",
+            "body": f"Notes for {version}",
+            "draft": False,
+            "prerelease": False,
+            "assets": [
+                {
+                    "name": "update-manifest.json",
+                    "browser_download_url": f"https://{host}/{version}.json",
+                    "size": manifest_size,
+                    "state": "uploaded",
                 },
-            )
-        return httpx2.Response(200, json=manifest)
+                {
+                    "name": f"{version}.zip",
+                    "browser_download_url": f"https://github.com/{version}.zip",
+                    "size": 12,
+                    "state": "uploaded",
+                },
+            ],
+        }
+    ).encode()
 
-    http_client = httpx2.Client(transport=httpx2.MockTransport(handle_request))
-    release_client = ReleaseClient(allowed_hosts=frozenset({"downloads.test"}))
-    local = BuildInfo("1.0.0", "v1.0.0", "a" * 40, 1)
+
+@pytest.mark.parametrize("version", ["1.1.0", "v1.1.0"])
+def test_release_notes_accepts_version_or_tag(version: str) -> None:
+    workflow = release_notes(version)
+    assert next(workflow) == f"{REPOSITORY_API_URL}/releases/tags/v1.1.0"
+    with pytest.raises(StopIteration) as done:
+        workflow.send(_release_json("1.1.0"))
+    assert done.value.value == ("Notes for 1.1.0", "https://github.com/releases/v1.1.0")
+
+
+@pytest.mark.parametrize("version", ["", " ", ".", ".."])
+def test_release_notes_rejects_invalid_tag(version: str) -> None:
+    with pytest.raises(UpdateError, match="Invalid release tag"):
+        next(release_notes(version))
+
+
+@pytest.mark.parametrize("installed", ["1.0.0", "1.1.0"])
+def test_check_release_selects_newer_platform_asset(installed: str) -> None:
+    workflow = check_release(BuildInfo(installed, f"v{installed}", "a" * 40, 2))
+    assert next(workflow) == f"{REPOSITORY_API_URL}/releases/latest"
+    assert workflow.send(_release_json("1.1.0")) == "https://github.com/1.1.0.json"
+    manifest = _manifest("1.1.0", "1.0.0")
     with (
-        patch.object(release_client, "_client", return_value=http_client),
-        patch("app.update.client.current_platform_key", return_value="windows-x86_64"),
+        patch("app.update.release.current_platform_key", return_value="linux-x86_64"),
+        pytest.raises(StopIteration) as done,
     ):
-        update = release_client.check(local)
+        workflow.send(manifest.model_dump_json().encode())
+    update = done.value.value
+    if installed == "1.1.0":
+        assert update is None
+        return
+    assert update.manifest == manifest
+    assert update.asset.name == "1.1.0.zip"
+    assert update.release_notes == "Notes for 1.1.0"
 
-    assert update is not None
-    assert update.manifest.version == "1.1.0"
-    assert update.asset.name == archive_name
-    assert update.release_notes == "## Highlights\n\n- Faster updates"
+
+@pytest.mark.parametrize(
+    ("release", "error"),
+    [
+        (_release_json("1.1.0", host="untrusted.test"), "untrusted"),
+        (_release_json("1.1.0", manifest_size=MAX_METADATA_BYTES + 1), "exceeds"),
+    ],
+)
+def test_check_release_rejects_unsafe_manifest_before_download(release: bytes, error: str) -> None:
+    workflow = check_release(BuildInfo("1.0.0", "v1.0.0", None, 2))
+    next(workflow)
+    with pytest.raises(UpdateError, match=error):
+        workflow.send(release)
 
 
 def _manifest(version: str, minimum: str, *bridges: tuple[str, str], protocol: int = 2) -> UpdateManifest:
@@ -304,50 +299,26 @@ def test_update_chain_rejects_gaps_cycles_and_non_extending_bridges(bridge: tupl
 
 
 @pytest.mark.parametrize("mismatch", [False, True])
-def test_release_client_resolves_and_rechecks_bridge(mismatch: bool) -> None:
+def test_check_release_resolves_and_rechecks_bridge(mismatch: bool) -> None:
     latest = _manifest("0.6.0", "0.5.0", ("0.5.3", "0.3.0"), protocol=3)
     bridge = _manifest("0.5.3", "0.3.1" if mismatch else "0.3.0")
-
-    def handle(request: httpx2.Request) -> httpx2.Response:
-        path = request.url.path
-        if path.endswith(".json"):
-            return httpx2.Response(200, json=(latest if path == "/0.6.0.json" else bridge).model_dump())
-        assert path.endswith(("/releases/latest", "/releases/tags/v0.5.3"))
-        version = latest.version if path.endswith("latest") else bridge.version
-        return httpx2.Response(
-            200,
-            json={
-                "tag_name": f"v{version}",
-                "html_url": f"https://example.test/v{version}",
-                "body": f"Notes for {version}",
-                "draft": False,
-                "prerelease": False,
-                "assets": [
-                    {
-                        "name": name,
-                        "browser_download_url": f"https://example.test/{version}.{suffix}",
-                        "state": "uploaded",
-                        "size": 12,
-                    }
-                    for name, suffix in [("update-manifest.json", "json"), (f"{version}.zip", "zip")]
-                ],
-            },
-        )
-
-    client = ReleaseClient(allowed_hosts=frozenset({"example.test"}))
-    local = BuildInfo("0.3.0", "v0.3.0", None, 2)
+    workflow = check_release(BuildInfo("0.3.0", "v0.3.0", None, 2))
+    assert next(workflow) == f"{REPOSITORY_API_URL}/releases/latest"
+    assert workflow.send(_release_json("0.6.0")) == "https://github.com/0.6.0.json"
+    assert workflow.send(latest.model_dump_json().encode()) == f"{REPOSITORY_API_URL}/releases/tags/v0.5.3"
+    assert workflow.send(_release_json("0.5.3")) == "https://github.com/0.5.3.json"
+    if mismatch:
+        with pytest.raises(UpdateError, match="upgrade index"):
+            workflow.send(bridge.model_dump_json().encode())
+        return
     with (
-        patch.object(client, "_client", return_value=httpx2.Client(transport=httpx2.MockTransport(handle))),
-        patch("app.update.client.current_platform_key", return_value="linux-x86_64"),
+        patch("app.update.release.current_platform_key", return_value="linux-x86_64"),
+        pytest.raises(StopIteration) as done,
     ):
-        if mismatch:
-            with pytest.raises(UpdateError, match="upgrade index"):
-                client.check(local)
-            return
-        info = client.check(local)
-    assert info is not None
+        workflow.send(bridge.model_dump_json().encode())
+    info = done.value.value
     assert info.latest_version == "0.6.0"
-    assert info.asset_url == "https://example.test/0.5.3.zip"
+    assert info.asset_url == "https://github.com/0.5.3.zip"
     assert info.release_notes == "Notes for 0.5.3"
 
 
@@ -362,7 +333,6 @@ def test_install_blocks_protocol_and_migration_before_helper(monkeypatch: pytest
     monkeypatch.setattr(service, "get_build_info", lambda: local)
     monkeypatch.setattr(service, "migration_complete", lambda: False)
     monkeypatch.setattr(service, "assets", MagicMock(update_helper=Path("missing-helper")))
-    monkeypatch.setattr(service, "_proxy_from_config", lambda: None)
     updater = UpdateService()
     prepared = MagicMock()
     prepared.info.manifest = latest
@@ -399,27 +369,17 @@ def test_helper_rejects_case_variant_of_unmanaged_file(tmp_path: Path) -> None:
     assert not plan.backup_dir.exists()
 
 
-@pytest.mark.parametrize("url", ["http://github.com/x", "https://untrusted.test/x", "https://user@github.com/x"])
-def test_release_download_rejects_untrusted_redirects(url: str) -> None:
-    def respond(request: httpx2.Request) -> httpx2.Response:
-        assert request.url.path == "/original"
-        return httpx2.Response(302, headers={"Location": url})
-
-    factory = httpx2.Client
-    with (
-        patch(
-            "app.update.client.httpx2.Client",
-            side_effect=lambda **kw: factory(**kw, transport=httpx2.MockTransport(respond), trust_env=False),
-        ),
-        ReleaseClient()._client() as client,
-        pytest.raises(UpdateError, match="redirect"),
-    ):
-        client.get("https://github.com/original")
-
-
-def test_release_metadata_limit_applies_to_received_bytes() -> None:
-    with (
-        httpx2.Client(transport=httpx2.MockTransport(lambda _: httpx2.Response(200, content=b"12345"))) as client,
-        pytest.raises(UpdateError, match="exceeded"),
-    ):
-        _read_bounded(client, "https://github.com/metadata", limit=4)
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://github.com/x",
+        "https://untrusted.test/x",
+        "https://user@github.com/x",
+        "https://github.com/x\r\n",
+        "https://[invalid/x",
+    ],
+)
+def test_release_download_rejects_untrusted_urls(url: str) -> None:
+    with pytest.raises(UpdateError, match="untrusted") as error:
+        validate_url(url)
+    assert url not in str(error.value)

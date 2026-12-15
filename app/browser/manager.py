@@ -34,7 +34,6 @@ from contextvars import ContextVar
 lazy import time
 lazy from collections.abc import AsyncGenerator
 lazy from pathlib import Path
-lazy from urllib.parse import unquote, urlsplit
 
 lazy import anyio
 lazy from playwright._impl._errors import TimeoutError as PlaywrightTimeoutError
@@ -48,9 +47,10 @@ lazy from playwright.async_api import (
     async_playwright,
 )
 
-lazy from app.config import GlobalConfig, proxy_url
+lazy from app.config import GlobalConfig
 lazy from app.exception import BrowserNotAvailable
 lazy from app.log import escape_tag, logger
+lazy from app.proxy import parse_proxy
 
 lazy from .const import PLAYWRIGHT_IDLE_TIMEOUT
 lazy from .install import install_playwright_browser, setup_playwright_env
@@ -147,36 +147,26 @@ def _resolve_browser_type() -> tuple[str, str | None]:
     return name, None
 
 
-_DEFAULT_PROXY_PORTS = {
-    "http": 80,
-    "https": 443,
-    "socks5": 1080,
-}
-
-
-@functools.cache
 def proxy_settings() -> ProxySettings | None:
-    proxy_host = proxy_url(GlobalConfig.load().proxy)
-    if not proxy_host:
+    proxy = GlobalConfig.load().proxy
+    if proxy is None:
         return None
 
-    parsed = urlsplit(proxy_host)
+    parsed = parse_proxy(proxy)
     scheme = parsed.scheme
     hostname = parsed.hostname
-    if not scheme or not hostname:
-        raise ValueError("Invalid proxy URL configuration")
 
     host_display = f"[{hostname}]" if ":" in hostname else hostname
     port = parsed.port
     if port is None and (parsed.username is not None or parsed.password is not None):
-        port = _DEFAULT_PROXY_PORTS.get(scheme)
+        port = parsed.effective_port
     server = f"{scheme}://{host_display}:{port}" if port is not None else f"{scheme}://{host_display}"
 
     settings: ProxySettings = {"server": server}
     if parsed.username is not None:
-        settings["username"] = unquote(parsed.username)
+        settings["username"] = parsed.username
     if parsed.password is not None:
-        settings["password"] = unquote(parsed.password)
+        settings["password"] = parsed.password
     return settings
 
 

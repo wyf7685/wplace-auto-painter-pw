@@ -8,13 +8,15 @@ from PySide6.QtCore import QObject, Signal, Slot
 lazy from app.const import INSTALL_DIR, IS_FROZEN
 lazy from app.i18n import tr
 lazy from app.log import logger
-lazy from app.update import PreparedUpdate, UpdateInfo
+lazy from app.update import PreparedUpdate, UpdateError, UpdateInfo
 lazy from app.update.model import MigrationPendingError, UpdatePathError
+lazy from app.update.release import check_release, release_notes
 lazy from app.update.service import UpdateService
 lazy from app.utils.func import redact_url_credentials
-lazy from app.version import get_version_display
+lazy from app.version import UNKNOWN_VERSION, BuildInfo, get_build_info, get_version_display
 
 lazy from .model import UpdateSnapshot, UpdateState
+lazy from .network import Download, Metadata, create_manager
 
 _SIGNED_URL_QUERY = re.compile(r"(https?://[^\s?]+)\?[^\s]+", re.IGNORECASE)
 
@@ -45,14 +47,9 @@ def _error_detail(exc: Exception) -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class _Checked:
-    info: UpdateInfo | None
-
-
-@dataclass(frozen=True, slots=True)
-class _Downloaded:
-    service: UpdateService
-    prepared: PreparedUpdate
+class _CheckReady:
+    local: BuildInfo
+    notify_errors: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,7 +57,7 @@ class _Failed:
     detail: str | None
 
 
-type _Result = _Checked | _Downloaded | _Failed | None
+type _Result = _CheckReady | PreparedUpdate | _Failed | None
 
 
 class GuiUpdateController(QObject):
@@ -68,7 +65,6 @@ class GuiUpdateController(QObject):
     _operation_finished = Signal(object)
     installed_notes_loaded = Signal(str, str, str)
     installed_notes_failed = Signal(str, str)
-    _installed_notes_finished = Signal(str, str, str, object)
     progress_changed = Signal(int, int)
     error_occurred = Signal(str)
     restart_requested = Signal()
@@ -78,14 +74,16 @@ class GuiUpdateController(QObject):
         self._state: UpdateState = "idle" if IS_FROZEN else "unsupported"
         self._info: UpdateInfo | None = None
         self._prepared: PreparedUpdate | None = None
-        self._service: UpdateService | None = None
+        self._service = UpdateService()
         # Only the serialized operation worker (or close after join) owns staging cleanup.
         self._owned_update: PreparedUpdate | None = None
         self._closing = threading.Event()
         self._thread: threading.Thread | None = None
-        self._notes_thread: threading.Thread | None = None
+        self._manager = create_manager(self)
+        self._check: Metadata | None = None
+        self._notes: Metadata | None = None
+        self._download: Download | None = None
         self._operation_finished.connect(self._finish_operation)
-        self._installed_notes_finished.connect(self._finish_installed_notes)
 
     @staticmethod
     def cleanup_old_helpers() -> None:
@@ -111,9 +109,12 @@ class GuiUpdateController(QObject):
     def close(self) -> None:
         # The instance lock must outlive every worker that can write to data/updates.
         self._closing.set()
-        for thread in (self._thread, self._notes_thread):
-            if thread is not None:
-                thread.join()
+        for transfer in (self._check, self._notes, self._download):
+            if transfer is not None:
+                transfer.cancel()
+        self._check = self._notes = self._download = None
+        if self._thread is not None:
+            self._thread.join()
         self._discard_staged()
 
     def _discard_staged(self) -> None:
@@ -137,40 +138,36 @@ class GuiUpdateController(QObject):
         if info is None:
             self.check(notify_errors=True)
             return
-        self._start_operation("update-download", "downloading", lambda: self._download_worker(info))
+        if self._busy():
+            return
+        transfer = Download(self._manager, info.asset_url)
+        self._download = transfer
+        self._start_operation("update-download", "downloading", lambda: self._download_worker(info, transfer))
 
     def install(self) -> None:
         if self._state != "ready":
             return
         prepared = self._prepared
-        service = self._service
-        if prepared is None or service is None:
+        if prepared is None:
             logger.error(
-                "Cannot install GUI update: prepared update or service is unavailable; state={}, "
-                "target_version={!r}, has_prepared_update={}, has_service={}, install_dir={!s}",
-                self._state,
+                "Cannot install GUI update: prepared update is unavailable; target_version={!r}, install_dir={!s}",
                 self.snapshot.version,
-                prepared is not None,
-                service is not None,
                 INSTALL_DIR,
             )
             self._set_state("error")
             self.error_occurred.emit(tr("update.error.not_prepared"))
             return
 
-        notes = self._notes_thread
-        self._start_operation("update-install", "applying", lambda: self._install_worker(service, prepared, notes))
+        if self._notes is not None:
+            self._notes.cancel()
+            self._notes = None
+        self._start_operation("update-install", "applying", lambda: self._install_worker(prepared))
 
-    def _install_worker(
-        self, service: UpdateService, prepared: PreparedUpdate, notes: threading.Thread | None
-    ) -> _Failed | None:
+    def _install_worker(self, prepared: PreparedUpdate) -> _Failed | None:
         try:
-            # Start the helper's parent-exit deadline only after outstanding network I/O finishes.
-            if notes is not None:
-                notes.join()
             if self._closing.is_set():
                 return _Failed(None)
-            service.launch_helper(prepared)
+            self._service.launch_helper(prepared)
             self._owned_update = None
         except Exception as exc:
             logger.opt(exception=_log_exception(exc)).error(
@@ -187,10 +184,15 @@ class GuiUpdateController(QObject):
             return _Failed(_error_detail(exc))
         return None
 
+    def _busy(self) -> bool:
+        return (
+            self._closing.is_set() or self._thread is not None or self._check is not None or self._state == "applying"
+        )
+
     def _start_operation(
         self, name: str, state: UpdateState, target: Callable[[], _Result], *, notify_errors: bool = True
     ) -> None:
-        if self._closing.is_set() or self._thread is not None or self._state == "applying":
+        if self._busy():
             return
 
         def run() -> None:
@@ -210,14 +212,15 @@ class GuiUpdateController(QObject):
         self._thread = None
         if self._closing.is_set():
             return
-        if isinstance(result, _Checked):
-            self._service = None
-            self._info = result.info
-            self._prepared = None
-            self._set_state("available" if result.info is not None else "current")
-        elif isinstance(result, _Downloaded):
-            self._service = result.service
-            self._prepared = result.prepared
+        if self._download is not None:
+            self._download.cancel()
+            self._download = None
+        if isinstance(result, _CheckReady):
+            self._check = Metadata(self._manager, check_release(result.local))
+            self._check.completed.connect(lambda value: self._finish_check(value, result.notify_errors))
+            self._check.run()
+        elif isinstance(result, PreparedUpdate):
+            self._prepared = result
             self._set_state("ready")
         elif isinstance(result, _Failed):
             self._set_state("error")
@@ -226,10 +229,13 @@ class GuiUpdateController(QObject):
         else:
             self.restart_requested.emit()
 
-    def _check_worker(self, notify_errors: bool) -> _Checked | _Failed:
+    def _check_worker(self, notify_errors: bool) -> _CheckReady | _Failed:
         try:
             self._discard_staged()
-            info = UpdateService().check()
+            local = get_build_info()
+            if local is None or local.version == UNKNOWN_VERSION:
+                raise UpdateError("Local build metadata is unavailable")
+            return _CheckReady(local, notify_errors)
         except Exception as exc:
             logger.opt(exception=_log_exception(exc)).error(
                 "GUI update check failed; state={}, current_version={}, install_dir={!s}, notify_errors={}, thread={}",
@@ -240,19 +246,26 @@ class GuiUpdateController(QObject):
                 threading.current_thread().name,
             )
             return _Failed(_error_detail(exc) if notify_errors else None)
-        return _Checked(info)
+
+    def _finish_check(self, result: UpdateInfo | Exception | None, notify_errors: bool) -> None:
+        self._check = None
+        if isinstance(result, Exception):
+            logger.opt(exception=_log_exception(result)).error("GUI update check failed")
+            self._finish_operation(_Failed(_error_detail(result) if notify_errors else None))
+            return
+        self._info = result
+        self._prepared = None
+        self._set_state("available" if result is not None else "current")
 
     def _report_progress(self, downloaded: int, total: int) -> None:
         if self._closing.is_set():
             raise InterruptedError("Application is closing")
         self.progress_changed.emit(downloaded, total)
 
-    def _download_worker(self, info: UpdateInfo) -> _Downloaded | _Failed:
+    def _download_worker(self, info: UpdateInfo, transfer: Download) -> PreparedUpdate | _Failed:
         try:
             self._discard_staged()
-            # Proxy settings may have changed since discovery.
-            service = UpdateService()
-            prepared = service.prepare(info, self._report_progress)
+            prepared = self._service.prepare(info, transfer.chunks(), self._report_progress)
             self._owned_update = prepared
         except Exception as exc:
             if self._closing.is_set() and isinstance(exc, InterruptedError):
@@ -270,45 +283,25 @@ class GuiUpdateController(QObject):
                 threading.current_thread().name,
             )
             return _Failed(_error_detail(exc))
-        return _Downloaded(service, prepared)
+        return prepared
 
     def _set_state(self, state: UpdateState) -> None:
         self._state = state
         self.emit_current_state()
 
     def fetch_installed_release_notes(self, version: str) -> None:
-        if self._closing.is_set() or self._state == "applying" or not version or self._notes_thread is not None:
+        if self._closing.is_set() or self._state == "applying" or not version or self._notes is not None:
             return
-        thread = threading.Thread(
-            target=self._installed_notes_worker,
-            args=(version,),
-            name="release-notes-fetch",
-            daemon=True,
-        )
-        self._notes_thread = thread
-        try:
-            thread.start()
-        except RuntimeError as exc:
-            logger.exception("Cannot start release notes worker; version={}", version)
-            self._finish_installed_notes(version, "", "", _error_detail(exc))
+        self._notes = Metadata(self._manager, release_notes(version))
+        self._notes.completed.connect(lambda result: self._finish_notes(version, result))
+        self._notes.run()
 
-    def _installed_notes_worker(self, version: str) -> None:
-        try:
-            notes, url = UpdateService().fetch_release_notes(version)
-        except Exception as exc:
-            logger.opt(exception=_log_exception(exc)).warning(
+    def _finish_notes(self, version: str, result: tuple[str, str] | Exception) -> None:
+        self._notes = None
+        if isinstance(result, Exception):
+            logger.opt(exception=_log_exception(result)).warning(
                 "Failed to fetch installed version release notes; version={}", version
             )
-            self._installed_notes_finished.emit(version, "", "", _error_detail(exc))
-            return
-        self._installed_notes_finished.emit(version, notes, url, None)
-
-    @Slot(str, str, str, object)
-    def _finish_installed_notes(self, version: str, notes: str, url: str, detail: str | None) -> None:
-        self._notes_thread = None
-        if self._closing.is_set():
-            return
-        if detail is not None:
-            self.installed_notes_failed.emit(version, detail)
+            self.installed_notes_failed.emit(version, _error_detail(result))
         else:
-            self.installed_notes_loaded.emit(version, notes, url)
+            self.installed_notes_loaded.emit(version, *result)

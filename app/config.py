@@ -3,17 +3,16 @@ from typing import Any, ClassVar, Literal
 lazy import contextlib
 lazy from collections import Counter
 lazy from pathlib import Path
-lazy from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.schemas import UserConfig
 from app.schemas.user import WplaceCredentials
-lazy from app.browser.manager import proxy_settings
 lazy from app.config_storage import read_document, write_document
 lazy from app.const import GLOBAL_CONFIG_FILE, GLOBAL_SCHEMA_FILE, TEMPLATES_DIR, USERS_CONFIG_FILE, USERS_SCHEMA_FILE
 lazy from app.exception import ConfigParseFailed, NoUsersConfigured, UserTemplateInvalid
 lazy from app.log import get_log_level, logger
+lazy from app.proxy import parse_proxy
 lazy from app.template_store import (
     TemplatePlan,
     TemplateSaveError,
@@ -28,18 +27,6 @@ users_lock = RLock()
 _global_lock = RLock()
 
 
-def proxy_url(value: str | None) -> str | None:
-    """Normalize browser shorthand without rewriting the user's saved proxy setting."""
-    if not value:
-        return None
-    if "://" not in value:
-        return f"http://{value}"
-    scheme, address = value.split("://", 1)
-    if scheme.lower() in {"socks", "socks5h"}:
-        return f"socks5://{address}"
-    return value
-
-
 class GlobalConfig(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
     _cache: ClassVar[GlobalConfig | None] = None
@@ -47,7 +34,7 @@ class GlobalConfig(BaseModel):
     browser: Literal["chromium", "firefox", "webkit", "chrome", "msedge"] = Field(
         default="chromium", description="Playwright browser type to use"
     )
-    proxy: str | None = Field(default=None, description="Optional proxy server URL to access wplace")
+    proxy: str | None = Field(default=None, description="Optional HTTP or SOCKS5 proxy URL")
     log_level: Literal["TRACE", "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = Field(
         default="DEBUG", description="Logging level for console"
     )
@@ -69,22 +56,7 @@ class GlobalConfig(BaseModel):
         candidate = value.strip()
         if not candidate:
             return None
-        if any(ord(ch) < 0x20 or ch.isspace() for ch in candidate):
-            raise ValueError("invalid proxy URL")
-        try:
-            parsed = urlsplit(proxy_url(candidate) or "")
-            port = parsed.port
-        except ValueError:
-            raise ValueError("invalid proxy URL") from None
-        if (
-            parsed.scheme not in {"http", "https", "socks5"}
-            or not parsed.hostname
-            or port == 0
-            or parsed.path not in {"", "/"}
-            or parsed.query
-            or parsed.fragment
-        ):
-            raise ValueError("invalid proxy URL")
+        parse_proxy(candidate)
         return candidate
 
     @classmethod
@@ -102,7 +74,6 @@ class GlobalConfig(BaseModel):
             if target == GLOBAL_CONFIG_FILE:
                 GlobalConfig._cache = self.model_copy()
                 get_log_level.cache_clear()
-                proxy_settings.cache_clear()
 
 
 class UsersConfig(BaseModel):
