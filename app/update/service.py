@@ -19,7 +19,7 @@ lazy from app.const import APP_NAME, INSTALL_DIR, IS_FROZEN, PACKAGE_MANIFEST_FI
 lazy from app.utils import subprocess_options
 lazy from app.version import UNKNOWN_VERSION, get_build_info
 
-lazy from .client import validate_target
+lazy from .compatibility import validate_target
 lazy from .model import (
     MigrationPendingError,
     PackageManifest,
@@ -31,7 +31,7 @@ lazy from .model import (
 )
 
 type ProgressCallback = Callable[[int, int], None]
-CHUNK_SIZE = 1024 * 1024
+EXTRACT_CHUNK_SIZE = 1024 * 1024
 MAX_UNPACKED_SIZE = 2 * 1024 * 1024 * 1024
 MAX_EXPANSION_RATIO = 12
 
@@ -63,7 +63,7 @@ def _validate_unpacked_size(total: int, archive_size: int) -> int:
 
 
 def _copy_bounded(source: IO[bytes], output: IO[bytes], *, written: int, maximum: int) -> int:
-    while chunk := source.read(CHUNK_SIZE):
+    while chunk := source.read(EXTRACT_CHUNK_SIZE):
         written += len(chunk)
         if written > maximum:
             raise UpdateError(f"Archive expands beyond the allowed size: {written} > {maximum}")

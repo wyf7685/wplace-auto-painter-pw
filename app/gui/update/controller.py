@@ -9,8 +9,8 @@ lazy from app.const import INSTALL_DIR, IS_FROZEN
 lazy from app.i18n import tr
 lazy from app.log import logger
 lazy from app.update import PreparedUpdate, UpdateError, UpdateInfo
-lazy from app.update.client import check_release, release_notes
 lazy from app.update.model import MigrationPendingError, UpdatePathError
+lazy from app.update.release import check_release, release_notes
 lazy from app.update.service import UpdateService
 lazy from app.utils.func import redact_url_credentials
 lazy from app.version import UNKNOWN_VERSION, get_build_info, get_version_display

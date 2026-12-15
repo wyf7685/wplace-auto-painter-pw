@@ -7,9 +7,10 @@ from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequ
 
 lazy from app.config import GlobalConfig
 lazy from app.gui.proxy import network_proxy
-lazy from app.update.client import API_VERSION, MAX_METADATA_BYTES, validate_url
 lazy from app.update.model import UpdateError
-lazy from app.update.service import CHUNK_SIZE
+lazy from app.update.release import API_VERSION, MAX_METADATA_BYTES, validate_url
+
+DOWNLOAD_BUFFER_SIZE = 1024 * 1024
 
 
 def create_manager(parent: QObject) -> QNetworkAccessManager:
@@ -20,7 +21,7 @@ def create_manager(parent: QObject) -> QNetworkAccessManager:
     return manager
 
 
-class Transfer(QObject):
+class _Transfer(QObject):
     def __init__(self, manager: QNetworkAccessManager) -> None:
         super().__init__(manager)
         self.manager = manager
@@ -47,7 +48,7 @@ class Transfer(QObject):
         request.setRawHeader(b"X-GitHub-Api-Version", API_VERSION.encode("ascii"))
         request.setRawHeader(b"Accept-Encoding", b"identity")
         self.reply = self.manager.get(request)
-        self.reply.setReadBufferSize(CHUNK_SIZE)
+        self.reply.setReadBufferSize(DOWNLOAD_BUFFER_SIZE)
         self.reply.readyRead.connect(self._pump)
         self.reply.finished.connect(self._pump)
 
@@ -95,7 +96,7 @@ class Transfer(QObject):
         raise NotImplementedError
 
 
-class Metadata(Transfer):
+class Metadata(_Transfer):
     completed = Signal(object)
 
     def __init__(self, manager: QNetworkAccessManager, workflow: Generator[str, bytes, object]) -> None:
@@ -141,13 +142,13 @@ class Metadata(Transfer):
         self.completed.emit(result)
 
 
-class Download(Transfer):
+class Download(_Transfer):
     _requested = Signal()
 
     def __init__(self, manager: QNetworkAccessManager, url: str) -> None:
         super().__init__(manager)
         self._url = url
-        self._buffer = bytearray(CHUNK_SIZE)
+        self._buffer = bytearray(DOWNLOAD_BUFFER_SIZE)
         self._sizes = SimpleQueue[int | Exception | None]()
         self._waiting = False
         self._closed = False

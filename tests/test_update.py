@@ -15,14 +15,7 @@ import app.config_storage as storage
 import app.update.service as service
 from app.const import REPOSITORY_API_URL
 from app.proxy import proxy_url
-from app.update.client import (
-    MAX_METADATA_BYTES,
-    check_release,
-    release_notes,
-    select_update_target,
-    validate_target,
-    validate_url,
-)
+from app.update.compatibility import select_update_target, validate_target
 from app.update.model import (
     MigrationPendingError,
     PackageManifest,
@@ -31,6 +24,7 @@ from app.update.model import (
     UpdatePathError,
     UpdateProtocolError,
 )
+from app.update.release import MAX_METADATA_BYTES, check_release, release_notes, validate_url
 from app.update.service import UpdateService, _copy_bounded, _extract_archive
 from app.update_helper import UpdatePlan, apply_update, wait_for_process_exit
 from app.version import BuildInfo
@@ -244,7 +238,7 @@ def test_check_release_selects_newer_platform_asset(installed: str) -> None:
     assert workflow.send(_release_json("1.1.0")) == "https://github.com/1.1.0.json"
     manifest = _manifest("1.1.0", "1.0.0")
     with (
-        patch("app.update.client.current_platform_key", return_value="linux-x86_64"),
+        patch("app.update.release.current_platform_key", return_value="linux-x86_64"),
         pytest.raises(StopIteration) as done,
     ):
         workflow.send(manifest.model_dump_json().encode())
@@ -318,7 +312,7 @@ def test_check_release_resolves_and_rechecks_bridge(mismatch: bool) -> None:
             workflow.send(bridge.model_dump_json().encode())
         return
     with (
-        patch("app.update.client.current_platform_key", return_value="linux-x86_64"),
+        patch("app.update.release.current_platform_key", return_value="linux-x86_64"),
         pytest.raises(StopIteration) as done,
     ):
         workflow.send(bridge.model_dump_json().encode())

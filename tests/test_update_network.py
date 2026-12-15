@@ -13,8 +13,8 @@ from PySide6.QtWidgets import QApplication
 
 from app.config import GlobalConfig
 from app.gui.update import network
-from app.update.client import validate_url
 from app.update.model import UpdateError
+from app.update.release import validate_url
 
 _PAYLOAD = bytes(range(251)) * 521 + b"tail"
 
@@ -96,7 +96,7 @@ def test_metadata(server: str, monkeypatch: pytest.MonkeyPatch, path: str) -> No
 def test_stream_download(server: str, monkeypatch: pytest.MonkeyPatch, cancel: bool) -> None:
     app = QApplication.instance() or QApplication([])
     manager = network.create_manager(app)
-    monkeypatch.setattr(network, "CHUNK_SIZE", 8192)
+    monkeypatch.setattr(network, "DOWNLOAD_BUFFER_SIZE", 8192)
     monkeypatch.setattr(GlobalConfig, "_cache", GlobalConfig(proxy="localhost:8080"))
     job = network.Download(manager, f"{server}/file")
     monkeypatch.setattr(GlobalConfig, "_cache", GlobalConfig())
