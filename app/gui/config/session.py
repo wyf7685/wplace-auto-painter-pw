@@ -75,6 +75,17 @@ class ConfigEditSession:
         self._next_user_number = len(self.users) + 1
         self._saved_users = deepcopy(users)
 
+    def adopt_loaded(self, loaded: ConfigEditSession, sections: tuple[str, ...]) -> None:
+        """Take ownership of the loader's drafts and baselines for successful sections only."""
+        if "global" in sections:
+            self.globals = loaded.globals
+            self._saved_globals = loaded._saved_globals
+        if "users" in sections:
+            self.users = loaded.users
+            self._saved_users = loaded._saved_users
+            self.selected_key = loaded.selected_key
+            self._next_user_number = loaded._next_user_number
+
     def get_user(self, key: str) -> UserDraft:
         for user in self.users:
             if user.key == key:

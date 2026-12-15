@@ -3,12 +3,13 @@ from typing import override
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import QFormLayout, QVBoxLayout, QWidget
-from qfluentwidgets import BodyLabel, SimpleCardWidget, SmoothScrollArea, StrongBodyLabel
+from qfluentwidgets import SimpleCardWidget, SmoothScrollArea, StrongBodyLabel
 
 from app.i18n import tr
 from app.schemas.fields import FieldKind, FieldPath, RawValue
 
-from .adapters import FieldAdapter
+from .adapters import FieldAdapter, PurchaseAdapter
+from .feedback import ErrorLabel, set_control_error
 from .fields import FieldGroup, FieldSpec
 from .help_hint import HelpFieldLabel
 from .validation import ValidationIssue
@@ -18,15 +19,17 @@ class ConfigForm(QWidget):
     """Render declared fields without owning a configuration or user selection."""
 
     field_changed = Signal(object, object)
+    field_blurred = Signal(object)
     action_requested = Signal(object)
 
     def __init__(self, groups: Mapping[FieldGroup, tuple[FieldSpec, ...]], parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.adapters: dict[FieldPath, FieldAdapter] = {}
         self._group_layouts: dict[FieldGroup, QFormLayout] = {}
-        self._errors: dict[FieldPath, BodyLabel] = {}
+        self._errors: dict[FieldPath, ErrorLabel] = {}
+        self._invalid: set[FieldPath] = set()
         self._loading = False
-        self._control_paths: dict[QObject, FieldPath] = {}
+        self._control_paths: dict[QWidget, FieldPath] = {}
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         self.scroll_area = SmoothScrollArea(self)
@@ -49,7 +52,7 @@ class ConfigForm(QWidget):
             self._group_layouts[group] = fields_layout
             fields_layout.setContentsMargins(0, 0, 0, 0)
             fields_layout.setHorizontalSpacing(12)
-            fields_layout.setVerticalSpacing(8)
+            fields_layout.setVerticalSpacing(6)
             fields_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             fields_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
             layout.addLayout(fields_layout)
@@ -57,22 +60,26 @@ class ConfigForm(QWidget):
             for spec in specs:
                 label = HelpFieldLabel(spec.label_key, spec.help_key, host)
                 adapter = FieldAdapter.of(spec, host)
-                error = BodyLabel()
-                error.setWordWrap(True)
-                error.setTextFormat(Qt.TextFormat.PlainText)
-                error.setVisible(False)
+                error = ErrorLabel()
                 if spec.kind in {FieldKind.MULTILINE, FieldKind.PURCHASE, FieldKind.COLORS}:
                     fields_layout.addRow(label)
                     fields_layout.addRow(adapter)
+                    fields_layout.addRow(error)
                 else:
                     fields_layout.addRow(label, adapter)
-                fields_layout.addRow(error)
+                    fields_layout.setWidget(fields_layout.rowCount(), QFormLayout.ItemRole.FieldRole, error)
                 self.adapters[spec.path] = adapter
                 self._errors[spec.path] = error
                 adapter.changed.connect(lambda value, path=spec.path: self._changed(path, value))
                 adapter.action_requested.connect(lambda path=spec.path: self.action_requested.emit(path))
-                adapter.control.installEventFilter(self)
                 self._control_paths[adapter.control] = spec.path
+                if isinstance(adapter, PurchaseAdapter):
+                    for child, child_error in adapter.child_errors.items():
+                        self._errors[(*spec.path, child)] = child_error
+                    self._control_paths[adapter.target] = (*spec.path, "target_max")
+                    self._control_paths[adapter.retain] = (*spec.path, "retain_droplets")
+        for control in self._control_paths:
+            control.installEventFilter(self)
         groups_layout.addStretch()
         self.scroll_area.setWidget(host)
         root.addWidget(self.scroll_area)
@@ -98,19 +105,23 @@ class ConfigForm(QWidget):
     def _changed(self, path: FieldPath, value: RawValue) -> None:
         if self._loading:
             return
-        self._errors[path].setVisible(False)
         self.field_changed.emit(path, value)
 
     def _adapter_path(self, path: FieldPath) -> FieldPath | None:
         return next((registered for registered in self.adapters if path[: len(registered)] == registered), None)
 
     def show_issues(self, issues: tuple[ValidationIssue, ...]) -> None:
-        for error in self._errors.values():
-            error.setVisible(False)
         messages: dict[FieldPath, list[str]] = {}
         for issue in issues:
-            if (path := self._adapter_path(issue.path)) is not None:
+            path = issue.path if issue.path in self._errors else self._adapter_path(issue.path)
+            if path is not None:
                 messages.setdefault(path, []).append(issue.message)
+        for control, path in self._control_paths.items():
+            if (path in messages) != (path in self._invalid):
+                set_control_error(control, path in messages)
+        for path in self._invalid - messages.keys():
+            self._errors[path].hide()
+        self._invalid = set(messages)
         for path, details in messages.items():
             error = self._errors[path]
             error.setText("\n".join(details))
@@ -126,7 +137,7 @@ class ConfigForm(QWidget):
 
         def focus() -> None:
             self.scroll_area.ensureWidgetVisible(adapter)
-            error = self._errors[adapter_path]
+            error = self._errors.get(path, self._errors[adapter_path])
             if error.isVisible():
                 self.scroll_area.ensureWidgetVisible(error)
             control.setFocus()
@@ -135,13 +146,11 @@ class ConfigForm(QWidget):
 
     @override
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        if event.type() == QEvent.Type.FocusOut and not self._loading and watched in self._control_paths:
-            path = self._control_paths[watched]
-            adapter = self.adapters[path]
-            try:
-                adapter.spec.to_config(adapter.value())
-            except ValueError, TypeError:
-                error = self._errors[path]
-                error.setText(tr("config.field.invalid_input"))
-                error.setVisible(True)
+        if (
+            event.type() == QEvent.Type.FocusOut
+            and not self._loading
+            and isinstance(watched, QWidget)
+            and watched in self._control_paths
+        ):
+            self.field_blurred.emit(self._control_paths[watched])
         return super().eventFilter(watched, event)

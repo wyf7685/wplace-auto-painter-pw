@@ -10,17 +10,19 @@ from uuid import UUID, uuid4
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QEvent, QEventLoop, Qt, QTimer
-from PySide6.QtGui import QFocusEvent, QImage
+from PySide6.QtCore import QEvent, QEventLoop, QRect, Qt, QTimer
+from PySide6.QtGui import QFocusEvent, QImage, QPainter
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
-from qfluentwidgets import BodyLabel, ComboBox, LineEdit
+from qfluentwidgets import BodyLabel, ComboBox, LineEdit, MessageBoxBase
 
 import app.gui.config.editor as editor_module
+import app.gui.config.feedback as feedback_module
 from app.config import UsersConfig
 from app.const import assets
 from app.gui.config.adapters import PurchaseAdapter
 from app.gui.config.editor import ConfigEditorWidget
+from app.gui.config.feedback import ErrorCheckBox
 from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, FieldGroup
 from app.gui.config.form import ConfigForm
 from app.gui.config.help_hint import HelpHintButton
@@ -111,6 +113,221 @@ def _preview_image(preview: TemplatePreview) -> QImage:
             return pixmap.toImage()
         QTest.qWait(20)
     pytest.fail(preview.image.text())
+
+
+def test_initial_validation_and_scoped_reload(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path
+) -> None:
+    app, source = config_editor
+    _valid_user(source, tmp_path)
+    assert _save(source).success
+    source.global_file.write_text('{"proxy":"https://localhost:10809"}', encoding="utf-8")
+    document = json.loads(source.users_file.read_bytes())
+    document["users"][0]["min_paint_charges"] = 0
+    source.users_file.write_text(json.dumps(document), encoding="utf-8")
+    editor = ConfigEditorWidget(
+        global_file=source.global_file, users_file=source.users_file, templates_dir=source.templates_dir
+    )
+    try:
+        editor.finish_pending_save()
+        editor.show()
+        app.processEvents()
+        assert not editor.has_unsaved_changes()
+        assert {(issue.user_key, issue.path) for issue in editor._issues} == {
+            (None, ("proxy",)),
+            ("user-1", ("min_paint_charges",)),
+        }
+        item = editor.users_list.item(0)
+        assert item.data(Qt.ItemDataRole.UserRole) == 1
+        assert editor.global_button.toolTip() == tr("config.errors.count", count=1)
+        assert item.toolTip() == tr("config.errors.count", count=1)
+        assert editor.user_detail_card._errors[("min_paint_charges",)].isVisible()
+        editor.global_file.write_text("{}", encoding="utf-8")
+        editor.reload_from_disk("global")
+        editor.finish_pending_save()
+        assert [issue.path for issue in editor._issues] == [("min_paint_charges",)]
+        assert editor.error_button.text() == tr("config.errors.locate")
+        document["users"][0]["min_paint_charges"] = 30
+        editor.users_file.write_text(json.dumps(document), encoding="utf-8")
+        _reload(editor)
+        assert not editor.error_summary.isVisible()
+        assert not editor.has_unsaved_changes()
+    finally:
+        editor.finish_pending_save()
+        editor.close()
+        editor.deleteLater()
+        app.processEvents()
+
+
+def test_proxy_focus_out_and_save_share_feedback(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
+    app, editor = config_editor
+    editor.select_globals()
+    form = editor.global_form
+    control = cast("LineEdit", form.adapters[("proxy",)].control)
+    control.setFocus()
+    control.setText("https://localhost:10809")
+    assert not editor.error_summary.isVisible()
+    editor.save_global_button.setFocus()
+    app.processEvents()
+    error = form._errors[("proxy",)]
+    assert error.isVisible()
+    assert error.text() == tr("config.validation.proxy_https")
+    assert error.sizeHint().height() == error.heightForWidth(error.width())
+    assert error.height() == error.heightForWidth(error.width())
+    assert control.isError()
+    assert editor.global_button.toolTip() == tr("config.errors.count", count=1)
+    assert editor.status_label.text() == tr("config.status.modified_invalid")
+    before = editor._issues
+    editor.request_save(scope="global", show_message=False)
+    editor.finish_pending_save()
+    assert editor._issues == before
+    control.setText("localhost:99999")
+    assert not control.isError()
+    assert not editor.error_button.isVisible()
+    assert not editor.global_button.toolTip()
+    QApplication.sendEvent(control, QFocusEvent(QEvent.Type.FocusOut))
+    assert error.text() == tr("config.validation.proxy_port")
+    assert editor.global_button.toolTip() == tr("config.errors.count", count=1)
+    control.clear()
+    QApplication.sendEvent(control, QFocusEvent(QEvent.Type.FocusOut))
+    assert not editor.error_summary.isVisible()
+    assert not editor.global_button.toolTip()
+    assert not editor.global_file.exists()
+
+
+def test_blur_only_refreshes_related_constraints(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
+    _, editor = config_editor
+    form = editor.user_detail_card
+
+    def blur(name: LiteralString, value: str) -> None:
+        form.set_value((name,), value)
+        QApplication.sendEvent(form.adapters[(name,)].control, QFocusEvent(QEvent.Type.FocusOut))
+
+    blur("selected_area", "1,2,")
+    blur("max_paint_charges", "12")
+    assert [issue.path for issue in editor._issues] == [("selected_area",), ("max_paint_charges",)]
+    blur("min_paint_charges", "10")
+    assert [issue.path for issue in editor._issues] == [("selected_area",)]
+    second = editor.session.add_user()
+    editor.select_user(second.key)
+    blur("identifier", "user-1")
+    assert {issue.user_key for issue in editor._issues if issue.path == ("identifier",)} == {"user-1", second.key}
+    blur("identifier", "unique")
+    assert [issue.path for issue in editor._issues] == [("selected_area",)]
+    assert not form._errors[("selected_area",)].isVisible()
+    editor.error_button.click()
+    assert form.value(("selected_area",)) == "1,2,"
+    assert form._errors[("selected_area",)].isVisible()
+
+
+def test_purchase_blur_preserves_invalid_sibling(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path
+) -> None:
+    _, editor = config_editor
+    _valid_user(editor, tmp_path)
+    purchase = cast("PurchaseAdapter", editor.user_detail_card.adapters[("auto_purchase",)])
+    purchase.mode.setCurrentIndex(1)
+    purchase.target.setText("bad")
+    purchase.retain.setText("-1")
+    QApplication.sendEvent(purchase.target, QFocusEvent(QEvent.Type.FocusOut))
+    QApplication.sendEvent(purchase.retain, QFocusEvent(QEvent.Type.FocusOut))
+    assert [issue.path for issue in editor._issues] == [
+        ("auto_purchase", "target_max"),
+        ("auto_purchase", "retain_droplets"),
+    ]
+    before = editor._issues
+    assert _save(editor).issues == before
+    purchase.mode.setCurrentIndex(2)
+    assert [issue.path for issue in editor._issues] == [("auto_purchase", "retain_droplets")]
+    assert purchase.target.text() == "bad"
+
+
+def test_failed_import_keeps_other_field_errors(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path
+) -> None:
+    _, editor = config_editor
+    form = editor.user_detail_card
+    form.set_value(("identifier",), "old-name")
+    form.set_value(("min_paint_charges",), "-1")
+    form.set_value(("_template_source",), str(tmp_path / "missing.png"))
+    result = _save(editor)
+    assert [issue.path for issue in result.issues] == [
+        ("_template_source",),
+        ("credentials", "token"),
+        ("min_paint_charges",),
+    ]
+    form.set_value(("identifier",), "new-name")
+    assert form._errors[("credentials", "token")].text() == tr("config.validation.token_empty")
+    assert "old-name" not in form._errors[("credentials", "token")].text()
+    assert not editor.users_file.exists()
+
+
+def test_template_change_only_clears_overlap_error(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path
+) -> None:
+    _, editor = config_editor
+    original = _valid_user(editor, tmp_path)
+    form = editor.user_detail_card
+    form.set_value(("selected_area",), "20,0,1,1")
+    form.set_value(("min_paint_charges",), "-1")
+    assert {issue.path for issue in _save(editor).issues} == {("selected_area",), ("min_paint_charges",)}
+    larger = tmp_path / "larger.png"
+    image = QImage(30, 30, QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.blue)
+    assert image.save(str(larger))
+    form.set_value(("_template_source",), str(larger))
+    assert [issue.path for issue in editor._issues] == [("min_paint_charges",)]
+    form.set_value(("min_paint_charges",), "30")
+    assert _save(editor).success
+    form.set_value(("selected_area",), "bad")
+    assert not _save(editor).success
+    form.set_value(("_template_source",), str(original))
+    assert [issue.path for issue in editor._issues] == [("selected_area",)]
+
+
+def test_boolean_repair_clears_control_warning(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
+    app, editor = config_editor
+    editor.global_file.write_text('{"check_update":0}', encoding="utf-8")
+    editor.reload_from_disk("global")
+    editor.finish_pending_save()
+    editor.select_globals()
+    app.processEvents()
+    control = editor.global_form.adapters[("check_update",)].control
+    assert isinstance(control, ErrorCheckBox)
+    assert control.text() == tr("config.value.invalid")
+    assert control.is_error()
+    error = editor.global_form._errors[("check_update",)]
+    assert error.isVisible()
+    line_height = error.heightForWidth(error.width())
+    assert error.sizeHint().height() == line_height
+    assert error.height() < line_height * 2
+    control.click()
+    assert not control.text()
+    assert not control.is_error()
+    assert not editor._issues
+
+
+@pytest.mark.parametrize("accept", [False, True])
+def test_color_replacement_warns_before_discarding_unknown_entries(
+    config_editor: tuple[QApplication, ConfigEditorWidget], accept: bool
+) -> None:
+    _, editor = config_editor
+    form = editor.user_detail_card
+    path: FieldPath = ("preferred_colors",)
+    form.set_value(path, ["unknown-color"])
+    button = form.adapters[path].action_button
+    assert button is not None
+    warnings: list[str] = []
+
+    def respond() -> None:
+        dialog = editor.window().findChildren(MessageBoxBase)[-1]
+        warnings.extend(label.text() for label in dialog.findChildren(BodyLabel) if label.isVisible())
+        (dialog.yesButton if accept else dialog.cancelButton).click()
+
+    QTimer.singleShot(0, respond)
+    button.click()
+    assert tr("config.colors.replace_invalid") in warnings
+    assert form.value(path) == ([] if accept else ["unknown-color"])
 
 
 def test_only_initial_load_prunes_templates(
@@ -443,6 +660,14 @@ def test_next_purchase_error_focuses_each_invalid_parameter(
         ("auto_purchase", "retain_droplets"),
     ]
     assert QApplication.focusWidget() is purchase.target
+    form = editor.user_detail_card
+    _preview_image(form.preview)
+    app.processEvents()
+    viewport = form.scroll_area.viewport()
+    for widget in (purchase.target, form._errors[("auto_purchase", "target_max")]):
+        assert viewport.rect().contains(widget.rect().translated(widget.mapTo(viewport, widget.rect().topLeft())))
+    assert editor.error_button.text() == tr("config.errors.next")
+    assert editor.status_label.text() == tr("config.status.modified_invalid")
     editor.error_button.click()
     app.processEvents()
     assert QApplication.focusWidget() is purchase.retain
@@ -451,7 +676,10 @@ def test_next_purchase_error_focuses_each_invalid_parameter(
 
     purchase.target.setText("0")
     assert editor._issues == (result.issues[1],)
+    assert not purchase.target.isError()
+    assert purchase.retain.isError()
     assert editor.error_button.isVisible()
+    assert editor.error_button.text() == tr("config.errors.locate")
     purchase.target.setFocus()
     editor.error_button.click()
     app.processEvents()
@@ -471,8 +699,9 @@ def test_negative_area_reports_origin_error(
     monkeypatch.setattr(Lang, "_current_language", language)
     _valid_user(editor, tmp_path)
     editor.user_detail_card.set_value(("selected_area",), "-1,0,10,10")
+    assert editor.user_detail_card.preview.image.text() == tr("config.validation.selected_area_origin")
     result = _save(editor)
-    assert result.error == tr("config.validation.selected_area_origin", identifier="user-1")
+    assert result.error == tr("config.validation.selected_area_origin")
     assert not editor.users_file.exists()
 
 
@@ -510,7 +739,6 @@ def test_charge_errors_focus_field_and_allow_corrected_save(
     message = tr(
         "config.validation." + message_key,
         field=tr(f"config.fields.users.{field}.label"),
-        identifier="user-1",
     )
     assert result.issues[0].message == message
     assert message in [label.text() for label in form.findChildren(BodyLabel) if label.isVisible()]
@@ -583,9 +811,10 @@ def test_identifier_conflicts_refresh_related_users_without_discarding_other_err
     assert {issue.user_key for issue in editor._issues if issue.user_key in keys} == expected_conflicts
     assert tuple(issue for issue in editor._issues if issue.user_key == other.key) == other_issues
     for index, user in enumerate(editor.session.users):
-        assert editor.users_list.item(index).text().startswith("! ") is (
-            user.key in expected_conflicts or user.key == other.key
-        )
+        item = editor.users_list.item(index)
+        assert bool(item.data(Qt.ItemDataRole.UserRole)) == (user.key in expected_conflicts or user.key == other.key)
+        if user.key == other.key:
+            assert item.toolTip() == tr("config.errors.count", count=len(other_issues))
     editor.select_user(other.key)
     form = editor.user_detail_card
     assert form.value(("identifier",)) == ""
@@ -645,7 +874,7 @@ def test_corrupt_config_is_read_only_until_reload(
     assert editor.editing_host.isEnabled()
 
 
-def test_validation_error_is_persistent_and_focuses_owning_field(
+def test_save_summarizes_errors_and_keeps_detail_on_focused_field(
     config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path
 ) -> None:
     app, editor = config_editor
@@ -657,7 +886,12 @@ def test_validation_error_is_persistent_and_focuses_owning_field(
     assert result.issues[0].path == ("selected_area",)
     bars = editor.findChildren(editor_module.InfoBar)
     assert bars
-    assert bars[-1].duration < 0
+    assert bars[-1].duration > 0
+    assert bars[-1].contentLabel.text() == tr("config.errors.count", count=1)
+    bars[-1].close()
+    error = editor.user_detail_card._errors[("selected_area",)]
+    assert error.isVisible()
+    assert error.text() == result.error
     assert QApplication.focusWidget() is editor.user_detail_card.adapters[("selected_area",)].control
 
 
@@ -665,7 +899,9 @@ def test_validation_error_is_persistent_and_focuses_owning_field(
     ("field", "invalid", "valid", "message_key"),
     [
         (("credentials", "token"), " \t ", "redacted-test-token", "config.validation.token_empty"),
-        (("template", "coords"), "2048,0,0,0", "1,2,3,4", "config.validation.template_coords_invalid"),
+        (("template", "coords"), "2048,0,0,0", "1,2,3,4", "config.validation.coords_tile"),
+        (("template", "coords"), "1,2,1000,0", "1,2,3,4", "config.validation.coords_pixel"),
+        (("template", "coords"), "1,2,3", "1,2,3,4", "config.validation.coords_format"),
     ],
 )
 def test_model_errors_preserve_drafts_and_allow_corrected_save(
@@ -686,8 +922,7 @@ def test_model_errors_preserve_drafts_and_allow_corrected_save(
 
     assert not result.success
     assert [issue.path for issue in result.issues] == [field]
-    identifier = str(editor.session.users[0].fields[("identifier",)])
-    assert result.issues[0].message == tr(message_key, identifier=identifier)
+    assert result.issues[0].message == tr(message_key)
     visible_errors = [label.text() for label in form.findChildren(BodyLabel) if label.isVisible()]
     assert result.issues[0].message in visible_errors
     assert form.value(field) == invalid
@@ -956,6 +1191,35 @@ def test_save_settings_with_incomplete_user(config_editor: tuple[QApplication, C
     editor.request_save(results.append, scope="start", show_message=False)
     _wait_until(lambda: bool(results))
     assert results[0].error == tr("config.save.no_users")
+    assert not editor.global_button.toolTip()
+    assert editor.global_button._count == 0
+
+
+def test_long_user_identifier_keeps_error_badge_in_viewport(
+    config_editor: tuple[QApplication, ConfigEditorWidget],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app, editor = config_editor
+    assert editor.users_list.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+    assert editor.users_list.textElideMode() == Qt.TextElideMode.ElideRight
+    editor.user_detail_card.set_value(("identifier",), "very_long_user_identifier_" * 4)
+    editor.user_detail_card.set_value(("min_paint_charges",), "bad")
+    QApplication.sendEvent(
+        editor.user_detail_card.adapters[("min_paint_charges",)].control,
+        QFocusEvent(QEvent.Type.FocusOut),
+    )
+    app.processEvents()
+    painted: list[tuple[int, int]] = []
+    paint_count = feedback_module._paint_count
+
+    def record(painter: QPainter, rect: QRect, count: int) -> None:
+        painted.append((rect.right(), count))
+        paint_count(painter, rect, count)
+
+    monkeypatch.setattr(feedback_module, "_paint_count", record)
+    editor.users_list.grab()
+    assert painted
+    assert all(count == 1 and right <= editor.users_list.viewport().rect().right() for right, count in painted)
 
 
 @pytest.mark.parametrize("global_section", [True, False])

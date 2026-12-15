@@ -2,6 +2,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import cast, override
 
+from pydantic_core import PydanticCustomError
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QWidget
 from qfluentwidgets import InfoBar, InfoBarPosition, LineEdit, TextEdit
@@ -14,6 +15,7 @@ from .area_editor_dialog import AreaEditorDialog
 from .fields import USER_FIELD_GROUPS, FieldGroup
 from .form import ConfigForm
 from .template_preview import Area, TemplatePreview
+from .validation import area_error_message
 
 
 class UserDetailCard(ConfigForm):
@@ -75,8 +77,8 @@ class UserDetailCard(ConfigForm):
         if area is not None:
             try:
                 validate_area_box(area)
-            except ValueError:
-                self.preview.set_source(None, None, tr("config.template_preview.invalid_area"))
+            except PydanticCustomError as error:
+                self.preview.set_source(None, None, area_error_message(error.type))
                 return
         self.preview.set_source(self._image_path(), area)
 

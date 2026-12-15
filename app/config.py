@@ -7,12 +7,13 @@ lazy from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.schemas import UserConfig
+from app.schemas.errors import ValidationErrorCode
 from app.schemas.user import WplaceCredentials
 lazy from app.config_storage import read_document, write_document
 lazy from app.const import GLOBAL_CONFIG_FILE, GLOBAL_SCHEMA_FILE, TEMPLATES_DIR, USERS_CONFIG_FILE, USERS_SCHEMA_FILE
 lazy from app.exception import ConfigParseFailed, NoUsersConfigured, UserTemplateInvalid
 lazy from app.log import get_log_level, logger
-lazy from app.proxy import parse_proxy
+lazy from app.proxy import ProxyError, parse_proxy
 lazy from app.template_store import (
     TemplatePlan,
     TemplateSaveError,
@@ -22,6 +23,16 @@ lazy from app.template_store import (
     prune_orphan_templates,
     read_image,
 )
+
+_PROXY_ERRORS = {
+    "https": ValidationErrorCode.PROXY_HTTPS,
+    "scheme": ValidationErrorCode.PROXY_SCHEME,
+    "host": ValidationErrorCode.PROXY_HOST,
+    "port": ValidationErrorCode.PROXY_PORT,
+    "components": ValidationErrorCode.PROXY_COMPONENTS,
+    "characters": ValidationErrorCode.PROXY_CHARACTERS,
+    "format": ValidationErrorCode.PROXY_FORMAT,
+}
 
 users_lock = RLock()
 _global_lock = RLock()
@@ -56,7 +67,10 @@ class GlobalConfig(BaseModel):
         candidate = value.strip()
         if not candidate:
             return None
-        parse_proxy(candidate)
+        try:
+            parse_proxy(candidate)
+        except ProxyError as exc:
+            raise _PROXY_ERRORS[exc.code].error() from None
         return candidate
 
     @classmethod
@@ -85,7 +99,7 @@ class UsersConfig(BaseModel):
     def validate_users(self) -> UsersConfig:
         duplicates = {id for id, cnt in Counter(u.identifier for u in self.users).items() if cnt > 1}
         if duplicates:
-            raise ValueError(f"duplicate user identifier(s): {', '.join(sorted(duplicates))}")
+            raise ValidationErrorCode.IDENTIFIER_DUPLICATE.error(names=", ".join(sorted(duplicates)))
 
         return self
 

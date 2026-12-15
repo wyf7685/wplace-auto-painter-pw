@@ -1,12 +1,17 @@
 import json
 from pathlib import Path
+from typing import LiteralString
 
 import pytest
+from pydantic import ValidationError
 
 import app.config as config_module
+from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, USER_FIELD_BY_PATH
 from app.gui.config.session import ConfigEditSession
-from app.gui.config.validation import validate_globals, validate_users
+from app.gui.config.validation import area_error_message, validate_field, validate_globals, validate_users
+from app.i18n import Lang, tr
 from app.schemas import PurchaseChargeConfig, PurchaseMaxChargeConfig, WplaceCredentials
+from app.schemas.errors import ValidationErrorCode
 from app.schemas.fields import FieldPath, RawValue
 
 
@@ -299,6 +304,76 @@ def test_empty_token_is_rejected_without_token_content_in_issues() -> None:
     assert all("clearance-value" not in issue.message for issue in result.issues)
 
 
+@pytest.mark.parametrize("language", ["zh_CN", "en_US"])
+@pytest.mark.parametrize(
+    ("path", "value", "reason"),
+    [
+        (("browser",), "other", "unknown_choice"),
+        (("language",), "other", "unknown_choice"),
+        (("log_level",), "other", "unknown_choice"),
+        (("check_update",), 0, "boolean_required"),
+        (("disable_notifications",), "false", "boolean_required"),
+        (("paint_input_mode",), "other", "unknown_choice"),
+        (("auto_purchase",), {"type": "other"}, "unknown_choice"),
+        (("credentials", "token"), {"value": "private-value"}, "text_required"),
+        (("credentials", "cf_clearance"), ["private-value"], "optional_text"),
+        (("template", "alias"), 42, "optional_text"),
+        (("template", "coords"), "", "coords_empty"),
+        (("template", "coords"), "  ", "coords_empty"),
+        (("template", "coords"), "1,2", "coords_format"),
+        (("template", "coords"), "0,-1,0,0", "coords_tile"),
+        (("template", "coords"), "0,0,0,1000", "coords_pixel"),
+        (("selected_area",), "1,2,", "selected_area_format"),
+        (("selected_area",), "-1,2,3,4", "selected_area_origin"),
+        (("selected_area",), "0,0,4,0", "selected_area_size"),
+        (("preferred_colors",), "other", "colors_list"),
+    ],
+)
+def test_loaded_and_blurred_field_feedback(
+    monkeypatch: pytest.MonkeyPatch, language: str, path: FieldPath, value: RawValue, reason: LiteralString
+) -> None:
+    monkeypatch.setattr(Lang, "_current_language", language)
+    if path in GLOBAL_FIELD_BY_PATH:
+        spec = GLOBAL_FIELD_BY_PATH[path]
+        key = None
+        raw: dict[str, RawValue] = {path[0]: value}
+    else:
+        spec = USER_FIELD_BY_PATH[path]
+        key = "user-1"
+        user = _user("sample")
+        if len(path) == 1:
+            user[path[0]] = value
+        else:
+            parent = user[path[0]]
+            assert isinstance(parent, dict)
+            parent[path[1]] = value
+        raw = _raw(user)
+    session = ConfigEditSession(raw)
+    issues = validate_globals(session).issues if key is None else validate_users(session).issues
+    (issue,) = issues
+    assert issue.path == path
+    message_key = f"config.validation.{reason}"
+    assert issue.message == tr(message_key, field=tr(spec.label_key))
+    assert issue.message != message_key
+    assert "private-value" not in issue.message
+    assert validate_field(session, key, path, ()) == issues
+    assert not session.has_unsaved_changes()
+
+
+@pytest.mark.parametrize("language", ["zh_CN", "en_US"])
+def test_bad_colors_report_one_based_positions(monkeypatch: pytest.MonkeyPatch, language: str) -> None:
+    monkeypatch.setattr(Lang, "_current_language", language)
+    user = _user("sample")
+    path: FieldPath = ("preferred_colors",)
+    user["preferred_colors"] = [USER_FIELD_BY_PATH[path].choices[0], "unknown-color", 42]
+    session = ConfigEditSession(_raw(user))
+    issues = validate_users(session).issues
+    assert [(issue.path, issue.message) for issue in issues] == [
+        (path, tr("config.validation.color_invalid", index=index)) for index in (2, 3)
+    ]
+    assert validate_field(session, "user-1", path, ()) == issues
+
+
 def test_invalid_token_payload_is_not_echoed() -> None:
     raw_user = _user("token-user")
     credentials = raw_user["credentials"]
@@ -310,6 +385,23 @@ def test_invalid_token_payload_is_not_echoed() -> None:
     assert not result.success
     assert any(issue.path == ("credentials", "token") for issue in result.issues)
     assert all("private-token-value" not in issue.message for issue in result.issues)
+
+
+def test_duplicate_error_only_exposes_public_names() -> None:
+    raw = _raw(_user("second"), _user("first"), _user("second"), _user("first"))
+    with pytest.raises(ValidationError) as error:
+        config_module.UsersConfig.model_validate(raw)
+    (detail,) = error.value.errors(include_input=False)
+    assert detail["type"] == ValidationErrorCode.IDENTIFIER_DUPLICATE
+    assert detail.get("ctx") == {"names": "first, second"}
+    assert "first, second" in detail["msg"]
+    for secret in ("cookie-value", "clearance-value"):
+        assert secret not in str(error.value)
+        assert secret not in str(detail)
+
+
+def test_unknown_area_error_has_localized_fallback() -> None:
+    assert area_error_message("unknown_error") == tr("config.validation.selected_area_format")
 
 
 def test_duplicate_identifiers_report_each_stable_user_key() -> None:
@@ -329,6 +421,44 @@ def test_loaded_config_cannot_request_template_import() -> None:
     session = ConfigEditSession(_raw(user))
     assert session.snapshot().users[0].fields[("_template_source",)] == ""
     assert not session.has_unsaved_changes()
+
+
+@pytest.mark.parametrize("language", ["zh_CN", "en_US"])
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    [
+        ("https://127.0.0.1:10809", "https"),
+        ("socks4://localhost:1080", "scheme"),
+        ("http://:8080", "host"),
+        ("localhost:0", "port"),
+        ("localhost:99999", "port"),
+        ("http://private-user:private-password@localhost:abc", "port"),
+        ("http://localhost/path", "components"),
+        ("http://localhost?x=1", "components"),
+        ("http://localhost#fragment", "components"),
+        ("http://local host:8080", "characters"),
+        ("http://local\x7fhost", "characters"),
+        ("http://[invalid", "format"),
+    ],
+)
+def test_proxy_error_is_actionable_and_redacted(
+    monkeypatch: pytest.MonkeyPatch, language: str, value: str, reason: LiteralString
+) -> None:
+    monkeypatch.setattr(Lang, "_current_language", language)
+    session = ConfigEditSession({"proxy": value})
+    (issue,) = validate_globals(session).issues
+    assert issue.path == ("proxy",)
+    key = f"config.validation.proxy_{reason}"
+    assert issue.message == tr(key)
+    assert issue.message != key
+    with pytest.raises(ValidationError, match="invalid proxy URL") as error:
+        config_module.GlobalConfig(proxy=value)
+    (detail,) = error.value.errors(include_input=False)
+    assert detail["type"] == f"proxy_{reason}"
+    assert not detail.get("ctx")
+    for text in (issue.message, str(error.value), str(detail)):
+        assert "private-user" not in text
+        assert "private-password" not in text
 
 
 @pytest.mark.parametrize(("number", "flag"), [(1, True), (0, False)])

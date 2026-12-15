@@ -1,25 +1,45 @@
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal, override
 
 from PySide6.QtCore import Qt, QThread, Signal, Slot
 from PySide6.QtGui import QCloseEvent
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QMessageBox, QSplitter, QStackedWidget, QVBoxLayout, QWidget
-from qfluentwidgets import BodyLabel, InfoBar, InfoBarPosition, ListWidget, PrimaryPushButton, PushButton, SubtitleLabel
+from PySide6.QtWidgets import (
+    QApplication,
+    QHBoxLayout,
+    QListWidgetItem,
+    QMessageBox,
+    QSplitter,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+from qfluentwidgets import (
+    BodyLabel,
+    InfoBar,
+    InfoBarPosition,
+    ListWidget,
+    PrimaryPushButton,
+    PushButton,
+    SubtitleLabel,
+)
 
 from app.config import UsersConfig, read_global_document, read_users_document
 from app.const import GLOBAL_CONFIG_FILE, TEMPLATES_DIR, USERS_CONFIG_FILE
 from app.i18n import lang, tr
 from app.log import logger
+from app.schemas.errors import ValidationErrorCode
 from app.schemas.fields import FieldPath, RawValue
 
+from .feedback import ErrorBanner, GlobalSettingsButton, UserErrorDelegate
 from .fields import GLOBAL_FIELD_GROUPS
 from .form import ConfigForm
 from .help_hint import HelpHintButton
 from .persistence import SaveIntent, SaveRequest, SaveResult, save_session
 from .session import ConfigEditSession
 from .user_detail_card import UserDetailCard
-from .validation import ValidationIssue, duplicate_identifier_issues
+from .validation import ValidationIssue, duplicate_identifier_issues, validate_field, validate_globals, validate_users
 
 type _Section = Literal["global", "users"]
 _SECTIONS: tuple[_Section, ...] = ("global", "users")
@@ -42,20 +62,22 @@ class _LoadThread(QThread):
         self.sections = sections
         self.templates_dir = parent.templates_dir
         self.startup = startup
-        self.documents: dict[_Section, dict[str, RawValue]] = {}
+        self.session = ConfigEditSession()
+        self.loaded: list[_Section] = []
+        self.issues: list[ValidationIssue] = []
 
     @override
     def run(self) -> None:
         for section in self.sections:
             try:
                 if section == "global":
-                    loaded = read_global_document(self.global_file)
+                    self.session.replace_globals(read_global_document(self.global_file))
+                    self.issues.extend(validate_globals(self.session).issues)
                 else:
-                    loaded = read_users_document(self.users_file, self.templates_dir, startup=self.startup)
-                    users = loaded.setdefault("users", [])
-                    if not isinstance(users, list) or any(not isinstance(user, dict) for user in users):
-                        raise ValueError("Configuration users must be an array of objects")
-                self.documents[section] = loaded
+                    document = read_users_document(self.users_file, self.templates_dir, startup=self.startup)
+                    self.session.replace_users(document)
+                    self.issues.extend(validate_users(self.session).issues)
+                self.loaded.append(section)
             except Exception:
                 logger.exception("Failed to read GUI configuration; section={}", section)
 
@@ -144,24 +166,25 @@ class ConfigEditorWidget(QWidget):
         self.runtime_hint.setWordWrap(True)
         self.runtime_hint.hide()
         root.addWidget(self.runtime_hint)
-        self.error_summary = BodyLabel()
-        self.error_summary.setWordWrap(True)
-        self.error_summary.setTextFormat(Qt.TextFormat.PlainText)
-        root.addWidget(self.error_summary)
-        self.error_button = PushButton(tr("config.errors.next"))
+        self._banner = ErrorBanner()
+        self.error_summary = self._banner.summary
+        self.error_button = self._banner.button
         self.error_button.clicked.connect(self._focus_next_issue)
-        root.addWidget(self.error_button)
+        root.addWidget(self._banner)
         self.editing_host = QSplitter(Qt.Orientation.Horizontal)
         self.editing_host.setChildrenCollapsible(False)
         navigation = QWidget()
         navigation.setMinimumWidth(170)
         nav = QVBoxLayout(navigation)
         nav.setContentsMargins(0, 0, 8, 0)
-        self.global_button = PushButton(tr("config.global.title"))
+        self.global_button = GlobalSettingsButton()
         self.global_button.clicked.connect(self.select_globals)
         nav.addWidget(self.global_button)
         nav.addWidget(BodyLabel(tr("config.users.title")))
         self.users_list = ListWidget()
+        self.users_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.users_list.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.users_list.setItemDelegate(UserErrorDelegate(self.users_list))
         self.users_list.currentRowChanged.connect(self._on_user_changed)
         nav.addWidget(self.users_list, 1)
         self.add_user_btn = PrimaryPushButton(tr("config.user.add"))
@@ -175,6 +198,8 @@ class ConfigEditorWidget(QWidget):
         self.user_detail_card = UserDetailCard(self.templates_dir)
         self.global_form.field_changed.connect(lambda path, value: self._field_changed(None, path, value))
         self.user_detail_card.field_changed.connect(self._user_field_changed)
+        self.global_form.field_blurred.connect(lambda path: self._validate_field(None, path))
+        self.user_detail_card.field_blurred.connect(self._user_field_blurred)
         self.details = QStackedWidget()
         self.details.addWidget(self.global_form)
         self.details.addWidget(self.user_detail_card)
@@ -200,8 +225,8 @@ class ConfigEditorWidget(QWidget):
         self._start_load((section,), startup=False)
 
     def _start_load(self, sections: tuple[_Section, ...], *, startup: bool) -> None:
-        self.editing_host.setEnabled(False)
         self._loader = _LoadThread(self, sections, startup=startup)
+        self.editing_host.setEnabled(False)
         self._loader.finished.connect(self._finish_load)
         self._refresh_status()
         self._loader.start()
@@ -214,25 +239,24 @@ class ConfigEditorWidget(QWidget):
         loader.wait()
         self._loader = None
         loader.deleteLater()
+        loaded = tuple(loader.loaded)
+        self.session.adopt_loaded(loader.session, loaded)
         for section in loader.sections:
-            document = loader.documents.get(section)
-            if document is None:
+            if section in loaded:
+                self._load_errors.pop(section, None)
+            else:
                 path = self.global_file if section == "global" else self.users_file
                 self._load_errors[section] = tr("config.load.read_failed", path=path)
-                continue
-            self._load_errors.pop(section, None)
-            if section == "global":
-                self.session.replace_globals(document)
-                self.global_form.bind(self.session.globals)
-            else:
-                self.session.replace_users(document)
-        self._retain_other_issues(tuple(loader.documents))
+        if "global" in loaded:
+            self.global_form.bind(self.session.globals)
+        self._retain_other_issues(loaded)
+        self._issues = tuple(loader.issues) + self._issues
         self.editing_host.setEnabled(True)
         self.global_form.setEnabled("global" not in self._load_errors)
         self.global_button.setEnabled("global" not in self._load_errors)
         for widget in (self.users_list, self.user_detail_card):
             widget.setEnabled("users" not in self._load_errors)
-        if not loader.startup and "users" not in loader.documents:
+        if not loader.startup and "users" not in loaded:
             self._refresh_users()
             self._show_current_issues()
             self._refresh_status()
@@ -253,12 +277,17 @@ class ConfigEditorWidget(QWidget):
         self.users_list.blockSignals(True)
         try:
             self.users_list.clear()
-            invalid_keys = {issue.user_key for issue in self._issues}
+            error_counts = Counter(issue.user_key for issue in self._issues if issue.path)
+            self.global_button.set_error_count(error_counts[None])
             for user in self.session.users:
                 identifier = str(user.fields[("identifier",)] or tr("config.user.unnamed"))
-                if user.key in invalid_keys:
-                    identifier = "! " + identifier
-                self.users_list.addItem(identifier)
+                item = QListWidgetItem(identifier)
+                if count := error_counts[user.key]:
+                    summary = tr("config.errors.count", count=count)
+                    item.setData(Qt.ItemDataRole.UserRole, count)
+                    item.setToolTip(summary)
+                    item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, summary)
+                self.users_list.addItem(item)
             if self.session.selected_key is not None:
                 for row, user in enumerate(self.session.users):
                     if user.key == self.session.selected_key:
@@ -292,6 +321,26 @@ class ConfigEditorWidget(QWidget):
         if 0 <= row < len(self.session.users):
             self.select_user(self.session.users[row].key)
 
+    def _user_field_blurred(self, path: FieldPath) -> None:
+        if self.session.selected_key is not None:
+            self._validate_field(self.session.selected_key, path)
+
+    def _validate_field(self, key: str | None, path: FieldPath) -> None:
+        if self.is_saving:
+            return
+        issues = validate_field(self.session, key, path, self._issues)
+        if issues != self._issues:
+            self._issues = issues
+            self._issue_index = 0
+            if key is None:
+                self.global_button.set_error_count(
+                    sum(issue.user_key is None and bool(issue.path) for issue in self._issues)
+                )
+            else:
+                self._refresh_users()
+            self._show_current_issues()
+            self._refresh_status()
+
     def _user_field_changed(self, path: FieldPath, value: RawValue) -> None:
         if self.session.selected_key is not None:
             if self._runtime_active and path[0] in {"identifier", "credentials"}:
@@ -310,7 +359,10 @@ class ConfigEditorWidget(QWidget):
                 issue
                 for issue in self._issues
                 if issue.user_key != key
-                or issue.path[: len(path)] != path
+                or (
+                    issue.path[: len(path)] != path
+                    and not (path == ("_template_source",) and issue.code == "area_no_overlap")
+                )
                 or _unchanged_purchase_issue(issue, previous, value)
             )
             changed = len(remaining) != len(self._issues)
@@ -325,8 +377,9 @@ class ConfigEditorWidget(QWidget):
         self._refresh_status()
 
     def _refresh_identifier_issues(self) -> None:
-        if any(issue.code == "identifier_duplicate" for issue in self._issues):
-            self._issues = tuple(issue for issue in self._issues if issue.code != "identifier_duplicate")
+        duplicate = ValidationErrorCode.IDENTIFIER_DUPLICATE
+        if any(issue.code is duplicate for issue in self._issues):
+            self._issues = tuple(issue for issue in self._issues if issue.code is not duplicate)
             self._issues += duplicate_identifier_issues(self.session)
             self._issue_index = 0
 
@@ -397,17 +450,18 @@ class ConfigEditorWidget(QWidget):
         self.reload_global_button.setEnabled(not self.is_saving)
         self.reload_users_button.setEnabled(not self.is_saving)
         status = "saving" if self.is_saving else "modified" if self.has_unsaved_changes() else "saved"
+        field_count = sum(bool(issue.path) for issue in self._issues)
+        if field_count and not self.is_saving:
+            status += "_invalid"
         self.status_label.setText(tr("config.status." + status))
-        summary = tr("config.errors.count", count=len(self._issues))
-        root_messages = dict.fromkeys(issue.message for issue in self._issues if not issue.path)
-        if root_messages:
-            summary += "\n" + "\n".join(root_messages)
         messages = list(self._load_errors.values())
         if self._issues:
-            messages.append(summary)
+            messages.append(tr("config.errors.count", count=len(self._issues)))
+            messages.extend(dict.fromkeys(issue.message for issue in self._issues if not issue.path))
         self.error_summary.setText("\n".join(messages))
-        self.error_summary.setVisible(bool(messages))
-        self.error_button.setVisible(bool(self._issues))
+        self._banner.setVisible(bool(messages))
+        self.error_button.setText(tr("config.errors.next" if field_count > 1 else "config.errors.locate"))
+        self.error_button.setVisible(field_count > 0)
         self.error_button.setEnabled(not self.is_saving)
 
     def _show_current_issues(self) -> None:
@@ -416,8 +470,11 @@ class ConfigEditorWidget(QWidget):
         form.show_issues(tuple(issue for issue in self._issues if issue.user_key == key))
 
     def _focus_next_issue(self) -> None:
-        if self._issues:
-            self.focus_issue(self._issues[self._issue_index % len(self._issues)])
+        for offset in range(len(self._issues)):
+            issue = self._issues[(self._issue_index + offset) % len(self._issues)]
+            if issue.path:
+                self.focus_issue(issue)
+                return
 
     def focus_issue(self, issue: ValidationIssue) -> None:
         if issue.user_key is None:
@@ -508,7 +565,11 @@ class ConfigEditorWidget(QWidget):
                         **self.infobar_options(),
                     )
         elif self._show_save_message:
-            InfoBar.error(tr("config.save.failed.title"), result.error or "", **self.infobar_options(duration=-1))
+            first = result.issues[0]
+            detail = tr("config.errors.count", count=len(result.issues)) if first.path else first.message
+            InfoBar.error(
+                tr("config.save.failed.title"), detail, **self.infobar_options(duration=5000 if first.path else -1)
+            )
             self.focus_save_error(result)
         self.save_finished.emit(result)
         if callback:

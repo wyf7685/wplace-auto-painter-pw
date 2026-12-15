@@ -5,6 +5,7 @@ from bot7685_ext.wplace.consts import ALL_COLORS, ColorName
 from pydantic import BaseModel, Field, SecretStr, ValidationError, create_model
 
 from app.config import GlobalConfig
+from app.gui.config.fields.codecs import TEXT_KINDS
 from app.gui.config.fields.model import model_field
 from app.gui.config.fields.proxy import model_proxy, retrieve_field
 from app.gui.config.fields.registry import (
@@ -14,8 +15,17 @@ from app.gui.config.fields.registry import (
     USER_FIELD_GROUPS,
 )
 from app.gui.config.fields.spec import FieldSpec
+from app.gui.config.validation import _DECODE_MESSAGES, _LABELED_DECODE_MESSAGES
 from app.schemas import PurchaseConfig, TemplateConfig, UserConfig, WplaceCredentials, WplacePixelCoords
 from app.schemas.fields import DRAFT_DEFAULT_UNSET, FieldKind, FieldMetadata, RawValue
+
+
+def test_decode_messages_cover_each_field_kind_once() -> None:
+    plain = _DECODE_MESSAGES.keys()
+    labeled = _LABELED_DECODE_MESSAGES.keys()
+    assert plain.isdisjoint(labeled)
+    assert TEXT_KINDS.isdisjoint(plain | labeled)
+    assert plain | labeled | TEXT_KINDS == set(FieldKind)
 
 
 def _compile(monkeypatch: pytest.MonkeyPatch, model: type[BaseModel]) -> FieldSpec:

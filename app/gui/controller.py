@@ -185,12 +185,12 @@ class Controller:
         if not self.window.isVisible():
             self.window.show_main_window()
         self.window.goto_config_page()
-        self._show_top_bar(
-            "warning",
-            tr("controller.invalid_config.title"),
-            result.error or tr("controller.invalid_config.content"),
-            duration=-1,
+        detail = (
+            result.issues[0].message
+            if result.issues and not result.issues[0].path
+            else tr("controller.invalid_config.content", count=len(result.issues))
         )
+        self._show_top_bar("warning", tr("controller.invalid_config.title"), detail, duration=5000)
         self.window.config_editor.focus_save_error(result)
 
     def show_logs(self, started: bool) -> None:

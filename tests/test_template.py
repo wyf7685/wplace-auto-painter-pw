@@ -4,12 +4,14 @@ import anyio
 import pytest
 from bot7685_ext.wplace import compose_tiles
 from pydantic import ValidationError
+from pydantic_core import PydanticCustomError
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QImage
 
 import app.schemas.template as template_module
 import app.wplace.template as diff_module
 from app.schemas import TemplateConfig, WplacePixelCoords
+from app.schemas.errors import ValidationErrorCode
 
 
 @pytest.mark.parametrize(
@@ -20,7 +22,9 @@ def test_template_rejects_unsafe_file_ids(file_id: str) -> None:
     with pytest.raises(ValidationError) as error:
         TemplateConfig(file_id=file_id, coords=WplacePixelCoords(0, 0, 0, 0))
 
-    assert any(item["loc"] == ("file_id",) for item in error.value.errors(include_input=False))
+    (detail,) = error.value.errors(include_input=False)
+    assert detail["loc"] == ("file_id",)
+    assert detail["type"] == ValidationErrorCode.TEMPLATE_FILE_ID_INVALID
 
 
 @pytest.mark.parametrize(
@@ -34,7 +38,11 @@ def test_template_rejects_out_of_range_coordinate_inputs(coords: WplacePixelCoor
     with pytest.raises(ValidationError) as error:
         TemplateConfig.model_validate({"file_id": "fixture", "coords": coords})
 
-    assert any(item["loc"] == ("coords",) for item in error.value.errors(include_input=False))
+    (detail,) = error.value.errors(include_input=False)
+    assert detail["loc"] == ("coords",)
+    with pytest.raises(PydanticCustomError) as direct:
+        WplacePixelCoords.parse("2048,0,0,0")
+    assert detail["type"] == direct.value.type == ValidationErrorCode.COORDS_TILE
 
 
 @pytest.mark.parametrize("values", [(0, 0, 0, 0), (2047, 2047, 999, 999)])

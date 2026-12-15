@@ -5,6 +5,7 @@ lazy from bot7685_ext.wplace.consts import ALL_COLORS, COLORS_ID, ColorName
 lazy from playwright._impl._api_structures import SetCookieParam
 
 from .fields import FieldKind, FieldMetadata
+lazy from .errors import ValidationErrorCode
 lazy from .template import TemplateConfig, validate_area_box
 
 
@@ -34,7 +35,7 @@ class WplaceCredentials(BaseModel):
     @classmethod
     def validate_token(cls, value: SecretStr) -> SecretStr:
         if not value.get_secret_value().strip():
-            raise ValueError("token cannot be empty")
+            raise ValidationErrorCode.TOKEN_EMPTY.error()
         return value
 
     def to_pw_cookies(self) -> list[SetCookieParam]:
@@ -99,7 +100,7 @@ class UserConfig(BaseModel):
     def validate_identifier(cls, value: str) -> str:
         identifier = value.strip()
         if not identifier:
-            raise ValueError("identifier cannot be empty")
+            raise ValidationErrorCode.IDENTIFIER_EMPTY.error()
         return identifier
 
     @field_validator("selected_area")
@@ -112,7 +113,7 @@ class UserConfig(BaseModel):
     def validate_max_charges(cls, value: int | None, info: ValidationInfo) -> int | None:
         minimum = info.data.get("min_paint_charges")
         if value is not None and minimum is not None and value < minimum:
-            raise ValueError("max_paint_charges must be >= min_paint_charges")
+            raise ValidationErrorCode.MAX_CHARGES_TOO_LOW.error()
         return value
 
     def preferred_colors_rank(self) -> list[int]:

@@ -1,22 +1,24 @@
 import dataclasses
+from typing import LiteralString
 lazy from copy import deepcopy
 
 from pydantic import TypeAdapter, ValidationError
 
 from app.schemas import WplacePixelCoords
-from app.schemas.fields import FieldKind, FieldPath, RawValue
+from app.schemas.fields import FieldKind, RawValue
 
 lazy from .spec import FieldSpec
 
 COORDS_ADAPTER = TypeAdapter(WplacePixelCoords)
 
 
-class FieldValueError(ValueError):
-    """Retain the relative field path when decoding a composite draft fails."""
+class PurchaseValueError(ValueError):
+    """Keep decoded siblings for range checks when another input is malformed."""
 
-    def __init__(self, path: FieldPath, message: str) -> None:
-        super().__init__(message)
-        self.path = path
+    def __init__(self, fields: list[LiteralString], decoded: dict[str, RawValue]) -> None:
+        super().__init__("Expected an integer")
+        self.fields = fields
+        self.decoded = decoded
 
 
 def _coordinates_text(value: dict[str, RawValue]) -> str | None:
@@ -135,12 +137,14 @@ def _purchase_config(raw: RawValue) -> RawValue:
     if mode in ("max_charges", "charges"):
         values: dict[str, RawValue] = {"type": mode}
         names = ("target_max", "retain_droplets") if mode == "max_charges" else ("retain_droplets",)
+        invalid: list[LiteralString] = []
         for name in names:
             try:
-                value = _parse_purchase_integer(raw.get(name, ""), optional=name == "target_max")
+                values[name] = _parse_purchase_integer(raw.get(name, ""), optional=name == "target_max")
             except TypeError, ValueError:
-                raise FieldValueError((name,), "Expected an integer") from None
-            values[name] = value
+                invalid.append(name)
+        if invalid:
+            raise PurchaseValueError(invalid, values)
         return values
     raise ValueError("Unknown purchase mode")
 
@@ -173,9 +177,10 @@ def to_config(spec: FieldSpec, raw: RawValue) -> RawValue:
         case FieldKind.AREA:
             return _parse_area(raw)
         case FieldKind.COLORS:
-            if not isinstance(raw, list) or any(not isinstance(color, str) for color in raw):
-                raise ValueError("Expected a list of color names")
-            return deepcopy(raw)
+            if not isinstance(raw, list):
+                raise ValueError("Expected a list of color names")  # noqa: TRY004
+            # Delegate item validation to the model to retain each invalid index.
+            return raw
         case FieldKind.PURCHASE:
             return _purchase_config(raw)
         case _:
