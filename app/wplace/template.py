@@ -4,7 +4,8 @@ lazy import httpx2
 
 from app.log import logger
 from app.utils import PerfLog
-lazy from app.config import GlobalConfig, proxy_url
+lazy from app.config import GlobalConfig
+lazy from app.proxy import proxy_url
 lazy from app.schemas import TemplateConfig, WplacePixelCoords
 lazy from app.utils import parse_rgb_str, with_retry, with_semaphore
 

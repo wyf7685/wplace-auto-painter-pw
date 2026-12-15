@@ -11,7 +11,7 @@ lazy from playwright.async_api import BrowserType, Playwright
 
 import app.browser.install as install
 import app.browser.manager as manager
-from app.config import proxy_url
+from app.proxy import proxy_url
 
 
 class FakePlaywright:
@@ -233,15 +233,11 @@ def test_proxy_settings_unquotes_credentials_and_formats_ipv6(monkeypatch: pytes
         "load",
         lambda: manager.GlobalConfig(proxy="socks5h://alice:p%40ss%3A1@[::1]:1080/"),
     )
-    manager.proxy_settings.cache_clear()
-    try:
-        assert manager.proxy_settings() == {
-            "server": "socks5://[::1]:1080",
-            "username": "alice",
-            "password": "p@ss:1",
-        }
-    finally:
-        manager.proxy_settings.cache_clear()
+    assert manager.proxy_settings() == {
+        "server": "socks5://[::1]:1080",
+        "username": "alice",
+        "password": "p@ss:1",
+    }
 
 
 def test_installer_preserves_split_utf8_and_line_endings() -> None:

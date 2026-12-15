@@ -3,17 +3,16 @@ from typing import Any, ClassVar, Literal
 lazy import contextlib
 lazy from collections import Counter
 lazy from pathlib import Path
-lazy from urllib.parse import SplitResult, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.schemas import UserConfig
 from app.schemas.user import WplaceCredentials
-lazy from app.browser.manager import proxy_settings
 lazy from app.config_storage import read_document, write_document
 lazy from app.const import GLOBAL_CONFIG_FILE, GLOBAL_SCHEMA_FILE, TEMPLATES_DIR, USERS_CONFIG_FILE, USERS_SCHEMA_FILE
 lazy from app.exception import ConfigParseFailed, NoUsersConfigured, UserTemplateInvalid
 lazy from app.log import get_log_level, logger
+lazy from app.proxy import parse_proxy
 lazy from app.template_store import (
     TemplatePlan,
     TemplateSaveError,
@@ -26,42 +25,6 @@ lazy from app.template_store import (
 
 users_lock = RLock()
 _global_lock = RLock()
-
-
-def proxy_url(value: str | None) -> str | None:
-    """Normalize browser shorthand without rewriting the user's saved proxy setting."""
-    if not value:
-        return None
-    if "://" not in value:
-        return f"http://{value}"
-    scheme, address = value.split("://", 1)
-    if scheme.lower() in {"socks", "socks5h"}:
-        return f"socks5://{address}"
-    return value
-
-
-DEFAULT_PROXY_PORTS = {"http": 80, "socks5": 1080}
-
-
-def parse_proxy(value: str) -> SplitResult:
-    """Validate the endpoint without including credentials in errors."""
-    if any(ord(ch) < 0x20 or ch.isspace() for ch in value):
-        raise ValueError("invalid proxy URL")
-    try:
-        parsed = urlsplit(proxy_url(value) or "")
-        port = parsed.port
-    except ValueError:
-        raise ValueError("invalid proxy URL") from None
-    if (
-        parsed.scheme not in DEFAULT_PROXY_PORTS
-        or not parsed.hostname
-        or port == 0
-        or parsed.path not in {"", "/"}
-        or parsed.query
-        or parsed.fragment
-    ):
-        raise ValueError("invalid proxy URL")
-    return parsed
 
 
 class GlobalConfig(BaseModel):
@@ -111,7 +74,6 @@ class GlobalConfig(BaseModel):
             if target == GLOBAL_CONFIG_FILE:
                 GlobalConfig._cache = self.model_copy()
                 get_log_level.cache_clear()
-                proxy_settings.cache_clear()
 
 
 class UsersConfig(BaseModel):

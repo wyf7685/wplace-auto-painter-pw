@@ -14,6 +14,7 @@ import app.config as config_module
 import app.config_storage as storage
 import app.update.service as service
 from app.const import REPOSITORY_API_URL
+from app.proxy import proxy_url
 from app.update.client import (
     MAX_METADATA_BYTES,
     check_release,
@@ -63,7 +64,7 @@ def test_update_proxy_does_not_migrate_legacy_config(
     for path, content in files.items():
         path.write_text(content, encoding="utf-8")
 
-    assert config_module.proxy_url(config_module.GlobalConfig.load().proxy) == (proxy if split else None)
+    assert proxy_url(config_module.GlobalConfig.load().proxy) == (proxy if split else None)
     assert set(tmp_path.iterdir()) == set(files)
     for path, content in files.items():
         assert path.read_text(encoding="utf-8") == content
