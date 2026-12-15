@@ -1,11 +1,13 @@
 import os
 import threading
-from collections.abc import Generator, Iterator
+from collections.abc import Buffer, Generator, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import cast
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
+from PySide6.QtCore import QByteArray
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -15,6 +17,17 @@ from app.update.client import validate_url
 from app.update.model import UpdateError
 
 _PAYLOAD = bytes(range(251)) * 521 + b"tail"
+
+
+def test_qbytearray_exports_live_buffer() -> None:
+    data = QByteArray(b"a\x00b")
+    snapshot = data.data()
+    with memoryview(cast("Buffer", data)) as view:
+        assert view.obj is data
+        assert view == b"a\x00b"
+        view[2] = ord("c")
+        assert data.data() == b"a\x00c"
+        assert snapshot == b"a\x00b"
 
 
 @pytest.fixture
@@ -29,6 +42,8 @@ def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
                 self.end_headers()
                 return
             self.send_response(404 if self.path == "/missing" else 200)
+            if self.path == "/truncated":
+                self.send_header("Content-Length", "100")
             self.end_headers()
             self.wfile.write(_PAYLOAD if self.path == "/file" else b"payload")
 
@@ -48,7 +63,7 @@ def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
             thread.join()
 
 
-@pytest.mark.parametrize("path", ["redirect", "blocked", "loop", "missing", "oversized"])
+@pytest.mark.parametrize("path", ["redirect", "blocked", "loop", "missing", "oversized", "truncated"])
 def test_metadata(server: str, monkeypatch: pytest.MonkeyPatch, path: str) -> None:
     app = QApplication.instance() or QApplication([])
     manager = network.create_manager(app)
@@ -73,6 +88,8 @@ def test_metadata(server: str, monkeypatch: pytest.MonkeyPatch, path: str) -> No
         assert results == [b"payloadpayload"]
     else:
         assert isinstance(results[0], UpdateError)
+        if path == "truncated":
+            assert "RemoteHostClosedError (HTTP 200)" in str(results[0])
 
 
 @pytest.mark.parametrize("cancel", [False, True])

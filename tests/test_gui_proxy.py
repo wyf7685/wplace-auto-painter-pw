@@ -1,6 +1,7 @@
 import pytest
 from PySide6.QtNetwork import QNetworkProxy
 
+import app.gui.proxy as proxy_module
 from app.gui.proxy import network_proxy
 
 _URL = "https://api.example.org/releases"
@@ -40,6 +41,7 @@ def test_environment_proxy_precedence_and_bypass(monkeypatch: pytest.MonkeyPatch
     def set_proxy(name: str, value: str) -> None:
         monkeypatch.setenv(name.upper() if uppercase else name, value)
 
+    set_proxy("no_proxy", "other.org")
     assert network_proxy(_URL, None).type() == QNetworkProxy.ProxyType.NoProxy
     set_proxy("all_proxy", "socks5://fallback:1080")
     assert network_proxy(_URL, None).type() == QNetworkProxy.ProxyType.Socks5Proxy
@@ -52,8 +54,19 @@ def test_environment_proxy_precedence_and_bypass(monkeypatch: pytest.MonkeyPatch
     set_proxy("no_proxy", "other.org,.example.org")
     assert network_proxy(_URL, None).type() == QNetworkProxy.ProxyType.NoProxy
     assert network_proxy("https://notexample.org", None).hostName() == "selected"
+    assert network_proxy("https://example.org", None).type() == QNetworkProxy.ProxyType.NoProxy
+    set_proxy("no_proxy", "*.example.org")
+    assert network_proxy(_URL, None).hostName() == "selected"
     set_proxy("no_proxy", "*")
     assert network_proxy(_URL, None).type() == QNetworkProxy.ProxyType.NoProxy
+
+
+def test_system_proxy_and_bypass(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(proxy_module, "getproxies", lambda: {"https": "http://system:3128"})
+    monkeypatch.setattr(proxy_module, "proxy_bypass", lambda host: host == "example.org")
+    proxy = network_proxy(_URL, None)
+    assert (proxy.hostName(), proxy.port()) == ("system", 3128)
+    assert network_proxy("https://example.org", None).type() == QNetworkProxy.ProxyType.NoProxy
 
 
 @pytest.mark.parametrize("explicit", [True, False])

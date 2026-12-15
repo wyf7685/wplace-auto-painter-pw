@@ -201,7 +201,7 @@
   "config.fields.users.selected_area.placeholder": "x,y,w,h 或留空",
   "config.fields.users.auto_purchase.target_max.placeholder": "留空：不设目标上限；0：停止购买",
   "config.help.button": "说明",
-  "config.fields.proxy.help": "浏览器和程序共用 HTTP 或 SOCKS5 代理，不支持 HTTPS 代理\n留空时，程序会使用环境变量中设置的代理（如有）\n例如 http://127.0.0.1:7890",
+  "config.fields.proxy.help": "浏览器和程序共用 HTTP 或 SOCKS5 代理，不支持 HTTPS 代理\n留空时，程序优先读取环境变量，未设置时在支持的平台上使用系统代理\n例如 http://127.0.0.1:7890",
   "config.fields.users.credentials.cf_clearance.help": "网站拦这个号时，用来放行的那段字\n没被拦就可以空着",
   "config.fields.users.template.alias.help": "给图片起个方便辨认的名字。修改别名不会改变已保存的图片。",
   "config.fields.users.template.coords.help": "到 wplace 上，点你要画的那张图的左上角\n把弹出来的那行坐标复制过来，贴在这里\n例如 (Tl X: 1, Tl Y: 2, Px X: 3, Px Y: 4)",

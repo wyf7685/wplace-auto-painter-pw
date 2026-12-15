@@ -1,5 +1,5 @@
 from urllib.parse import unquote, urlsplit
-lazy from urllib.request import getproxies_environment, proxy_bypass
+lazy from urllib.request import getproxies, proxy_bypass
 
 from PySide6.QtNetwork import QNetworkProxy
 
@@ -10,7 +10,7 @@ def network_proxy(url: str, proxy: str | None) -> QNetworkProxy:
     """Resolve one request without consulting or changing Qt's application proxy."""
     if proxy is None:
         target = urlsplit(url)
-        proxies = getproxies_environment()
+        proxies = getproxies()
         proxy = proxies.get(target.scheme) or proxies.get("all")
         if not proxy or proxy_bypass(target.netloc):
             return QNetworkProxy(QNetworkProxy.ProxyType.NoProxy)

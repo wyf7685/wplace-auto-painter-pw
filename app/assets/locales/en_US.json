@@ -201,7 +201,7 @@
   "config.fields.users.selected_area.placeholder": "x,y,w,h or empty",
   "config.fields.users.auto_purchase.target_max.placeholder": "Empty: no target limit; 0: stop buying",
   "config.help.button": "Help",
-  "config.fields.proxy.help": "Use an HTTP or SOCKS5 proxy for the browser and the app. HTTPS proxies are not supported.\nIf left blank, the app uses proxy environment variables when available.\nExample: http://127.0.0.1:7890",
+  "config.fields.proxy.help": "Use an HTTP or SOCKS5 proxy for the browser and the app. HTTPS proxies are not supported.\nIf left blank, the app checks environment variables first, then system proxy settings where supported.\nExample: http://127.0.0.1:7890",
   "config.fields.users.credentials.cf_clearance.help": "The text the site wants when it blocks this account\nLeave it empty if this account is not blocked",
   "config.fields.users.template.alias.help": "A name to help you recognize this image. Changing it does not change the stored image.",
   "config.fields.users.template.coords.help": "On wplace, click the top-left corner of the picture you want to paint\nCopy the coordinate line that pops up and paste it here\nFor example (Tl X: 1, Tl Y: 2, Px X: 3, Px Y: 4)",

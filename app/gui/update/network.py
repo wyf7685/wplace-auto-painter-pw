@@ -69,8 +69,10 @@ class Transfer(QObject):
             return
         try:
             status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
-            if reply.error() != QNetworkReply.NetworkError.NoError:
-                raise UpdateError(f"Update request failed: {status or reply.error().name}")
+            error = reply.error()
+            if error != QNetworkReply.NetworkError.NoError:
+                detail = error.name if status is None else f"{error.name} (HTTP {status})"
+                raise UpdateError(f"Update request failed: {detail}")
             if status in {301, 302, 303, 307, 308}:
                 location = reply.attribute(QNetworkRequest.Attribute.RedirectionTargetAttribute)
                 if not isinstance(location, QUrl) or location.isEmpty() or self._redirects >= 10:
