@@ -9,6 +9,7 @@ lazy from app.i18n import tr
 lazy from app.log import logger
 lazy from app.template_store import TemplatePlan, TemplateSaveError, TemplateTransaction, image_dimensions, read_image
 
+lazy from .fields import USER_FIELD_BY_PATH
 lazy from .session import ConfigEditSession, SaveSnapshot, UserDraft, sync_user_credentials
 lazy from .validation import ValidationIssue, validate_globals, validate_users
 
@@ -102,22 +103,43 @@ def _build_save_plan(snapshot: SaveSnapshot, templates_dir: Path) -> _SavePlan |
         dimensions[plan.target] = dimensions[path]
         draft.fields[("template", "file_id")] = plan.target.stem
 
-    if issues:
-        return SaveResult(tuple(issues))
     validated = validate_users(snapshot)
-    if not validated.success or validated.config is None:
-        return SaveResult(validated.issues or (ValidationIssue(None, (), tr("config.save.validation_failed")),))
-
-    for draft, user in zip(snapshot.users, validated.config.users, strict=True):
-        target = templates_dir / f"{user.template.file_id}.png"
+    failed_sources = {issue.user_key for issue in issues}
+    # A failed import already explains why the stored file ID cannot be used.
+    issues.extend(
+        issue
+        for issue in validated.issues
+        if issue.path != ("_template_source",) or issue.user_key not in failed_sources
+    )
+    blocked = {(issue.user_key, issue.path) for issue in issues}
+    for index, draft in enumerate(snapshot.users):
+        if (draft.key, ("_template_source",)) in blocked:
+            continue
+        if validated.config is not None:
+            user = validated.config.users[index]
+            file_id = user.template.file_id
+            area = user.selected_area
+        else:
+            # Unrelated model errors must not hide valid fields' image checks.
+            file_id = draft.fields[("template", "file_id")]
+            assert isinstance(file_id, str)
+            file_id = file_id.strip()
+            area = None
+            if (draft.key, ("selected_area",)) not in blocked:
+                parsed = USER_FIELD_BY_PATH[("selected_area",)].to_config(draft.fields[("selected_area",)])
+                if isinstance(parsed, list):
+                    area = parsed
+        target = templates_dir / f"{file_id}.png"
         if target not in dimensions:
             loaded = _read_template_image(target, draft.key)
             if isinstance(loaded, ValidationIssue):
                 issues.append(loaded)
                 continue
             _, dimensions[target] = loaded
-        if user.selected_area is not None:
-            x, y, _, _ = user.selected_area
+        if area is not None:
+            x, y, _, _ = area
+            assert isinstance(x, int)
+            assert isinstance(y, int)
             width, height = dimensions[target]
             if x >= width or y >= height:
                 issues.append(
@@ -125,9 +147,13 @@ def _build_save_plan(snapshot: SaveSnapshot, templates_dir: Path) -> _SavePlan |
                         draft.key,
                         ("selected_area",),
                         tr("config.save.selected_area_no_overlap", width=width, height=height),
+                        code="area_no_overlap",
                     )
                 )
-    return SaveResult(tuple(issues)) if issues else _SavePlan(validated.config, tuple(imports))
+    if issues:
+        return SaveResult(tuple(issues))
+    assert validated.config is not None
+    return _SavePlan(validated.config, tuple(imports))
 
 
 def _save_failure(exc: Exception, rollback_errors: list[str], config_file: Path, saved: SaveResult) -> SaveResult:

@@ -121,6 +121,8 @@ class FieldAdapter(QWidget):
             self.changed.emit(self.value())
 
     def _boolean_changed(self, value: bool) -> None:
+        if not self._loading and isinstance(self.control, CheckBox):
+            self.control.setText("")
         self.publish(value)
 
     def _choice_changed(self, index: int) -> None:
@@ -241,6 +243,10 @@ class ColorsAdapter(FieldAdapter):
         editor.set_colors(values)
         layout = QVBoxLayout()
         layout.addWidget(BodyLabel(tr(self.spec.label_key)))
+        if not isinstance(original, list) or any(item not in self.spec.choices for item in original):
+            warning = BodyLabel(tr("config.colors.replace_invalid"))
+            warning.setWordWrap(True)
+            layout.addWidget(warning)
         layout.addWidget(editor)
         dialog.viewLayout.addLayout(layout)
         dialog.yesButton.setText(tr("area_editor.ok"))

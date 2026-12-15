@@ -14,7 +14,7 @@ from PySide6.QtCore import QEvent, QEventLoop, Qt, QTimer
 from PySide6.QtGui import QFocusEvent, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
-from qfluentwidgets import BodyLabel, ComboBox, LineEdit
+from qfluentwidgets import BodyLabel, CheckBox, ComboBox, LineEdit, MessageBoxBase
 
 import app.gui.config.editor as editor_module
 from app.config import UsersConfig
@@ -226,6 +226,85 @@ def test_purchase_blur_preserves_invalid_sibling(
     purchase.mode.setCurrentIndex(2)
     assert [issue.path for issue in editor._issues] == [("auto_purchase", "retain_droplets")]
     assert purchase.target.text() == "bad"
+
+
+def test_failed_import_keeps_other_field_errors(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path
+) -> None:
+    _, editor = config_editor
+    form = editor.user_detail_card
+    form.set_value(("identifier",), "old-name")
+    form.set_value(("min_paint_charges",), "-1")
+    form.set_value(("_template_source",), str(tmp_path / "missing.png"))
+    result = _save(editor)
+    assert [issue.path for issue in result.issues] == [
+        ("_template_source",),
+        ("credentials", "token"),
+        ("min_paint_charges",),
+    ]
+    form.set_value(("identifier",), "new-name")
+    assert form._errors[("credentials", "token")].text() == tr("config.validation.token_empty")
+    assert "old-name" not in form._errors[("credentials", "token")].text()
+    assert not editor.users_file.exists()
+
+
+def test_template_change_only_clears_overlap_error(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path
+) -> None:
+    _, editor = config_editor
+    original = _valid_user(editor, tmp_path)
+    form = editor.user_detail_card
+    form.set_value(("selected_area",), "20,0,1,1")
+    form.set_value(("min_paint_charges",), "-1")
+    assert {issue.path for issue in _save(editor).issues} == {("selected_area",), ("min_paint_charges",)}
+    larger = tmp_path / "larger.png"
+    image = QImage(30, 30, QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.blue)
+    assert image.save(str(larger))
+    form.set_value(("_template_source",), str(larger))
+    assert [issue.path for issue in editor._issues] == [("min_paint_charges",)]
+    form.set_value(("min_paint_charges",), "30")
+    assert _save(editor).success
+    form.set_value(("selected_area",), "bad")
+    assert not _save(editor).success
+    form.set_value(("_template_source",), str(original))
+    assert [issue.path for issue in editor._issues] == [("selected_area",)]
+
+
+def test_boolean_repair_clears_control_warning(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
+    _, editor = config_editor
+    editor.global_file.write_text('{"check_update":0}', encoding="utf-8")
+    editor.reload_from_disk("global")
+    editor.finish_pending_save()
+    editor.select_globals()
+    control = cast("CheckBox", editor.global_form.adapters[("check_update",)].control)
+    assert control.text() == tr("config.value.invalid")
+    control.click()
+    assert not control.text()
+    assert not editor._issues
+
+
+@pytest.mark.parametrize("accept", [False, True])
+def test_color_replacement_warns_before_discarding_unknown_entries(
+    config_editor: tuple[QApplication, ConfigEditorWidget], accept: bool
+) -> None:
+    _, editor = config_editor
+    form = editor.user_detail_card
+    path: FieldPath = ("preferred_colors",)
+    form.set_value(path, ["unknown-color"])
+    button = form.adapters[path].action_button
+    assert button is not None
+    warnings: list[str] = []
+
+    def respond() -> None:
+        dialog = editor.window().findChildren(MessageBoxBase)[-1]
+        warnings.extend(label.text() for label in dialog.findChildren(BodyLabel) if label.isVisible())
+        (dialog.yesButton if accept else dialog.cancelButton).click()
+
+    QTimer.singleShot(0, respond)
+    button.click()
+    assert tr("config.colors.replace_invalid") in warnings
+    assert form.value(path) == ([] if accept else ["unknown-color"])
 
 
 def test_only_initial_load_prunes_templates(
@@ -590,7 +669,7 @@ def test_negative_area_reports_origin_error(
     _valid_user(editor, tmp_path)
     editor.user_detail_card.set_value(("selected_area",), "-1,0,10,10")
     result = _save(editor)
-    assert result.error == tr("config.validation.selected_area_origin", identifier="user-1")
+    assert result.error == tr("config.validation.selected_area_origin")
     assert not editor.users_file.exists()
 
 
@@ -628,7 +707,6 @@ def test_charge_errors_focus_field_and_allow_corrected_save(
     message = tr(
         "config.validation." + message_key,
         field=tr(f"config.fields.users.{field}.label"),
-        identifier="user-1",
     )
     assert result.issues[0].message == message
     assert message in [label.text() for label in form.findChildren(BodyLabel) if label.isVisible()]
@@ -809,8 +887,7 @@ def test_model_errors_preserve_drafts_and_allow_corrected_save(
 
     assert not result.success
     assert [issue.path for issue in result.issues] == [field]
-    identifier = str(editor.session.users[0].fields[("identifier",)])
-    assert result.issues[0].message == tr(message_key, identifier=identifier)
+    assert result.issues[0].message == tr(message_key)
     visible_errors = [label.text() for label in form.findChildren(BodyLabel) if label.isVisible()]
     assert result.issues[0].message in visible_errors
     assert form.value(field) == invalid

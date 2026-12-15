@@ -331,7 +331,10 @@ class ConfigEditorWidget(QWidget):
                 issue
                 for issue in self._issues
                 if issue.user_key != key
-                or issue.path[: len(path)] != path
+                or (
+                    issue.path[: len(path)] != path
+                    and not (path == ("_template_source",) and issue.code == "area_no_overlap")
+                )
                 or _unchanged_purchase_issue(issue, previous, value)
             )
             changed = len(remaining) != len(self._issues)
