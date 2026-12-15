@@ -8,6 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QByteArray
+from PySide6.QtNetwork import QNetworkReply
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -31,14 +32,28 @@ def test_qbytearray_exports_live_buffer() -> None:
 
 
 @pytest.fixture
-def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+def request_paths() -> list[str]:
+    return []
+
+
+@pytest.fixture
+def server(monkeypatch: pytest.MonkeyPatch, request_paths: list[str]) -> Iterator[str]:
+    release = threading.Event()
+
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            if self.path in {"/redirect", "/blocked", "/loop"}:
+            request_paths.append(self.path)
+            if self.path == "/pending":
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"a")
+                release.wait(timeout=5)
+                return
+            redirects = {"/redirect": "/ok", "/blocked": "/outside", "/loop": "/loop"}
+            if self.path in redirects:
                 self.send_response(302)
-                self.send_header(
-                    "Location", {"/redirect": "/ok", "/blocked": "https://bad.invalid/", "/loop": "/loop"}[self.path]
-                )
+                self.send_header("Location", redirects[self.path])
                 self.end_headers()
                 return
             self.send_response(404 if self.path == "/missing" else 200)
@@ -49,9 +64,14 @@ def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as httpd:
         base = f"http://127.0.0.1:{httpd.server_port}"
-        monkeypatch.setattr(
-            network, "validate_url", lambda url: url if url.startswith(base + "/") else validate_url(url)
-        )
+
+        def validate_test_url(url: str) -> str:
+            # Keep the rejected target observable locally even if validation regresses.
+            if url.startswith(base + "/") and url != f"{base}/outside":
+                return url
+            return validate_url(url)
+
+        monkeypatch.setattr(network, "validate_url", validate_test_url)
         monkeypatch.setattr(GlobalConfig, "_cache", GlobalConfig())
         monkeypatch.setenv("no_proxy", "127.0.0.1")
         thread = threading.Thread(target=httpd.serve_forever, args=(0.01,))
@@ -59,12 +79,25 @@ def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
         try:
             yield base
         finally:
+            release.set()
             httpd.shutdown()
             thread.join()
 
 
-@pytest.mark.parametrize("path", ["redirect", "blocked", "loop", "missing", "oversized", "truncated"])
-def test_metadata(server: str, monkeypatch: pytest.MonkeyPatch, path: str) -> None:
+@pytest.mark.parametrize(
+    ("path", "error"),
+    [
+        ("redirect", None),
+        ("blocked", "Invalid or untrusted update URL"),
+        ("loop", "Invalid or excessive update redirect"),
+        ("missing", "404"),
+        ("oversized", "exceeded maximum allowed size"),
+        ("truncated", "RemoteHostClosedError (HTTP 200)"),
+    ],
+)
+def test_metadata(
+    server: str, request_paths: list[str], monkeypatch: pytest.MonkeyPatch, path: str, error: str | None
+) -> None:
     app = QApplication.instance() or QApplication([])
     manager = network.create_manager(app)
     monkeypatch.setattr(network, "MAX_METADATA_BYTES", 6 if path == "oversized" else 7)
@@ -84,12 +117,15 @@ def test_metadata(server: str, monkeypatch: pytest.MonkeyPatch, path: str) -> No
         QTest.qWait(10)
     manager.deleteLater()
     assert len(results) == 1
-    if path == "redirect":
+    if error is None:
         assert results == [b"payloadpayload"]
     else:
         assert isinstance(results[0], UpdateError)
-        if path == "truncated":
-            assert "RemoteHostClosedError (HTTP 200)" in str(results[0])
+        assert error in str(results[0])
+    if path == "blocked":
+        assert request_paths == ["/blocked"]
+    elif path == "loop":
+        assert request_paths == ["/loop"] * 11
 
 
 @pytest.mark.parametrize("cancel", [False, True])
@@ -133,3 +169,39 @@ def test_stream_download(server: str, monkeypatch: pytest.MonkeyPatch, cancel: b
         manager.deleteLater()
     assert not worker.is_alive()
     assert cancelled.is_set() == cancel
+
+
+def test_cancel_active_download(server: str) -> None:
+    app = QApplication.instance() or QApplication([])
+    manager = network.create_manager(app)
+    job = network.Download(manager, f"{server}/pending")
+    received = threading.Event()
+    cancelled = threading.Event()
+
+    def read() -> None:
+        try:
+            for chunk in job.chunks():
+                if chunk == b"a":
+                    received.set()
+        except InterruptedError:
+            cancelled.set()
+
+    worker = threading.Thread(target=read)
+    worker.start()
+    try:
+        for _ in range(200):
+            if received.is_set():
+                break
+            QTest.qWait(10)
+        assert received.is_set()
+        reply = job.reply
+        assert reply is not None
+        assert not reply.isFinished()
+    finally:
+        job.cancel()
+        worker.join(timeout=2)
+        manager.deleteLater()
+    assert reply.isFinished()
+    assert reply.error() == QNetworkReply.NetworkError.OperationCanceledError
+    assert not worker.is_alive()
+    assert cancelled.is_set()
