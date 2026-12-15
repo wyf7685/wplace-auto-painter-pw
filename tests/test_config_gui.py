@@ -4,7 +4,7 @@ import threading
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
-from typing import cast
+from typing import LiteralString, cast
 from uuid import UUID, uuid4
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -312,7 +312,7 @@ def test_purchase_parameters_focus_invalid_child_then_save_zero(
     language: str,
     invalid: str,
     mode_index: int,
-    field: str,
+    field: LiteralString,
 ) -> None:
     app, editor = config_editor
     monkeypatch.setattr(Lang, "_current_language", language)
@@ -490,10 +490,10 @@ def test_charge_errors_focus_field_and_allow_corrected_save(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     language: str,
-    field: str,
+    field: LiteralString,
     invalid: str,
     valid: str,
-    message_key: str,
+    message_key: LiteralString,
 ) -> None:
     app, editor = config_editor
     monkeypatch.setattr(Lang, "_current_language", language)
@@ -671,10 +671,10 @@ def test_validation_error_is_persistent_and_focuses_owning_field(
 def test_model_errors_preserve_drafts_and_allow_corrected_save(
     config_editor: tuple[QApplication, ConfigEditorWidget],
     tmp_path: Path,
-    field: tuple[str, ...],
+    field: FieldPath,
     invalid: str,
     valid: str,
-    message_key: str,
+    message_key: LiteralString,
 ) -> None:
     app, editor = config_editor
     _valid_user(editor, tmp_path)

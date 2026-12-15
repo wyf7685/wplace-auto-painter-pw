@@ -44,7 +44,7 @@ class ConfigForm(QWidget):
             layout = QVBoxLayout(card)
             layout.setContentsMargins(16, 14, 16, 14)
             layout.setSpacing(8)
-            layout.addWidget(StrongBodyLabel(tr("config.group." + group)))
+            layout.addWidget(StrongBodyLabel(tr(f"config.group.{group.value}")))
             fields_layout = QFormLayout()
             self._group_layouts[group] = fields_layout
             fields_layout.setContentsMargins(0, 0, 0, 0)

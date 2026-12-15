@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, LiteralString
 
 type UpdateState = Literal[
     "idle",
@@ -15,7 +15,7 @@ type UpdateState = Literal[
 
 ACTIONABLE_UPDATE_STATES: frozenset[UpdateState] = frozenset({"available", "downloading", "ready", "applying"})
 
-UPDATE_BUTTON_ACTION_MAP: dict[UpdateState, str] = {
+UPDATE_BUTTON_ACTION_MAP: dict[UpdateState, LiteralString] = {
     "idle": "check",
     "unsupported": "open_releases",
     "checking": "checking",

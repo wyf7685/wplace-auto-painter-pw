@@ -1,14 +1,16 @@
 from dataclasses import dataclass
-from typing import TypeForm, cast, get_args, get_origin
+from typing import LiteralString, TypeForm, cast, get_args, get_origin
 
 from pydantic import BaseModel
 lazy from pydantic.fields import FieldInfo
+
+lazy from app.schemas.fields import FieldPath
 
 
 @dataclass(frozen=True, slots=True)
 class ModelField:
     model: type[BaseModel]
-    path: tuple[str, ...]
+    path: FieldPath
     info: FieldInfo
 
 
@@ -32,19 +34,21 @@ class ModelProxy:
 
         annotation: TypeForm | None = self._model
         info: FieldInfo | None = None
+        verified: list[LiteralString] = []
         for part in path:
             if isinstance(annotation, type) and issubclass(annotation, BaseModel):
                 info = annotation.model_fields.get(part)
                 if info is None:
                     raise AttributeError(f"Field {part!r} not found in model {annotation.__name__!r}")
                 annotation = info.annotation
+                verified.append(cast("LiteralString", part))
             elif get_origin(annotation) is list and not part:
                 annotation = get_args(annotation)[0]
             else:
                 raise AttributeError(f"Cannot traverse model field path {path!r}")
         if info is None:
             raise AttributeError(f"Cannot retrieve model field path {path!r}")
-        return ModelField(self._model, tuple(part for part in path if part), info)
+        return ModelField(self._model, tuple(verified), info)
 
 
 def model_proxy[Model: BaseModel](model: type[Model]) -> Model:

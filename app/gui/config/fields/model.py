@@ -1,7 +1,7 @@
 from annotationlib import Format
 from dataclasses import replace
 from types import NoneType
-from typing import Literal, TypeAliasType, cast, get_args, get_origin
+from typing import Literal, LiteralString, TypeAliasType, cast, get_args, get_origin
 
 lazy from pydantic import BaseModel
 lazy from pydantic.fields import FieldInfo
@@ -14,20 +14,24 @@ from .codecs import TEXT_KINDS, draft_value
 from .proxy import ModelField, retrieve_field
 from .spec import FieldSpec
 
+type _LiteralStringSeq = tuple[LiteralString, ...]
+
 
 def _field_is_nullable(info: FieldInfo) -> bool:
     return NoneType in get_args(info.annotation)
 
 
-def _union_model_literals(info: FieldInfo, literal_field: str) -> tuple[str, ...]:
+def _union_model_literals(info: FieldInfo, literal_field: LiteralString) -> _LiteralStringSeq:
     pending: list[object] = [info.annotation]
-    values: list[str] = []
+    values: list[LiteralString] = []
     while pending:
         annotation = pending.pop()
         if isinstance(annotation, TypeAliasType):
             pending.append(annotation.evaluate_value(Format.VALUE))
         elif isinstance(annotation, type) and issubclass(annotation, BaseModel):
-            values.extend(get_args(annotation.model_fields[literal_field].annotation))
+            field_annotation = annotation.model_fields[literal_field].annotation
+            if get_origin(field_annotation) is Literal:
+                values.extend(cast("_LiteralStringSeq", get_args(field_annotation)))
         else:
             pending.extend(reversed(get_args(annotation)))
     return tuple(values)
@@ -89,10 +93,11 @@ def model_field(selector: object) -> FieldSpec:
 
     metadata = _field_metadata(reference)
     kind = cast("FieldKind", metadata.kind)
-    choice_labels = choices = metadata.choices
+    choices: _LiteralStringSeq = metadata.choices
+    choice_labels: _LiteralStringSeq = choices
     if kind in {FieldKind.ENUM, FieldKind.PURCHASE}:
         if kind == FieldKind.ENUM:
-            choices = get_args(reference.info.annotation)
+            choices = cast("_LiteralStringSeq", get_args(reference.info.annotation))
         else:
             choices = ("none", *_union_model_literals(reference.info, "type"))
         choice_labels = tuple(f"config.choice.{reference.path[-1]}.{choice.lower()}" for choice in choices)

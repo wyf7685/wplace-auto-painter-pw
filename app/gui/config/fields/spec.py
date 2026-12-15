@@ -1,6 +1,6 @@
 from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Literal, LiteralString
 
 from app.i18n import field_text_key
 from app.schemas.fields import FieldKind, FieldPath, RawValue
@@ -23,8 +23,8 @@ class FieldSpec:
     path: FieldPath
     kind: FieldKind
     scope: Literal["global", "user"]
-    choices: tuple[str, ...] = ()
-    choice_labels: tuple[str, ...] = ()
+    choices: tuple[LiteralString, ...] = ()
+    choice_labels: tuple[LiteralString, ...] = ()
     persisted: bool = True
     nullable: bool = False
     required: bool = False
@@ -35,19 +35,19 @@ class FieldSpec:
     def translation_path(self) -> FieldPath:
         return ("users", *self.path) if self.scope == "user" else self.path
 
-    def text_key(self, part: Literal["label", "help", "placeholder"], *child_path: str) -> str:
+    def text_key(self, part: Literal["label", "help", "placeholder"], *child_path: LiteralString) -> LiteralString:
         return field_text_key((*self.translation_path, *child_path), part)
 
     @property
-    def label_key(self) -> str:
+    def label_key(self) -> LiteralString:
         return self.text_key("label")
 
     @property
-    def help_key(self) -> str:
+    def help_key(self) -> LiteralString:
         return self.text_key("help")
 
     @property
-    def placeholder_key(self) -> str:
+    def placeholder_key(self) -> LiteralString:
         return self.text_key("placeholder")
 
     @property

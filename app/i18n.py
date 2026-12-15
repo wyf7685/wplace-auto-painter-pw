@@ -1,8 +1,9 @@
-from typing import ClassVar, Final, Literal, get_args
+from typing import ClassVar, Final, Literal, LiteralString, get_args
 lazy import json
 lazy from collections.abc import Mapping
 
 lazy from app.const import assets
+lazy from app.schemas.fields import FieldPath
 
 type LanguageCode = Literal["zh_CN", "en_US"]
 type Translations = Mapping[str, str]
@@ -24,7 +25,7 @@ def _load_language(language: LanguageCode) -> Translations:
     return {key: value for key, value in loaded.items() if isinstance(key, str) and isinstance(value, str)}
 
 
-def field_text_key(path: tuple[str, ...], part: Literal["label", "help", "placeholder"]) -> str:
+def field_text_key(path: FieldPath, part: Literal["label", "help", "placeholder"]) -> LiteralString:
     """Use canonical config paths, without list indices, for field text."""
     return f"config.fields.{'.'.join(path)}.{part}"
 
@@ -63,14 +64,14 @@ class Lang:
         self._current_language = target
         return self._current_language
 
-    def has_translation(self, key: str) -> bool:
+    def has_translation(self, key: LiteralString) -> bool:
         """Use the same language fallback as translate(), without returning the key."""
         return bool(
             self._get_translations(self._current_language).get(key)
             or self._get_translations(_DEFAULT_LANGUAGE).get(key)
         )
 
-    def translate(self, key: str, **kwargs: object) -> str:
+    def translate(self, key: LiteralString, **kwargs: object) -> str:
         text = self._ensure_key(key)
         if not kwargs:
             return text

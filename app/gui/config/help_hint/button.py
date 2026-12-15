@@ -1,5 +1,5 @@
 from math import ceil
-from typing import ClassVar, override
+from typing import ClassVar, LiteralString, override
 
 from PySide6.QtCore import QObject
 from PySide6.QtWidgets import QAbstractButton
@@ -57,7 +57,9 @@ class HelpHintButton(QAbstractButton):
     _filter: ClassVar[_OutsideClickFilter | None] = None
     _open_generation: ClassVar[int] = 0
 
-    def __init__(self, help_key: str, parent: QWidget | None = None, *, label: BodyLabel | None = None) -> None:
+    def __init__(
+        self, help_key: LiteralString, parent: QWidget | None = None, *, label: BodyLabel | None = None
+    ) -> None:
         super().__init__(parent)
         self.help_key = help_key
         self._pointer_inside = False
