@@ -19,7 +19,7 @@ def display_text(value: RawValue) -> str:
 
 def _populate_combo(combo: ComboBox, spec: FieldSpec, current: str) -> list[str]:
     combo.clear()
-    choices = list(spec.choices)
+    choices: list[str] = list(spec.choices)
     combo.addItems([tr(key) for key in spec.choice_labels])
     if current not in choices:
         choices.append(current)
@@ -160,7 +160,7 @@ class PurchaseAdapter(FieldAdapter):
         layout.addRow(self.mode)
         layout.addRow(self.target_label, self.target)
         layout.addRow(self.retain_label, self.retain)
-        self._choice_values = list(spec.choices)
+        self._choice_values: list[str] = list(spec.choices)
         self.mode.addItems([tr(key) for key in spec.choice_labels])
         self.mode.currentIndexChanged.connect(self._purchase_changed)
         self.target.textChanged.connect(self._purchase_changed)
@@ -198,7 +198,7 @@ class PurchaseAdapter(FieldAdapter):
             widget.setVisible(choice in {"max_charges", "charges"})
 
     def _purchase_changed(self) -> None:
-        index = self.mode.currentIndex()
+        index: int = self.mode.currentIndex()
         if self._loading or not 0 <= index < len(self._choice_values):
             return
         choice = self._choice_values[index]

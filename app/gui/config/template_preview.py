@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import override
+from typing import LiteralString, override
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal, Slot
 from PySide6.QtGui import QImage, QPixmap
@@ -119,7 +119,7 @@ class TemplatePreview(QWidget):
         QThreadPool.globalInstance().start(task)
 
     @Slot(int, object, str)
-    def _display(self, generation: int, image: QImage | None, error_key: str) -> None:
+    def _display(self, generation: int, image: QImage | None, error_key: LiteralString) -> None:
         self._running = False
         if self._pending:
             self._pending = False

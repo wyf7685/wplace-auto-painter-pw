@@ -1,3 +1,5 @@
+lazy from typing import LiteralString
+
 from PySide6.QtWidgets import QWidget
 from qfluentwidgets import BodyLabel
 lazy from PySide6.QtCore import Qt
@@ -11,7 +13,7 @@ from .button import HelpHintButton
 class HelpFieldLabel(QWidget):
     """Field name and help icon share a line box and align by visible glyph bounds."""
 
-    def __init__(self, title_key: str, help_key: str, parent: QWidget | None = None) -> None:
+    def __init__(self, title_key: LiteralString, help_key: LiteralString, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)

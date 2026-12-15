@@ -1,7 +1,8 @@
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import LiteralString
 
-type FieldPath = tuple[str, ...]
+type FieldPath = tuple[LiteralString, ...]
 type RawValue = str | int | float | bool | list[RawValue] | dict[str, RawValue] | None
 
 DRAFT_DEFAULT_UNSET = sentinel("DRAFT_DEFAULT_UNSET")
@@ -27,5 +28,5 @@ class FieldKind(StrEnum):
 class FieldMetadata:
     kind: FieldKind | None = None
     draft_default: RawValue | DRAFT_DEFAULT_UNSET = DRAFT_DEFAULT_UNSET
-    choices: tuple[str, ...] = ()
+    choices: tuple[LiteralString, ...] = ()
     trim: bool = True

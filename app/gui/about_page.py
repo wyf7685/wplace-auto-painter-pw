@@ -1,4 +1,5 @@
 lazy from collections.abc import Callable
+lazy from typing import LiteralString
 
 from qfluentwidgets import SmoothScrollArea
 lazy from PySide6.QtCore import Qt
@@ -45,7 +46,7 @@ class AboutPage(SmoothScrollArea):
         super().__init__(parent)
         self._on_update = on_update
         self._on_show_release_notes = on_show_release_notes
-        self._download_content: tuple[str, str, str] | None = None
+        self._download_content: tuple[LiteralString, str, str] | None = None
         self.setObjectName("AboutPage")
         self.setWidgetResizable(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
