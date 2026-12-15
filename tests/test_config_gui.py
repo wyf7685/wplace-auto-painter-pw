@@ -668,6 +668,7 @@ def test_negative_area_reports_origin_error(
     monkeypatch.setattr(Lang, "_current_language", language)
     _valid_user(editor, tmp_path)
     editor.user_detail_card.set_value(("selected_area",), "-1,0,10,10")
+    assert editor.user_detail_card.preview.image.text() == tr("config.validation.selected_area_origin")
     result = _save(editor)
     assert result.error == tr("config.validation.selected_area_origin")
     assert not editor.users_file.exists()
@@ -866,7 +867,9 @@ def test_save_summarizes_errors_and_keeps_detail_on_focused_field(
     ("field", "invalid", "valid", "message_key"),
     [
         (("credentials", "token"), " \t ", "redacted-test-token", "config.validation.token_empty"),
-        (("template", "coords"), "2048,0,0,0", "1,2,3,4", "config.validation.template_coords_invalid"),
+        (("template", "coords"), "2048,0,0,0", "1,2,3,4", "config.validation.coords_tile"),
+        (("template", "coords"), "1,2,1000,0", "1,2,3,4", "config.validation.coords_pixel"),
+        (("template", "coords"), "1,2,3", "1,2,3,4", "config.validation.coords_format"),
     ],
 )
 def test_model_errors_preserve_drafts_and_allow_corrected_save(

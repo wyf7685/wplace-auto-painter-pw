@@ -177,9 +177,10 @@ def to_config(spec: FieldSpec, raw: RawValue) -> RawValue:
         case FieldKind.AREA:
             return _parse_area(raw)
         case FieldKind.COLORS:
-            if not isinstance(raw, list) or any(not isinstance(color, str) for color in raw):
-                raise ValueError("Expected a list of color names")
-            return deepcopy(raw)
+            if not isinstance(raw, list):
+                raise ValueError("Expected a list of color names")  # noqa: TRY004
+            # Delegate item validation to the model to retain each invalid index.
+            return raw
         case FieldKind.PURCHASE:
             return _purchase_config(raw)
         case _:

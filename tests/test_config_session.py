@@ -5,8 +5,9 @@ from typing import LiteralString
 import pytest
 
 import app.config as config_module
+from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, USER_FIELD_BY_PATH
 from app.gui.config.session import ConfigEditSession
-from app.gui.config.validation import validate_globals, validate_users
+from app.gui.config.validation import validate_field, validate_globals, validate_users
 from app.i18n import Lang, tr
 from app.schemas import PurchaseChargeConfig, PurchaseMaxChargeConfig, WplaceCredentials
 from app.schemas.fields import FieldPath, RawValue
@@ -299,6 +300,76 @@ def test_empty_token_is_rejected_without_token_content_in_issues() -> None:
     assert not result.success
     assert [(issue.user_key, issue.path) for issue in result.issues] == [("user-1", ("credentials", "token"))]
     assert all("clearance-value" not in issue.message for issue in result.issues)
+
+
+@pytest.mark.parametrize("language", ["zh_CN", "en_US"])
+@pytest.mark.parametrize(
+    ("path", "value", "reason"),
+    [
+        (("browser",), "other", "unknown_choice"),
+        (("language",), "other", "unknown_choice"),
+        (("log_level",), "other", "unknown_choice"),
+        (("check_update",), 0, "boolean_required"),
+        (("disable_notifications",), "false", "boolean_required"),
+        (("paint_input_mode",), "other", "unknown_choice"),
+        (("auto_purchase",), {"type": "other"}, "unknown_choice"),
+        (("credentials", "token"), {"value": "private-value"}, "text_required"),
+        (("credentials", "cf_clearance"), ["private-value"], "optional_text"),
+        (("template", "alias"), 42, "optional_text"),
+        (("template", "coords"), "", "template_coords_empty"),
+        (("template", "coords"), "  ", "template_coords_empty"),
+        (("template", "coords"), "1,2", "coords_format"),
+        (("template", "coords"), "0,-1,0,0", "coords_tile"),
+        (("template", "coords"), "0,0,0,1000", "coords_pixel"),
+        (("selected_area",), "1,2,", "selected_area_format"),
+        (("selected_area",), "-1,2,3,4", "selected_area_origin"),
+        (("selected_area",), "0,0,4,0", "selected_area_size"),
+        (("preferred_colors",), "other", "colors_list"),
+    ],
+)
+def test_loaded_and_blurred_field_feedback(
+    monkeypatch: pytest.MonkeyPatch, language: str, path: FieldPath, value: RawValue, reason: LiteralString
+) -> None:
+    monkeypatch.setattr(Lang, "_current_language", language)
+    if path in GLOBAL_FIELD_BY_PATH:
+        spec = GLOBAL_FIELD_BY_PATH[path]
+        key = None
+        raw: dict[str, RawValue] = {path[0]: value}
+    else:
+        spec = USER_FIELD_BY_PATH[path]
+        key = "user-1"
+        user = _user("sample")
+        if len(path) == 1:
+            user[path[0]] = value
+        else:
+            parent = user[path[0]]
+            assert isinstance(parent, dict)
+            parent[path[1]] = value
+        raw = _raw(user)
+    session = ConfigEditSession(raw)
+    issues = validate_globals(session).issues if key is None else validate_users(session).issues
+    (issue,) = issues
+    assert issue.path == path
+    message_key = f"config.validation.{reason}"
+    assert issue.message == tr(message_key, field=tr(spec.label_key))
+    assert issue.message != message_key
+    assert "private-value" not in issue.message
+    assert validate_field(session, key, path, ()) == issues
+    assert not session.has_unsaved_changes()
+
+
+@pytest.mark.parametrize("language", ["zh_CN", "en_US"])
+def test_bad_colors_report_one_based_positions(monkeypatch: pytest.MonkeyPatch, language: str) -> None:
+    monkeypatch.setattr(Lang, "_current_language", language)
+    user = _user("sample")
+    path: FieldPath = ("preferred_colors",)
+    user["preferred_colors"] = [USER_FIELD_BY_PATH[path].choices[0], "unknown-color", 42]
+    session = ConfigEditSession(_raw(user))
+    issues = validate_users(session).issues
+    assert [(issue.path, issue.message) for issue in issues] == [
+        (path, tr("config.validation.color_invalid", index=index)) for index in (2, 3)
+    ]
+    assert validate_field(session, "user-1", path, ()) == issues
 
 
 def test_invalid_token_payload_is_not_echoed() -> None:

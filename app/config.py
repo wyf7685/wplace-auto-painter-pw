@@ -91,7 +91,11 @@ class UsersConfig(BaseModel):
     def validate_users(self) -> UsersConfig:
         duplicates = {id for id, cnt in Counter(u.identifier for u in self.users).items() if cnt > 1}
         if duplicates:
-            raise ValueError(f"duplicate user identifier(s): {', '.join(sorted(duplicates))}")
+            raise PydanticCustomError(
+                "identifier_duplicate",
+                "duplicate user identifier(s): {names}",
+                {"names": ", ".join(sorted(duplicates))},
+            )
 
         return self
 

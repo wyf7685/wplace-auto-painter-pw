@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, LiteralString
 
 from pydantic import ValidationError
+from pydantic_core import PydanticCustomError
 
 from app.config import GlobalConfig, UsersConfig
 from app.i18n import tr
@@ -53,25 +54,18 @@ def _field_for_location(specs: Iterable[FieldSpec], location: tuple[Any, ...]) -
     return max(candidates, key=lambda spec: len(spec.path), default=None)
 
 
-def _decode_message(spec: FieldSpec, raw: RawValue) -> str:
-    if spec.path == ("identifier",) and isinstance(raw, str) and not raw.strip():
-        return tr("config.validation.identifier_empty")
-    if spec.path == ("credentials", "token") and isinstance(raw, str) and not raw.strip():
-        return tr("config.validation.token_empty")
-    if spec.path == ("template", "file_id") and isinstance(raw, str) and not raw.strip():
-        return tr("config.validation.template_file_id_empty")
-    if spec.kind in {FieldKind.INT, FieldKind.OPTIONAL_INT}:
-        return tr("config.validation.integer_required", field=tr(spec.label_key))
-    if spec.kind == FieldKind.COORDS:
-        if isinstance(raw, str) and not raw.strip():
-            return tr("config.validation.template_coords_empty")
-        return tr("config.validation.template_coords_invalid")
-    if spec.kind == FieldKind.AREA:
-        return tr("config.validation.selected_area_format")
-    return tr("config.validation.invalid_value", detail=tr(spec.label_key))
-
-
-_PROXY_MESSAGES: dict[str, LiteralString] = {
+_ERROR_MESSAGES: dict[str, LiteralString] = {
+    "token_empty": "config.validation.token_empty",
+    "identifier_empty": "config.validation.identifier_empty",
+    "template_empty": "config.validation.template_file_id_empty",
+    "template_invalid": "config.validation.template_file_id_invalid",
+    "coords_empty": "config.validation.template_coords_empty",
+    "coords_format": "config.validation.coords_format",
+    "coords_tile": "config.validation.coords_tile",
+    "coords_pixel": "config.validation.coords_pixel",
+    "area_origin": "config.validation.selected_area_origin",
+    "area_size": "config.validation.selected_area_size",
+    "charges_order": "config.validation.max_charges_too_low",
     "proxy_https": "config.validation.proxy_https",
     "proxy_scheme": "config.validation.proxy_scheme",
     "proxy_host": "config.validation.proxy_host",
@@ -82,37 +76,40 @@ _PROXY_MESSAGES: dict[str, LiteralString] = {
 }
 
 
-def _model_message(spec: FieldSpec, message: str, path: FieldPath, error_type: str) -> str:
-    if spec.path == ("proxy",) and (proxy_key := _PROXY_MESSAGES.get(error_type)):
-        return tr(proxy_key)
-    if spec.path == ("identifier",) and "identifier cannot be empty" in message.lower():
-        return tr("config.validation.identifier_empty")
-    if spec.path in {("min_paint_charges",), ("max_paint_charges",)}:
-        if error_type == "greater_than":
-            return tr("config.validation.positive_integer", field=tr(spec.label_key))
-        if spec.path == ("max_paint_charges",) and error_type == "value_error":
-            return tr("config.validation.max_charges_too_low")
+def area_error_message(error_type: str) -> str:
+    return tr(_ERROR_MESSAGES.get(error_type, "config.validation.selected_area_format"))
+
+
+def _decode_message(spec: FieldSpec, error: TypeError | ValueError) -> str:
+    if isinstance(error, PydanticCustomError) and (key := _ERROR_MESSAGES.get(error.type)):
+        return tr(key)
+    if spec.path == ("template", "file_id"):
+        return tr("config.validation.template_file_id_invalid")
+    if spec.kind == FieldKind.COORDS:
+        return tr("config.validation.coords_format")
+    if spec.kind == FieldKind.AREA:
+        return tr("config.validation.selected_area_format")
+    if spec.kind == FieldKind.COLORS:
+        return tr("config.validation.colors_list")
+    if spec.kind == FieldKind.BOOL:
+        return tr("config.validation.boolean_required")
+    label = tr(spec.label_key)
+    if spec.kind in {FieldKind.ENUM, FieldKind.PURCHASE}:
+        return tr("config.validation.unknown_choice", field=label)
+    if spec.kind in {FieldKind.INT, FieldKind.OPTIONAL_INT}:
+        return tr("config.validation.integer_required", field=label)
+    return tr("config.validation.optional_text" if spec.nullable else "config.validation.text_required", field=label)
+
+
+def _model_message(spec: FieldSpec, path: FieldPath, error_type: str) -> str:
+    if (key := _ERROR_MESSAGES.get(error_type)) is not None:
+        return tr(key)
+    if error_type == "greater_than" and spec.path in _CHARGE_PATHS:
+        return tr("config.validation.positive_integer", field=tr(spec.label_key))
     if spec.kind == FieldKind.PURCHASE and len(path) > len(spec.path):
         label = tr(spec.text_key("label", path[-1]))
         key = "nonnegative_integer" if error_type == "greater_than_equal" else "integer_required"
         return tr("config.validation." + key, field=label)
-    if spec.path == ("credentials", "token"):
-        if "empty" in message.lower():
-            return tr("config.validation.token_empty")
-        return tr("config.validation.invalid_value", detail=tr(spec.label_key))
-    if spec.path == ("template", "file_id"):
-        if "empty" in message.lower():
-            return tr("config.validation.template_file_id_empty")
-        return tr("config.validation.template_file_id_invalid")
-    if spec.kind == FieldKind.COORDS:
-        return tr("config.validation.template_coords_invalid")
-    if spec.kind == FieldKind.AREA:
-        lowered = message.lower()
-        if "x/y" in lowered:
-            return tr("config.validation.selected_area_origin")
-        if "width/height" in lowered or "width" in lowered or "height" in lowered:
-            return tr("config.validation.selected_area_size")
-        return tr("config.validation.selected_area_format")
     return tr("config.validation.invalid_value", detail=tr(spec.label_key))
 
 
@@ -141,7 +138,7 @@ def _append_model_issues(
 ) -> None:
     for error_item in error.errors(include_url=False, include_context=False, include_input=False):
         location = tuple(error_item.get("loc", ()))
-        message = str(error_item.get("msg") or tr("config.validation.invalid_value", detail=""))
+        error_type = error_item["type"]
         user_key: str | None = None
         relative: tuple[str, ...] = ()
         specs = GLOBAL_FIELD_BY_PATH.values()
@@ -162,13 +159,15 @@ def _append_model_issues(
             path = (*spec.path, relative[-1])
         if (user_key, spec.path if spec is not None else path) in conversion_failures:
             continue
-        if duplicate_identifiers_found and not location and "duplicate user identifier" in message.lower():
+        if duplicate_identifiers_found and not location and error_type == "identifier_duplicate":
             continue
 
         if spec is None:
             friendly_message = tr("config.save.validation_failed")
+        elif spec.kind == FieldKind.COLORS and isinstance(location[-1], int):
+            friendly_message = tr("config.validation.color_invalid", index=location[-1] + 1)
         else:
-            friendly_message = _model_message(spec, message, path, str(error_item.get("type", "")))
+            friendly_message = _model_message(spec, path, error_type)
         issues.append(ValidationIssue(user_key=user_key, path=_editable_path(path), message=friendly_message))
 
 
@@ -203,15 +202,9 @@ def _validate_globals(
         raw = session.globals.get(spec.path, spec.default)
         try:
             value = spec.to_config(raw)
-        except TypeError, ValueError:
+        except (TypeError, ValueError) as error:
             conversion_failures.add((None, spec.path))
-            issues.append(
-                ValidationIssue(
-                    user_key=None,
-                    path=spec.path,
-                    message=tr("config.validation.invalid_value", detail=tr(spec.label_key)),
-                )
-            )
+            issues.append(ValidationIssue(None, spec.path, _decode_message(spec, error)))
             value = _fallback(spec)
         _set_path(config_payload, spec.path, value)
 
@@ -244,9 +237,9 @@ def _validate_users(
                     message = tr("config.validation.integer_required", field=tr(spec.text_key("label", name)))
                     issues.append(ValidationIssue(user.key, (*spec.path, name), message))
                 value = error.decoded
-            except TypeError, ValueError:
+            except (TypeError, ValueError) as error:
                 conversion_failures.add((user.key, spec.path))
-                issues.append(ValidationIssue(user.key, _editable_path(spec.path), _decode_message(spec, raw)))
+                issues.append(ValidationIssue(user.key, _editable_path(spec.path), _decode_message(spec, error)))
                 value = _fallback(spec, index)
 
             if spec.persisted:
