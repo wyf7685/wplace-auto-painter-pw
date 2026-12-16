@@ -2,7 +2,6 @@ lazy from .ansi_image import draw_ansi
 lazy from .color import parse_rgb_str
 lazy from .func import (
     PerfLog,
-    SecretStrEncoder,
     flatten_exception_group,
     is_token_expired,
     logger_wrapper,

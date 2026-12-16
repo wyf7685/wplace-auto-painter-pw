@@ -1,6 +1,15 @@
 lazy from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationInfo, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    FieldSerializationInfo,
+    SecretStr,
+    ValidationInfo,
+    field_serializer,
+    field_validator,
+)
 lazy from bot7685_ext.wplace.consts import ALL_COLORS, COLORS_ID, ColorName
 lazy from playwright._impl._api_structures import SetCookieParam
 
@@ -21,6 +30,9 @@ def _construct_pw_cookie(name: str, value: str) -> SetCookieParam:
     }
 
 
+CREDENTIALS_STORAGE_CONTEXT = sentinel("credentials_storage_context")
+
+
 class WplaceCredentials(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
 
@@ -37,6 +49,14 @@ class WplaceCredentials(BaseModel):
         if not value.get_secret_value().strip():
             raise ValidationErrorCode.TOKEN_EMPTY.error()
         return value
+
+    @field_serializer("token", "cf_clearance")
+    def dump_credentials(self, value: SecretStr | None, info: FieldSerializationInfo) -> str | None:
+        if value is None:
+            return None
+        if info.context is CREDENTIALS_STORAGE_CONTEXT:
+            return value.get_secret_value()
+        return str(value)
 
     def to_pw_cookies(self) -> list[SetCookieParam]:
         cookies: list[SetCookieParam] = [_construct_pw_cookie("j", self.token.get_secret_value())]

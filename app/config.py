@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from app.schemas import UserConfig
 from app.schemas.errors import ValidationErrorCode
-from app.schemas.user import WplaceCredentials
+from app.schemas.user import CREDENTIALS_STORAGE_CONTEXT, WplaceCredentials
 lazy from app.config_storage import read_document, write_document
 lazy from app.const import GLOBAL_CONFIG_FILE, GLOBAL_SCHEMA_FILE, TEMPLATES_DIR, USERS_CONFIG_FILE, USERS_SCHEMA_FILE
 lazy from app.exception import ConfigParseFailed, NoUsersConfigured, UserTemplateInvalid
@@ -114,7 +114,7 @@ class UsersConfig(BaseModel):
     def save(self, *, path: Path | None = None) -> None:
         target = USERS_CONFIG_FILE if path is None else path
         with users_lock:
-            document = {"$schema": USERS_SCHEMA_FILE.name} | self.model_dump()
+            document = {"$schema": USERS_SCHEMA_FILE.name} | self.model_dump(context=CREDENTIALS_STORAGE_CONTEXT)
             self.commit_document(target, document)
 
     def commit_document(self, path: Path, document: dict[str, Any]) -> None:
@@ -145,7 +145,7 @@ class UsersConfig(BaseModel):
                 if user.credentials != expected:
                     return False
                 # Copy only the changed path; keep unknown fields and publish after replace succeeds.
-                values = credentials.model_dump()
+                values = credentials.model_dump(context=CREDENTIALS_STORAGE_CONTEXT)
                 validated = WplaceCredentials.model_validate(values)
                 users = latest.users.copy()
                 users[index] = user.model_copy(update={"credentials": validated})

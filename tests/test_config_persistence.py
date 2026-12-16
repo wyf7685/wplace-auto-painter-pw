@@ -894,6 +894,29 @@ def test_partial_save_retries_only_settings(tmp_path: Path) -> None:
     assert json.loads((tmp_path / "global.json").read_bytes())["language"] == "en_US"
 
 
+@pytest.mark.parametrize("clearance", [None, " clearance-value "])
+def test_only_storage_dumps_reveal_credentials(tmp_path: Path, clearance: str | None) -> None:
+    from app.schemas import WplaceCredentials
+
+    config = validate_users(_session(file_id=str(uuid4()))).config
+    assert config is not None
+    raw = {"token": " cookie-value ", "cf_clearance": clearance}
+    credentials = WplaceCredentials.model_validate(raw)
+    config.users[0].credentials = credentials
+    path = tmp_path / "users.json"
+    config.save(path=path)
+
+    saved = path.read_bytes()
+    assert json.loads(saved)["users"][0]["credentials"] == raw
+    assert UsersConfig.model_validate_json(saved).users[0].credentials == credentials
+    masked = {"token": "**********", "cf_clearance": None if clearance is None else "**********"}
+    for context in (None, {"unrelated": True}):
+        assert credentials.model_dump(context=context) == masked
+        assert json.loads(credentials.model_dump_json(context=context)) == masked
+        assert config.model_dump(context=context)["users"][0]["credentials"] == masked
+        assert json.loads(config.model_dump_json(context=context))["users"][0]["credentials"] == masked
+
+
 def test_runtime_save_uses_refreshed_credentials_until_stopped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.schemas import WplaceCredentials
 
@@ -937,9 +960,12 @@ def test_refresh_preserves_unknown_fields_and_only_publishes_successful_writes(
     config.save(path=tmp_path / "seed.json")
     document = json.loads((tmp_path / "seed.json").read_bytes())
     document["users"][0]["credentials"]["extension"] = 42
+    other = document["users"][0] | {"identifier": "other", "credentials": {"token": "other-token"}}
+    document["users"].append(other)
     users.write_text(json.dumps(document), encoding="utf-8")
     original = UsersConfig.load().users[0].credentials
-    updated = WplaceCredentials.model_validate({"token": "updated"})
+    refreshed = {"token": "updated", "cf_clearance": "updated-clearance"}
+    updated = WplaceCredentials.model_validate(refreshed)
 
     def fail_write(*_args: object) -> None:
         raise PermissionError("locked")
@@ -949,10 +975,12 @@ def test_refresh_preserves_unknown_fields_and_only_publishes_successful_writes(
         with pytest.raises(PermissionError, match="locked"):
             UsersConfig.update_credentials("persist-user", updated, expected=original)
     assert UsersConfig.load().users[0].credentials == original
+    assert json.loads(users.read_bytes()) == document
+    assert updated.model_dump() == {"token": "**********", "cf_clearance": "**********"}
     assert UsersConfig.update_credentials("persist-user", updated, expected=original)
-    saved = json.loads(users.read_bytes())["users"][0]["credentials"]
-    assert saved["extension"] == 42
-    assert saved["token"] == updated.token.get_secret_value()
+    saved, unchanged = json.loads(users.read_bytes())["users"]
+    assert saved["credentials"] == refreshed | {"extension": 42}
+    assert unchanged == other
 
 
 def test_large_legacy_template_can_migrate_and_start(tmp_path: Path) -> None:

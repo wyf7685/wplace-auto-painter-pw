@@ -8,7 +8,6 @@ lazy import tempfile
 lazy from pathlib import Path
 
 lazy from app.const import GLOBAL_CONFIG_FILE, GLOBAL_SCHEMA_FILE, USERS_CONFIG_FILE, USERS_SCHEMA_FILE
-lazy from app.utils.func import SecretStrEncoder
 
 
 def read_document(path: Path) -> dict[str, Any]:
@@ -38,7 +37,7 @@ def write_temp_bytes(directory: Path, *, prefix: str, suffix: str, data: bytes, 
 
 
 def write_document(target: Path, document: dict[str, Any]) -> None:
-    payload = json.dumps(document, indent=2, ensure_ascii=False, cls=SecretStrEncoder).encode("utf-8")
+    payload = json.dumps(document, indent=2, ensure_ascii=False).encode("utf-8")
     temporary = write_temp_bytes(target.parent, prefix=f".{target.name}.", suffix=".tmp", data=payload, fsync=True)
     try:
         temporary.replace(target)

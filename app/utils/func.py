@@ -1,6 +1,5 @@
 import inspect
 import re
-from json import JSONEncoder
 from typing import TYPE_CHECKING, Any, Literal, NotRequired, Self, TypedDict, cast, overload
 lazy import base64
 lazy import datetime as dt
@@ -12,7 +11,7 @@ lazy import time
 lazy import types
 lazy from collections.abc import Callable, Coroutine, Generator
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 lazy import anyio
 
 from app.log import escape_tag, logger
@@ -226,13 +225,6 @@ def is_token_expired(token: str, ahead_secs: int = 60) -> bool:
         return (payload.expires_at - dt.datetime.now(dt.UTC)).total_seconds() < ahead_secs
     except Exception:
         return True
-
-
-class SecretStrEncoder(JSONEncoder):
-    def default(self, o: Any) -> Any:
-        if isinstance(o, SecretStr):
-            return o.get_secret_value()
-        return super().default(o)
 
 
 type _ValidLogLevel = Literal["TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"]
