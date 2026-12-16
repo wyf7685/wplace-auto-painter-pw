@@ -6,9 +6,9 @@ from PySide6.QtCore import QObject, QUrl, Signal, Slot
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
 lazy from app.config import GlobalConfig
-lazy from app.gui.proxy import network_proxy
-lazy from app.update.model import UpdateError
-lazy from app.update.release import API_VERSION, MAX_METADATA_BYTES, ReleaseWorkflow, validate_url
+lazy from app.update import API_VERSION, MAX_METADATA_BYTES, ReleaseWorkflow, UpdateError, validate_url
+
+lazy from ..proxy import network_proxy
 
 DOWNLOAD_BUFFER_SIZE = 1024 * 1024
 

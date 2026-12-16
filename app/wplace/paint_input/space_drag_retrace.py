@@ -4,10 +4,10 @@ from collections.abc import Iterable
 import anyio.to_thread
 
 lazy from app.utils.func import LoggerWrapper
-lazy from app.wplace.page import WplacePage
-lazy from app.wplace.page.panel import PaintPanel
 
 from .common import SPACE_DRAG_MAX_RADIUS, Pixel, paint_strokes
+lazy from ..page import WplacePage
+lazy from ..page.panel import PaintPanel
 
 _SPACE_DRAG_NEIGHBORS = tuple((dx, dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if dx or dy)
 

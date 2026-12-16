@@ -1,8 +1,8 @@
 lazy from app.utils.func import LoggerWrapper
-lazy from app.wplace.page import WplacePage
-lazy from app.wplace.page.panel import PaintPanel
 
 from .common import switch_color, take_short_break
+lazy from ..page import WplacePage
+lazy from ..page.panel import PaintPanel
 lazy from .common import Pixel
 
 

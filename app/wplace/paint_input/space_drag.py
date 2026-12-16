@@ -1,10 +1,10 @@
 from collections.abc import Iterable
 
 lazy from app.utils.func import LoggerWrapper
-lazy from app.wplace.page import WplacePage
-lazy from app.wplace.page.panel import PaintPanel
 
 from .common import SPACE_DRAG_MAX_RADIUS, Pixel, paint_strokes
+lazy from ..page import WplacePage
+lazy from ..page.panel import PaintPanel
 
 
 def plan_space_drag_strokes(pixels: Iterable[Pixel], max_radius: int = SPACE_DRAG_MAX_RADIUS) -> list[list[Pixel]]:

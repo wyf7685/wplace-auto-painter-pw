@@ -19,8 +19,8 @@ lazy from app.i18n import tr
 lazy from app.log import escape_tag
 lazy from app.schemas import UserConfig, WplaceCredentials, WplaceUserInfo
 lazy from app.utils import logger_wrapper, toast
-lazy from app.wplace.script_data import ScriptData
 
+lazy from ..script_data import ScriptData
 lazy from .page import WplacePage
 
 

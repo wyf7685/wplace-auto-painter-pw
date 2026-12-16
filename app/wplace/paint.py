@@ -20,13 +20,14 @@ lazy from app.exception import (
 )
 lazy from app.schemas import TemplateConfig, WplacePixelCoords, WplaceUserInfo
 lazy from app.utils import Highlight, draw_ansi, flatten_exception_group, is_token_expired, logger_wrapper
-lazy from app.wplace.page import CANVAS_ZOOM, UserContext
-lazy from app.wplace.paint_input import PAINT_INPUT_HANDLERS
-lazy from app.wplace.paint_input.common import Pixel
-lazy from app.wplace.purchase import process_purchase
-lazy from app.wplace.resolver import resolve_js
-lazy from app.wplace.script_data import ResolvedJs, ScriptData, ScriptLocation
-lazy from app.wplace.template import calc_template_diff
+
+lazy from .page import CANVAS_ZOOM, UserContext
+lazy from .paint_input import PAINT_INPUT_HANDLERS
+lazy from .paint_input.common import Pixel
+lazy from .purchase import process_purchase
+lazy from .resolver import resolve_js
+lazy from .script_data import ResolvedJs, ScriptData, ScriptLocation
+lazy from .template import calc_template_diff
 
 logger = logger.opt(colors=True)
 

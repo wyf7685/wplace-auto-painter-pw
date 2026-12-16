@@ -1,1 +1,3 @@
-from .application import run_gui as run_gui
+from .application import run_gui
+
+__all__ = ["run_gui"]

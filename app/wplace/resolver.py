@@ -25,7 +25,8 @@ lazy from app.config_storage import write_document
 lazy from app.exception import ResolveTemporarilyUnavailable
 lazy from app.log import escape_tag, logger
 lazy from app.proxy import proxy_url
-lazy from app.wplace.script_data import ModuleReference, ResolvedJs, ScriptModules
+
+lazy from .script_data import ModuleReference, ResolvedJs, ScriptModules
 
 CHUNKS_DIR = DATA_DIR / "js_chunks"
 CHUNK_ETAG_FILE = CHUNKS_DIR / "etag.json"

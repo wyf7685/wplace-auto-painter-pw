@@ -6,8 +6,9 @@ import anyio
 from bot7685_ext.wplace.consts import COLORS_NAME
 
 lazy from app.utils.func import LoggerWrapper
-lazy from app.wplace.page import WplacePage
-lazy from app.wplace.page.panel import PaintPanel
+
+lazy from ..page import WplacePage
+lazy from ..page.panel import PaintPanel
 
 SPACE_DRAG_MAX_RADIUS = 20
 

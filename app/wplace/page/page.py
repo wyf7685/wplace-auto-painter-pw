@@ -21,8 +21,8 @@ lazy from app.exception import (
     TokenExpired,
 )
 lazy from app.log import escape_tag
-lazy from app.wplace.script_data import ScriptData
 
+lazy from ..script_data import ScriptData
 lazy from .context import UserContext
 lazy from .panel import PaintPanel
 

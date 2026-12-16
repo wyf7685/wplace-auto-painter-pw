@@ -14,7 +14,6 @@ lazy from .highlight import Highlight
 __all__ = [
     "Highlight",
     "PerfLog",
-    "SecretStrEncoder",
     "draw_ansi",
     "flatten_exception_group",
     "is_token_expired",
