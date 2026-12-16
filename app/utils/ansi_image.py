@@ -1,5 +1,5 @@
+from collections.abc import Callable
 lazy import shutil
-lazy from collections.abc import Callable
 
 lazy from bot7685_ext.wplace import template_dimensions, template_thumbnail_rgba
 

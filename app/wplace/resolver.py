@@ -1,12 +1,12 @@
+import math
+import posixpath
 import re
+import time
+from collections.abc import Iterator
 from dataclasses import dataclass
-lazy import math
-lazy import posixpath
-lazy import time
-lazy from collections.abc import Iterator
+from heapq import heapify, heappop, heappush
+from pathlib import Path
 lazy from email.utils import parsedate_to_datetime
-lazy from heapq import heapify, heappop, heappush
-lazy from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 lazy import anyio

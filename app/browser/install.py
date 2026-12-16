@@ -10,14 +10,14 @@ Ref:
 https://github.com/kexue-z/nonebot-plugin-htmlrender/blob/v0.7.0.a.3/nonebot_plugin_htmlrender/install.py
 """
 
+import codecs
 import contextlib
+import os
+import signal
+import sys
+from collections.abc import Awaitable, Callable, Generator
+from pathlib import Path
 lazy import asyncio
-lazy import codecs
-lazy import os
-lazy import signal
-lazy import sys
-lazy from collections.abc import Awaitable, Callable, Generator
-lazy from pathlib import Path
 lazy from urllib.parse import urlparse
 
 lazy import anyio

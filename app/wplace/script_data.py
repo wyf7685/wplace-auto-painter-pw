@@ -1,5 +1,5 @@
-lazy import base64
-lazy import uuid
+import base64
+import uuid
 
 from pydantic import BaseModel, ConfigDict, Field
 

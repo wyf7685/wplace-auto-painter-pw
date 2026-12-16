@@ -1,12 +1,12 @@
 import contextlib
+import itertools
+import json
+import math
+import random
 import re
+from collections.abc import AsyncGenerator, Sequence
+from typing import Self
 lazy import asyncio
-lazy import itertools
-lazy import json
-lazy import math
-lazy import random
-lazy from collections.abc import AsyncGenerator, Sequence
-lazy from typing import Self
 
 lazy import anyio
 lazy from playwright.async_api import ConsoleMessage, ElementHandle, Page, Response

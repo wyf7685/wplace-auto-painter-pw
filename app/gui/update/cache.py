@@ -1,4 +1,4 @@
-lazy from collections.abc import Callable
+from collections.abc import Callable
 
 lazy from app.version import UNKNOWN_VERSION
 

@@ -1,5 +1,5 @@
+from collections.abc import Callable
 from typing import override
-lazy from collections.abc import Callable
 
 from PySide6.QtCore import Signal, Slot
 lazy from PySide6.QtCore import QEvent, QPoint, Qt, QTimer

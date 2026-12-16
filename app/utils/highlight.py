@@ -1,8 +1,8 @@
+import dataclasses
 import datetime as dt
+from collections.abc import Iterable
 from enum import Enum
 from typing import ClassVar
-lazy import dataclasses
-lazy from collections.abc import Iterable
 
 from pydantic import BaseModel, SecretStr
 

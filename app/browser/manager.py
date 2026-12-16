@@ -30,18 +30,18 @@ import asyncio
 import contextlib
 import dataclasses
 import functools
+import time
+from collections.abc import AsyncGenerator
 from contextvars import ContextVar
-lazy import time
-lazy from collections.abc import AsyncGenerator
-lazy from pathlib import Path
+from pathlib import Path
+from typing import TYPE_CHECKING
 
-lazy import anyio
+import anyio
 lazy from playwright._impl._errors import TimeoutError as PlaywrightTimeoutError
 lazy from playwright.async_api import (
     Browser,
     BrowserContext,
     BrowserType,
-    Playwright,
     ProxySettings,
     ViewportSize,
     async_playwright,
@@ -54,6 +54,11 @@ lazy from app.proxy import parse_proxy
 
 lazy from .const import PLAYWRIGHT_IDLE_TIMEOUT
 lazy from .install import install_playwright_browser, setup_playwright_env
+
+if TYPE_CHECKING:
+    from playwright.async_api import Playwright
+else:
+    Playwright = object
 
 
 @dataclasses.dataclass

@@ -1,8 +1,8 @@
+import contextlib
+from collections import Counter
+from pathlib import Path
 from threading import RLock
 from typing import Any, ClassVar, Literal
-lazy import contextlib
-lazy from collections import Counter
-lazy from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 

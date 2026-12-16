@@ -1,4 +1,4 @@
-lazy from typing import Self
+from typing import Self
 
 lazy from bot7685_ext.wplace.consts import COLORS_NAME
 

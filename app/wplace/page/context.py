@@ -1,10 +1,10 @@
 import contextlib
-lazy import functools
-lazy import hashlib
-lazy import json
-lazy from collections.abc import AsyncGenerator
-lazy from pathlib import Path
-lazy from typing import Self
+import functools
+import hashlib
+import json
+from collections.abc import AsyncGenerator
+from pathlib import Path
+from typing import Self
 
 lazy import anyio
 lazy import anyio.to_thread

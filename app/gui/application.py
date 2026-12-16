@@ -1,9 +1,9 @@
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 from time import perf_counter
 from typing import NoReturn, override
 lazy from concurrent.futures import ThreadPoolExecutor
-lazy from contextlib import ExitStack
 
 from PySide6.QtCore import QObject
 lazy from PySide6.QtCore import QEvent, QLockFile, QTimer

@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-lazy from typing import Literal
+from typing import Literal
 lazy from urllib.parse import unquote, urlsplit
 
 

@@ -1,11 +1,11 @@
 """Atomic JSON persistence and one-time split of the legacy document."""
 
+import contextlib
+import json
+import os
+from pathlib import Path
 from typing import Any
-lazy import contextlib
-lazy import json
-lazy import os
 lazy import tempfile
-lazy from pathlib import Path
 
 lazy from app.const import GLOBAL_CONFIG_FILE, GLOBAL_SCHEMA_FILE, USERS_CONFIG_FILE, USERS_SCHEMA_FILE
 

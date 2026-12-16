@@ -1,9 +1,9 @@
 import dataclasses
 import functools
-lazy import json
+import json
+import tomllib
 lazy import shutil
 lazy import subprocess
-lazy import tomllib
 
 from app.const import ASSETS_DIR, IS_FROZEN, PROJECT_ROOT
 

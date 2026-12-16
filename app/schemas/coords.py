@@ -1,8 +1,8 @@
 import math
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import NamedTuple, Self
-lazy from collections.abc import Iterable
 
 lazy from .errors import ValidationErrorCode
 

@@ -1,20 +1,27 @@
+import base64
+import datetime as dt
+import functools
 import inspect
 import re
+import sys
+import threading
+import time
+import types
+from collections.abc import Callable, Coroutine, Generator
 from typing import TYPE_CHECKING, Any, Literal, NotRequired, Self, TypedDict, cast, overload
-lazy import base64
-lazy import datetime as dt
-lazy import functools
 lazy import subprocess
-lazy import sys
-lazy import threading
-lazy import time
-lazy import types
-lazy from collections.abc import Callable, Coroutine, Generator
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 lazy import anyio
 
 from app.log import escape_tag, logger
+
+if TYPE_CHECKING:
+
+    class _SubprocessOptions(TypedDict):
+        startupinfo: NotRequired[subprocess.STARTUPINFO]
+        creationflags: NotRequired[int]
+
 
 type AsyncCallable[**P, R] = Callable[P, Coroutine[None, None, R]]
 
@@ -32,11 +39,6 @@ _URL_CREDENTIALS_RE = re.compile(r"\b([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s]+@")
 def redact_url_credentials(text: str) -> str:
     """Strip embedded `user:pass@` credentials from URLs before logging or displaying errors."""
     return _URL_CREDENTIALS_RE.sub(r"\1***@", text)
-
-
-class _SubprocessOptions(TypedDict):
-    startupinfo: NotRequired[subprocess.STARTUPINFO]
-    creationflags: NotRequired[int]
 
 
 def subprocess_options() -> _SubprocessOptions:

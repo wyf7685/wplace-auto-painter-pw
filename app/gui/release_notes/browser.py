@@ -1,6 +1,6 @@
+import contextlib
 from dataclasses import dataclass
 from typing import override
-lazy import contextlib
 
 from qfluentwidgets import TextBrowser
 lazy from PySide6.QtCore import QPointF, QRectF, Qt, QUrl

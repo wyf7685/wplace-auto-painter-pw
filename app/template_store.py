@@ -1,13 +1,12 @@
 """Publish immutable images without ever overwriting an existing directory entry."""
 
-from contextlib import contextmanager
+import errno
+import os
+from collections.abc import Generator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
-lazy import errno
-lazy import os
-lazy from collections.abc import Generator
-lazy from contextlib import suppress
-lazy from pathlib import Path
-lazy from uuid import UUID, uuid4
+from pathlib import Path
+from uuid import UUID, uuid4
 
 lazy from bot7685_ext.wplace import template_dimensions
 

@@ -1,7 +1,7 @@
 import functools
 import re
 import sys
-lazy from collections.abc import Callable
+from collections.abc import Callable
 
 import loguru
 

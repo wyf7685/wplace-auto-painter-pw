@@ -1,4 +1,4 @@
-lazy from collections.abc import Generator
+from collections.abc import Generator
 lazy from urllib.parse import quote, urlsplit
 
 lazy from packaging.version import InvalidVersion, Version

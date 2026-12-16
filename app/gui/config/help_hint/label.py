@@ -1,4 +1,4 @@
-lazy from typing import LiteralString
+from typing import LiteralString
 
 from PySide6.QtWidgets import QWidget
 from qfluentwidgets import BodyLabel

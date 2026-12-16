@@ -1,7 +1,7 @@
+import contextlib
 import os
 import sys
 from pathlib import Path
-lazy import contextlib
 
 IS_FROZEN = bool(getattr(sys, "frozen", False))
 APP_NAME = "wplace-auto-painter"

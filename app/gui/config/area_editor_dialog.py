@@ -1,4 +1,4 @@
-lazy from pathlib import Path
+from pathlib import Path
 
 from qfluentwidgets import MessageBoxBase
 lazy from PySide6.QtCore import QRect, Qt

@@ -1,6 +1,6 @@
+import contextlib
+from pathlib import Path
 from typing import override
-lazy import contextlib
-lazy from pathlib import Path
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QLabel

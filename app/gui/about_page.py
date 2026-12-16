@@ -1,5 +1,5 @@
-lazy from collections.abc import Callable
-lazy from typing import LiteralString
+from collections.abc import Callable
+from typing import LiteralString
 
 from qfluentwidgets import SmoothScrollArea
 lazy from PySide6.QtCore import Qt

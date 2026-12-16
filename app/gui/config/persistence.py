@@ -1,8 +1,8 @@
 """Preflight configuration saves, publish immutable templates, then commit the configuration."""
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
-lazy from pathlib import Path
 
 lazy from app.config import UsersConfig, users_lock
 lazy from app.i18n import tr

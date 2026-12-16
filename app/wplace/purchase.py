@@ -1,4 +1,4 @@
-lazy from typing import Literal, assert_never
+from typing import Literal, assert_never
 
 lazy from app.exception import FetchFailed, TokenExpired
 lazy from app.schemas import PurchaseChargeConfig, PurchaseMaxChargeConfig, WplaceUserInfo

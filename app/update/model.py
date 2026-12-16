@@ -1,9 +1,9 @@
+import platform
 import re
+import sys
 from dataclasses import dataclass
-lazy import platform
-lazy import sys
-lazy from pathlib import Path, PureWindowsPath
-lazy from typing import Literal
+from pathlib import Path, PureWindowsPath
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 lazy from packaging.version import InvalidVersion, Version

@@ -1,7 +1,7 @@
 import re
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
-lazy from collections.abc import Callable
 
 from PySide6.QtCore import QObject, Signal, Slot
 

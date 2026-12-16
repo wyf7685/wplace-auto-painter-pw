@@ -1,4 +1,4 @@
-lazy from collections.abc import Callable
+from collections.abc import Callable
 
 lazy from PySide6.QtCore import Qt
 lazy from PySide6.QtWidgets import QSystemTrayIcon

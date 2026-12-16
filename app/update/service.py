@@ -1,15 +1,15 @@
-lazy import hashlib
-lazy import os
+import hashlib
+import os
+import stat
+import uuid
+from collections.abc import Callable, Iterable
+from pathlib import Path, PurePosixPath
+from typing import IO
 lazy import shutil
-lazy import stat
 lazy import subprocess
 lazy import tarfile
 lazy import tempfile
-lazy import uuid
 lazy import zipfile
-lazy from collections.abc import Callable, Iterable
-lazy from pathlib import Path, PurePosixPath
-lazy from typing import IO
 
 lazy from packaging.version import Version
 

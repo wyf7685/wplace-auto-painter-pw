@@ -1,9 +1,9 @@
 import threading
+from collections.abc import Generator
 from contextlib import contextmanager
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 lazy import shutil
-lazy from collections.abc import Generator
-lazy from datetime import UTC, date, datetime, timedelta
-lazy from pathlib import Path
 lazy from tempfile import NamedTemporaryFile
 lazy from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 

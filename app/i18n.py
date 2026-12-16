@@ -1,6 +1,6 @@
+import json
+from collections.abc import Mapping
 from typing import ClassVar, Final, Literal, LiteralString, get_args
-lazy import json
-lazy from collections.abc import Mapping
 
 lazy from app.const import assets
 lazy from app.schemas.fields import FieldPath

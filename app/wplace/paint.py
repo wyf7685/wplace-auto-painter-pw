@@ -1,8 +1,8 @@
 import contextlib
-lazy import random
-lazy import time
-lazy from collections.abc import AsyncGenerator, Callable, Iterable
-lazy from datetime import datetime, timedelta
+import random
+import time
+from collections.abc import AsyncGenerator, Callable, Iterable
+from datetime import datetime, timedelta
 
 import anyio
 lazy import httpx2

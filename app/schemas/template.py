@@ -1,13 +1,13 @@
+from pathlib import Path, PureWindowsPath
 from typing import Annotated
-lazy from pathlib import Path, PureWindowsPath
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 lazy from bot7685_ext.wplace import template_dimensions
 
 lazy from app.const import TEMPLATES_DIR
 
+from .coords import WplacePixelCoords
 from .fields import FieldKind, FieldMetadata
-lazy from .coords import WplacePixelCoords
 lazy from .errors import ValidationErrorCode
 
 

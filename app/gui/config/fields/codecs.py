@@ -1,6 +1,6 @@
 import dataclasses
+from copy import deepcopy
 from typing import LiteralString
-lazy from copy import deepcopy
 
 from pydantic import TypeAdapter, ValidationError
 

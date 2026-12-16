@@ -1,4 +1,4 @@
-lazy from typing import Literal
+from typing import Literal
 
 
 class AppException(Exception):

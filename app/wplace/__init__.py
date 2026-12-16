@@ -1,4 +1,4 @@
-lazy from collections.abc import Callable
+from collections.abc import Callable
 
 lazy from app.browser import create_playwright_context
 lazy from app.config import ensure_config_ready

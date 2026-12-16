@@ -1,4 +1,4 @@
-lazy from pathlib import Path
+from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 lazy from pydantic import ValidationError

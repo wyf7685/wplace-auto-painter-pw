@@ -1,9 +1,9 @@
-lazy import argparse
-lazy import builtins
-lazy import contextlib
-lazy import sys
-lazy from pathlib import Path
-lazy from time import perf_counter
+import argparse
+import builtins
+import contextlib
+import sys
+from pathlib import Path
+from time import perf_counter
 
 lazy import anyio
 

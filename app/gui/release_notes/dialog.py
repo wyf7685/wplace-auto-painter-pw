@@ -1,6 +1,6 @@
+import contextlib
+from collections.abc import Callable
 from typing import override
-lazy import contextlib
-lazy from collections.abc import Callable
 
 from PySide6.QtCore import Signal
 from qfluentwidgets import MessageBoxBase
