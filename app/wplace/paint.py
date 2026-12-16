@@ -19,13 +19,13 @@ lazy from app.exception import (
     ShouldQuit,
     TokenExpired,
 )
-lazy from app.schemas import TemplateConfig, WplaceUserInfo
+lazy from app.schemas import TemplateConfig, WplacePixelCoords, WplaceUserInfo
 lazy from app.utils import Highlight, draw_ansi, flatten_exception_group, is_token_expired, logger_wrapper
 lazy from app.wplace.page import CANVAS_ZOOM, UserContext, WplacePage
 lazy from app.wplace.paint_input import PAINT_INPUT_HANDLERS
 lazy from app.wplace.paint_input.common import Pixel
 lazy from app.wplace.purchase import process_purchase
-lazy from app.wplace.resolver import resolve_js
+lazy from app.wplace.resolver import ResolvedJs, resolve_js
 lazy from app.wplace.template import calc_template_diff
 
 logger = logger.opt(colors=True)
@@ -33,6 +33,16 @@ logger = logger.opt(colors=True)
 # Colors currently being painted across concurrent users, guarded by `COLORS_CLAIMER_LOCK`.
 COLORS_CLAIMER_LOCK = anyio.Lock()
 CLAIMED_COLORS: set[ColorName] = set()
+
+
+def _construct_script_data(base: WplacePixelCoords, pixels: list[Pixel], resolved_js: ResolvedJs) -> list[object]:
+    return [
+        uuid.uuid4().hex[:8],
+        [[*base.offset(x, y).as_dtuple(), color_id] for x, y, color_id in pixels],
+        [*base.offset(*pixels[0][:2]).to_lat_lon(), CANVAS_ZOOM],
+        resolved_js.modules,
+        resolved_js.patch_version,
+    ]
 
 
 class Painter:
@@ -169,16 +179,7 @@ class Painter:
             if not pixels:
                 return False
 
-            script_data = [
-                uuid.uuid4().hex[:8],
-                [[*base.offset(x, y).as_dtuple(), color_id] for x, y, color_id in pixels],
-                resolved_js.modules,
-                [*base.offset(*pixels[0][:2]).to_lat_lon()],
-                CANVAS_ZOOM,
-                resolved_js.patch_version,
-            ]
-
-            async with WplacePage.create(self.context, script_data) as page:
+            async with WplacePage.create(self.context, _construct_script_data(base, pixels, resolved_js)) as page:
                 delay = random.uniform(3, 7)
                 self.log.info(f"Waiting for <y>{delay:.2f}</> seconds before painting...")
                 await anyio.sleep(delay)

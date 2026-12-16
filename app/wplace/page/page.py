@@ -92,7 +92,7 @@ class WplacePage:
             case "version":
                 self.log.info(f"WPlace Version: <y>{escape_tag(message)}</>")
             case "submit-success":
-                self.log.success("Paint submit <g>success</>")
+                self.log.success(f"Paint submit <g>success</>, charges recovered: <g>{escape_tag(message)}</>")
                 self._submit_succeeded = True
                 self.has_captcha = False
                 self.captcha_resolved.set()
@@ -111,13 +111,19 @@ class WplacePage:
         task = asyncio.create_task(self._read_paint_response(response))
         self._paint_response_tasks.add(task)
 
+    def _log_paint_response(self, response: Response, characters: int | None = None) -> None:
+        detail = f", {characters} characters" if characters is not None else ""
+        self.log.debug(f"Paint response: HTTP {response.status}{detail}")
+
     async def _read_paint_response(self, response: Response) -> None:
         if response.ok:
             # A batch may issue multiple requests; submit-success is the batch-level signal.
+            self._log_paint_response(response)
             return
 
         headers = response.headers
         if response.status == 401 or headers.get("x-block-reason") or headers.get("cf-mitigated"):
+            self._log_paint_response(response)
             self._handle_paint_response(response, {})
             return
 
@@ -125,6 +131,7 @@ class WplacePage:
             with anyio.fail_after(10):
                 text = await response.text()
         except TimeoutError:
+            self._log_paint_response(response)
             self._record_paint_error(
                 PaintRequestFailed(
                     f"Timed out reading paint response body (HTTP {response.status})",
@@ -133,13 +140,14 @@ class WplacePage:
             )
             return
         except Exception:
+            self._log_paint_response(response)
             self.log.exception("Failed to read paint response")
             return
 
         data: object = text
         with contextlib.suppress(json.JSONDecodeError):
             data = json.loads(text)
-        self.log.debug(f"Paint response: HTTP {response.status}, {len(text)} characters")
+        self._log_paint_response(response, len(text))
         self._handle_paint_response(response, data)
 
     def _handle_paint_response(self, response: Response, data: object) -> None:
