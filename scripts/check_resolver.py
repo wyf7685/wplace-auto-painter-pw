@@ -49,7 +49,12 @@ async def check(output_dir: Path) -> int:
         GlobalConfig().save()
         async with create_playwright_context():
             result = await resolve_js()
-        report.update(status="passed", modules=result.modules, patch_version=result.patch_version)
+        modules = result.modules
+        report.update(
+            status="passed",
+            modules=[(ref.export_name, ref.module_path) for ref in (modules.painter, modules.worker, modules.season)],
+            patch_version=result.patch_version,
+        )
         logger.info("Resolver check passed: {}", result)
         exit_code = 0
     except Exception as exc:

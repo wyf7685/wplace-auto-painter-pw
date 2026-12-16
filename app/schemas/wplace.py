@@ -8,12 +8,12 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 lazy from bot7685_ext.wplace.consts import FREE_COLORS, PAID_COLORS
 
 
-def alias_generator(name: str) -> str:
+def to_camel_case(name: str) -> str:
     return re.sub(r"_([a-z])", lambda m: m[1].upper(), name)
 
 
 class Charges(BaseModel):
-    model_config = ConfigDict(frozen=True, alias_generator=alias_generator)
+    model_config = ConfigDict(frozen=True, alias_generator=to_camel_case)
 
     cooldown_ms: int = Field(ge=0)
     count: float = Field(ge=0, allow_inf_nan=False)
@@ -29,7 +29,7 @@ class Charges(BaseModel):
 
 
 class WplaceUserInfo(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="ignore", hide_input_in_errors=True, alias_generator=alias_generator)
+    model_config = ConfigDict(frozen=True, extra="ignore", hide_input_in_errors=True, alias_generator=to_camel_case)
 
     charges: Charges
     droplets: int = Field(ge=0)

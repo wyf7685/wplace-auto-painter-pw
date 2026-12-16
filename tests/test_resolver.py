@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import anyio
 import httpx2
@@ -14,6 +14,7 @@ import pytest
 import app.wplace.resolver as resolver
 from app.exception import ResolveFailed, ResolveTemporarilyUnavailable
 from app.wplace.resolver import ChunkDownloader, Chunks, find_patch_version
+from app.wplace.script_data import ResolvedJs
 
 
 def make_chunks(tmp_path: Path, source: str) -> Chunks:
@@ -784,7 +785,7 @@ def test_resolver_shares_cooldown_then_refreshes_once_for_concurrent_users(
         assert calls == 1
 
         resolver_clock.now = 220
-        results: list[resolver.ResolvedJs] = []
+        results: list[ResolvedJs] = []
 
         async def resolve_for_user() -> None:
             results.append(await resolver.resolve_js())
@@ -796,8 +797,14 @@ def test_resolver_shares_cooldown_then_refreshes_once_for_concurrent_users(
                 await refresh_started.wait()
                 release_refresh.set()
 
-        assert calls == 2
+        assert cast("int", calls) == 2
         assert [result.patch_version for result in results] == ["1.2.3"] * 3
+        modules = results[0].modules
+        assert modules.painter.export_name == "painter"
+        assert modules.painter.module_path.endswith("/chunks/source.js")
+        assert modules.worker.export_name == "worker"
+        assert modules.season.export_name == "season"
+        assert modules.worker.module_path == modules.season.module_path == chunks.url("chunks/fixture.js")
 
     anyio.run(run)
 

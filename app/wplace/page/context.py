@@ -19,6 +19,7 @@ lazy from app.i18n import tr
 lazy from app.log import escape_tag
 lazy from app.schemas import UserConfig, WplaceCredentials, WplaceUserInfo
 lazy from app.utils import logger_wrapper, toast
+lazy from app.wplace.script_data import ScriptData
 
 lazy from .page import WplacePage
 
@@ -179,5 +180,5 @@ class UserContext:
             self.log.warning("Failed to parse user info")
             raise FetchFailed("Failed to parse user info") from e
 
-    def open_user_page(self, script_data: list[object]) -> contextlib.AbstractAsyncContextManager[WplacePage]:
+    def open_user_page(self, script_data: ScriptData) -> contextlib.AbstractAsyncContextManager[WplacePage]:
         return WplacePage.create(self, script_data)

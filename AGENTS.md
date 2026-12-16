@@ -11,6 +11,7 @@ Python 3.15，入口 `main.py` → `app/__main__.py`。PySide6 GUI 在 `app/gui/
 
 ```bash
 uv sync
+npm ci
 uv run prek install
 uv run main.py
 uv run poe check
@@ -58,7 +59,7 @@ uv run poe release package --bundle-dir dist/wplace-auto-painter --platform wind
 - 原子认领颜色，冲突跳过，`finally` 释放。保留选区回退；绘制或购买成功后清除用户信息缓存。受阻时禁止忙等。
 - 异常组取最晚的单调 `RetryableError.retry_at`，先关闭上下文再等待。可恢复错误不计失败；`PaintFinished` 优先于重试，其他 `ShouldQuit` 继续传播。
 - `paint_input_mode` 同步 GUI、分发、翻译与测试。回溯只重复移动，计费与提交只算原始目标。购买在浏览器上下文内发起，不显式设置 `Content-Type`。
-- 保持 `script_data`、`paint_btn.js` 与 `WplacePage` 消息一致。页面等待绘制入口，面板打开后等待提交桥；每个 payload 只提交一次，以 `submit-success` 判定批次完成。修改脚本后同步生成：`npx esbuild .local/paint_btn.ts --bundle --minify --outfile=app/assets/js/paint_btn.js`。
+- 保持 `app/wplace/script_data.py`、`scripts/paint_btn.ts` 与 `WplacePage` 消息一致。页面等待绘制入口，面板打开后等待提交桥；每个 payload 只提交一次，以 `submit-success` 判定批次完成。修改脚本后运行 `uv run poe build-paint-script`，同步提交 `app/assets/js/paint_btn.js`。`uv run poe check` 包含脚本类型检查和编译。
 
 ## Resolver 与缓存
 

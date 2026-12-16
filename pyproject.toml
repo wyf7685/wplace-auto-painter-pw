@@ -45,10 +45,14 @@ verbosity = -1
 ruff-check.cmd = "ruff check ."
 ruff-format.cmd = "ruff format --check ."
 ty-check.cmd = "ty check --python-platform all ."
-lint.parallel = ["ruff-check", "ruff-format", "ty-check"]
+check-paint-script.control.expr = "sys.platform"
+check-paint-script.switch = [{ case = "win32", cmd = "npm.cmd run typecheck" }, { cmd = "npm run typecheck" }]
+lint.parallel = ["ruff-check", "ruff-format", "ty-check", "check-paint-script"]
 lint.ignore_fail = "return_non_zero"
+build-paint-script.control.expr = "sys.platform"
+build-paint-script.switch = [{ case = "win32", cmd = "npm.cmd run build" }, { cmd = "npm run build" }]
 test.cmd = "python -m pytest -q -n auto --maxprocesses=4 tests"
-check.sequence = ["lint", "test"]
+check.sequence = ["lint", "build-paint-script", "test"]
 build-updater.cmd = "pyinstaller --clean --noconfirm build.spec"
 build-updater.env = { BUILD_TARGET = "updater" }
 build-app.cmd = "pyinstaller --clean --noconfirm build.spec"

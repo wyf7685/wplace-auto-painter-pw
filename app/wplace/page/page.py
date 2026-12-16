@@ -6,7 +6,7 @@ lazy import json
 lazy import math
 lazy import random
 lazy from collections.abc import AsyncGenerator, Sequence
-lazy from typing import Any, Self
+lazy from typing import Self
 
 lazy import anyio
 lazy from playwright.async_api import ConsoleMessage, ElementHandle, Page, Response
@@ -21,6 +21,7 @@ lazy from app.exception import (
     TokenExpired,
 )
 lazy from app.log import escape_tag
+lazy from app.wplace.script_data import ScriptData
 
 lazy from .context import UserContext
 lazy from .panel import PaintPanel
@@ -42,10 +43,10 @@ CANVAS_PX_PER_PIXEL = 8.192
 class WplacePage:
     page: Page
 
-    def __init__(self, context: UserContext, key: str) -> None:
+    def __init__(self, context: UserContext, channel_id: str) -> None:
         self.log = context.log
-        self._key = key
-        self._bridge_id = f"bridge-{key}"
+        self._console_prefix = f"{channel_id} "
+        self._bridge_id = f"bridge-{channel_id}"
         self.has_captcha = False
         self.captcha_resolved = anyio.Event()
         self._paint_response_tasks: set[asyncio.Task[None]] = set()
@@ -59,15 +60,16 @@ class WplacePage:
 
     @classmethod
     @contextlib.asynccontextmanager
-    async def create(cls, context: UserContext, script_data: list[Any]) -> AsyncGenerator[Self]:
-        self = cls(context, script_data[0])
+    async def create(cls, context: UserContext, script_data: ScriptData) -> AsyncGenerator[Self]:
+        self = cls(context, script_data.channel_id)
 
         self.log.debug(f"Using submit bridge ID: <c>{escape_tag(self._bridge_id)}</>")
 
         async with context.new_page() as page:
             page.on("console", self._on_console_log)
             page.on("response", self._on_response)
-            await page.add_init_script(assets.paint_btn(script_data))
+            await page.add_init_script(assets.paint_btn(script_data.encode()))
+            del script_data
             await page.goto("https://wplace.live/", timeout=60_000, wait_until="domcontentloaded")
 
             try:
@@ -83,10 +85,11 @@ class WplacePage:
                 del self.page
 
     def _on_console_log(self, msg: ConsoleMessage) -> None:
-        if not msg.text.startswith(self._key):
+        text = msg.text
+        if not text.startswith(self._console_prefix):
             return
 
-        topic, _, message = msg.text.removeprefix(self._key).lstrip().partition(" ")
+        topic, _, message = text.removeprefix(self._console_prefix).partition(" ")
         message = re.sub(r"[\x00-\x1f\x7f]+", " ", message).strip()[:500]
         match topic:
             case "version":

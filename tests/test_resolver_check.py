@@ -13,7 +13,6 @@ import os
 import runpy
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 from app import const
 
@@ -61,9 +60,13 @@ async def resolve_js():
                 raise ExceptionGroup("workers", [ExceptionGroup("nested", [blocked]), ValueError("bad chunk")])
         resolver.ChunkDownloader.download = staticmethod(download)
         return await real_resolve_js()
-    return SimpleNamespace(
-        modules=(("p", "https://wplace.live/p.js"), ("w", "https://wplace.live/w.js"),
-                 ("s", "https://wplace.live/s.js")),
+    from app.wplace.script_data import ModuleReference, ResolvedJs, ScriptModules
+    return ResolvedJs(
+        modules=ScriptModules(
+            painter=ModuleReference(export_name="p", module_path="https://wplace.live/p.js"),
+            worker=ModuleReference(export_name="w", module_path="https://wplace.live/w.js"),
+            season=ModuleReference(export_name="s", module_path="https://wplace.live/s.js"),
+        ),
         patch_version="1.10.0",
     )
 
@@ -127,7 +130,7 @@ def test_resolver_check_isolates_accounts_and_preserves_diagnostics(
         assert report["errors"][1] == {"error_type": "ValueError", "error": "bad chunk"}
     if error_type is None:
         assert report["patch_version"] == "1.10.0"
-        assert report["modules"][1] == ["w", "https://wplace.live/w.js"]
+        assert report["modules"] == [[name, f"https://wplace.live/{name}.js"] for name in ("p", "w", "s")]
     else:
         assert report["error_type"] == error_type
         assert "modules" not in report

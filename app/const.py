@@ -1,9 +1,7 @@
 import os
 import sys
 from pathlib import Path
-lazy import base64
 lazy import contextlib
-lazy import json
 
 IS_FROZEN = bool(getattr(sys, "frozen", False))
 APP_NAME = "wplace-auto-painter"
@@ -66,10 +64,8 @@ class Assets:
     def page_init(self) -> str:
         return self._read("js", "page_init.js")
 
-    def paint_btn(self, script_data: list[object]) -> str:
-        return self._read("js", "paint_btn.js").replace(
-            "{{script_data}}", base64.b64encode(json.dumps(script_data).encode()).decode()
-        )
+    def paint_btn(self, encoded_data: str) -> str:
+        return self._read("js", "paint_btn.js").replace("{{script_data}}", encoded_data)
 
 
 assets = Assets()

@@ -25,6 +25,7 @@ lazy from app.config_storage import write_document
 lazy from app.exception import ResolveTemporarilyUnavailable
 lazy from app.log import escape_tag, logger
 lazy from app.proxy import proxy_url
+lazy from app.wplace.script_data import ModuleReference, ResolvedJs, ScriptModules
 
 CHUNKS_DIR = DATA_DIR / "js_chunks"
 CHUNK_ETAG_FILE = CHUNKS_DIR / "etag.json"
@@ -40,14 +41,6 @@ _SAFE_CHUNK_NAME_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*/[A-Za-z0-9_-][A-
 _WINDOWS_RESERVED_STEMS = frozenset(
     {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 )
-
-type ModuleReference = tuple[str, str]
-
-
-@dataclass(frozen=True, slots=True)
-class ResolvedJs:
-    modules: tuple[ModuleReference, ModuleReference, ModuleReference]
-    patch_version: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -415,7 +408,7 @@ class ChunkDownloader:
 PATTERN_PAINT_FN = re.compile(r"await\s+(?P<name>[a-zA-Z0-9_$]+)\.paint\s*\(")
 
 
-def find_paint_fn(chunks: Chunks) -> tuple[str, str]:
+def find_paint_fn(chunks: Chunks) -> ModuleReference:
     found = chunks.match(PATTERN_PAINT_FN)
     if found is None:
         raise ResolveFailed("paint function object not found")
@@ -437,7 +430,7 @@ def find_paint_fn(chunks: Chunks) -> tuple[str, str]:
     source_chunk_path = posixpath.normpath(posixpath.join(posixpath.dirname(chunk_path), source_chunk))
     chunks.path(source_chunk_path)
 
-    return source_name, chunks.url(source_chunk_path)
+    return ModuleReference(export_name=source_name, module_path=chunks.url(source_chunk_path))
 
 
 PATTERN_WORKER_FN = re.compile(
@@ -458,7 +451,7 @@ def _find_exported_name(content: str, local_name: str) -> str | None:
     return None
 
 
-def find_worker_fn(chunks: Chunks) -> tuple[str, str]:
+def find_worker_fn(chunks: Chunks) -> ModuleReference:
     found = chunks.match(PATTERN_WORKER_FN)
     if found is None:
         raise ResolveFailed("service worker wrapper not found")
@@ -469,13 +462,13 @@ def find_worker_fn(chunks: Chunks) -> tuple[str, str]:
     if export_name is None:
         raise ResolveFailed("exported name for wrapper not found")
 
-    return export_name, chunks.url(chunk_path)
+    return ModuleReference(export_name=export_name, module_path=chunks.url(chunk_path))
 
 
 PATTERN_SEASON_NUM_ASSIGN = re.compile(r",(?P<name>[a-zA-Z0-9_$]+)=[a-zA-Z0-9_$]+.seasons.length-1")
 
 
-def find_season_num(chunks: Chunks) -> tuple[str, str]:
+def find_season_num(chunks: Chunks) -> ModuleReference:
     found = chunks.match(PATTERN_SEASON_NUM_ASSIGN)
     if found is None:
         raise ResolveFailed("season number assignment not found")
@@ -486,7 +479,7 @@ def find_season_num(chunks: Chunks) -> tuple[str, str]:
     if export_name is None:
         raise ResolveFailed("exported name for season number not found")
 
-    return export_name, chunks.url(chunk_path)
+    return ModuleReference(export_name=export_name, module_path=chunks.url(chunk_path))
 
 
 JS_STRING = r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`"""
@@ -603,7 +596,11 @@ async def resolve_js() -> ResolvedJs:
     try:
         chunks = await ChunkDownloader.download()
         result = ResolvedJs(
-            modules=(find_paint_fn(chunks), find_worker_fn(chunks), find_season_num(chunks)),
+            modules=ScriptModules(
+                painter=find_paint_fn(chunks),
+                worker=find_worker_fn(chunks),
+                season=find_season_num(chunks),
+            ),
             patch_version=find_patch_version(chunks),
         )
     except* ResolveTemporarilyUnavailable as exc_group:

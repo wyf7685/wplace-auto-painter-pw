@@ -1,7 +1,6 @@
 import contextlib
 lazy import random
 lazy import time
-lazy import uuid
 lazy from collections.abc import AsyncGenerator, Callable, Iterable
 lazy from datetime import datetime, timedelta
 
@@ -25,7 +24,8 @@ lazy from app.wplace.page import CANVAS_ZOOM, UserContext
 lazy from app.wplace.paint_input import PAINT_INPUT_HANDLERS
 lazy from app.wplace.paint_input.common import Pixel
 lazy from app.wplace.purchase import process_purchase
-lazy from app.wplace.resolver import ResolvedJs, resolve_js
+lazy from app.wplace.resolver import resolve_js
+lazy from app.wplace.script_data import ResolvedJs, ScriptData, ScriptLocation
 lazy from app.wplace.template import calc_template_diff
 
 logger = logger.opt(colors=True)
@@ -35,14 +35,14 @@ COLORS_CLAIMER_LOCK = anyio.Lock()
 CLAIMED_COLORS: set[ColorName] = set()
 
 
-def _construct_script_data(base: WplacePixelCoords, pixels: list[Pixel], resolved_js: ResolvedJs) -> list[object]:
-    return [
-        uuid.uuid4().hex[:8],
-        [[*base.offset(x, y).as_dtuple(), color_id] for x, y, color_id in pixels],
-        [*base.offset(*pixels[0][:2]).to_lat_lon(), CANVAS_ZOOM],
-        resolved_js.modules,
-        resolved_js.patch_version,
-    ]
+def _construct_script_data(base: WplacePixelCoords, pixels: list[Pixel], resolved_js: ResolvedJs) -> ScriptData:
+    lat, lng = base.offset(*pixels[0][:2]).to_lat_lon()
+    return ScriptData(
+        paint_args=[(*base.offset(x, y).as_dtuple(), color_id) for x, y, color_id in pixels],
+        location=ScriptLocation(lat=lat, lng=lng, zoom=CANVAS_ZOOM),
+        modules=resolved_js.modules,
+        patch_version=resolved_js.patch_version,
+    )
 
 
 class Painter:

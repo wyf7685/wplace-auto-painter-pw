@@ -7,6 +7,8 @@ release/
 wheels/
 *.egg-info
 
+node_modules/
+
 # Virtual environments
 .venv
 /data
