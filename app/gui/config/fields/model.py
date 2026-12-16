@@ -3,7 +3,7 @@ from dataclasses import replace
 from types import NoneType
 from typing import Literal, LiteralString, TypeAliasType, cast, get_args, get_origin
 
-lazy from pydantic import BaseModel
+lazy from pydantic import BaseModel, Discriminator
 lazy from pydantic.fields import FieldInfo
 
 from app.config import GlobalConfig
@@ -21,7 +21,13 @@ def _field_is_nullable(info: FieldInfo) -> bool:
     return NoneType in get_args(info.annotation)
 
 
-def _union_model_literals(info: FieldInfo, literal_field: LiteralString) -> _LiteralStringSeq:
+def _discriminator_choices(info: FieldInfo) -> _LiteralStringSeq:
+    match info.discriminator:
+        case str(discriminator) | Discriminator(discriminator=str(discriminator)):
+            pass
+        case _:
+            raise ValueError("Unsupported discriminator type")
+
     pending: list[object] = [info.annotation]
     values: list[LiteralString] = []
     while pending:
@@ -29,9 +35,17 @@ def _union_model_literals(info: FieldInfo, literal_field: LiteralString) -> _Lit
         if isinstance(annotation, TypeAliasType):
             pending.append(annotation.evaluate_value(Format.VALUE))
         elif isinstance(annotation, type) and issubclass(annotation, BaseModel):
-            field_annotation = annotation.model_fields[literal_field].annotation
-            if get_origin(field_annotation) is Literal:
-                values.extend(cast("_LiteralStringSeq", get_args(field_annotation)))
+            field_annotation = annotation.model_fields[discriminator].annotation
+            if get_origin(field_annotation) is not Literal:
+                raise ValueError(
+                    f"Expected discriminator field {discriminator!r} to be a Literal, got {field_annotation!r}"
+                )
+            literal_members = get_args(field_annotation)
+            if not all(isinstance(choice, str) for choice in literal_members):
+                raise ValueError(
+                    f"Expected discriminator field {discriminator!r} to be a Literal of str, got {field_annotation!r}"
+                )
+            values.extend(cast("_LiteralStringSeq", literal_members))
         else:
             pending.extend(reversed(get_args(annotation)))
     return tuple(values)
@@ -99,7 +113,7 @@ def model_field(selector: object) -> FieldSpec:
         if kind == FieldKind.ENUM:
             choices = cast("_LiteralStringSeq", get_args(reference.info.annotation))
         else:
-            choices = ("none", *_union_model_literals(reference.info, "type"))
+            choices = ("none", *_discriminator_choices(reference.info))
         choice_labels = tuple(f"config.choice.{reference.path[-1]}.{choice.lower()}" for choice in choices)
     default = metadata.draft_default
     if default is DRAFT_DEFAULT_UNSET:
