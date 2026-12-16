@@ -1,3 +1,10 @@
-lazy from .context import UserContext as UserContext
-lazy from .page import CANVAS_ZOOM as CANVAS_ZOOM
-lazy from .page import WplacePage as WplacePage
+lazy from .context import UserContext
+lazy from .page import CANVAS_ZOOM, WplacePage
+lazy from .panel import PaintPanel
+
+__all__ = [
+    "CANVAS_ZOOM",
+    "PaintPanel",
+    "UserContext",
+    "WplacePage",
+]

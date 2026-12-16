@@ -21,7 +21,7 @@ lazy from app.exception import (
 )
 lazy from app.schemas import TemplateConfig, WplacePixelCoords, WplaceUserInfo
 lazy from app.utils import Highlight, draw_ansi, flatten_exception_group, is_token_expired, logger_wrapper
-lazy from app.wplace.page import CANVAS_ZOOM, UserContext, WplacePage
+lazy from app.wplace.page import CANVAS_ZOOM, UserContext
 lazy from app.wplace.paint_input import PAINT_INPUT_HANDLERS
 lazy from app.wplace.paint_input.common import Pixel
 lazy from app.wplace.purchase import process_purchase
@@ -179,7 +179,7 @@ class Painter:
             if not pixels:
                 return False
 
-            async with WplacePage.create(self.context, _construct_script_data(base, pixels, resolved_js)) as page:
+            async with self.context.open_user_page(_construct_script_data(base, pixels, resolved_js)) as page:
                 delay = random.uniform(3, 7)
                 self.log.info(f"Waiting for <y>{delay:.2f}</> seconds before painting...")
                 await anyio.sleep(delay)

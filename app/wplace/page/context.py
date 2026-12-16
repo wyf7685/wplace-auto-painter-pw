@@ -16,8 +16,11 @@ lazy from app.config import UsersConfig
 lazy from app.const import APP_NAME_HUMAN_READABLE, USER_CONTEXT_DIR, assets
 lazy from app.exception import FetchFailed, TokenExpired
 lazy from app.i18n import tr
+lazy from app.log import escape_tag
 lazy from app.schemas import UserConfig, WplaceCredentials, WplaceUserInfo
 lazy from app.utils import logger_wrapper, toast
+
+lazy from .page import WplacePage
 
 
 @contextlib.asynccontextmanager
@@ -160,16 +163,21 @@ class UserContext:
             self.log.warning(f"Invalid user info response ({len(text)} characters)")
             raise FetchFailed("Failed to decode user info") from e
 
-        if isinstance(data, dict):
-            if data.get("status") == 401:  # {'error': 'Unauthorized', 'status': 401}
-                self.log.error("Unauthorized response when fetching user info")
-                raise TokenExpired("Authentication token has expired")
-            if data.get("error"):
-                self.log.error("Unrecognized error response when fetching user info")
-                raise TokenExpired("Unrecognized error response when fetching user info")
+        if not isinstance(data, dict):
+            raise FetchFailed(f"Invalid user info response format: {type(data)!r}")
+        if data.get("status") == 401:  # {'error': 'Unauthorized', 'status': 401}
+            self.log.error("Unauthorized response when fetching user info")
+            raise TokenExpired("Authentication token has expired")
+        if error := data.get("error"):
+            error_msg = str(error)[:256]
+            self.log.error(f"Unrecognized error response when fetching user info: <y>{escape_tag(error_msg)}</>")
+            raise TokenExpired("Unrecognized error response when fetching user info")
 
         try:
             return WplaceUserInfo.model_validate(data)
         except ValueError as e:
             self.log.warning("Failed to parse user info")
             raise FetchFailed("Failed to parse user info") from e
+
+    def open_user_page(self, script_data: list[object]) -> contextlib.AbstractAsyncContextManager[WplacePage]:
+        return WplacePage.create(self, script_data)
