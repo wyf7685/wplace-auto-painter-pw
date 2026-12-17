@@ -13,7 +13,7 @@ import pytest
 from PySide6.QtCore import QEvent, QEventLoop, QRect, Qt, QTimer
 from PySide6.QtGui import QFocusEvent, QImage, QPainter
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QFileDialog
 from qfluentwidgets import BodyLabel, ComboBox, LineEdit, MessageBoxBase
 
 import app.gui.config.editor as editor_module
@@ -29,6 +29,7 @@ from app.gui.config.help_hint import HelpHintButton
 from app.gui.config.persistence import SaveResult
 from app.gui.config.session import SaveSnapshot
 from app.gui.config.template_preview import TemplatePreview
+from app.gui.dialogs import ConfirmDialog
 from app.i18n import Lang, tr
 from app.schemas import PurchaseMaxChargeConfig
 from app.schemas.fields import FieldPath
@@ -161,7 +162,9 @@ def test_initial_validation_and_scoped_reload(
 
 def test_proxy_focus_out_and_save_share_feedback(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
     app, editor = config_editor
+    assert not editor.global_button.is_selected()
     editor.select_globals()
+    assert editor.global_button.is_selected()
     form = editor.global_form
     control = cast("LineEdit", form.adapters[("proxy",)].control)
     control.setFocus()
@@ -765,7 +768,7 @@ def test_removing_middle_user_preserves_other_drafts(
     editor.user_detail_card.set_value(("identifier",), "last")
     editor.select_user(middle.key)
     editor.user_detail_card.set_value(("identifier",), "removed")
-    monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(ConfirmDialog, "ask", staticmethod(lambda *_args, **_kwargs: True))
     editor.remove_user_btn.click()
     assert [user.key for user in editor.session.users] == [first, last.key]
     assert editor.session.get_user(first).fields[("identifier",)] == "first"
@@ -803,7 +806,7 @@ def test_identifier_conflicts_refresh_related_users_without_discarding_other_err
     if action == "rename":
         editor.user_detail_card.set_value(("identifier",), "renamed")
     else:
-        monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.StandardButton.Yes)
+        monkeypatch.setattr(ConfirmDialog, "ask", staticmethod(lambda *_args, **_kwargs: True))
         editor.remove_user_btn.click()
     app.processEvents()
 
@@ -1234,17 +1237,17 @@ def test_reload_discards_only_confirmed_section(
     button = editor.reload_global_button if global_section else editor.reload_users_button
     assert button.isVisible()
     assert button.isEnabled()
-    for answer in (QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes):
+    for accept in (False, True):
 
-        def respond(choice: QMessageBox.StandardButton = answer) -> None:
+        def respond(choice: bool = accept) -> None:
             dialog = QApplication.activeModalWidget()
-            assert isinstance(dialog, QMessageBox)
-            dialog.button(choice).click()
+            assert isinstance(dialog, ConfirmDialog)
+            (dialog.yes_button if choice else dialog.no_button).click()
 
         QTimer.singleShot(0, respond)
         button.click()
         _wait_until(lambda: not editor.is_saving)
-        if answer == QMessageBox.StandardButton.No:
+        if not accept:
             assert editor.session.has_users_changes()
             assert editor.session.has_global_changes()
     assert editor.global_form.value(("check_update",)) is global_section

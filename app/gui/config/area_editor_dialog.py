@@ -1,14 +1,26 @@
 from pathlib import Path
+from typing import LiteralString
 
 from qfluentwidgets import MessageBoxBase
 lazy from PySide6.QtCore import QRect, Qt
+lazy from PySide6.QtGui import QColor
 lazy from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QWidget
-lazy from qfluentwidgets import BodyLabel, InfoBar, InfoBarPosition, PushButton, SubtitleLabel
+lazy from qfluentwidgets import CaptionLabel, FluentIcon, InfoBar, InfoBarPosition, PushButton, SubtitleLabel
 
 lazy from app.i18n import tr
 
+lazy from ..dialogs import configure_dialog_footer
 lazy from .help_hint import HelpHintButton
 lazy from .image_drop_label import ImageDropLabel
+
+
+def _button_with_help(button: PushButton, help_key: LiteralString, parent: QWidget) -> QHBoxLayout:
+    group = QHBoxLayout()
+    group.setContentsMargins(0, 0, 0, 0)
+    group.setSpacing(5)
+    group.addWidget(button, alignment=Qt.AlignmentFlag.AlignVCenter)
+    group.addWidget(HelpHintButton(help_key, parent), alignment=Qt.AlignmentFlag.AlignVCenter)
+    return group
 
 
 class AreaEditorDialog(MessageBoxBase):
@@ -23,7 +35,8 @@ class AreaEditorDialog(MessageBoxBase):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(tr("area_editor.title"))
-        self.widget.setMinimumWidth(800)
+        self.widget.setMinimumWidth(820)
+        self.viewLayout.setSpacing(12)
 
         self._result_area: tuple[int, int, int, int] | None = selected_area
         self._result_image_path: str | None = image_path
@@ -31,38 +44,31 @@ class AreaEditorDialog(MessageBoxBase):
         self._loading_initial_image = True
 
         title = SubtitleLabel(tr("area_editor.title"), self)
-        hint = BodyLabel(tr("area_editor.hint"), self)
-        # hint.setTextColor(Qt.GlobalColor.darkGray, Qt.GlobalColor.lightGray)
+        hint = CaptionLabel(tr("area_editor.hint"), self)
+        hint.setTextColor(QColor("#57606a"), QColor("#9ca3af"))
 
         self._image_label = ImageDropLabel()
         self._image_label.selection_changed.connect(self._on_selection_changed)
         self._image_label.image_changed.connect(self._on_image_changed)
         self._image_label.image_requested.connect(self._pick_image)
 
-        browse_btn = PushButton(tr("area_editor.browse"))
+        browse_btn = PushButton(FluentIcon.FOLDER, tr("area_editor.browse"))
         browse_btn.clicked.connect(self._pick_image)
 
-        sync_btn = PushButton(tr("area_editor.use_current_selection"))
+        sync_btn = PushButton(FluentIcon.ACCEPT, tr("area_editor.use_current_selection"))
         sync_btn.clicked.connect(self._sync_selection)
 
-        clear_btn = PushButton(tr("area_editor.clear_selection"))
+        clear_btn = PushButton(FluentIcon.CLEAR_SELECTION, tr("area_editor.clear_selection"))
         clear_btn.clicked.connect(self._clear_selection)
 
         tools = QHBoxLayout()
-        tools.addWidget(hint)
+        tools.setContentsMargins(0, 2, 0, 2)
+        tools.setSpacing(12)
+        tools.addWidget(hint, alignment=Qt.AlignmentFlag.AlignVCenter)
         tools.addStretch(1)
-        tools.addWidget(browse_btn)
-        tools.addWidget(sync_btn)
-        tools.addWidget(
-            HelpHintButton("area_editor.help.use_current_selection", self),
-            alignment=Qt.AlignmentFlag.AlignVCenter,
-        )
-        tools.addWidget(clear_btn)
-        tools.addWidget(
-            HelpHintButton("area_editor.help.clear_selection", self),
-            alignment=Qt.AlignmentFlag.AlignVCenter,
-        )
-        tools.setContentsMargins(0, 10, 0, 10)
+        tools.addWidget(browse_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
+        tools.addLayout(_button_with_help(sync_btn, "area_editor.help.use_current_selection", self))
+        tools.addLayout(_button_with_help(clear_btn, "area_editor.help.clear_selection", self))
 
         self.viewLayout.addWidget(title)
         self.viewLayout.addLayout(tools)
@@ -70,6 +76,7 @@ class AreaEditorDialog(MessageBoxBase):
 
         self.yesButton.setText(tr("area_editor.ok"))
         self.cancelButton.setText(tr("area_editor.cancel"))
+        configure_dialog_footer(self)
 
         if image_path and Path(image_path).is_file():
             self._image_label.set_image(image_path)

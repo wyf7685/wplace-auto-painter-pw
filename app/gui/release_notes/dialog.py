@@ -25,6 +25,7 @@ lazy from qfluentwidgets import (
 lazy from app.const import REPOSITORY_RELEASES_URL
 lazy from app.i18n import tr
 
+lazy from ..dialogs import configure_dialog_footer
 lazy from ..update import (
     ACTIONABLE_UPDATE_STATES,
     UPDATE_BUTTON_ACTION_MAP,
@@ -125,17 +126,12 @@ class ReleaseNotesDialog(MessageBoxBase):
         self.set_content(snapshot, installed_mode=installed_mode, on_update=on_update)
 
     def _configure_footer_layout(self) -> None:
-        while self.buttonLayout.count():
-            self.buttonLayout.takeAt(0)
-        self.buttonLayout.setContentsMargins(24, 14, 24, 14)
-        self.buttonLayout.setSpacing(10)
-        self.buttonLayout.addWidget(self.do_not_remind_checkbox, alignment=Qt.AlignmentFlag.AlignVCenter)
-        self.buttonLayout.addWidget(self.status_label, alignment=Qt.AlignmentFlag.AlignVCenter)
-        self.buttonLayout.addStretch(1)
-        self.cancelButton.setMinimumWidth(96)
-        self.yesButton.setMinimumWidth(116)
-        self.buttonLayout.addWidget(self.cancelButton, alignment=Qt.AlignmentFlag.AlignVCenter)
-        self.buttonLayout.addWidget(self.yesButton, alignment=Qt.AlignmentFlag.AlignVCenter)
+        configure_dialog_footer(
+            self,
+            left_widgets=(self.do_not_remind_checkbox, self.status_label),
+            yes_min_width=116,
+            cancel_min_width=96,
+        )
 
     def _disconnect_theme(self) -> None:
         with contextlib.suppress(RuntimeError, TypeError):

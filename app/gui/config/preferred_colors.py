@@ -1,9 +1,17 @@
 from PySide6.QtWidgets import QWidget
 lazy from bot7685_ext.wplace.consts import ALL_COLORS, ColorName
-lazy from PySide6.QtCore import Qt
-lazy from PySide6.QtGui import QColor, QIcon, QPixmap
+lazy from PySide6.QtCore import QRectF, Qt
+lazy from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 lazy from PySide6.QtWidgets import QAbstractItemView, QHBoxLayout, QListWidgetItem, QVBoxLayout
-lazy from qfluentwidgets import BodyLabel, ElevatedCardWidget, LineEdit, ListWidget, PushButton
+lazy from qfluentwidgets import (
+    CaptionLabel,
+    FluentIcon,
+    LineEdit,
+    ListWidget,
+    PushButton,
+    SimpleCardWidget,
+    StrongBodyLabel,
+)
 
 from app.i18n import tr
 
@@ -15,55 +23,58 @@ class PreferredColorsEditor(QWidget):
         super().__init__()
         self._color_map: dict[ColorName, tuple[int, int, int]] = dict(ALL_COLORS)
 
-        self._hint_label = BodyLabel(tr("preferred.hint"))
+        self._hint_label = CaptionLabel(tr("preferred.hint"))
+        self._hint_label.setTextColor(QColor("#57606a"), QColor("#9ca3af"))
         self._filter_edit = LineEdit()
+        self._filter_edit.setClearButtonEnabled(True)
         self._filter_edit.setPlaceholderText(tr("preferred.filter.placeholder"))
         self._filter_edit.textChanged.connect(self._refresh_available_list)
 
         self._available_list = ListWidget()
-        self._available_list.setMinimumHeight(160)
+        self._available_list.setMinimumHeight(210)
         self._available_list.setSelectionMode(ListWidget.SelectionMode.SingleSelection)
         self._available_list.itemDoubleClicked.connect(self._on_add_clicked)
 
         self._selected_list = ListWidget()
-        self._selected_list.setMinimumHeight(160)
+        self._selected_list.setMinimumHeight(210)
         self._selected_list.setSelectionMode(ListWidget.SelectionMode.SingleSelection)
         self._selected_list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
         self._selected_list.setDefaultDropAction(Qt.DropAction.MoveAction)
         self._selected_list.itemDoubleClicked.connect(self._on_remove_clicked)
 
-        self._add_btn = PushButton(tr("preferred.add"))
+        self._add_btn = PushButton(FluentIcon.RIGHT_ARROW, tr("preferred.add"))
         self._add_btn.clicked.connect(self._on_add_clicked)
-        self._remove_btn = PushButton(tr("preferred.remove"))
+        self._remove_btn = PushButton(FluentIcon.LEFT_ARROW, tr("preferred.remove"))
         self._remove_btn.clicked.connect(self._on_remove_clicked)
-        self._clear_btn = PushButton(tr("preferred.clear"))
+        self._clear_btn = PushButton(FluentIcon.DELETE, tr("preferred.clear"))
         self._clear_btn.clicked.connect(self._on_clear_clicked)
 
-        left_card = ElevatedCardWidget(self)
+        left_card = SimpleCardWidget(self)
         left_layout = QVBoxLayout(left_card)
-        left_layout.setContentsMargins(10, 10, 10, 10)
-        left_layout.setSpacing(6)
-        left_layout.addWidget(BodyLabel(tr("preferred.available")))
+        left_layout.setContentsMargins(12, 12, 12, 12)
+        left_layout.setSpacing(8)
+        left_layout.addWidget(StrongBodyLabel(tr("preferred.available"), left_card))
         left_layout.addWidget(self._filter_edit)
-        left_layout.addWidget(self._available_list)
+        left_layout.addWidget(self._available_list, 1)
 
-        right_card = ElevatedCardWidget(self)
+        right_card = SimpleCardWidget(self)
         right_layout = QVBoxLayout(right_card)
-        right_layout.setContentsMargins(10, 10, 10, 10)
-        right_layout.setSpacing(6)
-        right_layout.addWidget(BodyLabel(tr("preferred.priority")))
-        right_layout.addWidget(self._selected_list)
+        right_layout.setContentsMargins(12, 12, 12, 12)
+        right_layout.setSpacing(8)
+        right_layout.addWidget(StrongBodyLabel(tr("preferred.priority"), right_card))
+        right_layout.addWidget(self._selected_list, 1)
 
         ops_layout = QVBoxLayout()
         ops_layout.setSpacing(8)
-        ops_layout.addStretch()
+        ops_layout.addStretch(1)
         ops_layout.addWidget(self._add_btn)
         ops_layout.addWidget(self._remove_btn)
+        ops_layout.addSpacing(4)
         ops_layout.addWidget(self._clear_btn)
-        ops_layout.addStretch()
+        ops_layout.addStretch(1)
 
         list_row = QHBoxLayout()
-        list_row.setSpacing(10)
+        list_row.setSpacing(12)
         list_row.addWidget(left_card, stretch=1)
         list_row.addLayout(ops_layout)
         list_row.addWidget(right_card, stretch=1)
@@ -81,8 +92,14 @@ class PreferredColorsEditor(QWidget):
 
     @staticmethod
     def _swatch_icon(rgb: tuple[int, int, int]) -> QIcon:
-        pixmap = QPixmap(14, 14)
-        pixmap.fill(QColor(*rgb))
+        pixmap = QPixmap(16, 16)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        with QPainter(pixmap) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            rect = QRectF(1.0, 1.0, 14.0, 14.0)
+            painter.setPen(QPen(QColor(128, 128, 128, 145), 1.0))
+            painter.setBrush(QColor(*rgb))
+            painter.drawRoundedRect(rect, 3.5, 3.5)
         return QIcon(pixmap)
 
     def _make_item(self, name: str) -> QListWidgetItem:

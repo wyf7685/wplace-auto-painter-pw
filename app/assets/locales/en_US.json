@@ -290,8 +290,8 @@
   "preferred.filter.placeholder": "Filter by name or hex (#RRGGBB)",
   "preferred.available": "Available Colors",
   "preferred.priority": "Priority (Top = Highest)",
-  "preferred.add": "Add ->",
-  "preferred.remove": "<- Remove",
+  "preferred.add": "Add",
+  "preferred.remove": "Remove",
   "preferred.clear": "Clear",
   "preferred.rgb_tooltip": "RGB: {r}, {g}, {b}"
 }

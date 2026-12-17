@@ -2,7 +2,7 @@ from collections.abc import Callable
 
 lazy from PySide6.QtCore import Qt
 lazy from PySide6.QtGui import QIcon
-lazy from PySide6.QtWidgets import QMessageBox, QSystemTrayIcon
+lazy from PySide6.QtWidgets import QSystemTrayIcon
 lazy from qfluentwidgets import InfoBar, InfoBarPosition
 
 lazy from app.config import GlobalConfig
@@ -13,6 +13,7 @@ lazy from app.log import logger
 
 lazy from .config import SaveResult
 lazy from .configuration_actions import ConfigurationActions, Confirmation
+lazy from .dialogs import UnsavedChangesDialog
 lazy from .logging import LogBridge
 lazy from .main_window import MainWindow
 lazy from .runtime import RuntimeState, TaskRuntime
@@ -210,33 +211,15 @@ class Controller:
     def confirm_unsaved(self, callback: Callable[[Confirmation], None]) -> None:
         self.window.show_main_window()
         self.window.goto_config_page()
-        dialog = QMessageBox(
-            QMessageBox.Icon.Question,
+        dialog = UnsavedChangesDialog(
             tr("config.unsaved.title"),
             tr("config.unsaved.content"),
-            parent=self.window,
+            self.window,
+            save_text=tr("config.unsaved.save"),
+            discard_text=tr("config.unsaved.discard"),
+            cancel_text=tr("config.unsaved.cancel"),
+            on_result=callback,
         )
-        for button, key in (
-            (QMessageBox.StandardButton.Save, "config.unsaved.save"),
-            (QMessageBox.StandardButton.Discard, "config.unsaved.discard"),
-            (QMessageBox.StandardButton.Cancel, "config.unsaved.cancel"),
-        ):
-            dialog.addButton(button).setText(tr(key))
-        dialog.setDefaultButton(QMessageBox.StandardButton.Save)
-        dialog.setEscapeButton(QMessageBox.StandardButton.Cancel)
-
-        def finish_dialog(_result: int) -> None:
-            clicked = dialog.clickedButton()
-            choice = dialog.standardButton(clicked) if clicked is not None else QMessageBox.StandardButton.Cancel
-            dialog.deleteLater()
-            if choice == QMessageBox.StandardButton.Save:
-                callback("save")
-            elif choice == QMessageBox.StandardButton.Discard:
-                callback("discard")
-            else:
-                callback("cancel")
-
-        dialog.finished.connect(finish_dialog)
         dialog.open()
 
     def accept_exit(self, source: str) -> None:

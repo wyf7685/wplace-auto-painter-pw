@@ -1,14 +1,15 @@
+import contextlib
 from collections.abc import Mapping
 from typing import override
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
-from PySide6.QtWidgets import QFormLayout, QVBoxLayout, QWidget
-from qfluentwidgets import SimpleCardWidget, SmoothScrollArea, StrongBodyLabel
+from PySide6.QtWidgets import QFormLayout, QFrame, QVBoxLayout, QWidget
+from qfluentwidgets import SimpleCardWidget, SmoothScrollArea, StrongBodyLabel, isDarkTheme, qconfig
 
 from app.i18n import tr
 from app.schemas.fields import FieldKind, FieldPath, RawValue
 
-from .adapters import FieldAdapter, PurchaseAdapter
+from .adapters import LABEL_COLUMN_WIDTH, FieldAdapter, PurchaseAdapter
 from .feedback import ErrorLabel, set_control_error
 from .fields import FieldGroup, FieldSpec
 from .help_hint import HelpFieldLabel
@@ -30,42 +31,57 @@ class ConfigForm(QWidget):
         self._invalid: set[FieldPath] = set()
         self._loading = False
         self._control_paths: dict[QWidget, FieldPath] = {}
+        self._dividers: list[QFrame] = []
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         self.scroll_area = SmoothScrollArea(self)
         self.scroll_area.setWidgetResizable(True)
         self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll_area.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        self.scroll_area.viewport().setStyleSheet("background: transparent;")
         host = QWidget()
         host.setObjectName("configFormHost")
         host.setStyleSheet("QWidget#configFormHost { background: transparent; }")
         groups_layout = QVBoxLayout(host)
-        groups_layout.setContentsMargins(4, 4, 12, 4)
+        groups_layout.setContentsMargins(2, 0, 10, 4)
         groups_layout.setSpacing(12)
         for group, specs in groups.items():
             card = SimpleCardWidget(host)
             layout = QVBoxLayout(card)
-            layout.setContentsMargins(16, 14, 16, 14)
-            layout.setSpacing(8)
+            layout.setContentsMargins(18, 14, 18, 16)
+            layout.setSpacing(10)
             layout.addWidget(StrongBodyLabel(tr(f"config.group.{group.value}")))
+            divider = QFrame(card)
+            divider.setObjectName("configGroupDivider")
+            divider.setFixedHeight(1)
+            self._dividers.append(divider)
+            layout.addWidget(divider)
+
             fields_layout = QFormLayout()
             self._group_layouts[group] = fields_layout
-            fields_layout.setContentsMargins(0, 0, 0, 0)
+            fields_layout.setContentsMargins(0, 2, 0, 0)
             fields_layout.setHorizontalSpacing(12)
-            fields_layout.setVerticalSpacing(6)
+            fields_layout.setVerticalSpacing(7)
             fields_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             fields_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
             layout.addLayout(fields_layout)
             groups_layout.addWidget(card)
             for spec in specs:
-                label = HelpFieldLabel(spec.label_key, spec.help_key, host)
                 adapter = FieldAdapter.of(spec, host)
-                error = ErrorLabel()
-                if spec.kind in {FieldKind.MULTILINE, FieldKind.PURCHASE, FieldKind.COLORS}:
-                    fields_layout.addRow(label)
+                if isinstance(adapter, PurchaseAdapter):
                     fields_layout.addRow(adapter)
-                    fields_layout.addRow(error)
+                    error = adapter.root_error
                 else:
+                    top_margin = 6 if spec.kind == FieldKind.MULTILINE else 0
+                    label = HelpFieldLabel(
+                        spec.label_key,
+                        spec.help_key,
+                        host,
+                        min_width=LABEL_COLUMN_WIDTH,
+                        top_margin=top_margin,
+                    )
+                    error = ErrorLabel()
                     fields_layout.addRow(label, adapter)
                     fields_layout.setWidget(fields_layout.rowCount(), QFormLayout.ItemRole.FieldRole, error)
                 self.adapters[spec.path] = adapter
@@ -83,6 +99,19 @@ class ConfigForm(QWidget):
         groups_layout.addStretch()
         self.scroll_area.setWidget(host)
         root.addWidget(self.scroll_area)
+
+        qconfig.themeChanged.connect(self._apply_divider_style)
+        self.destroyed.connect(self._disconnect_theme)
+        self._apply_divider_style()
+
+    def _disconnect_theme(self) -> None:
+        with contextlib.suppress(RuntimeError, TypeError):
+            qconfig.themeChanged.disconnect(self._apply_divider_style)
+
+    def _apply_divider_style(self, *_args: object) -> None:
+        line = "rgba(255, 255, 255, 0.07)" if isDarkTheme() else "rgba(0, 0, 0, 0.06)"
+        for divider in self._dividers:
+            divider.setStyleSheet(f"QFrame#configGroupDivider {{ background-color: {line}; border: none; }}")
 
     def bind(self, values: Mapping[FieldPath, RawValue]) -> None:
         self._loading = True

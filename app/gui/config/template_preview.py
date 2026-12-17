@@ -1,10 +1,11 @@
+import contextlib
 from pathlib import Path
 from typing import LiteralString, override
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal, Slot
 from PySide6.QtGui import QImage, QPixmap
-from PySide6.QtWidgets import QVBoxLayout, QWidget
-from qfluentwidgets import BodyLabel, PushButton
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QWidget
+from qfluentwidgets import BodyLabel, FluentIcon, TransparentPushButton, isDarkTheme, qconfig
 lazy import anyio
 lazy from bot7685_ext.wplace import template_dimensions, template_thumbnail_rgba
 
@@ -60,17 +61,30 @@ class TemplatePreview(QWidget):
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        self.toggle = PushButton(tr("config.template_preview.expand"), self)
+        layout.setContentsMargins(0, 4, 0, 0)
+        layout.setSpacing(6)
+
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        self.toggle = TransparentPushButton(FluentIcon.CHEVRON_RIGHT_MED, tr("config.template_preview.expand"), self)
         self.toggle.setCheckable(True)
         self.toggle.toggled.connect(self._toggle)
-        layout.addWidget(self.toggle)
-        self.image = BodyLabel(self)
+        header.addWidget(self.toggle)
+        header.addStretch(1)
+        layout.addLayout(header)
+
+        self._well = QFrame(self)
+        self._well.setObjectName("templatePreviewWell")
+        well_layout = QVBoxLayout(self._well)
+        well_layout.setContentsMargins(10, 10, 10, 10)
+        self.image = BodyLabel(self._well)
         self.image.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.image.setTextFormat(Qt.TextFormat.PlainText)
         self.image.setWordWrap(True)
         self.image.setMaximumHeight(_MAX_PREVIEW_HEIGHT)
-        layout.addWidget(self.image)
+        well_layout.addWidget(self.image)
+        layout.addWidget(self._well)
+
         self._generation = 0
         self._running = False
         self._pending = False
@@ -80,7 +94,23 @@ class TemplatePreview(QWidget):
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._load)
+
+        qconfig.themeChanged.connect(self._apply_well_style)
+        self.destroyed.connect(self._disconnect_theme)
+        self._apply_well_style()
         self.toggle.setChecked(True)
+
+    def _disconnect_theme(self) -> None:
+        with contextlib.suppress(RuntimeError, TypeError):
+            qconfig.themeChanged.disconnect(self._apply_well_style)
+
+    def _apply_well_style(self, *_args: object) -> None:
+        dark = isDarkTheme()
+        bg = "rgba(255, 255, 255, 0.03)" if dark else "rgba(0, 0, 0, 0.022)"
+        border = "rgba(255, 255, 255, 0.08)" if dark else "rgba(0, 0, 0, 0.07)"
+        self._well.setStyleSheet(
+            f"QFrame#templatePreviewWell {{ background: {bg}; border: 1px solid {border}; border-radius: 8px; }}"
+        )
 
     def set_source(self, path: Path | None, area: Area | None, error: str = "") -> None:
         self._path = path
@@ -89,7 +119,9 @@ class TemplatePreview(QWidget):
         self._refresh()
 
     def _toggle(self, expanded: bool) -> None:
+        self.toggle.setIcon(FluentIcon.CHEVRON_DOWN_MED if expanded else FluentIcon.CHEVRON_RIGHT_MED)
         self.toggle.setText(tr("config.template_preview.collapse" if expanded else "config.template_preview.expand"))
+        self._well.setVisible(expanded)
         self.image.setVisible(expanded)
         self._refresh()
 

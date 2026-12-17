@@ -1,10 +1,11 @@
+import contextlib
 from collections import deque
 from collections.abc import Callable
 
-from PySide6.QtCore import Slot
-from PySide6.QtGui import QFont, QTextCursor
+from PySide6.QtCore import Qt, Slot
+from PySide6.QtGui import QFont, QFontDatabase, QTextCursor
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
-from qfluentwidgets import BodyLabel, CheckBox, ComboBox, PushButton, TextEdit
+from qfluentwidgets import BodyLabel, CheckBox, ComboBox, FluentIcon, PushButton, TextEdit, isDarkTheme, qconfig
 
 from app.i18n import tr
 from app.log import logger
@@ -13,6 +14,16 @@ from app.utils.ansi_qt import LOG_BG, iter_segments
 from .log_entry import LogEntry
 
 _MAX_BLOCK_COUNT = 5000
+
+
+def _monospace_font() -> QFont:
+    system_fixed = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+    font = QFont(system_fixed)
+    font.setFamilies(["Cascadia Mono", "Consolas", "JetBrains Mono", system_fixed.family()])
+    font.setStyleHint(QFont.StyleHint.Monospace)
+    font.setFixedPitch(True)
+    font.setPointSizeF(9.5)
+    return font
 
 
 class AnsiLogViewer(QWidget):
@@ -27,15 +38,16 @@ class AnsiLogViewer(QWidget):
         self._minimum_level = 0
 
         self._text = TextEdit()
+        self._text.setObjectName("ansiLogTextEdit")
         self._text.setReadOnly(True)
         self._text.document().setMaximumBlockCount(_MAX_BLOCK_COUNT)
-        self._text.setStyleSheet(f"QTextEdit {{ background-color: {LOG_BG.name()}; }}")
-        font = QFont("Consolas")
-        font.setPointSize(9)
-        self._text.setFont(font)
+        self._text.document().setDocumentMargin(10.0)
+        self._text.layer.hide()
+        self._text.setFont(_monospace_font())
         self._first_line = True
 
         self._level_filter = ComboBox()
+        self._level_filter.setMinimumWidth(120)
         self._level_filter.addItem(tr("log.all_levels"), userData=0)
         for name in ("TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"):
             self._level_filter.addItem(name, userData=logger.level(name).no)
@@ -44,20 +56,40 @@ class AnsiLogViewer(QWidget):
         self._auto_scroll = CheckBox(tr("log.auto_scroll"))
         self._auto_scroll.setChecked(True)
 
-        clear_btn = PushButton(tr("log.clear"))
+        clear_btn = PushButton(FluentIcon.DELETE, tr("log.clear"))
         clear_btn.clicked.connect(self.clear)
 
         toolbar = QHBoxLayout()
-        toolbar.addWidget(BodyLabel(tr("log.minimum_level")))
-        toolbar.addWidget(self._level_filter)
-        toolbar.addWidget(self._auto_scroll)
-        toolbar.addStretch()
-        toolbar.addWidget(clear_btn)
+        toolbar.setContentsMargins(0, 0, 0, 0)
+        toolbar.setSpacing(10)
+        toolbar.addWidget(BodyLabel(tr("log.minimum_level")), alignment=Qt.AlignmentFlag.AlignVCenter)
+        toolbar.addWidget(self._level_filter, alignment=Qt.AlignmentFlag.AlignVCenter)
+        toolbar.addSpacing(4)
+        toolbar.addWidget(self._auto_scroll, alignment=Qt.AlignmentFlag.AlignVCenter)
+        toolbar.addStretch(1)
+        toolbar.addWidget(clear_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
         layout.addLayout(toolbar)
-        layout.addWidget(self._text)
+        layout.addWidget(self._text, 1)
+
+        qconfig.themeChanged.connect(self._apply_terminal_style)
+        self.destroyed.connect(self._disconnect_theme)
+        self._apply_terminal_style()
+
+    def _disconnect_theme(self) -> None:
+        with contextlib.suppress(RuntimeError, TypeError):
+            qconfig.themeChanged.disconnect(self._apply_terminal_style)
+
+    def _apply_terminal_style(self, *_args: object) -> None:
+        border = "rgba(255, 255, 255, 0.10)" if isDarkTheme() else "rgba(0, 0, 0, 0.15)"
+        self._text.setStyleSheet(
+            f"TextEdit#ansiLogTextEdit {{ background-color: {LOG_BG.name()}; "
+            f"border: 1px solid {border}; border-radius: 8px; padding: 2px; }}"
+        )
+        self._text.viewport().setStyleSheet("background: transparent;")
 
     @Slot(object)
     def append_entry(self, entry: LogEntry) -> None:

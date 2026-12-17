@@ -60,8 +60,8 @@ class AboutPage(SmoothScrollArea):
         self.setWidget(content)
 
         layout = QVBoxLayout(content)
-        layout.setContentsMargins(36, 32, 36, 36)
-        layout.setSpacing(24)
+        layout.setContentsMargins(24, 20, 24, 28)
+        layout.setSpacing(20)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         layout.addWidget(self._build_header(icon))
         layout.addWidget(self._build_application_group())
@@ -81,10 +81,18 @@ class AboutPage(SmoothScrollArea):
         layout.setSpacing(20)
 
         icon_label = QLabel(card)
-        icon_label.setFixedSize(72, 72)
+        icon_label.setFixedSize(68, 68)
         icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        icon_label.setPixmap(icon.pixmap(64, 64))
-        layout.addWidget(icon_label, alignment=Qt.AlignmentFlag.AlignTop)
+        pixmap = icon.pixmap(64, 64)
+        if not pixmap.isNull() and pixmap.width() < 64 and pixmap.height() < 64:
+            pixmap = pixmap.scaled(
+                64,
+                64,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.FastTransformation,
+            )
+        icon_label.setPixmap(pixmap)
+        layout.addWidget(icon_label, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         text_layout = QVBoxLayout()
         text_layout.setSpacing(5)

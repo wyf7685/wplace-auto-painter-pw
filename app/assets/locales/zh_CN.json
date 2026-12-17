@@ -290,8 +290,8 @@
   "preferred.filter.placeholder": "按名称或十六进制过滤 (#RRGGBB)",
   "preferred.available": "可用颜色",
   "preferred.priority": "优先级（顶部最高）",
-  "preferred.add": "添加 ->",
-  "preferred.remove": "<- 移除",
+  "preferred.add": "添加",
+  "preferred.remove": "移除",
   "preferred.clear": "清空",
   "preferred.rgb_tooltip": "RGB: {r}, {g}, {b}"
 }

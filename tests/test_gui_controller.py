@@ -9,7 +9,7 @@ import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, Qt, QTimer
 from PySide6.QtGui import QIcon, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication
 from qfluentwidgets import InfoBar
 
 import app.config as config_module
@@ -18,6 +18,7 @@ from app.config import GlobalConfig, UsersConfig
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.persistence import SaveResult
 from app.gui.controller import Controller
+from app.gui.dialogs import UnsavedChangesDialog
 from app.gui.logging import LogBridge
 from app.gui.runtime import TaskRuntime
 from app.gui.state import GUIState
@@ -122,9 +123,9 @@ def _save_result(editor: ConfigEditorWidget, trigger: Callable[[], None]) -> Sav
         editor.save_finished.disconnect(completed)
 
 
-def _dialog() -> QMessageBox:
+def _dialog() -> UnsavedChangesDialog:
     dialog = QApplication.activeModalWidget()
-    assert isinstance(dialog, QMessageBox)
+    assert isinstance(dialog, UnsavedChangesDialog)
     return dialog
 
 
@@ -194,26 +195,23 @@ def test_exit_prompt_cancel_save_failure_and_discard(
         dialog = _dialog()
         trigger()
         assert _dialog() is dialog
-        assert dialog.defaultButton() is dialog.button(QMessageBox.StandardButton.Save)
-        for button in (
-            QMessageBox.StandardButton.Save,
-            QMessageBox.StandardButton.Discard,
-            QMessageBox.StandardButton.Cancel,
-        ):
-            assert dialog.button(button).text() == tr(f"config.unsaved.{button.name.lower()}")
+        assert dialog.save_button.isDefault()
+        assert dialog.save_button.text() == tr("config.unsaved.save")
+        assert dialog.discard_button.text() == tr("config.unsaved.discard")
+        assert dialog.cancel_button.text() == tr("config.unsaved.cancel")
         QTest.keyClick(dialog, Qt.Key.Key_Escape)
         app.processEvents()
         assert QApplication.activeModalWidget() is None
         assert not exits
 
         trigger()
-        result = _save_result(editor, _dialog().button(QMessageBox.StandardButton.Save).click)
+        result = _save_result(editor, _dialog().save_button.click)
         assert not result.success
         assert editor.has_unsaved_changes()
         assert not exits
 
         trigger()
-        _dialog().button(QMessageBox.StandardButton.Discard).click()
+        _dialog().discard_button.click()
         assert exits == [source]
         assert any(f"GUI exit accepted; source={source}" in text for text in messages)
         assert any(f"GUI exit blocked by unsaved configuration; source={source}" in text for text in messages)
@@ -268,7 +266,7 @@ def test_successful_save_and_inline_update_restart(
     updater._set_state("ready")
     controller.updates.handle_update_action()
     assert not exits
-    result = _save_result(editor, _dialog().button(QMessageBox.StandardButton.Save).click)
+    result = _save_result(editor, _dialog().save_button.click)
     assert result.success
     assert exits == ["update_restart"]
     assert QApplication.activeModalWidget() is None
