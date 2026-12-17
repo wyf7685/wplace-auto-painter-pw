@@ -54,13 +54,16 @@ def server(monkeypatch: pytest.MonkeyPatch, request_paths: list[str]) -> Iterato
             if self.path in redirects:
                 self.send_response(302)
                 self.send_header("Location", redirects[self.path])
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
                 self.end_headers()
                 return
             self.send_response(404 if self.path == "/missing" else 200)
-            if self.path == "/truncated":
-                self.send_header("Content-Length", "100")
+            body = _PAYLOAD if self.path == "/file" else b"payload"
+            self.send_header("Content-Length", "100" if self.path == "/truncated" else str(len(body)))
+            self.send_header("Connection", "close")
             self.end_headers()
-            self.wfile.write(_PAYLOAD if self.path == "/file" else b"payload")
+            self.wfile.write(body)
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as httpd:
         base = f"http://127.0.0.1:{httpd.server_port}"
