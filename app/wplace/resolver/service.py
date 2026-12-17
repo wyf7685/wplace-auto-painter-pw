@@ -7,7 +7,7 @@ lazy from app.log import logger
 
 from . import cache
 from .backoff import ResolveCooldown
-from .browser import find_chunk_names
+from .browser import discover_chunk_names, resolver_page, verify_modules
 from .download import ChunkDownloader
 from .parse import find_paint_fn, find_patch_version, find_season_num, find_worker_fn
 lazy from ..script_data import ResolvedJs, ScriptModules
@@ -26,17 +26,18 @@ _state = ResolverState()
 
 
 async def _fetch_resolved_js() -> ResolvedJs:
-    chunk_names = await find_chunk_names()
-    downloader = ChunkDownloader.for_chunks(cache.CHUNKS_DIR, cache.CHUNK_ETAG_FILE, chunk_names)
-    chunks = await downloader.prepare_chunks(chunk_names)
-    return ResolvedJs(
-        modules=ScriptModules(
+    async with resolver_page() as page:
+        chunk_names = await discover_chunk_names(page)
+        downloader = ChunkDownloader.for_chunks(cache.CHUNKS_DIR, cache.CHUNK_ETAG_FILE, chunk_names)
+        chunks = await downloader.prepare_chunks(chunk_names)
+        modules = ScriptModules(
             painter=find_paint_fn(chunks),
             worker=find_worker_fn(chunks),
             season=find_season_num(chunks),
-        ),
-        patch_version=find_patch_version(chunks),
-    )
+        )
+        patch_version = find_patch_version(chunks)
+        await verify_modules(page, modules)
+        return ResolvedJs(modules=modules, patch_version=patch_version)
 
 
 @with_semaphore(1)

@@ -27,9 +27,11 @@ def find_paint_fn(chunks: Chunks) -> ModuleReference:
 
     source_name = match.group("source")
     source_chunk = match.group("chunk")
-    # This is a module URL, not a local filesystem lookup.
+    # This is a module URL, not a local filesystem lookup, but discovered chunks
+    # mirror the site's immutable graph; a missing file points to a broken parse.
     source_chunk_path = posixpath.normpath(posixpath.join(posixpath.dirname(chunk_path), source_chunk))
-    chunks.path(source_chunk_path)
+    if not chunks.path(source_chunk_path).is_file():
+        raise ResolveFailed(f"import source chunk not found: {source_chunk_path}")
 
     return ModuleReference(export_name=source_name, module_path=chunks.url(source_chunk_path))
 

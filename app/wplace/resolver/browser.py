@@ -1,5 +1,6 @@
 import contextlib
 from collections.abc import AsyncGenerator, Generator
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 lazy import anyio
@@ -11,9 +12,11 @@ lazy from app.browser import get_browser
 lazy from app.log import logger
 
 from .backoff import temporarily_unavailable
+lazy from ..script_data import ScriptModules
 
 WPLACE_URL = "https://wplace.live/"
 CHUNK_DISCOVERY_TIMEOUT = 30
+MODULE_VERIFY_TIMEOUT = 30
 
 CHUNK_DISCOVERY_SCRIPT = r"""(async () => {
     const immutablePrefix = "/_app/immutable/";
@@ -84,6 +87,70 @@ class _ChunkDiscoveryResult(BaseModel):
     retry_after: str | None = None
 
 
+# Sync with scripts/paint_btn.ts
+MODULE_VERIFY_SCRIPT = r"""async (modules) => {
+    const failures = [];
+    const load = async (role, ref) => {
+        let ns;
+        try {
+            ns = await import(ref.modulePath);
+        } catch (error) {
+            failures.push({role, kind: "import", module_path: ref.modulePath, detail: String(error)});
+            return {ok: false};
+        }
+        if (!(ref.exportName in ns)) {
+            failures.push({role, kind: "export", module_path: ref.modulePath, detail: ref.exportName});
+            return {ok: false};
+        }
+        return {ok: true, value: ns[ref.exportName]};
+    };
+    const [painter, worker, season] = await Promise.all([
+        load("painter", modules.painter),
+        load("worker", modules.worker),
+        load("season", modules.season),
+    ]);
+    if (painter.ok && typeof painter.value?.paint !== "function") {
+        const detail =
+            typeof painter.value === "object" && painter.value !== null
+                ? `paint=${typeof painter.value.paint}`
+                : typeof painter.value;
+        failures.push({role: "painter", kind: "type", module_path: modules.painter.modulePath, detail});
+    }
+    if (worker.ok && typeof worker.value !== "function") {
+        failures.push({
+            role: "worker",
+            kind: "type",
+            module_path: modules.worker.modulePath,
+            detail: typeof worker.value,
+        });
+    }
+    if (season.ok && !(Number.isInteger(season.value) && season.value >= 0)) {
+        failures.push({
+            role: "season",
+            kind: "type",
+            module_path: modules.season.modulePath,
+            detail: String(season.value),
+        });
+    }
+    return {failures};
+}"""
+
+
+class _ModuleVerifyFailure(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    role: Literal["painter", "worker", "season"]
+    kind: Literal["import", "export", "type"]
+    module_path: str
+    detail: str
+
+
+class _ModuleVerifyResult(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    failures: list[_ModuleVerifyFailure]
+
+
 @contextlib.contextmanager
 def page_errors() -> Generator[None]:
     """Defer resolution when the anonymous WPlace page fails or times out."""
@@ -141,6 +208,26 @@ async def discover_chunk_names(page: Page) -> set[str]:
     return chunk_names
 
 
-async def find_chunk_names() -> set[str]:
-    async with resolver_page() as page:
-        return await discover_chunk_names(page)
+async def verify_modules(page: Page, modules: ScriptModules) -> None:
+    """Import resolved modules in the discovery page and check the paint_btn.ts contract."""
+    logger.debug("Verifying resolved JS module contracts in browser...")
+    with page_errors(), anyio.fail_after(MODULE_VERIFY_TIMEOUT):
+        raw = await page.evaluate(MODULE_VERIFY_SCRIPT, modules.model_dump(by_alias=True))
+    result = _ModuleVerifyResult.model_validate(raw)
+    if not result.failures:
+        logger.debug("Verified resolved JS module contracts in browser")
+        return
+
+    contract_failures = [failure for failure in result.failures if failure.kind != "import"]
+    if contract_failures:
+        details = "; ".join(f"{failure.role} ({failure.kind}): {failure.detail}" for failure in contract_failures)
+        raise ResolveFailed(f"resolved JS module verification failed: {details}")
+
+    first = result.failures[0]
+    logger.warning(
+        "Failed to import resolved JS module in browser; role={}; module={}; detail={}",
+        first.role,
+        first.module_path,
+        first.detail,
+    )
+    raise temporarily_unavailable(first.module_path)
