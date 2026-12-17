@@ -25,7 +25,8 @@ uv run poe release package --bundle-dir dist/wplace-auto-painter --platform wind
 ## 代码约定
 
 - 源码、注释和文档字符串用英文。GUI 用 `tr()`，同步 `zh_CN`、`en_US`。仅应用户要求更新英文 `README.md`。
-- 保留启动路径的 lazy import；隔离平台导入，满足 `ty` 全平台检查。依赖变更同步 `pyproject.toml` 与 `uv.lock`。
+- 包 `__init__.py` 统一用显式 `__all__` 声明公共导出（不用 `X as X` 重导出），入口与汇总包用 `lazy from .<mod>` 延迟导出；跨包优先从顶层公开入口导入，同包内使用相对导入。
+- 保留启动路径、重型三方库及较重/按需标准库（如 `asyncio`、`multiprocessing`、`subprocess`、`concurrent.futures`、`shutil`、`tempfile`、`tarfile`、`zipfile`、`urllib`、`email`）的 `lazy import`；轻量标准库及 Pydantic 模型构建链路直接用普通导入。纯类型用的重型或平台特有符号放 `TYPE_CHECKING`，隔离平台导入以满足 `ty` 全平台检查；依赖变更同步 `pyproject.toml` 与 `uv.lock`。
 - 按职责和功能归属放置组件。位置合理、职责清晰的小模块优于持续膨胀的大模块，不为减少文件数而合并独立组件。
 - 复用现有模型和异常，结构化数据用 Pydantic v2。可能接收凭据（含嵌套输入）的校验入口模型须设置 `hide_input_in_errors=True`，防止校验错误暴露凭据。其他模型不强制设置。
 - 日志用 `app.log.logger` 或 `logger_wrapper`，保留 traceback 和 `diagnose=False`，转义不可信 markup，禁止泄露凭据。
