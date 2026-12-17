@@ -8,7 +8,7 @@ lazy from concurrent.futures import ThreadPoolExecutor
 from PySide6.QtCore import QObject
 lazy from PySide6.QtCore import QEvent, QLockFile, QTimer
 lazy from PySide6.QtGui import QColor, QIcon, QPixmap
-lazy from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
+lazy from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 lazy from qfluentwidgets import Theme, setTheme
 
 lazy from app.const import APP_NAME, DATA_DIR, assets
@@ -18,6 +18,7 @@ lazy from app.log_archive import log_archiving
 lazy from app.version import get_version_display
 
 lazy from .controller import Controller
+lazy from .dialogs import show_info_dialog
 lazy from .logging import LogBridge
 lazy from .main_window import MainWindow
 lazy from .runtime import TaskRuntime
@@ -81,7 +82,8 @@ class Application:
                 path,
                 self._ready_file,
             )
-            QMessageBox.information(None, APP_NAME, tr("controller.already_running"))
+            setTheme(Theme.AUTO)
+            show_info_dialog(None, APP_NAME, tr("controller.already_running"), ok_text=tr("area_editor.ok"))
             return 0
         try:
             with log_archiving():

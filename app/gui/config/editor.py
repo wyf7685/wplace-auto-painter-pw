@@ -1,28 +1,34 @@
+import contextlib
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal, override
 
 from PySide6.QtCore import Qt, QThread, Signal, Slot
-from PySide6.QtGui import QCloseEvent
+from PySide6.QtGui import QCloseEvent, QColor, QFont
 from PySide6.QtWidgets import (
     QApplication,
+    QFrame,
     QHBoxLayout,
     QListWidgetItem,
-    QMessageBox,
     QSplitter,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 from qfluentwidgets import (
-    BodyLabel,
+    CaptionLabel,
+    FluentIcon,
     InfoBar,
     InfoBarPosition,
     ListWidget,
     PrimaryPushButton,
     PushButton,
+    SimpleCardWidget,
     SubtitleLabel,
+    TransparentPushButton,
+    isDarkTheme,
+    qconfig,
 )
 
 from app.config import UsersConfig, read_global_document, read_users_document
@@ -32,7 +38,8 @@ from app.log import logger
 from app.schemas.errors import ValidationErrorCode
 from app.schemas.fields import FieldPath, RawValue
 
-from .feedback import ErrorBanner, GlobalSettingsButton, UserErrorDelegate
+from ..dialogs import ConfirmDialog
+from .feedback import ErrorBanner, GlobalSettingsButton, RuntimeLockBanner, UserErrorDelegate
 from .fields import GLOBAL_FIELD_GROUPS
 from .form import ConfigForm
 from .help_hint import HelpHintButton
@@ -43,6 +50,14 @@ from .validation import ValidationIssue, duplicate_identifier_issues, validate_f
 
 type _Section = Literal["global", "users"]
 _SECTIONS: tuple[_Section, ...] = ("global", "users")
+
+_STATUS_PILL_STYLES: dict[str, tuple[tuple[str, str], tuple[str, str]]] = {
+    # status_group: ((light_fg, light_bg), (dark_fg, dark_bg))
+    "saved": (("#4b5563", "rgba(0, 0, 0, 0.045)"), ("#d1d5db", "rgba(255, 255, 255, 0.065)")),
+    "modified": (("#92400e", "rgba(245, 158, 11, 0.14)"), ("#fde68a", "rgba(245, 158, 11, 0.18)")),
+    "saving": (("#075985", "rgba(14, 165, 233, 0.14)"), ("#bae6fd", "rgba(14, 165, 233, 0.18)")),
+    "invalid": (("#912018", "rgba(232, 90, 100, 0.13)"), ("#fecdd3", "rgba(232, 90, 100, 0.18)")),
+}
 
 
 def _unchanged_purchase_issue(issue: ValidationIssue, previous: RawValue, value: RawValue) -> bool:
@@ -129,11 +144,19 @@ class ConfigEditorWidget(QWidget):
         self._issues: tuple[ValidationIssue, ...] = ()
         self._issue_index = 0
         self._load_errors: dict[_Section, str] = {}
+        self._status_group = "saved"
         self.session = ConfigEditSession({"users": []})
         self._build_layout()
+        qconfig.themeChanged.connect(self._apply_theme)
+        self.destroyed.connect(self._disconnect_theme)
+        self._apply_theme()
         self._start_load(_SECTIONS, startup=True)
         if app := QApplication.instance():
             app.aboutToQuit.connect(self.finish_pending_save)
+
+    def _disconnect_theme(self) -> None:
+        with contextlib.suppress(RuntimeError, TypeError):
+            qconfig.themeChanged.disconnect(self._apply_theme)
 
     @property
     def is_saving(self) -> bool:
@@ -143,57 +166,100 @@ class ConfigEditorWidget(QWidget):
     def _build_layout(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(10)
+
         header = QHBoxLayout()
+        header.setContentsMargins(2, 0, 2, 0)
+        header.setSpacing(8)
         self.title_label = SubtitleLabel(tr("config.title"))
-        self.status_label = BodyLabel()
-        header.addWidget(self.title_label)
-        header.addStretch()
-        header.addWidget(self.status_label)
-        self.save_global_button = PushButton(tr("config.save.global"))
-        self.save_users_button = PushButton(tr("config.save.users"))
+
+        self._status_pill = QFrame(self)
+        self._status_pill.setObjectName("configStatusPill")
+        pill_layout = QHBoxLayout(self._status_pill)
+        pill_layout.setContentsMargins(10, 3, 10, 3)
+        self.status_label = CaptionLabel(self._status_pill)
+        status_font = self.status_label.font()
+        status_font.setWeight(QFont.Weight.DemiBold)
+        self.status_label.setFont(status_font)
+        pill_layout.addWidget(self.status_label, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+        header.addWidget(self.title_label, alignment=Qt.AlignmentFlag.AlignVCenter)
+        header.addSpacing(4)
+        header.addWidget(self._status_pill, alignment=Qt.AlignmentFlag.AlignVCenter)
+        header.addStretch(1)
+
+        self.save_global_button = PushButton(FluentIcon.SAVE, tr("config.save.global"))
+        self.reload_global_button = TransparentPushButton(FluentIcon.SYNC, tr("config.reload.global"))
+        self._header_divider = QFrame(self)
+        self._header_divider.setObjectName("configHeaderDivider")
+        self._header_divider.setFixedSize(1, 18)
+        self.save_users_button = PushButton(FluentIcon.SAVE, tr("config.save.users"))
+        self.reload_users_button = TransparentPushButton(FluentIcon.SYNC, tr("config.reload.users"))
+
         self.save_global_button.clicked.connect(lambda: self.request_save(scope="global"))
         self.save_users_button.clicked.connect(lambda: self.request_save(scope="users"))
-        self.reload_global_button = PushButton(tr("config.reload.global"))
-        self.reload_users_button = PushButton(tr("config.reload.users"))
         self.reload_global_button.clicked.connect(lambda: self.reload_from_disk("global"))
         self.reload_users_button.clicked.connect(lambda: self.reload_from_disk("users"))
-        header.addWidget(self.save_global_button)
-        header.addWidget(self.reload_global_button)
-        header.addWidget(self.save_users_button)
-        header.addWidget(self.reload_users_button)
+
+        header.addWidget(self.save_global_button, alignment=Qt.AlignmentFlag.AlignVCenter)
+        header.addWidget(self.reload_global_button, alignment=Qt.AlignmentFlag.AlignVCenter)
+        header.addWidget(self._header_divider, alignment=Qt.AlignmentFlag.AlignVCenter)
+        header.addWidget(self.save_users_button, alignment=Qt.AlignmentFlag.AlignVCenter)
+        header.addWidget(self.reload_users_button, alignment=Qt.AlignmentFlag.AlignVCenter)
         root.addLayout(header)
-        self.runtime_hint = BodyLabel(tr("config.runtime.account_locked"))
-        self.runtime_hint.setWordWrap(True)
-        self.runtime_hint.hide()
-        root.addWidget(self.runtime_hint)
+
+        self._runtime_banner = RuntimeLockBanner(tr("config.runtime.account_locked"))
+        self.runtime_hint = self._runtime_banner.label
+        root.addWidget(self._runtime_banner)
+
         self._banner = ErrorBanner()
         self.error_summary = self._banner.summary
         self.error_button = self._banner.button
         self.error_button.clicked.connect(self._focus_next_issue)
         root.addWidget(self._banner)
+
         self.editing_host = QSplitter(Qt.Orientation.Horizontal)
+        self.editing_host.setObjectName("configSplitter")
         self.editing_host.setChildrenCollapsible(False)
-        navigation = QWidget()
-        navigation.setMinimumWidth(170)
+        self.editing_host.setHandleWidth(12)
+
+        navigation = SimpleCardWidget()
+        navigation.setMinimumWidth(205)
         nav = QVBoxLayout(navigation)
-        nav.setContentsMargins(0, 0, 8, 0)
+        nav.setContentsMargins(10, 10, 10, 10)
+        nav.setSpacing(8)
         self.global_button = GlobalSettingsButton()
         self.global_button.clicked.connect(self.select_globals)
         nav.addWidget(self.global_button)
-        nav.addWidget(BodyLabel(tr("config.users.title")))
+
+        self._nav_divider = QFrame(navigation)
+        self._nav_divider.setObjectName("configNavDivider")
+        self._nav_divider.setFixedHeight(1)
+        nav.addWidget(self._nav_divider)
+
+        self._users_section_label = CaptionLabel(tr("config.users.title"), navigation)
+        self._users_section_label.setContentsMargins(6, 2, 6, 0)
+        self._users_section_label.setTextColor(QColor("#6b7280"), QColor("#9ca3af"))
+        section_font = self._users_section_label.font()
+        section_font.setWeight(QFont.Weight.DemiBold)
+        self._users_section_label.setFont(section_font)
+        nav.addWidget(self._users_section_label)
+
         self.users_list = ListWidget()
         self.users_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.users_list.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.users_list.setItemDelegate(UserErrorDelegate(self.users_list))
         self.users_list.currentRowChanged.connect(self._on_user_changed)
         nav.addWidget(self.users_list, 1)
-        self.add_user_btn = PrimaryPushButton(tr("config.user.add"))
-        self.remove_user_btn = PushButton(tr("config.user.remove"))
+
+        self.add_user_btn = PrimaryPushButton(FluentIcon.ADD, tr("config.user.add"))
+        self.remove_user_btn = PushButton(FluentIcon.DELETE, tr("config.user.remove"))
         self.add_user_btn.clicked.connect(self._add_user)
         self.remove_user_btn.clicked.connect(self._remove_user)
         nav.addWidget(self.add_user_btn)
         nav.addWidget(self.remove_user_btn)
         self.editing_host.addWidget(navigation)
+
         self.global_form = ConfigForm(GLOBAL_FIELD_GROUPS)
         self.user_detail_card = UserDetailCard(self.templates_dir)
         self.global_form.field_changed.connect(lambda path, value: self._field_changed(None, path, value))
@@ -208,20 +274,43 @@ class ConfigEditorWidget(QWidget):
         self.editing_host.setStretchFactor(1, 4)
         root.addWidget(self.editing_host, 1)
 
+    def _apply_theme(self, *_args: object) -> None:
+        dark = isDarkTheme()
+        divider_color = "rgba(255, 255, 255, 0.12)" if dark else "rgba(0, 0, 0, 0.10)"
+        nav_line = "rgba(255, 255, 255, 0.08)" if dark else "rgba(0, 0, 0, 0.07)"
+        handle_hover = "rgba(255, 255, 255, 0.14)" if dark else "rgba(0, 0, 0, 0.12)"
+        self._header_divider.setStyleSheet(
+            f"QFrame#configHeaderDivider {{ background-color: {divider_color}; border: none; }}"
+        )
+        self._nav_divider.setStyleSheet(f"QFrame#configNavDivider {{ background-color: {nav_line}; border: none; }}")
+        self.editing_host.setStyleSheet(
+            "QSplitter#configSplitter::handle { background: transparent; margin: 12px 4px; border-radius: 2px; }"
+            f"QSplitter#configSplitter::handle:hover {{ background: {handle_hover}; }}"
+        )
+        self._apply_status_pill_style()
+
+    def _apply_status_pill_style(self) -> None:
+        dark = isDarkTheme()
+        light_pair, dark_pair = _STATUS_PILL_STYLES.get(self._status_group, _STATUS_PILL_STYLES["saved"])
+        bg = dark_pair[1] if dark else light_pair[1]
+        self._status_pill.setStyleSheet(
+            f"QFrame#configStatusPill {{ background-color: {bg}; border-radius: 10px; border: none; }}"
+        )
+        self.status_label.setTextColor(QColor(light_pair[0]), QColor(dark_pair[0]))
+
     def reload_from_disk(self, section: _Section) -> None:
         if self.is_saving:
             return
         dirty = self.session.has_global_changes() if section == "global" else self.session.has_users_changes()
-        if dirty:
-            answer = QMessageBox.question(
-                self,
-                tr(f"config.reload.{section}"),
-                tr(f"config.reload.confirm.{section}"),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return
+        if dirty and not ConfirmDialog.ask(
+            self.window(),
+            tr(f"config.reload.{section}"),
+            tr(f"config.reload.confirm.{section}"),
+            yes_text=tr("area_editor.ok"),
+            no_text=tr("area_editor.cancel"),
+            default_yes=False,
+        ):
+            return
         self._start_load((section,), startup=False)
 
     def _start_load(self, sections: tuple[_Section, ...], *, startup: bool) -> None:
@@ -279,6 +368,7 @@ class ConfigEditorWidget(QWidget):
             self.users_list.clear()
             error_counts = Counter(issue.user_key for issue in self._issues if issue.path)
             self.global_button.set_error_count(error_counts[None])
+            self.global_button.set_selected(self.session.selected_key is None)
             for user in self.session.users:
                 identifier = str(user.fields[("identifier",)] or tr("config.user.unnamed"))
                 item = QListWidgetItem(identifier)
@@ -301,6 +391,7 @@ class ConfigEditorWidget(QWidget):
     def select_globals(self) -> None:
         HelpHintButton.close_tip()
         self.session.selected_key = None
+        self.global_button.set_selected(True)
         self._refresh_users()
         self.global_form.bind(self.session.globals)
         self.details.setCurrentWidget(self.global_form)
@@ -311,6 +402,7 @@ class ConfigEditorWidget(QWidget):
         HelpHintButton.close_tip()
         user = self.session.get_user(key)
         self.session.selected_key = key
+        self.global_button.set_selected(False)
         self._refresh_users()
         self.user_detail_card.bind(user.fields)
         self.details.setCurrentWidget(self.user_detail_card)
@@ -392,15 +484,13 @@ class ConfigEditorWidget(QWidget):
         if key is None:
             return
         identifier = self.session.get_user(key).fields[("identifier",)]
-        if (
-            QMessageBox.question(
-                self,
-                tr("config.user.remove_confirm.title"),
-                tr("config.user.remove_confirm.content", identifier=identifier),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            != QMessageBox.StandardButton.Yes
+        if not ConfirmDialog.ask(
+            self.window(),
+            tr("config.user.remove_confirm.title"),
+            tr("config.user.remove_confirm.content", identifier=identifier),
+            yes_text=tr("config.user.remove"),
+            no_text=tr("area_editor.cancel"),
+            default_yes=False,
         ):
             return
         self.session.remove_user(key)
@@ -429,7 +519,7 @@ class ConfigEditorWidget(QWidget):
         self._runtime_active = active
         # A pending worker may still apply an older snapshot before editing resumes.
         self._sync_pending = not active
-        self.runtime_hint.setVisible(active)
+        self._runtime_banner.setVisible(active)
         self.user_detail_card.set_account_locked(active)
         self._refresh_status()
 
@@ -449,11 +539,16 @@ class ConfigEditorWidget(QWidget):
         self.save_users_button.setEnabled(not self.is_saving and "users" not in self._load_errors)
         self.reload_global_button.setEnabled(not self.is_saving)
         self.reload_users_button.setEnabled(not self.is_saving)
-        status = "saving" if self.is_saving else "modified" if self.has_unsaved_changes() else "saved"
+        base_status = "saving" if self.is_saving else "modified" if self.has_unsaved_changes() else "saved"
+        status = base_status
         field_count = sum(bool(issue.path) for issue in self._issues)
         if field_count and not self.is_saving:
             status += "_invalid"
+            self._status_group = "invalid"
+        else:
+            self._status_group = base_status
         self.status_label.setText(tr("config.status." + status))
+        self._apply_status_pill_style()
         messages = list(self._load_errors.values())
         if self._issues:
             messages.append(tr("config.errors.count", count=len(self._issues)))

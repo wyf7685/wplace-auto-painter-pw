@@ -9,11 +9,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import loguru
 import pytest
 from PySide6.QtWidgets import QApplication
+from qfluentwidgets import Theme, qconfig, setTheme
 
 import app.gui.logging.log_viewer as log_viewer_module
 import app.gui.state as state_module
 from app.gui.logging import AnsiLogViewer, LogEntry
 from app.log import logger
+from app.utils.ansi_qt import LOG_BG
 
 
 @pytest.fixture
@@ -402,3 +404,22 @@ def test_invalid_sgr_does_not_break_log_replay(log_viewer: AnsiLogViewer, params
 def test_non_sgr_escape_is_not_parsed_as_color(log_viewer: AnsiLogViewer) -> None:
     log_viewer.append_entry(LogEntry(text="\x1b[2Kstatus", level_no=20, sequence=1))
     assert log_viewer._text.toPlainText().endswith("status")
+
+
+def test_log_viewer_keeps_terminal_style_across_theme_switches(log_viewer: AnsiLogViewer, qt_app: QApplication) -> None:
+    previous_theme = qconfig.themeMode.value
+    try:
+        setTheme(Theme.DARK)
+        qt_app.processEvents()
+        dark_qss = log_viewer._text.styleSheet().lower()
+        assert LOG_BG.name().lower() in dark_qss
+        assert "rgba(255, 255, 255, 0.10)" in dark_qss
+
+        setTheme(Theme.LIGHT)
+        qt_app.processEvents()
+        light_qss = log_viewer._text.styleSheet().lower()
+        assert LOG_BG.name().lower() in light_qss
+        assert "rgba(0, 0, 0, 0.15)" in light_qss
+    finally:
+        setTheme(previous_theme)
+        qt_app.processEvents()

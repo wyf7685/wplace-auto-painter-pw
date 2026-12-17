@@ -10,7 +10,7 @@ lazy from qfluentwidgets import DotInfoBadge, FluentIcon, InfoBar, InfoBarPositi
 lazy from app.const import APP_NAME
 lazy from app.i18n import tr
 
-from ._window import FluentWindow
+from ._frameless import FluentWindow
 lazy from .about_page import AboutPage
 lazy from .config import ConfigEditorWidget
 lazy from .logging import AnsiLogViewer, LogEntry
@@ -66,6 +66,7 @@ class MainWindow(FluentWindow):
         self.setWindowIcon(icon)
         self.resize(1160, 760)
         self.navigationInterface.setExpandWidth(120)
+        self.navigationInterface.setReturnButtonVisible(False)
 
         self.config_editor = ConfigEditorWidget()
         self.log_viewer = AnsiLogViewer(latest_sequence=latest_log_sequence)
@@ -95,10 +96,10 @@ class MainWindow(FluentWindow):
         page = QWidget(self)
         page.setObjectName(name)
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(16, 12, 16, 16)
-        layout.setSpacing(10)
+        layout.setContentsMargins(20, 14, 20, 18)
+        layout.setSpacing(12)
         layout.addWidget(self._create_tool_row())
-        layout.addWidget(content)
+        layout.addWidget(content, 1)
         return page
 
     def _create_tool_row(self) -> ToolRowWidget:

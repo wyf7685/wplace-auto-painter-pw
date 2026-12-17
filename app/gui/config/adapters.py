@@ -1,17 +1,35 @@
+import contextlib
 from copy import deepcopy
 from typing import ClassVar, LiteralString, cast, override
 
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QFormLayout, QHBoxLayout, QVBoxLayout, QWidget
-from qfluentwidgets import BodyLabel, CheckBox, ComboBox, LineEdit, MessageBoxBase, PushButton, TextEdit
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import QFormLayout, QFrame, QHBoxLayout, QVBoxLayout, QWidget
+from qfluentwidgets import (
+    BodyLabel,
+    CheckBox,
+    ComboBox,
+    FluentIcon,
+    IconWidget,
+    InfoBarIcon,
+    LineEdit,
+    MessageBoxBase,
+    PushButton,
+    SubtitleLabel,
+    TextEdit,
+    isDarkTheme,
+    qconfig,
+)
 
 from app.i18n import lang, tr
 from app.schemas.fields import FieldKind, FieldPath, RawValue
 
+from ..dialogs import configure_dialog_footer
 from .feedback import ErrorCheckBox, ErrorLabel
 from .fields import FieldSpec
 from .help_hint import HelpFieldLabel
 from .preferred_colors import PreferredColorsEditor
+
+LABEL_COLUMN_WIDTH = 168
 
 
 def display_text(value: RawValue) -> str:
@@ -60,6 +78,7 @@ class FieldAdapter(QWidget):
         self._init_base(spec, parent)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
         self.control: QWidget
         if spec.kind == FieldKind.BOOL:
             control = ErrorCheckBox()
@@ -82,8 +101,10 @@ class FieldAdapter(QWidget):
             control.setPlaceholderText(tr(spec.placeholder_key))
         layout.addWidget(control, 1)
         if spec.kind in {FieldKind.SOURCE, FieldKind.AREA}:
-            key = "config.template_source.browse" if spec.kind == FieldKind.SOURCE else "config.selected_area.edit"
-            self.action_button = PushButton(tr(key))
+            is_source = spec.kind == FieldKind.SOURCE
+            key = "config.template_source.browse" if is_source else "config.selected_area.edit"
+            icon = FluentIcon.FOLDER if is_source else FluentIcon.EDIT
+            self.action_button = PushButton(icon, tr(key))
             self.action_button.clicked.connect(self.action_requested)
             layout.addWidget(self.action_button)
         if spec.kind == FieldKind.SOURCE and isinstance(control, LineEdit):
@@ -152,16 +173,28 @@ class PurchaseAdapter(FieldAdapter):
             placeholder_key = spec.text_key("placeholder", name)
             if lang.has_translation(placeholder_key):
                 control.setPlaceholderText(tr(placeholder_key))
+        self.mode_label = HelpFieldLabel(spec.label_key, spec.help_key, self, min_width=LABEL_COLUMN_WIDTH)
         self.target_label = HelpFieldLabel(
-            spec.text_key("label", "target_max"), spec.text_key("help", "target_max"), self
+            spec.text_key("label", "target_max"),
+            spec.text_key("help", "target_max"),
+            self,
+            min_width=LABEL_COLUMN_WIDTH,
         )
         self.retain_label = HelpFieldLabel(
-            spec.text_key("label", "retain_droplets"), spec.text_key("help", "retain_droplets"), self
+            spec.text_key("label", "retain_droplets"),
+            spec.text_key("help", "retain_droplets"),
+            self,
+            min_width=LABEL_COLUMN_WIDTH,
         )
         layout = QFormLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setVerticalSpacing(5)
-        layout.addRow(self.mode)
+        layout.setHorizontalSpacing(12)
+        layout.setVerticalSpacing(6)
+        layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        layout.addRow(self.mode_label, self.mode)
+        self.root_error = ErrorLabel()
+        layout.setWidget(layout.rowCount(), QFormLayout.ItemRole.FieldRole, self.root_error)
         self.child_errors: dict[LiteralString, ErrorLabel] = {}
         for name, label, control in (
             ("target_max", self.target_label, self.target),
@@ -222,16 +255,39 @@ class ColorsAdapter(FieldAdapter):
     @override
     def __init__(self, spec: FieldSpec, parent: QWidget | None = None) -> None:
         self._init_base(spec, parent, default_raw=[])
-        self.action_button = PushButton(tr("config.colors.edit"))
-        self.summary = BodyLabel()
+        self._summary_box = QFrame(self)
+        self._summary_box.setObjectName("colorsSummaryBox")
+        box_layout = QHBoxLayout(self._summary_box)
+        box_layout.setContentsMargins(11, 5, 11, 5)
+        self.summary = BodyLabel(self._summary_box)
         self.summary.setWordWrap(True)
+        box_layout.addWidget(self.summary, 1)
+
+        self.action_button = PushButton(FluentIcon.PALETTE, tr("config.colors.edit"))
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.summary, 1)
-        layout.addWidget(self.action_button)
+        layout.setSpacing(6)
+        layout.addWidget(self._summary_box, 1)
+        layout.addWidget(self.action_button, alignment=Qt.AlignmentFlag.AlignVCenter)
         self.action_button.clicked.connect(self._edit)
         self.control = self.action_button
         self.setFocusProxy(self.action_button)
+
+        qconfig.themeChanged.connect(self._apply_summary_style)
+        self.destroyed.connect(self._disconnect_theme)
+        self._apply_summary_style()
+
+    def _disconnect_theme(self) -> None:
+        with contextlib.suppress(RuntimeError, TypeError):
+            qconfig.themeChanged.disconnect(self._apply_summary_style)
+
+    def _apply_summary_style(self, *_args: object) -> None:
+        dark = isDarkTheme()
+        bg = "rgba(255, 255, 255, 0.045)" if dark else "rgba(0, 0, 0, 0.024)"
+        border = "rgba(255, 255, 255, 0.09)" if dark else "rgba(0, 0, 0, 0.08)"
+        self._summary_box.setStyleSheet(
+            f"QFrame#colorsSummaryBox {{ background: {bg}; border: 1px solid {border}; border-radius: 6px; }}"
+        )
 
     @override
     def set_value(self, value: RawValue) -> None:
@@ -244,21 +300,40 @@ class ColorsAdapter(FieldAdapter):
 
     def _edit(self) -> None:
         dialog = MessageBoxBase(self.window())
-        dialog.widget.setMinimumWidth(660)
+        dialog.widget.setMinimumWidth(740)
         editor = PreferredColorsEditor()
         original = self.value()
         values = [item for item in original if isinstance(item, str)] if isinstance(original, list) else []
         editor.set_colors(values)
+
         layout = QVBoxLayout()
-        layout.addWidget(BodyLabel(tr(self.spec.label_key)))
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+        layout.addWidget(SubtitleLabel(tr(self.spec.label_key), dialog.widget))
         if not isinstance(original, list) or any(item not in self.spec.choices for item in original):
-            warning = BodyLabel(tr("config.colors.replace_invalid"))
+            banner = QFrame(dialog.widget)
+            banner.setObjectName("colorsReplaceBanner")
+            dark = isDarkTheme()
+            bg = "rgba(245, 158, 11, 0.12)" if dark else "rgba(245, 158, 11, 0.08)"
+            border = "rgba(251, 191, 36, 0.28)" if dark else "rgba(217, 119, 6, 0.25)"
+            banner.setStyleSheet(
+                f"QFrame#colorsReplaceBanner {{ background: {bg}; border: 1px solid {border}; border-radius: 6px; }}"
+            )
+            banner_layout = QHBoxLayout(banner)
+            banner_layout.setContentsMargins(12, 8, 12, 8)
+            banner_layout.setSpacing(10)
+            icon = IconWidget(InfoBarIcon.WARNING, banner)
+            icon.setFixedSize(16, 16)
+            warning = BodyLabel(tr("config.colors.replace_invalid"), banner)
             warning.setWordWrap(True)
-            layout.addWidget(warning)
+            banner_layout.addWidget(icon, alignment=Qt.AlignmentFlag.AlignVCenter)
+            banner_layout.addWidget(warning, 1)
+            layout.addWidget(banner)
         layout.addWidget(editor)
         dialog.viewLayout.addLayout(layout)
         dialog.yesButton.setText(tr("area_editor.ok"))
         dialog.cancelButton.setText(tr("area_editor.cancel"))
+        configure_dialog_footer(dialog)
         if dialog.exec() == int(dialog.DialogCode.Accepted):
             value = cast("RawValue", editor.colors())
             self.set_value(value)

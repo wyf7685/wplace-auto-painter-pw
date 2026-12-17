@@ -68,23 +68,24 @@ class ImageDropLabel(QLabel):
             qconfig.themeChanged.disconnect(self._update_style)
 
     def _update_style(self, *_args: object) -> None:
-        border_color, text_color, hover_bg = (
-            ("rgba(255, 255, 255, 0.3)", "white", "rgba(255, 255, 255, 0.05)")
-            if isDarkTheme()
-            else ("rgba(0, 0, 0, 0.2)", "black", "rgba(0, 0, 0, 0.03)")
-        )
+        dark = isDarkTheme()
+        border_color = "rgba(255, 255, 255, 0.24)" if dark else "rgba(0, 0, 0, 0.18)"
+        text_color = "#9ca3af" if dark else "#57606a"
+        base_bg = "rgba(255, 255, 255, 0.025)" if dark else "rgba(0, 0, 0, 0.018)"
+        hover_bg = "rgba(255, 255, 255, 0.05)" if dark else "rgba(0, 0, 0, 0.035)"
+        accent = themeColor().name()
         self.setStyleSheet(f"""
             ImageDropLabel {{
-                border: 2px dashed {border_color};
-                border-radius: 8px;
-                padding: 10px;
+                border: 1.5px dashed {border_color};
+                border-radius: 10px;
+                padding: 12px;
                 color: {text_color};
-                font-family: 'Segoe UI', 'Microsoft YaHei';
-                font-size: 16px;
-                background-color: transparent;
+                font-size: 14px;
+                background-color: {base_bg};
             }}
             ImageDropLabel:hover {{
                 background-color: {hover_bg};
+                border-color: {accent};
             }}
         """)
 

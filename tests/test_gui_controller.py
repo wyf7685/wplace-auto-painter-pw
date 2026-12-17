@@ -7,10 +7,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, Qt, QTimer
-from PySide6.QtGui import QIcon, QImage
+from PySide6.QtGui import QFont, QIcon, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMessageBox
-from qfluentwidgets import InfoBar
+from PySide6.QtWidgets import QApplication, QWidget
+from qfluentwidgets import InfoBar, Theme, qconfig, setTheme
 
 import app.config as config_module
 import app.gui.config.editor as editor_module
@@ -18,9 +18,11 @@ from app.config import GlobalConfig, UsersConfig
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.persistence import SaveResult
 from app.gui.controller import Controller
+from app.gui.dialogs import ConfirmDialog, UnsavedChangesDialog
 from app.gui.logging import LogBridge
 from app.gui.runtime import TaskRuntime
 from app.gui.state import GUIState
+from app.gui.tool_row import ToolRowWidget
 from app.gui.update.controller import GuiUpdateController
 from app.gui.update.scheduler import AutoUpdateScheduler
 from app.i18n import lang, tr
@@ -122,9 +124,9 @@ def _save_result(editor: ConfigEditorWidget, trigger: Callable[[], None]) -> Sav
         editor.save_finished.disconnect(completed)
 
 
-def _dialog() -> QMessageBox:
+def _dialog() -> UnsavedChangesDialog:
     dialog = QApplication.activeModalWidget()
-    assert isinstance(dialog, QMessageBox)
+    assert isinstance(dialog, UnsavedChangesDialog)
     return dialog
 
 
@@ -194,26 +196,23 @@ def test_exit_prompt_cancel_save_failure_and_discard(
         dialog = _dialog()
         trigger()
         assert _dialog() is dialog
-        assert dialog.defaultButton() is dialog.button(QMessageBox.StandardButton.Save)
-        for button in (
-            QMessageBox.StandardButton.Save,
-            QMessageBox.StandardButton.Discard,
-            QMessageBox.StandardButton.Cancel,
-        ):
-            assert dialog.button(button).text() == tr(f"config.unsaved.{button.name.lower()}")
+        assert dialog.save_button.isDefault()
+        assert dialog.save_button.text() == tr("config.unsaved.save")
+        assert dialog.discard_button.text() == tr("config.unsaved.discard")
+        assert dialog.cancel_button.text() == tr("config.unsaved.cancel")
         QTest.keyClick(dialog, Qt.Key.Key_Escape)
         app.processEvents()
         assert QApplication.activeModalWidget() is None
         assert not exits
 
         trigger()
-        result = _save_result(editor, _dialog().button(QMessageBox.StandardButton.Save).click)
+        result = _save_result(editor, _dialog().save_button.click)
         assert not result.success
         assert editor.has_unsaved_changes()
         assert not exits
 
         trigger()
-        _dialog().button(QMessageBox.StandardButton.Discard).click()
+        _dialog().discard_button.click()
         assert exits == [source]
         assert any(f"GUI exit accepted; source={source}" in text for text in messages)
         assert any(f"GUI exit blocked by unsaved configuration; source={source}" in text for text in messages)
@@ -268,7 +267,7 @@ def test_successful_save_and_inline_update_restart(
     updater._set_state("ready")
     controller.updates.handle_update_action()
     assert not exits
-    result = _save_result(editor, _dialog().button(QMessageBox.StandardButton.Save).click)
+    result = _save_result(editor, _dialog().save_button.click)
     assert result.success
     assert exits == ["update_restart"]
     assert QApplication.activeModalWidget() is None
@@ -354,3 +353,81 @@ def test_stop_with_save_result_in_flight(controller: Controller, tmp_path: Path)
     editor.finish_pending_save()
     assert editor.user_detail_card.value(("credentials", "token")) == "after-save"
     assert not editor.has_unsaved_changes()
+
+
+def test_dialogs_activate_focused_button_on_return(app: QApplication) -> None:
+    confirm_no = ConfirmDialog("T", "C", yes_text="Yes", no_text="No", default_yes=False)
+    try:
+        confirm_no.show()
+        confirm_no.yes_button.setFocus()
+        app.processEvents()
+        QTest.keyClick(confirm_no.yes_button, Qt.Key.Key_Return)
+        app.processEvents()
+        assert confirm_no.result() == int(confirm_no.DialogCode.Accepted)
+    finally:
+        confirm_no.close()
+        confirm_no.deleteLater()
+
+    confirm_yes = ConfirmDialog("T", "C", yes_text="Yes", no_text="No", default_yes=True)
+    try:
+        confirm_yes.show()
+        confirm_yes.no_button.setFocus()
+        app.processEvents()
+        QTest.keyClick(confirm_yes.no_button, Qt.Key.Key_Return)
+        app.processEvents()
+        assert confirm_yes.result() == int(confirm_yes.DialogCode.Rejected)
+    finally:
+        confirm_yes.close()
+        confirm_yes.deleteLater()
+
+    for attr, expected in (("discard_button", "discard"), ("cancel_button", "cancel"), ("save_button", "save")):
+        choices: list[str] = []
+        dialog = UnsavedChangesDialog(
+            "T",
+            "C",
+            None,
+            save_text="Save",
+            discard_text="Discard",
+            cancel_text="Cancel",
+            on_result=choices.append,
+        )
+        try:
+            dialog.show()
+            button = getattr(dialog, attr)
+            button.setFocus()
+            app.processEvents()
+            QTest.keyClick(button, Qt.Key.Key_Return)
+            app.processEvents()
+            assert choices == [expected]
+        finally:
+            dialog.close()
+            dialog.deleteLater()
+            app.processEvents()
+
+
+def test_tool_row_preserves_status_style_across_theme_switches(app: QApplication) -> None:
+    previous_theme = qconfig.themeMode.value
+    host = QWidget()
+    tool_row = ToolRowWidget(
+        host,
+        lambda: None,
+        lambda: None,
+        lambda: None,
+        lambda: None,
+    )
+    try:
+        tool_row.set_runtime_state("running")
+        setTheme(Theme.DARK)
+        app.processEvents()
+        assert "#ffa7f3d0" in tool_row.status_label.styleSheet().lower()
+        assert tool_row.status_label.font().weight() == QFont.Weight.DemiBold
+
+        setTheme(Theme.LIGHT)
+        app.processEvents()
+        assert "#ff065f46" in tool_row.status_label.styleSheet().lower()
+        assert tool_row.status_label.font().weight() == QFont.Weight.DemiBold
+    finally:
+        setTheme(previous_theme)
+        host.close()
+        host.deleteLater()
+        app.processEvents()

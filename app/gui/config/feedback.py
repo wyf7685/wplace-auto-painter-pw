@@ -1,18 +1,32 @@
+import contextlib
 from typing import override
 
-from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QRect, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPaintEvent, QPen
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QStyle, QStyleOptionButton, QStyleOptionViewItem, QWidget
+from PySide6.QtCore import QEvent, QModelIndex, QPersistentModelIndex, QRect, QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QEnterEvent, QFont, QFontMetrics, QPainter, QPaintEvent, QPen
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QFrame,
+    QHBoxLayout,
+    QStyle,
+    QStyleOptionButton,
+    QStyleOptionViewItem,
+    QWidget,
+)
 from qfluentwidgets import (
     BodyLabel,
     CheckBox,
     ComboBox,
+    FluentIcon,
+    IconWidget,
+    InfoBarIcon,
     LineEdit,
     PushButton,
     TextEdit,
     isDarkTheme,
+    qconfig,
     setCustomStyleSheet,
     setFont,
+    themeColor,
 )
 from qfluentwidgets.components.widgets.list_view import ListItemDelegate
 
@@ -89,29 +103,69 @@ class ErrorBanner(QFrame):
     def __init__(self) -> None:
         super().__init__()
         self.setObjectName("configErrorBanner")
-        self.setStyleSheet(
-            "QFrame#configErrorBanner { background: rgba(232, 90, 100, 0.10);"
-            " border: 1px solid rgba(232, 90, 100, 0.32); border-radius: 7px; }"
-            "QLabel#configErrorIcon { border: 1px solid rgba(220, 84, 98, 0.85); border-radius: 8px; }"
-        )
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(12, 5, 6, 5)
-        layout.setSpacing(8)
-        icon = BodyLabel("!")
-        icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.setContentsMargins(12, 7, 8, 7)
+        layout.setSpacing(10)
+        icon = IconWidget(InfoBarIcon.ERROR, self)
         icon.setFixedSize(16, 16)
-        icon.setObjectName("configErrorIcon")
-        icon.setTextColor(QColor(_LIGHT), QColor(_DARK))
-        setFont(icon, 11)
         self.summary = BodyLabel()
         self.summary.setTextColor(QColor(_LIGHT), QColor(_DARK))
         self.summary.setWordWrap(True)
         self.summary.setTextFormat(Qt.TextFormat.PlainText)
         self.button = PushButton()
-        layout.addWidget(icon)
+        layout.addWidget(icon, alignment=Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.summary, 1)
-        layout.addWidget(self.button)
+        layout.addWidget(self.button, alignment=Qt.AlignmentFlag.AlignVCenter)
+        qconfig.themeChanged.connect(self._apply_theme)
+        self.destroyed.connect(self._disconnect_theme)
+        self._apply_theme()
         self.hide()
+
+    def _disconnect_theme(self) -> None:
+        with contextlib.suppress(RuntimeError, TypeError):
+            qconfig.themeChanged.disconnect(self._apply_theme)
+
+    def _apply_theme(self, *_args: object) -> None:
+        dark = isDarkTheme()
+        bg = "rgba(232, 90, 100, 0.14)" if dark else "rgba(217, 45, 32, 0.065)"
+        border = "rgba(255, 153, 164, 0.34)" if dark else "rgba(217, 119, 112, 0.45)"
+        self.setStyleSheet(
+            f"QFrame#configErrorBanner {{ background: {bg}; border: 1px solid {border}; border-radius: 8px; }}"
+        )
+
+
+class RuntimeLockBanner(QFrame):
+    """Subtle notice bar shown while active painting locks account mutations."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__()
+        self.setObjectName("configRuntimeBanner")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setSpacing(10)
+        icon = IconWidget(InfoBarIcon.WARNING, self)
+        icon.setFixedSize(16, 16)
+        self.label = BodyLabel(text, self)
+        self.label.setTextColor(QColor("#78350f"), QColor("#fde68a"))
+        self.label.setWordWrap(True)
+        layout.addWidget(icon, alignment=Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(self.label, 1)
+        qconfig.themeChanged.connect(self._apply_theme)
+        self.destroyed.connect(self._disconnect_theme)
+        self._apply_theme()
+        self.hide()
+
+    def _disconnect_theme(self) -> None:
+        with contextlib.suppress(RuntimeError, TypeError):
+            qconfig.themeChanged.disconnect(self._apply_theme)
+
+    def _apply_theme(self, *_args: object) -> None:
+        dark = isDarkTheme()
+        bg = "rgba(245, 158, 11, 0.12)" if dark else "rgba(245, 158, 11, 0.08)"
+        border = "rgba(251, 191, 36, 0.28)" if dark else "rgba(217, 119, 6, 0.26)"
+        self.setStyleSheet(
+            f"QFrame#configRuntimeBanner {{ background: {bg}; border: 1px solid {border}; border-radius: 8px; }}"
+        )
 
 
 def set_control_error(control: QWidget, invalid: bool) -> None:
@@ -184,12 +238,37 @@ class UserErrorDelegate(ListItemDelegate):
             _paint_count(painter, option.rect, count)
 
 
-class GlobalSettingsButton(PushButton):
+class GlobalSettingsButton(QAbstractButton):
+    """Sidebar navigation item matching Fluent ListWidget selection indicator and error badge."""
+
     def __init__(self) -> None:
         super().__init__()
+        self.setObjectName("globalSettingsNavButton")
         self.setText(tr("config.global.title"))
         self._count = 0
-        self.setMinimumWidth(self.fontMetrics().horizontalAdvance(self.text()) + 82)
+        self._selected = False
+        self._hovered = False
+        self.setFixedHeight(36)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        setFont(self, 14)
+        self.setMinimumWidth(self.fontMetrics().horizontalAdvance(self.text()) + 76)
+        qconfig.themeChanged.connect(self._on_theme_changed)
+        self.destroyed.connect(self._disconnect_theme)
+
+    def _disconnect_theme(self) -> None:
+        with contextlib.suppress(RuntimeError, TypeError):
+            qconfig.themeChanged.disconnect(self._on_theme_changed)
+
+    def _on_theme_changed(self, *_args: object) -> None:
+        self.update()
+
+    def is_selected(self) -> bool:
+        return self._selected
+
+    def set_selected(self, selected: bool) -> None:
+        if selected != self._selected:
+            self._selected = selected
+            self.update()
 
     def set_error_count(self, count: int) -> None:
         if count != self._count:
@@ -200,8 +279,70 @@ class GlobalSettingsButton(PushButton):
             self.update()
 
     @override
-    def paintEvent(self, e: QPaintEvent) -> None:
-        super().paintEvent(e)
-        if self._count:
-            with QPainter(self) as painter:
-                _paint_count(painter, self.rect(), self._count)
+    def enterEvent(self, event: QEnterEvent) -> None:
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    @override
+    def leaveEvent(self, event: QEvent) -> None:
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    @override
+    def paintEvent(self, _e: QPaintEvent) -> None:
+        dark = isDarkTheme()
+        rect = self.rect()
+        pressed = self.isDown()
+        focused = self.hasFocus()
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+            channel = 255 if dark else 0
+            alpha = 0
+            if self._selected:
+                if pressed:
+                    alpha = 15 if dark else 9
+                elif self._hovered:
+                    alpha = 25
+                else:
+                    alpha = 17
+            elif pressed:
+                alpha = 9 if dark else 6
+            elif self._hovered:
+                alpha = 12
+
+            if alpha:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(channel, channel, channel, alpha))
+                painter.drawRoundedRect(QRectF(rect).adjusted(1, 1, -1, -1), 6.0, 6.0)
+
+            if focused:
+                painter.setPen(QPen(themeColor(), 1.5))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRoundedRect(QRectF(rect).adjusted(1.0, 1.0, -1.0, -1.0), 6.0, 6.0)
+
+            if self._selected:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(themeColor())
+                indicator_height = 10.0 if pressed else 16.0
+                indicator = QRectF(2.0, rect.center().y() - indicator_height / 2.0, 3.0, indicator_height)
+                painter.drawRoundedRect(indicator, 1.5, 1.5)
+
+            icon_rect = QRectF(12.0, rect.center().y() - 8.0, 16.0, 16.0)
+            opacity = 0.36 if not self.isEnabled() else (0.72 if pressed else 1.0)
+            painter.setOpacity(opacity)
+            FluentIcon.SETTING.render(painter, icon_rect)
+
+            fg = QColor("#ffffff" if dark else "#1a1a1a")
+            painter.setPen(fg)
+            painter.setFont(self.font())
+            right_pad = (_badge_width(self.font(), self._count) + 18) if self._count else 10
+            text_rect = QRect(36, 0, max(0, rect.width() - 36 - right_pad), rect.height())
+            elided = painter.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, text_rect.width())
+            painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided)
+            painter.setOpacity(1.0)
+
+            if self._count:
+                _paint_count(painter, rect, self._count)
