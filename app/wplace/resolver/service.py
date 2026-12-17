@@ -1,0 +1,60 @@
+import time
+from dataclasses import dataclass
+
+from app.utils import flatten_exception_group, with_semaphore
+lazy from app.exception import ResolveTemporarilyUnavailable
+lazy from app.log import logger
+
+from . import cache
+from .backoff import ResolveCooldown
+from .browser import find_chunk_names
+from .download import ChunkDownloader
+from .parse import find_paint_fn, find_patch_version, find_season_num, find_worker_fn
+lazy from ..script_data import ResolvedJs, ScriptModules
+
+# Chunk URLs are content-hashed; avoid browser startup on every painting cycle.
+JS_RESOLUTION_CACHE_TTL = 60 * 60
+
+
+@dataclass(slots=True)
+class ResolverState:
+    resolved: tuple[float, ResolvedJs] | None = None
+    cooldown: ResolveCooldown | None = None
+
+
+_state = ResolverState()
+
+
+async def _fetch_resolved_js() -> ResolvedJs:
+    chunk_names = await find_chunk_names()
+    downloader = ChunkDownloader.for_chunks(cache.CHUNKS_DIR, cache.CHUNK_ETAG_FILE, chunk_names)
+    chunks = await downloader.prepare_chunks(chunk_names)
+    return ResolvedJs(
+        modules=ScriptModules(
+            painter=find_paint_fn(chunks),
+            worker=find_worker_fn(chunks),
+            season=find_season_num(chunks),
+        ),
+        patch_version=find_patch_version(chunks),
+    )
+
+
+@with_semaphore(1)
+async def resolve_js() -> ResolvedJs:
+    now = time.monotonic()
+    if _state.resolved is not None and now - _state.resolved[0] < JS_RESOLUTION_CACHE_TTL:
+        logger.debug("Using cached JS resolution")
+        return _state.resolved[1]
+
+    if _state.cooldown is not None and now < _state.cooldown.retry_at:
+        raise _state.cooldown.error()
+
+    try:
+        result = await _fetch_resolved_js()
+    except* ResolveTemporarilyUnavailable as exc_group:
+        latest = max(flatten_exception_group(exc_group), key=lambda exc: exc.retry_at)
+        _state.cooldown = ResolveCooldown(latest.resource, latest.retry_at, latest.status)
+        raise
+    _state.cooldown = None
+    _state.resolved = (time.monotonic(), result)
+    return result
