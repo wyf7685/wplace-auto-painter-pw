@@ -146,6 +146,7 @@ class RuntimeLockBanner(QFrame):
         icon = IconWidget(InfoBarIcon.WARNING, self)
         icon.setFixedSize(16, 16)
         self.label = BodyLabel(text, self)
+        self.label.setTextColor(QColor("#78350f"), QColor("#fde68a"))
         self.label.setWordWrap(True)
         layout.addWidget(icon, alignment=Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.label, 1)
@@ -162,11 +163,9 @@ class RuntimeLockBanner(QFrame):
         dark = isDarkTheme()
         bg = "rgba(245, 158, 11, 0.12)" if dark else "rgba(245, 158, 11, 0.08)"
         border = "rgba(251, 191, 36, 0.28)" if dark else "rgba(217, 119, 6, 0.26)"
-        fg = "#fde68a" if dark else "#78350f"
         self.setStyleSheet(
             f"QFrame#configRuntimeBanner {{ background: {bg}; border: 1px solid {border}; border-radius: 8px; }}"
         )
-        self.label.setStyleSheet(f"color: {fg}; background: transparent;")
 
 
 def set_control_error(control: QWidget, invalid: bool) -> None:
@@ -253,6 +252,15 @@ class GlobalSettingsButton(QAbstractButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         setFont(self, 14)
         self.setMinimumWidth(self.fontMetrics().horizontalAdvance(self.text()) + 76)
+        qconfig.themeChanged.connect(self._on_theme_changed)
+        self.destroyed.connect(self._disconnect_theme)
+
+    def _disconnect_theme(self) -> None:
+        with contextlib.suppress(RuntimeError, TypeError):
+            qconfig.themeChanged.disconnect(self._on_theme_changed)
+
+    def _on_theme_changed(self, *_args: object) -> None:
+        self.update()
 
     def is_selected(self) -> bool:
         return self._selected
@@ -286,26 +294,45 @@ class GlobalSettingsButton(QAbstractButton):
     def paintEvent(self, _e: QPaintEvent) -> None:
         dark = isDarkTheme()
         rect = self.rect()
+        pressed = self.isDown()
+        focused = self.hasFocus()
         with QPainter(self) as painter:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-            if self._selected or self._hovered:
-                if self._selected:
-                    fill = QColor(255, 255, 255, 22) if dark else QColor(0, 0, 0, 15)
+            channel = 255 if dark else 0
+            alpha = 0
+            if self._selected:
+                if pressed:
+                    alpha = 15 if dark else 9
+                elif self._hovered:
+                    alpha = 25
                 else:
-                    fill = QColor(255, 255, 255, 13) if dark else QColor(0, 0, 0, 9)
+                    alpha = 17
+            elif pressed:
+                alpha = 9 if dark else 6
+            elif self._hovered:
+                alpha = 12
+
+            if alpha:
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(fill)
+                painter.setBrush(QColor(channel, channel, channel, alpha))
                 painter.drawRoundedRect(QRectF(rect).adjusted(1, 1, -1, -1), 6.0, 6.0)
+
+            if focused:
+                painter.setPen(QPen(themeColor(), 1.5))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRoundedRect(QRectF(rect).adjusted(1.0, 1.0, -1.0, -1.0), 6.0, 6.0)
 
             if self._selected:
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(themeColor())
-                indicator = QRectF(2.0, rect.center().y() - 8.0, 3.0, 16.0)
+                indicator_height = 10.0 if pressed else 16.0
+                indicator = QRectF(2.0, rect.center().y() - indicator_height / 2.0, 3.0, indicator_height)
                 painter.drawRoundedRect(indicator, 1.5, 1.5)
 
             icon_rect = QRectF(12.0, rect.center().y() - 8.0, 16.0, 16.0)
-            painter.setOpacity(1.0 if self.isEnabled() else 0.36)
+            opacity = 0.36 if not self.isEnabled() else (0.72 if pressed else 1.0)
+            painter.setOpacity(opacity)
             FluentIcon.SETTING.render(painter, icon_rect)
 
             fg = QColor("#ffffff" if dark else "#1a1a1a")

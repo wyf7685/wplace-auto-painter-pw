@@ -1,11 +1,10 @@
-import contextlib
 from collections import deque
 from collections.abc import Callable
 
 from PySide6.QtCore import Qt, Slot
 from PySide6.QtGui import QFont, QFontDatabase, QTextCursor
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
-from qfluentwidgets import BodyLabel, CheckBox, ComboBox, FluentIcon, PushButton, TextEdit, isDarkTheme, qconfig
+from qfluentwidgets import BodyLabel, CheckBox, ComboBox, FluentIcon, PushButton, TextEdit, setCustomStyleSheet
 
 from app.i18n import tr
 from app.log import logger
@@ -75,19 +74,20 @@ class AnsiLogViewer(QWidget):
         layout.addLayout(toolbar)
         layout.addWidget(self._text, 1)
 
-        qconfig.themeChanged.connect(self._apply_terminal_style)
-        self.destroyed.connect(self._disconnect_theme)
-        self._apply_terminal_style()
-
-    def _disconnect_theme(self) -> None:
-        with contextlib.suppress(RuntimeError, TypeError):
-            qconfig.themeChanged.disconnect(self._apply_terminal_style)
-
-    def _apply_terminal_style(self, *_args: object) -> None:
-        border = "rgba(255, 255, 255, 0.10)" if isDarkTheme() else "rgba(0, 0, 0, 0.15)"
-        self._text.setStyleSheet(
-            f"TextEdit#ansiLogTextEdit {{ background-color: {LOG_BG.name()}; "
-            f"border: 1px solid {border}; border-radius: 8px; padding: 2px; }}"
+        terminal_selector = (
+            "TextEdit#ansiLogTextEdit, TextEdit#ansiLogTextEdit:hover, "
+            "TextEdit#ansiLogTextEdit:focus, TextEdit#ansiLogTextEdit:disabled"
+        )
+        setCustomStyleSheet(
+            self._text,
+            (
+                f"{terminal_selector} {{ background-color: {LOG_BG.name()}; "
+                "border: 1px solid rgba(0, 0, 0, 0.15); border-radius: 8px; padding: 2px; }"
+            ),
+            (
+                f"{terminal_selector} {{ background-color: {LOG_BG.name()}; "
+                "border: 1px solid rgba(255, 255, 255, 0.10); border-radius: 8px; padding: 2px; }"
+            ),
         )
         self._text.viewport().setStyleSheet("background: transparent;")
 

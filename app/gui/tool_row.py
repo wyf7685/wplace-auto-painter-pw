@@ -6,7 +6,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QWidget
 from qfluentwidgets import SimpleCardWidget
 lazy from PySide6.QtCore import Qt
-lazy from PySide6.QtGui import QColor, QPainter, QPaintEvent
+lazy from PySide6.QtGui import QColor, QFont, QPainter, QPaintEvent
 lazy from PySide6.QtWidgets import QFrame, QHBoxLayout
 lazy from qfluentwidgets import (
     CaptionLabel,
@@ -102,6 +102,9 @@ class ToolRowWidget(SimpleCardWidget):
         pill_layout.setSpacing(6)
         self._status_dot = _StatusDot(self._status_pill)
         self.status_label = CaptionLabel(tr("main.status", state=tr("runtime.state.stopped")), self._status_pill)
+        status_font = self.status_label.font()
+        status_font.setWeight(QFont.Weight.DemiBold)
+        self.status_label.setFont(status_font)
         pill_layout.addWidget(self._status_dot, alignment=Qt.AlignmentFlag.AlignVCenter)
         pill_layout.addWidget(self.status_label, alignment=Qt.AlignmentFlag.AlignVCenter)
 
@@ -139,14 +142,14 @@ class ToolRowWidget(SimpleCardWidget):
     def _apply_theme(self, *_args: object) -> None:
         dark = isDarkTheme()
         light_palette, dark_palette = _STATE_PALETTES.get(self._runtime_state, _STATE_PALETTES["stopped"])
-        dot, fg, bg = dark_palette if dark else light_palette
+        dot, _, bg = dark_palette if dark else light_palette
         divider_color = "rgba(255, 255, 255, 0.12)" if dark else "rgba(0, 0, 0, 0.10)"
         for divider in (self._left_divider, self._right_divider):
             divider.setStyleSheet(f"QFrame#toolRowDivider {{ background-color: {divider_color}; border: none; }}")
         self._status_pill.setStyleSheet(
             f"QFrame#runtimeStatusPill {{ background-color: {bg}; border-radius: 11px; border: none; }}"
         )
-        self.status_label.setStyleSheet(f"color: {fg}; background: transparent; font-weight: 600;")
+        self.status_label.setTextColor(QColor(light_palette[1]), QColor(dark_palette[1]))
         self._status_dot.set_color(dot)
 
     def set_runtime_state(self, state: RuntimeState) -> None:

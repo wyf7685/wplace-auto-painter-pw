@@ -7,10 +7,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, Qt, QTimer
-from PySide6.QtGui import QIcon, QImage
+from PySide6.QtGui import QFont, QIcon, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
-from qfluentwidgets import InfoBar
+from PySide6.QtWidgets import QApplication, QWidget
+from qfluentwidgets import InfoBar, Theme, qconfig, setTheme
 
 import app.config as config_module
 import app.gui.config.editor as editor_module
@@ -18,10 +18,11 @@ from app.config import GlobalConfig, UsersConfig
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.persistence import SaveResult
 from app.gui.controller import Controller
-from app.gui.dialogs import UnsavedChangesDialog
+from app.gui.dialogs import ConfirmDialog, UnsavedChangesDialog
 from app.gui.logging import LogBridge
 from app.gui.runtime import TaskRuntime
 from app.gui.state import GUIState
+from app.gui.tool_row import ToolRowWidget
 from app.gui.update.controller import GuiUpdateController
 from app.gui.update.scheduler import AutoUpdateScheduler
 from app.i18n import lang, tr
@@ -352,3 +353,81 @@ def test_stop_with_save_result_in_flight(controller: Controller, tmp_path: Path)
     editor.finish_pending_save()
     assert editor.user_detail_card.value(("credentials", "token")) == "after-save"
     assert not editor.has_unsaved_changes()
+
+
+def test_dialogs_activate_focused_button_on_return(app: QApplication) -> None:
+    confirm_no = ConfirmDialog("T", "C", yes_text="Yes", no_text="No", default_yes=False)
+    try:
+        confirm_no.show()
+        confirm_no.yes_button.setFocus()
+        app.processEvents()
+        QTest.keyClick(confirm_no.yes_button, Qt.Key.Key_Return)
+        app.processEvents()
+        assert confirm_no.result() == int(confirm_no.DialogCode.Accepted)
+    finally:
+        confirm_no.close()
+        confirm_no.deleteLater()
+
+    confirm_yes = ConfirmDialog("T", "C", yes_text="Yes", no_text="No", default_yes=True)
+    try:
+        confirm_yes.show()
+        confirm_yes.no_button.setFocus()
+        app.processEvents()
+        QTest.keyClick(confirm_yes.no_button, Qt.Key.Key_Return)
+        app.processEvents()
+        assert confirm_yes.result() == int(confirm_yes.DialogCode.Rejected)
+    finally:
+        confirm_yes.close()
+        confirm_yes.deleteLater()
+
+    for attr, expected in (("discard_button", "discard"), ("cancel_button", "cancel"), ("save_button", "save")):
+        choices: list[str] = []
+        dialog = UnsavedChangesDialog(
+            "T",
+            "C",
+            None,
+            save_text="Save",
+            discard_text="Discard",
+            cancel_text="Cancel",
+            on_result=choices.append,
+        )
+        try:
+            dialog.show()
+            button = getattr(dialog, attr)
+            button.setFocus()
+            app.processEvents()
+            QTest.keyClick(button, Qt.Key.Key_Return)
+            app.processEvents()
+            assert choices == [expected]
+        finally:
+            dialog.close()
+            dialog.deleteLater()
+            app.processEvents()
+
+
+def test_tool_row_preserves_status_style_across_theme_switches(app: QApplication) -> None:
+    previous_theme = qconfig.themeMode.value
+    host = QWidget()
+    tool_row = ToolRowWidget(
+        host,
+        lambda: None,
+        lambda: None,
+        lambda: None,
+        lambda: None,
+    )
+    try:
+        tool_row.set_runtime_state("running")
+        setTheme(Theme.DARK)
+        app.processEvents()
+        assert "#ffa7f3d0" in tool_row.status_label.styleSheet().lower()
+        assert tool_row.status_label.font().weight() == QFont.Weight.DemiBold
+
+        setTheme(Theme.LIGHT)
+        app.processEvents()
+        assert "#ff065f46" in tool_row.status_label.styleSheet().lower()
+        assert tool_row.status_label.font().weight() == QFont.Weight.DemiBold
+    finally:
+        setTheme(previous_theme)
+        host.close()
+        host.deleteLater()
+        app.processEvents()

@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any, Literal, override
 
 from PySide6.QtCore import Qt, QThread, Signal, Slot
-from PySide6.QtGui import QCloseEvent
+from PySide6.QtGui import QCloseEvent, QColor, QFont
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -178,6 +178,9 @@ class ConfigEditorWidget(QWidget):
         pill_layout = QHBoxLayout(self._status_pill)
         pill_layout.setContentsMargins(10, 3, 10, 3)
         self.status_label = CaptionLabel(self._status_pill)
+        status_font = self.status_label.font()
+        status_font.setWeight(QFont.Weight.DemiBold)
+        self.status_label.setFont(status_font)
         pill_layout.addWidget(self.status_label, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         header.addWidget(self.title_label, alignment=Qt.AlignmentFlag.AlignVCenter)
@@ -236,6 +239,10 @@ class ConfigEditorWidget(QWidget):
 
         self._users_section_label = CaptionLabel(tr("config.users.title"), navigation)
         self._users_section_label.setContentsMargins(6, 2, 6, 0)
+        self._users_section_label.setTextColor(QColor("#6b7280"), QColor("#9ca3af"))
+        section_font = self._users_section_label.font()
+        section_font.setWeight(QFont.Weight.DemiBold)
+        self._users_section_label.setFont(section_font)
         nav.addWidget(self._users_section_label)
 
         self.users_list = ListWidget()
@@ -271,13 +278,11 @@ class ConfigEditorWidget(QWidget):
         dark = isDarkTheme()
         divider_color = "rgba(255, 255, 255, 0.12)" if dark else "rgba(0, 0, 0, 0.10)"
         nav_line = "rgba(255, 255, 255, 0.08)" if dark else "rgba(0, 0, 0, 0.07)"
-        muted = "#9ca3af" if dark else "#6b7280"
         handle_hover = "rgba(255, 255, 255, 0.14)" if dark else "rgba(0, 0, 0, 0.12)"
         self._header_divider.setStyleSheet(
             f"QFrame#configHeaderDivider {{ background-color: {divider_color}; border: none; }}"
         )
         self._nav_divider.setStyleSheet(f"QFrame#configNavDivider {{ background-color: {nav_line}; border: none; }}")
-        self._users_section_label.setStyleSheet(f"color: {muted}; font-weight: 600; background: transparent;")
         self.editing_host.setStyleSheet(
             "QSplitter#configSplitter::handle { background: transparent; margin: 12px 4px; border-radius: 2px; }"
             f"QSplitter#configSplitter::handle:hover {{ background: {handle_hover}; }}"
@@ -287,11 +292,11 @@ class ConfigEditorWidget(QWidget):
     def _apply_status_pill_style(self) -> None:
         dark = isDarkTheme()
         light_pair, dark_pair = _STATUS_PILL_STYLES.get(self._status_group, _STATUS_PILL_STYLES["saved"])
-        fg, bg = dark_pair if dark else light_pair
+        bg = dark_pair[1] if dark else light_pair[1]
         self._status_pill.setStyleSheet(
             f"QFrame#configStatusPill {{ background-color: {bg}; border-radius: 10px; border: none; }}"
         )
-        self.status_label.setStyleSheet(f"color: {fg}; font-weight: 600; background: transparent;")
+        self.status_label.setTextColor(QColor(light_pair[0]), QColor(dark_pair[0]))
 
     def reload_from_disk(self, section: _Section) -> None:
         if self.is_saving:

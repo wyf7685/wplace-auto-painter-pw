@@ -11,10 +11,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QEvent, QEventLoop, QRect, Qt, QTimer
-from PySide6.QtGui import QFocusEvent, QImage, QPainter
+from PySide6.QtGui import QFocusEvent, QFont, QImage, QPainter
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog
-from qfluentwidgets import BodyLabel, ComboBox, LineEdit, MessageBoxBase
+from qfluentwidgets import BodyLabel, ComboBox, LineEdit, MessageBoxBase, Theme, qconfig, setTheme
 
 import app.gui.config.editor as editor_module
 import app.gui.config.feedback as feedback_module
@@ -1254,3 +1254,56 @@ def test_reload_discards_only_confirmed_section(
     assert editor.user_detail_card.value(("identifier",)) == ("draft" if global_section else "user-1")
     assert editor.session.has_users_changes() is global_section
     assert editor.session.has_global_changes() is not global_section
+
+
+def test_config_editor_preserves_label_styles_across_theme_switches(
+    config_editor: tuple[QApplication, ConfigEditorWidget],
+) -> None:
+    app, editor = config_editor
+    previous_theme = qconfig.themeMode.value
+    try:
+        editor.set_runtime_active(True)
+        setTheme(Theme.DARK)
+        app.processEvents()
+        assert "#ff9ca3af" in editor._users_section_label.styleSheet().lower()
+        assert editor._users_section_label.font().weight() == QFont.Weight.DemiBold
+        assert "#ffd1d5db" in editor.status_label.styleSheet().lower()
+        assert editor.status_label.font().weight() == QFont.Weight.DemiBold
+        assert "#fffde68a" in editor._runtime_banner.label.styleSheet().lower()
+
+        setTheme(Theme.LIGHT)
+        app.processEvents()
+        assert "#ff6b7280" in editor._users_section_label.styleSheet().lower()
+        assert "#ff4b5563" in editor.status_label.styleSheet().lower()
+        assert "#ff78350f" in editor._runtime_banner.label.styleSheet().lower()
+    finally:
+        setTheme(previous_theme)
+        app.processEvents()
+
+
+def test_global_settings_button_paints_focus_and_pressed_states(
+    config_editor: tuple[QApplication, ConfigEditorWidget],
+) -> None:
+    app, editor = config_editor
+    button = editor.global_button
+    button.set_selected(False)
+    button.clearFocus()
+    button.setDown(False)
+    app.processEvents()
+    idle_unselected = button.grab().toImage()
+
+    button.setFocus()
+    app.processEvents()
+    focused_unselected = button.grab().toImage()
+    assert focused_unselected != idle_unselected
+
+    button.clearFocus()
+    button.set_selected(True)
+    app.processEvents()
+    idle_selected = button.grab().toImage()
+
+    button.setDown(True)
+    app.processEvents()
+    pressed_selected = button.grab().toImage()
+    assert pressed_selected != idle_selected
+    button.setDown(False)

@@ -95,6 +95,8 @@ class ConfirmDialog(Dialog):
 
         self.yesButton.setText(yes_text)
         self.yesButton.setMinimumWidth(96)
+        self.cancelButton.setDefault(False)
+        self.cancelButton.setAutoDefault(False)
         self.cancelButton.hide()
 
         self.no_button = PushButton(no_text, self.buttonGroup)
@@ -107,10 +109,10 @@ class ConfirmDialog(Dialog):
         self.buttonLayout.addWidget(self.no_button, alignment=Qt.AlignmentFlag.AlignVCenter)
         self.buttonLayout.addWidget(self.yes_button, alignment=Qt.AlignmentFlag.AlignVCenter)
 
+        self.yes_button.setAutoDefault(True)
+        self.no_button.setAutoDefault(True)
         self.yes_button.setDefault(default_yes)
-        self.yes_button.setAutoDefault(default_yes)
         self.no_button.setDefault(not default_yes)
-        self.no_button.setAutoDefault(not default_yes)
         (self.yes_button if default_yes else self.no_button).setFocus()
 
         _finalize_dialog_size(self)
@@ -156,6 +158,8 @@ class UnsavedChangesDialog(Dialog):
         self.buttonLayout.setContentsMargins(24, 14, 24, 14)
         self.buttonLayout.setSpacing(10)
 
+        self.cancelButton.setDefault(False)
+        self.cancelButton.setAutoDefault(False)
         self.cancelButton.hide()
         self.save_button = self.yesButton
         self.save_button.setIcon(FluentIcon.SAVE)
@@ -180,10 +184,12 @@ class UnsavedChangesDialog(Dialog):
         self.buttonLayout.addWidget(self.cancel_button, alignment=Qt.AlignmentFlag.AlignVCenter)
         self.buttonLayout.addWidget(self.save_button, alignment=Qt.AlignmentFlag.AlignVCenter)
 
-        self.save_button.setDefault(True)
         self.save_button.setAutoDefault(True)
-        self.discard_button.setAutoDefault(False)
-        self.cancel_button.setAutoDefault(False)
+        self.discard_button.setAutoDefault(True)
+        self.cancel_button.setAutoDefault(True)
+        self.save_button.setDefault(True)
+        self.discard_button.setDefault(False)
+        self.cancel_button.setDefault(False)
         self.save_button.setFocus()
 
         _finalize_dialog_size(self, min_width=460, max_width=560)
@@ -219,9 +225,14 @@ def show_info_dialog(
     while dialog.buttonLayout.count():
         dialog.buttonLayout.takeAt(0)
     dialog.buttonLayout.setContentsMargins(24, 14, 24, 14)
+    dialog.cancelButton.setDefault(False)
+    dialog.cancelButton.setAutoDefault(False)
     dialog.cancelButton.hide()
     dialog.yesButton.setText(ok_text)
     dialog.yesButton.setMinimumWidth(96)
+    dialog.yesButton.setAutoDefault(True)
+    dialog.yesButton.setDefault(True)
+    dialog.yesButton.setFocus()
     dialog.buttonLayout.addStretch(1)
     dialog.buttonLayout.addWidget(dialog.yesButton, alignment=Qt.AlignmentFlag.AlignVCenter)
     _finalize_dialog_size(dialog)
