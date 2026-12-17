@@ -74,8 +74,8 @@ class WplacePage:
 
             try:
                 await page.wait_for_selector(PAINT_OPEN_SELECTOR, timeout=10_000, state="visible")
-            except pw_timeout_error() as e:
-                raise ElementNotFound("Required paint opener not found, is the injected script broken?") from e
+            except pw_timeout_error() as exc:
+                raise ElementNotFound("Required paint opener not found, is the injected script broken?") from exc
 
             self.page = page
             try:
@@ -224,8 +224,8 @@ class WplacePage:
     async def find_paint_open_button(self) -> ElementHandle:
         try:
             paint_btn = await self.page.wait_for_selector(PAINT_OPEN_SELECTOR, timeout=10_000, state="visible")
-        except pw_timeout_error() as e:
-            raise ElementNotFound("No visible paint opener found on the page") from e
+        except pw_timeout_error() as exc:
+            raise ElementNotFound("No visible paint opener found on the page") from exc
         if paint_btn is None:
             raise ElementNotFound("No visible paint opener found on the page")
         return paint_btn

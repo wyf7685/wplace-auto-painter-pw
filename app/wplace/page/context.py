@@ -160,9 +160,9 @@ class UserContext:
 
         try:
             data = json.loads(text)
-        except json.JSONDecodeError as e:
+        except json.JSONDecodeError as exc:
             self.log.warning(f"Invalid user info response ({len(text)} characters)")
-            raise FetchFailed("Failed to decode user info") from e
+            raise FetchFailed("Failed to decode user info") from exc
 
         if not isinstance(data, dict):
             raise FetchFailed(f"Invalid user info response format: {type(data)!r}")
@@ -176,9 +176,9 @@ class UserContext:
 
         try:
             return WplaceUserInfo.model_validate(data)
-        except ValueError as e:
+        except ValueError as exc:
             self.log.warning("Failed to parse user info")
-            raise FetchFailed("Failed to parse user info") from e
+            raise FetchFailed("Failed to parse user info") from exc
 
     def open_user_page(self, script_data: ScriptData) -> contextlib.AbstractAsyncContextManager[WplacePage]:
         return WplacePage.create(self, script_data)

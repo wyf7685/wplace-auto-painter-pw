@@ -37,8 +37,8 @@ class PaintPanel:
                 timeout=10_000,
                 state="attached",
             )
-        except pw_timeout_error() as e:
-            raise ElementNotFound("Submit bridge not found after opening the paint panel") from e
+        except pw_timeout_error() as exc:
+            raise ElementNotFound("Submit bridge not found after opening the paint panel") from exc
 
     async def close(self) -> None:
         close_btn = await self.page.query_selector('.paint-panel button.paint-panel-action[aria-label="Close"]')

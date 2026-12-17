@@ -38,8 +38,8 @@ async def _post_purchase(
         async with context.new_background_page() as (_, page):
             await page.goto(WPLACE_APP_URL, timeout=60_000, wait_until="domcontentloaded")
             result = await page.evaluate(_PURCHASE_SCRIPT, payload)
-    except Exception as e:
-        raise FetchFailed(f"Purchase request failed: {e!r}") from e
+    except Exception as exc:
+        raise FetchFailed(f"Purchase request failed: {exc!r}") from exc
 
     if not isinstance(result, dict):
         raise FetchFailed(f"Purchase returned an invalid response: {result!r}")

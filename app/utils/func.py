@@ -53,13 +53,13 @@ def subprocess_options() -> _SubprocessOptions:
 
 
 def with_retry[**P, R](
-    *exc: type[Exception],
+    *exceptions: type[Exception],
     retries: int = 3,
     delay: float = 0,
 ) -> Callable[[AsyncCallable[P, R]], AsyncCallable[P, R]]:
     if retries < 1 or delay < 0:
         raise ValueError("retries must be >= 1 and delay must be >= 0")
-    exc_types: tuple[type[Exception], ...] = exc or (Exception,)
+    exc_types: tuple[type[Exception], ...] = exceptions or (Exception,)
 
     def decorator(func: AsyncCallable[P, R]) -> AsyncCallable[P, R]:
         func_name = escape_tag(getattr(func, "__name__", repr(func)))
@@ -70,12 +70,12 @@ def with_retry[**P, R](
             for attempt in range(1, retries + 1):
                 try:
                     return await func(*args, **kwargs)
-                except exc_types as err:
-                    detail = escape_tag(redact_url_credentials(repr(err)))
+                except exc_types as exc:
+                    detail = escape_tag(redact_url_credentials(repr(exc)))
                     logger.opt(colors=True).debug(
                         f"Call <g>{func_name}</> attempt <y>{attempt}</>/<y>{retries}</> failed: <r>{detail}</>"
                     )
-                    caught.append(err)
+                    caught.append(exc)
                     await anyio.sleep(delay)
             raise ExceptionGroup(f"All {retries} attempts failed", caught) from caught[0]
 
@@ -206,8 +206,8 @@ class _TokenPayload(BaseModel):
     def validate_timestamp(cls, value: int) -> int:
         try:
             dt.datetime.fromtimestamp(value, dt.UTC)
-        except (OverflowError, OSError, ValueError) as error:
-            raise ValueError("timestamp must be representable as a UTC datetime") from error
+        except (OverflowError, OSError, ValueError) as exc:
+            raise ValueError("timestamp must be representable as a UTC datetime") from exc
         return value
 
     @property

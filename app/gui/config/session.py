@@ -1,6 +1,5 @@
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import cast
 
 from app.schemas.fields import FieldPath, RawValue
 lazy from app.schemas import WplaceCredentials
@@ -37,6 +36,13 @@ def sync_user_credentials(users: list[UserDraft], latest: dict[str, WplaceCreden
 class ConfigEditSession:
     """Pure editable configuration state with stable user keys and dirty baseline."""
 
+    globals: dict[FieldPath, RawValue]
+    users: list[UserDraft]
+    selected_key: str | None
+    _next_user_number: int
+    _saved_globals: dict[FieldPath, RawValue]
+    _saved_users: list[UserDraft]
+
     def __init__(self, raw: dict[str, RawValue] | None = None) -> None:
         raw_config = raw if raw is not None else {}
         if not isinstance(raw_config, dict):
@@ -67,7 +73,7 @@ class ConfigEditSession:
                     continue
                 value = _read_path(raw_user, spec.path)
                 if value is not _MISSING:
-                    fields[spec.path] = spec.to_draft(cast("RawValue", value))
+                    fields[spec.path] = spec.to_draft(value)
             users.append(UserDraft(key=f"user-{index}", fields=fields))
 
         self.users = users
@@ -183,7 +189,7 @@ def _same_value(current: RawValue, saved: RawValue) -> bool:
     return type(current) is type(saved) and current == saved
 
 
-def _read_path(raw: dict[str, RawValue], path: FieldPath) -> RawValue | object:
+def _read_path(raw: dict[str, RawValue], path: FieldPath) -> RawValue | _MISSING:
     value: RawValue = raw
     for part in path:
         if not isinstance(value, dict) or part not in value:

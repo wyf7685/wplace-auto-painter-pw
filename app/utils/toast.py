@@ -78,11 +78,11 @@ if _WINDOWS_TOASTS_AVAILABLE:
         try:
             toaster = InteractableWindowsToaster(APP_NAME_HUMAN_READABLE, APP_ID)
             setting = toaster.toastNotifier.setting
-        except OSError as e:
+        except OSError as exc:
             # The notification settings key may not exist before the first toast is shown.
             # WinRT raises Win32 ERROR_NOT_FOUND or HRESULT_FROM_WIN32(ERROR_NOT_FOUND).
             # Treat both as enabled so Windows can create the key on first delivery.
-            if e.winerror in {
+            if exc.winerror in {
                 winerror.ERROR_NOT_FOUND,
                 winerror.HRESULT_FROM_WIN32(winerror.ERROR_NOT_FOUND),
             }:

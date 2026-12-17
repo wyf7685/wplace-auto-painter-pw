@@ -130,8 +130,8 @@ async def read_stream(
                 pending = ""
             if not chunk:
                 break
-        except Exception as err:
-            logger.opt(exception=True).error(f"Error reading stream: {err!s}")
+        except Exception as exc:
+            logger.exception(f"Error reading stream: {exc!s}")
             break
 
     if pending:
