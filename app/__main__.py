@@ -4,6 +4,7 @@ import contextlib
 import sys
 from pathlib import Path
 from time import perf_counter
+lazy import multiprocessing
 
 lazy import anyio
 
@@ -26,6 +27,11 @@ def _parse_args() -> tuple[argparse.Namespace, list[str]]:
 
 
 def main(startup_marks: list[tuple[str, float]] | None = None) -> None:
+    if IS_FROZEN:
+        # Handle PyInstaller's multiprocessing helper subprocesses (e.g. resource_tracker
+        # spawned by loguru enqueue=True on Linux) before altering builtins or sys.argv.
+        multiprocessing.freeze_support()
+
     # qfluentwidgets.common.config has a print statement, suppress it
     # also, we never use print in this application, just disable it globally
     setattr(builtins, "print", lambda *_args, **_kwargs: None)  # noqa: B010

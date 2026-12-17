@@ -75,13 +75,13 @@ class Application:
         path = DATA_DIR / f".{APP_NAME}.lock"
         lock = QLockFile(str(path))
         if not lock.tryLock(0):
-            QMessageBox.information(None, APP_NAME, tr("controller.already_running"))
             logger.info(
                 "Skipping GUI startup because another instance holds the application lock; "
                 "lock_file={!s}, ready_file={!s}",
                 path,
                 self._ready_file,
             )
+            QMessageBox.information(None, APP_NAME, tr("controller.already_running"))
             return 0
         try:
             with log_archiving():
