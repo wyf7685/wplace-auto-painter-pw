@@ -5,7 +5,7 @@ from typing import ClassVar, Final, Literal, LiteralString, get_args
 lazy from app.const import assets
 lazy from app.schemas.fields import FieldPath
 
-type LanguageCode = Literal["zh_CN", "en_US"]
+type LanguageCode = Literal["zh_CN", "en_US", "lzh"]
 type Translations = Mapping[str, str]
 
 _DEFAULT_LANGUAGE: Final[LanguageCode] = "zh_CN"

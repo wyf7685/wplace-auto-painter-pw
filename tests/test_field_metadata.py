@@ -1,4 +1,4 @@
-from typing import Annotated, Literal, TypeForm, get_args, get_origin
+from typing import Annotated, Literal, TypeAliasType, TypeForm, get_args, get_origin
 
 import pytest
 from bot7685_ext.wplace.consts import ALL_COLORS, ColorName
@@ -192,6 +192,8 @@ def test_registered_editor_kind_matches_model_annotation(spec: FieldSpec) -> Non
         case FieldKind.OPTIONAL_INT:
             compatible = annotation == int | None
         case FieldKind.ENUM:
+            if isinstance(annotation, TypeAliasType):
+                annotation = annotation.__value__
             compatible = get_origin(annotation) is Literal and all(
                 isinstance(choice, str) for choice in get_args(annotation)
             )

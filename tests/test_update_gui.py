@@ -127,7 +127,7 @@ def test_about_page_initializes_with_latest_update_state() -> None:
         app.processEvents()
 
 
-@pytest.mark.parametrize("language", ["zh_CN", "en_US"])
+@pytest.mark.parametrize("language", lang.supported_languages)
 def test_intermediate_update_keeps_target_notes_and_latest(language: str) -> None:
     app = QApplication.instance() or QApplication([])
     previous = lang.get_language()
@@ -145,7 +145,7 @@ def test_intermediate_update_keeps_target_notes_and_latest(language: str) -> Non
             content = page.update_card.contentLabel.text()
             assert "0.3.0" in content
             assert "0.4.0" in content
-            assert ("最新版" if language == "zh_CN" else "latest") in content
+            assert content == tr(f"update.intermediate.{state}", version="0.3.0", latest="0.4.0", percent=100)
             assert "0.4.0" not in page.update_card.button.text()
             assert "0.3.0" in page.release_notes_title.text()
             assert "Bridge notes" in page.release_notes_browser.toPlainText()

@@ -6,6 +6,7 @@ from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.i18n import LanguageCode
 from app.schemas import UserConfig
 from app.schemas.errors import ValidationErrorCode
 from app.schemas.user import CREDENTIALS_STORAGE_CONTEXT, WplaceCredentials
@@ -54,7 +55,7 @@ class GlobalConfig(BaseModel):
         default=False,
         description="Whether to disable desktop notifications (not recommended)",
     )
-    language: Literal["zh_CN", "en_US"] = Field(
+    language: LanguageCode = Field(
         default="zh_CN",
         description="Application language code",
     )

@@ -9,7 +9,7 @@ import app.config as config_module
 from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, USER_FIELD_BY_PATH
 from app.gui.config.session import ConfigEditSession
 from app.gui.config.validation import area_error_message, validate_field, validate_globals, validate_users
-from app.i18n import Lang, tr
+from app.i18n import Lang, lang, tr
 from app.schemas import PurchaseChargeConfig, PurchaseMaxChargeConfig, WplaceCredentials
 from app.schemas.errors import ValidationErrorCode
 from app.schemas.fields import FieldPath, RawValue
@@ -304,7 +304,7 @@ def test_empty_token_is_rejected_without_token_content_in_issues() -> None:
     assert all("clearance-value" not in issue.message for issue in result.issues)
 
 
-@pytest.mark.parametrize("language", ["zh_CN", "en_US"])
+@pytest.mark.parametrize("language", lang.supported_languages)
 @pytest.mark.parametrize(
     ("path", "value", "reason"),
     [
@@ -360,7 +360,7 @@ def test_loaded_and_blurred_field_feedback(
     assert not session.has_unsaved_changes()
 
 
-@pytest.mark.parametrize("language", ["zh_CN", "en_US"])
+@pytest.mark.parametrize("language", lang.supported_languages)
 def test_bad_colors_report_one_based_positions(monkeypatch: pytest.MonkeyPatch, language: str) -> None:
     monkeypatch.setattr(Lang, "_current_language", language)
     user = _user("sample")
@@ -423,7 +423,7 @@ def test_loaded_config_cannot_request_template_import() -> None:
     assert not session.has_unsaved_changes()
 
 
-@pytest.mark.parametrize("language", ["zh_CN", "en_US"])
+@pytest.mark.parametrize("language", lang.supported_languages)
 @pytest.mark.parametrize(
     ("value", "reason"),
     [

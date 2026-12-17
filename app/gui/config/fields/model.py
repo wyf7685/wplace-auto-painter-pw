@@ -21,6 +21,22 @@ def _field_is_nullable(info: FieldInfo) -> bool:
     return NoneType in get_args(info.annotation)
 
 
+def _evaluate_annotation(annotation: object) -> object:
+    if isinstance(annotation, TypeAliasType):
+        return annotation.evaluate_value(Format.VALUE)
+    return annotation
+
+
+def _get_literal_choices(annotation: object) -> _LiteralStringSeq | None:
+    annotation = _evaluate_annotation(annotation)
+    if get_origin(annotation) is not Literal:
+        return None
+    literal_members = get_args(annotation)
+    if not all(isinstance(choice, str) for choice in literal_members):
+        return None
+    return cast("_LiteralStringSeq", literal_members)
+
+
 def _discriminator_choices(info: FieldInfo) -> _LiteralStringSeq:
     match info.discriminator:
         case str(discriminator) | Discriminator(discriminator=str(discriminator)):
@@ -31,21 +47,15 @@ def _discriminator_choices(info: FieldInfo) -> _LiteralStringSeq:
     pending: list[object] = [info.annotation]
     values: list[LiteralString] = []
     while pending:
-        annotation = pending.pop()
-        if isinstance(annotation, TypeAliasType):
-            pending.append(annotation.evaluate_value(Format.VALUE))
-        elif isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        annotation = _evaluate_annotation(pending.pop())
+        if isinstance(annotation, type) and issubclass(annotation, BaseModel):
             field_annotation = annotation.model_fields[discriminator].annotation
-            if get_origin(field_annotation) is not Literal:
-                raise ValueError(
-                    f"Expected discriminator field {discriminator!r} to be a Literal, got {field_annotation!r}"
-                )
-            literal_members = get_args(field_annotation)
-            if not all(isinstance(choice, str) for choice in literal_members):
+            choices = _get_literal_choices(field_annotation)
+            if choices is None:
                 raise ValueError(
                     f"Expected discriminator field {discriminator!r} to be a Literal of str, got {field_annotation!r}"
                 )
-            values.extend(cast("_LiteralStringSeq", literal_members))
+            values.extend(choices)
         else:
             pending.extend(reversed(get_args(annotation)))
     return tuple(values)
@@ -70,7 +80,7 @@ def _infer_field_kind(reference: ModelField) -> FieldKind:
         return FieldKind.OPTIONAL_INT
     if annotation in (str, str | None):
         return FieldKind.TEXT
-    if get_origin(annotation) is Literal and all(isinstance(choice, str) for choice in get_args(annotation)):
+    if _get_literal_choices(annotation) is not None:
         return FieldKind.ENUM
     raise ValueError(
         f"Model field {'.'.join(reference.path)!r} cannot infer FieldKind from {annotation!r}; "
@@ -111,7 +121,7 @@ def model_field(selector: object) -> FieldSpec:
     choice_labels: _LiteralStringSeq = choices
     if kind in {FieldKind.ENUM, FieldKind.PURCHASE}:
         if kind == FieldKind.ENUM:
-            choices = cast("_LiteralStringSeq", get_args(reference.info.annotation))
+            choices = _get_literal_choices(reference.info.annotation) or ()
         else:
             choices = ("none", *_discriminator_choices(reference.info))
         choice_labels = tuple(f"config.choice.{reference.path[-1]}.{choice.lower()}" for choice in choices)
