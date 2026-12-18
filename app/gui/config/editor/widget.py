@@ -32,6 +32,7 @@ class ConfigEditorWidget(QWidget):
     """Own one editing session and its background load/save operations."""
 
     config_saved = Signal()
+    global_config_saved = Signal()
     save_finished = Signal(object)
 
     def __init__(
@@ -437,6 +438,8 @@ class ConfigEditorWidget(QWidget):
         self._refresh_users()
         self._show_current_issues()
         self._refresh_status()
+        if "global" in result.saved_scopes:
+            self.global_config_saved.emit()
         if result.saved_scopes:
             self.config_saved.emit()
         if result.success:

@@ -1,9 +1,10 @@
+import contextlib
 from math import ceil
 from typing import ClassVar, LiteralString, override
 
 from PySide6.QtCore import QObject
 from PySide6.QtWidgets import QAbstractButton
-from qfluentwidgets import BodyLabel, TeachingTip, isDarkTheme, themeColor
+from qfluentwidgets import BodyLabel, TeachingTip, isDarkTheme, qconfig, themeColor
 lazy from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer
 lazy from PySide6.QtGui import (
     QColor,
@@ -82,10 +83,19 @@ class HelpHintButton(QAbstractButton):
         self.setAccessibleName(tr("config.help.button"))
         self.setAccessibleDescription(tr(help_key))
         self.clicked.connect(self._on_clicked)
+        qconfig.themeChanged.connect(self._on_theme_changed)
+        self.destroyed.connect(self._disconnect_theme)
         self.destroyed.connect(self._release_tip)
         if label is not None:
             label.installEventFilter(self)
             self._sync_label_metrics()
+
+    def _disconnect_theme(self) -> None:
+        with contextlib.suppress(RuntimeError, TypeError):
+            qconfig.themeChanged.disconnect(self._on_theme_changed)
+
+    def _on_theme_changed(self, *_args: object) -> None:
+        self.update()
 
     def _sync_label_metrics(self) -> None:
         label = self._label

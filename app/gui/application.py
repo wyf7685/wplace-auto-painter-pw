@@ -9,7 +9,6 @@ from PySide6.QtCore import QObject
 lazy from PySide6.QtCore import QEvent, QLockFile, QTimer
 lazy from PySide6.QtGui import QColor, QIcon, QPixmap
 lazy from PySide6.QtWidgets import QApplication, QSystemTrayIcon
-lazy from qfluentwidgets import Theme, setTheme
 
 lazy from app.const import APP_NAME, DATA_DIR, assets
 lazy from app.i18n import tr
@@ -23,6 +22,7 @@ lazy from .logging import LogBridge
 lazy from .main_window import MainWindow
 lazy from .runtime import TaskRuntime
 lazy from .state import GUIState, GUIStateStore
+lazy from .theme import apply_configured_theme
 lazy from .update import AutoUpdateScheduler, GuiUpdateController
 
 
@@ -82,7 +82,7 @@ class Application:
                 path,
                 self._ready_file,
             )
-            setTheme(Theme.AUTO)
+            apply_configured_theme()
             show_info_dialog(None, APP_NAME, tr("controller.already_running"), ok_text=tr("area_editor.ok"))
             return 0
         try:
@@ -94,7 +94,7 @@ class Application:
         return exit_code
 
     def _run_gui(self) -> int:
-        setTheme(Theme.AUTO)
+        apply_configured_theme()
         with ExitStack() as resources:
             updater = GuiUpdateController()
             controller = self._assemble(resources, updater)

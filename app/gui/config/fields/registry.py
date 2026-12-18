@@ -31,6 +31,7 @@ GLOBAL_FIELD_GROUPS: dict[FieldGroup, tuple[FieldSpec, ...]] = {
     FieldGroup.APPLICATION: (
         model_field(_CONFIG.log_level),
         model_field(_CONFIG.language),
+        model_field(_CONFIG.theme),
     ),
     FieldGroup.NOTIFICATIONS: (
         model_field(_CONFIG.check_update),

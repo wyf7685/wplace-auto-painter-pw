@@ -44,6 +44,7 @@ def _raw(*users: dict[str, RawValue]) -> dict[str, RawValue]:
         "check_update": False,
         "disable_notifications": True,
         "language": "en_US",
+        "theme": "dark",
         "users": list(users),
     }
 
@@ -310,6 +311,7 @@ def test_empty_token_is_rejected_without_token_content_in_issues() -> None:
     [
         (("browser",), "other", "unknown_choice"),
         (("language",), "other", "unknown_choice"),
+        (("theme",), "other", "unknown_choice"),
         (("log_level",), "other", "unknown_choice"),
         (("check_update",), 0, "boolean_required"),
         (("disable_notifications",), "false", "boolean_required"),

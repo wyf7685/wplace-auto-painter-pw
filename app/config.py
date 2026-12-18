@@ -38,6 +38,8 @@ _PROXY_ERRORS = {
 users_lock = RLock()
 _global_lock = RLock()
 
+type ThemeMode = Literal["auto", "light", "dark"]
+
 
 class GlobalConfig(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
@@ -58,6 +60,10 @@ class GlobalConfig(BaseModel):
     language: LanguageCode = Field(
         default="zh_CN",
         description="Application language code",
+    )
+    theme: ThemeMode = Field(
+        default="auto",
+        description="Application color theme",
     )
 
     @field_validator("proxy")

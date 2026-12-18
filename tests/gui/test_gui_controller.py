@@ -22,6 +22,7 @@ from app.gui.dialogs import ConfirmDialog, UnsavedChangesDialog
 from app.gui.logging import LogBridge
 from app.gui.runtime import TaskRuntime
 from app.gui.state import GUIState
+from app.gui.theme import apply_configured_theme
 from app.gui.tool_row import ToolRowWidget
 from app.gui.update.controller import GuiUpdateController
 from app.gui.update.scheduler import AutoUpdateScheduler
@@ -87,6 +88,7 @@ def controller(
     )
     monkeypatch.setattr(controller.tray, "show", lambda: None)
     monkeypatch.setattr(controller.runtime, "start", lambda: pytest.fail("Unexpected painter start"))
+    previous_theme = qconfig.themeMode.value
     try:
         controller.start()
         controller.window.config_editor.finish_pending_save()
@@ -95,6 +97,7 @@ def controller(
         yield controller
     finally:
         controller.close()
+        setTheme(previous_theme)
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         app.processEvents()
 
@@ -173,6 +176,58 @@ def test_corrupt_config_disables_checks(tmp_path: Path, monkeypatch: pytest.Monk
     monkeypatch.setattr(config_module, "GLOBAL_CONFIG_FILE", path)
     monkeypatch.setattr(GlobalConfig, "_cache", None)
     assert not Controller._auto_update_check_enabled()
+
+
+def test_only_saved_theme_preference_updates_application_theme(controller: Controller, app: QApplication) -> None:
+    editor = controller.window.config_editor
+    save_global = editor.save_global_button.click
+    assert qconfig.themeMode.value == Theme.AUTO
+
+    editor.select_globals()
+    editor.global_form.set_value(("theme",), "dark")
+    app.processEvents()
+    assert qconfig.themeMode.value == Theme.AUTO
+
+    assert _save_result(editor, save_global).success
+    app.processEvents()
+    assert GlobalConfig.load().theme == "dark"
+    assert qconfig.themeMode.value == Theme.DARK
+
+    editor.global_form.set_value(("theme",), "light")
+    editor.global_form.set_value(("proxy",), "https://127.0.0.1:8080")
+    assert not _save_result(editor, save_global).success
+    app.processEvents()
+    assert GlobalConfig.load().theme == "dark"
+    assert qconfig.themeMode.value == Theme.DARK
+
+    editor.global_form.set_value(("proxy",), "")
+    assert _save_result(editor, save_global).success
+    app.processEvents()
+    assert GlobalConfig.load().theme == "light"
+    assert qconfig.themeMode.value == Theme.LIGHT
+
+    editor.global_form.set_value(("theme",), "auto")
+    assert _save_result(editor, save_global).success
+    app.processEvents()
+    assert GlobalConfig.load().theme == "auto"
+    assert qconfig.themeMode.value == Theme.AUTO
+
+
+def test_apply_configured_theme_falls_back_to_auto_on_corrupt_config(
+    app: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    previous_theme = qconfig.themeMode.value
+    path = tmp_path / "global.json"
+    path.write_text("{", encoding="utf-8")
+    monkeypatch.setattr(config_module, "GLOBAL_CONFIG_FILE", path)
+    monkeypatch.setattr(GlobalConfig, "_cache", None)
+    try:
+        setTheme(Theme.DARK)
+        assert apply_configured_theme() == Theme.AUTO
+        assert qconfig.themeMode.value == Theme.AUTO
+    finally:
+        setTheme(previous_theme)
+        app.processEvents()
 
 
 @pytest.mark.parametrize(("source", "language"), [("window", "zh_CN"), ("tray", "en_US")])
