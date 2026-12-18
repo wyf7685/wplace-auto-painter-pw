@@ -27,6 +27,8 @@ class ConfigForm(QWidget):
         super().__init__(parent)
         self.adapters: dict[FieldPath, FieldAdapter] = {}
         self._group_layouts: dict[FieldGroup, QFormLayout] = {}
+        self._group_titles: dict[FieldGroup, StrongBodyLabel] = {}
+        self._field_labels: list[HelpFieldLabel] = []
         self._errors: dict[FieldPath, ErrorLabel] = {}
         self._invalid: set[FieldPath] = set()
         self._loading = False
@@ -51,7 +53,9 @@ class ConfigForm(QWidget):
             layout = QVBoxLayout(card)
             layout.setContentsMargins(18, 14, 18, 16)
             layout.setSpacing(10)
-            layout.addWidget(StrongBodyLabel(tr(f"config.group.{group.value}")))
+            title = StrongBodyLabel(tr(f"config.group.{group.value}"))
+            self._group_titles[group] = title
+            layout.addWidget(title)
             divider = QFrame(card)
             divider.setObjectName("configGroupDivider")
             divider.setFixedHeight(1)
@@ -82,6 +86,7 @@ class ConfigForm(QWidget):
                         top_margin=top_margin,
                     )
                     error = ErrorLabel()
+                    self._field_labels.append(label)
                     fields_layout.addRow(label, adapter)
                     fields_layout.setWidget(fields_layout.rowCount(), QFormLayout.ItemRole.FieldRole, error)
                 self.adapters[spec.path] = adapter
@@ -112,6 +117,14 @@ class ConfigForm(QWidget):
         line = "rgba(255, 255, 255, 0.07)" if isDarkTheme() else "rgba(0, 0, 0, 0.06)"
         for divider in self._dividers:
             divider.setStyleSheet(f"QFrame#configGroupDivider {{ background-color: {line}; border: none; }}")
+
+    def retranslate(self) -> None:
+        for group, title in self._group_titles.items():
+            title.setText(tr(f"config.group.{group.value}"))
+        for label in self._field_labels:
+            label.retranslate()
+        for adapter in self.adapters.values():
+            adapter.retranslate()
 
     def bind(self, values: Mapping[FieldPath, RawValue]) -> None:
         self._loading = True

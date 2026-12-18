@@ -219,15 +219,12 @@ class ReleaseNotesDialog(MessageBoxBase):
         self.section_tabs._currentRouteKey = None  # noqa: SLF001
 
     def _rebuild_sections(self, release_notes: str) -> None:
-        self._sections = parse_release_sections(
-            release_notes,
-            all_title=tr("update.release_notes.all_sections"),
-        )
+        self._sections = parse_release_sections(release_notes, all_title="")
         self._clear_section_tabs()
         for idx, section in enumerate(self._sections):
             self.section_tabs.addItem(
                 routeKey=f"section-{idx}",
-                text=section.title,
+                text=section.title or tr("update.release_notes.all_sections"),
                 onClick=lambda _checked=False, row=idx: self.select_section(row),
             )
 
@@ -271,16 +268,47 @@ class ReleaseNotesDialog(MessageBoxBase):
         self._snapshot = snapshot
         self._installed_mode = installed_mode
         self._on_update = None if installed_mode else on_update
-        title_key = "update.release_notes.updated_title" if installed_mode else "update.release_notes.title"
-        title_text = tr(title_key, version=snapshot.version)
-        self.setWindowTitle(title_text)
-        self.title_label.setText(title_text)
+        self._loading = False
+        self._load_error: str | None = None
+        self._sync_title()
         if (
             not self._sections
             or snapshot.version != previous.version
             or snapshot.release_notes != previous.release_notes
         ):
             self._rebuild_sections(snapshot.release_notes)
+        if not installed_mode and snapshot.state == "downloading":
+            self.progress_bar.setValue(0)
+        self.set_dismissed_version(self._dismissed_version)
+        self._sync_state_controls()
+
+    def _sync_title(self) -> None:
+        key = "update.release_notes.updated_title" if self._installed_mode else "update.release_notes.title"
+        title = tr(key, version=self._snapshot.version)
+        self.setWindowTitle(title)
+        self.title_label.setText(title)
+
+    def set_installed_status(self, error: str | None = None) -> None:
+        self._loading = error is None
+        self._load_error = error
+        self.notes_browser.set_markdown("", empty_placeholder=self._placeholder())
+
+    def _placeholder(self) -> str:
+        if self._loading:
+            return tr("update.release_notes.loading", version=self._snapshot.version)
+        if self._load_error is not None:
+            message = tr("update.error.content", detail=self._load_error)
+            return message.replace("@", "@\u200b").replace("#", "#\u200b")
+        return tr("update.release_notes.empty")
+
+    def retranslate(self) -> None:
+        self.open_release_button.setText(tr("about.releases"))
+        self.do_not_remind_checkbox.setText(tr("update.release_notes.do_not_remind"))
+        self._sync_title()
+        for idx, section in enumerate(self._sections):
+            if not section.title:
+                self.section_tabs.items[f"section-{idx}"].setText(tr("update.release_notes.all_sections"))
+        self.notes_browser.retranslate(self._placeholder())
         self._sync_state_controls()
 
     def set_update_state(self, snapshot: UpdateSnapshot) -> None:
@@ -306,26 +334,24 @@ class ReleaseNotesDialog(MessageBoxBase):
 
     def _sync_state_controls(self) -> None:
         snapshot = self._snapshot
-        has_bridge_banner = self._sync_bridge_banner()
+        is_downloading = not self._installed_mode and snapshot.state == "downloading"
+        percent = self.progress_bar.value() if is_downloading else 0
+        has_bridge_banner = self._sync_bridge_banner(percent)
         can_act = (
             not self._installed_mode
             and self._on_update is not None
             and (snapshot.state in ACTIONABLE_UPDATE_STATES or (snapshot.state == "error" and bool(snapshot.version)))
         )
-        is_downloading = not self._installed_mode and snapshot.state == "downloading"
         self.progress_bar.setVisible(is_downloading)
-        if is_downloading:
-            self.progress_bar.setValue(0)
 
         show_dismiss = not self._installed_mode and bool(snapshot.version) and can_act and not is_downloading
         self.do_not_remind_checkbox.setVisible(show_dismiss)
-        self.set_dismissed_version(self._dismissed_version)
 
         if self._installed_mode:
             self.status_label.setText(tr("update.state.current"))
             self.status_label.show()
         elif is_downloading:
-            self.status_label.setText(tr("update.state.downloading", version=snapshot.version, percent=0))
+            self.status_label.setText(tr("update.state.downloading", version=snapshot.version, percent=percent))
             self.status_label.show()
         elif show_dismiss or has_bridge_banner:
             self.status_label.clear()

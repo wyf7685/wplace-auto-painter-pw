@@ -329,6 +329,37 @@ class StyledMarkdownBrowser(TextBrowser):
         self._empty_placeholder = empty_placeholder
         self._render()
 
+    def retranslate(self, empty_placeholder: str) -> None:
+        self._empty_placeholder = empty_placeholder
+        if self._raw_markdown and not self._alert_groups:
+            return
+
+        # Localized alert prefixes can change length. Anchor the remaining text to the block end.
+        document = self.document()
+        cursor = self.textCursor()
+        scroll = self.verticalScrollBar().value()
+
+        def bookmark(position: int) -> tuple[int, int | None]:
+            block = document.findBlock(position)
+            distance = None if position == block.position() else block.position() + block.length() - position
+            return block.blockNumber(), distance
+
+        def restore(mark: tuple[int, int | None]) -> int:
+            number, distance = mark
+            block = document.findBlockByNumber(number)
+            if not block.isValid():
+                return document.characterCount() - 1
+            if distance is None:
+                return block.position()
+            return block.position() + max(0, block.length() - distance)
+
+        anchor, position = bookmark(cursor.anchor()), bookmark(cursor.position())
+        self._render()
+        cursor.setPosition(restore(anchor))
+        cursor.setPosition(restore(position), QTextCursor.MoveMode.KeepAnchor)
+        self.setTextCursor(cursor)
+        self.verticalScrollBar().setValue(scroll)
+
     def _render(self) -> None:
         source = self._raw_markdown or self._empty_placeholder
         if not source:

@@ -295,6 +295,19 @@ def test_inactive_purchase_target_does_not_block_saving(mode: str) -> None:
     assert session.get_user("user-1").fields[("auto_purchase",)] == purchase
 
 
+def test_existing_issue_retranslates_field_label_without_revalidation(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Lang, "_current_language", "zh_CN")
+    session = ConfigEditSession({"browser": "other"})
+    (issue,) = validate_globals(session).issues
+    original = issue.message
+    label_key = GLOBAL_FIELD_BY_PATH[("browser",)].label_key
+    assert original == tr("config.validation.unknown_choice", field=tr(label_key))
+
+    monkeypatch.setattr(Lang, "_current_language", "en_US")
+    assert issue.message != original
+    assert issue.message == tr("config.validation.unknown_choice", field=tr(label_key))
+
+
 def test_empty_token_is_rejected_without_token_content_in_issues() -> None:
     raw_user = _user("token-user", token="")
     session = ConfigEditSession(_raw(raw_user))

@@ -73,6 +73,12 @@ class NavigationSidebar(SimpleCardWidget):
         self.destroyed.connect(self._disconnect_theme)
         self._apply_theme()
 
+    def retranslate(self) -> None:
+        self.global_button.retranslate()
+        self.users_section_label.setText(tr("config.users.title"))
+        self.add_user_btn.setText(tr("config.user.add"))
+        self.remove_user_btn.setText(tr("config.user.remove"))
+
     def _disconnect_theme(self) -> None:
         with contextlib.suppress(RuntimeError, TypeError):
             qconfig.themeChanged.disconnect(self._apply_theme)

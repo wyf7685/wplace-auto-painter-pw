@@ -6,7 +6,7 @@ import pytest
 from PySide6.QtCore import QEvent, QRect, Qt, QTimer
 from PySide6.QtGui import QFocusEvent, QFont, QPainter
 from PySide6.QtWidgets import QApplication
-from qfluentwidgets import BodyLabel, LineEdit, MessageBoxBase, Theme, qconfig, setTheme
+from qfluentwidgets import BodyLabel, ComboBox, LineEdit, MessageBoxBase, Theme, qconfig, setTheme
 
 import app.gui.config.feedback as feedback_module
 from app.const import assets
@@ -14,8 +14,8 @@ from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, FieldGroup
 from app.gui.config.form import ConfigForm
 from app.gui.config.help_hint import HelpHintButton
-from app.i18n import Lang, tr
-from app.schemas.fields import FieldPath
+from app.i18n import Lang, lang, tr
+from app.schemas.fields import FieldPath, RawValue
 
 
 @pytest.mark.parametrize("accept", [False, True])
@@ -67,6 +67,33 @@ def test_optional_field_text_uses_fallback_or_stays_absent(
     finally:
         form.deleteLater()
         app.processEvents()
+
+
+def test_retranslate_preserves_unknown_purchase_and_updates_preview_error(
+    config_editor: tuple[QApplication, ConfigEditorWidget], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, editor = config_editor
+    form = editor.user_detail_card
+    path: FieldPath = ("auto_purchase",)
+    draft: RawValue = {"type": "future", "target_max": 123, "retain_droplets": None}
+    form.set_value(path, draft)
+    form.set_value(("selected_area",), "invalid")
+    mode = form.adapters[path].control
+    assert isinstance(mode, ComboBox)
+    changes: list[FieldPath] = []
+    form.field_changed.connect(lambda path, _value: changes.append(path))
+    code = lang.get_language()
+    translations = dict(Lang._translations[code])
+    translations["config.value.unknown"] = "Unknown mode: {value}"
+    translations["config.validation.selected_area_format"] = "Malformed area"
+    monkeypatch.setitem(Lang._translations, code, translations)
+
+    form.retranslate()
+
+    assert mode.text() == "Unknown mode: future"
+    assert form.value(path) == draft
+    assert form.preview.image.text() == "Malformed area"
+    assert changes == []
 
 
 def test_nullable_text_default_stays_valid_before_and_after_editing(

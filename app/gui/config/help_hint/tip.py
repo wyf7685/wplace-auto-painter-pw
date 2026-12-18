@@ -20,6 +20,11 @@ class HelpTipView(TeachingTipView):
     def __init__(self, content: str) -> None:
         super().__init__("", content, isClosable=False, tailPosition=TeachingTipTailPosition.BOTTOM)
 
+    def set_content(self, text: str) -> None:
+        self.content = text
+        self._adjustText()
+        self.adjustSize()
+
     @override
     def _adjustText(self) -> None:
         self.titleLabel.setVisible(False)

@@ -10,7 +10,7 @@ from qfluentwidgets import InfoBar, InfoBarPosition, isDarkTheme, qconfig
 
 from app.config import UsersConfig
 from app.const import GLOBAL_CONFIG_FILE, TEMPLATES_DIR, USERS_CONFIG_FILE
-from app.i18n import lang, tr
+from app.i18n import tr
 from app.schemas.fields import FieldPath, RawValue
 
 from ...dialogs import ConfirmDialog
@@ -21,7 +21,7 @@ from ..help_hint import HelpHintButton
 from ..persistence import SECTIONS, SaveIntent, SaveRequest, SaveResult, Section
 from ..session import ConfigEditSession
 from ..user_detail_card import UserDetailCard
-from ..validation import ValidationIssue
+from ..validation import IssueMessage, ValidationIssue
 from .header import EditorHeader
 from .issues import IssueTracker
 from .sidebar import NavigationSidebar
@@ -33,6 +33,7 @@ class ConfigEditorWidget(QWidget):
 
     config_saved = Signal()
     global_config_saved = Signal()
+    language_committed = Signal(str)
     save_finished = Signal(object)
 
     def __init__(
@@ -49,7 +50,7 @@ class ConfigEditorWidget(QWidget):
         self._sync_pending = False
         self._show_save_message = True
         self._issue_tracker = IssueTracker()
-        self._load_errors: dict[Section, str] = {}
+        self._load_errors: dict[Section, IssueMessage] = {}
         self.session = ConfigEditSession({"users": []})
         self._build_layout()
         qconfig.themeChanged.connect(self._apply_theme)
@@ -88,7 +89,7 @@ class ConfigEditorWidget(QWidget):
         self._header.reload_requested.connect(self._on_header_reload)
         root.addWidget(self._header)
 
-        self._runtime_banner = RuntimeLockBanner(tr("config.runtime.account_locked"))
+        self._runtime_banner = RuntimeLockBanner()
         self.runtime_hint = self._runtime_banner.label
         root.addWidget(self._runtime_banner)
 
@@ -127,6 +128,14 @@ class ConfigEditorWidget(QWidget):
         self.editing_host.setStretchFactor(0, 1)
         self.editing_host.setStretchFactor(1, 4)
         root.addWidget(self.editing_host, 1)
+
+    def retranslate(self) -> None:
+        HelpHintButton.close_tip()
+        self._header.retranslate()
+        self._sidebar.retranslate()
+        self._runtime_banner.retranslate()
+        self.global_form.retranslate()
+        self.user_detail_card.retranslate()
 
     def _apply_theme(self, *_args: object) -> None:
         handle_hover = "rgba(255, 255, 255, 0.14)" if isDarkTheme() else "rgba(0, 0, 0, 0.12)"
@@ -188,8 +197,10 @@ class ConfigEditorWidget(QWidget):
                 self._load_errors.pop(section, None)
             else:
                 path = self.global_file if section == "global" else self.users_file
-                self._load_errors[section] = tr("config.load.read_failed", path=path)
+                self._load_errors[section] = IssueMessage("config.load.read_failed", path=str(path))
         if "global" in loaded:
+            if not loader.startup and not loader.issues:
+                self.language_committed.emit(self.session.globals[("language",)])
             self.global_form.bind(self.session.globals)
         self._issue_tracker.replace_sections(loaded, loader.issues)
         self.editing_host.setEnabled(True)
@@ -345,7 +356,7 @@ class ConfigEditorWidget(QWidget):
             status = base_status
             status_group = base_status
         self._header.set_status(status, status_group)
-        messages = list(self._load_errors.values())
+        messages = [str(error) for error in self._load_errors.values()]
         if self.issues:
             messages.append(tr("config.errors.count", count=len(self.issues)))
             messages.extend(self._issue_tracker.general_messages())
@@ -387,14 +398,14 @@ class ConfigEditorWidget(QWidget):
     ) -> None:
         request = SaveRequest.resolve(self.session, scope, runtime_active=self._runtime_active)
         message = (
-            tr("config.save.busy")
+            IssueMessage("config.save.busy")
             if self.is_saving
             else next((self._load_errors[key] for key in request.check if key in self._load_errors), None)
         )
         if message:
             result = SaveResult((ValidationIssue(None, (), message),))
             if show_message:
-                InfoBar.error(tr("config.save.failed.title"), message, **self.infobar_options(duration=-1))
+                InfoBar.error(tr("config.save.failed.title"), str(message), **self.infobar_options(duration=-1))
             self.save_finished.emit(result)
             if callback:
                 callback(result)
@@ -421,13 +432,16 @@ class ConfigEditorWidget(QWidget):
         if thread is None:
             return
         thread.wait()
-        result = thread.result or SaveResult((ValidationIssue(None, (), tr("config.save.unexpected_failure")),))
+        result = thread.result or SaveResult(
+            (ValidationIssue(None, (), IssueMessage("config.save.unexpected_failure")),)
+        )
         self._thread = None
         thread.deleteLater()
         callback, self._callback = self._callback, None
         self.editing_host.setEnabled(True)
         if "global" in result.saved_scopes:
             self.session.accept_saved_globals(thread.snapshot)
+            self.language_committed.emit(thread.snapshot.globals[("language",)])
             self.global_form.bind(self.session.globals)
         if "users" in result.saved_scopes:
             self.session.accept_saved_users(thread.snapshot)
@@ -454,12 +468,6 @@ class ConfigEditorWidget(QWidget):
                     tr("config.save.success.content", path=", ".join(paths)),
                     **self.infobar_options(),
                 )
-                if "global" in result.saved_scopes and self.session.globals[("language",)] != lang.get_language():
-                    InfoBar.info(
-                        tr("config.language.change_pending.title"),
-                        tr("config.language.change_pending.content"),
-                        **self.infobar_options(),
-                    )
         elif self._show_save_message:
             first = result.issues[0]
             detail = tr("config.errors.count", count=len(result.issues)) if first.path else first.message

@@ -1,4 +1,5 @@
 from collections.abc import Mapping
+from functools import partial
 from pathlib import Path
 from typing import cast, override
 
@@ -29,6 +30,11 @@ class UserDetailCard(ConfigForm):
         self._group_layouts[FieldGroup.TEMPLATE].addRow(self.preview)
         self.field_changed.connect(self._preview_changed)
         self.action_requested.connect(self._handle_action)
+
+    @override
+    def retranslate(self) -> None:
+        super().retranslate()
+        self.preview.retranslate()
 
     def set_account_locked(self, locked: bool) -> None:
         for path, adapter in self.adapters.items():
@@ -72,13 +78,13 @@ class UserDetailCard(ConfigForm):
         try:
             area = self._selected_area()
         except ValueError, TypeError:
-            self.preview.set_source(None, None, tr("config.validation.selected_area_format"))
+            self.preview.set_source(None, None, partial(tr, "config.validation.selected_area_format"))
             return
         if area is not None:
             try:
                 validate_area_box(area)
             except PydanticCustomError as error:
-                self.preview.set_source(None, None, area_error_message(error.type))
+                self.preview.set_source(None, None, partial(area_error_message, error.type))
                 return
         self.preview.set_source(self._image_path(), area)
 

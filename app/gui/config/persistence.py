@@ -5,13 +5,12 @@ from pathlib import Path
 from typing import Literal, get_args
 
 lazy from app.config import UsersConfig, users_lock
-lazy from app.i18n import tr
 lazy from app.log import logger
 lazy from app.template_store import TemplatePlan, TemplateSaveError, TemplateTransaction, image_dimensions, read_image
 
 lazy from .fields import USER_FIELD_BY_PATH
 lazy from .session import ConfigEditSession, SaveSnapshot, UserDraft, sync_user_credentials
-lazy from .validation import ValidationIssue, validate_globals, validate_users
+lazy from .validation import IssueMessage, ValidationIssue, validate_globals, validate_users
 
 type Section = Literal["global", "users"]
 SECTIONS: tuple[Section, ...] = get_args(Section.__value__)
@@ -72,10 +71,10 @@ def _read_template_image(path: Path, user_key: str) -> tuple[bytes, tuple[int, i
         data = read_image(path)
     except OSError as exc:
         logger.opt(exception=exc).error("Failed to read template image; user_key={!r}, path={!s}", user_key, path)
-        return ValidationIssue(user_key, ("_template_source",), tr("config.save.template_read_failed"))
+        return ValidationIssue(user_key, ("_template_source",), IssueMessage("config.save.template_read_failed"))
     size = image_dimensions(data)
     if size is None:
-        return ValidationIssue(user_key, ("_template_source",), tr("config.save.template_invalid"))
+        return ValidationIssue(user_key, ("_template_source",), IssueMessage("config.save.template_invalid"))
     return data, size
 
 
@@ -98,7 +97,9 @@ def _build_save_plan(snapshot: SaveSnapshot, templates_dir: Path) -> _SavePlan |
             sources[path], dimensions[path] = loaded
         plan = TemplatePlan.from_content(templates_dir, draft.key, sources[path])
         if plan.target.exists(follow_symlinks=False) or plan.target in dimensions:
-            issues.append(ValidationIssue(draft.key, ("_template_source",), tr("config.save.template_import_conflict")))
+            issues.append(
+                ValidationIssue(draft.key, ("_template_source",), IssueMessage("config.save.template_import_conflict"))
+            )
             continue
         imports.append(plan)
         dimensions[plan.target] = dimensions[path]
@@ -147,7 +148,7 @@ def _build_save_plan(snapshot: SaveSnapshot, templates_dir: Path) -> _SavePlan |
                     ValidationIssue(
                         draft.key,
                         ("selected_area",),
-                        tr("config.save.selected_area_no_overlap", width=width, height=height),
+                        IssueMessage("config.save.selected_area_no_overlap", width=width, height=height),
                         code="area_no_overlap",
                     )
                 )
@@ -163,7 +164,10 @@ def _save_failure(exc: Exception, rollback_errors: list[str], config_file: Path,
     user_key = template.import_user_key if template is not None else None
     issue_path = ("_template_source",) if template is not None else ()
     message_key = "config.save.template_stage_failed" if template is not None else "config.save.failed"
-    message = tr(message_key, detail=str(error))
+    messages: list[IssueMessage] = []
+    if saved.saved_scopes:
+        messages.append(IssueMessage("config.save.partial"))
+    messages.append(IssueMessage(message_key, detail=str(error)))
     if isinstance(error, OSError):
         logger.opt(exception=error).error(
             "Configuration save file operation failed; user_key={!r}, config_file={!s}, template_file_id={!r}",
@@ -172,10 +176,8 @@ def _save_failure(exc: Exception, rollback_errors: list[str], config_file: Path,
             template.target.stem if template is not None else None,
         )
     if rollback_errors:
-        message += " " + tr("config.save.rollback_failed", detail="; ".join(rollback_errors))
-    if saved.saved_scopes:
-        message = tr("config.save.partial") + " " + message
-    return SaveResult((ValidationIssue(user_key, issue_path, message),), saved.saved_scopes)
+        messages.append(IssueMessage("config.save.rollback_failed", detail="; ".join(rollback_errors)))
+    return SaveResult((ValidationIssue(user_key, issue_path, tuple(messages)),), saved.saved_scopes)
 
 
 def save_session(
@@ -192,12 +194,14 @@ def save_session(
         validated = validate_globals(snapshot)
         globals_config = validated.config
         if not validated.success or globals_config is None:
-            issues.extend(validated.issues or (ValidationIssue(None, (), tr("config.save.validation_failed")),))
+            issues.extend(
+                validated.issues or (ValidationIssue(None, (), IssueMessage("config.save.validation_failed")),)
+            )
 
     saved = SaveResult()
     if "users" in request.check:
         if request.intent == "start" and not snapshot.users:
-            issues.append(ValidationIssue(None, (), tr("config.save.no_users")))
+            issues.append(ValidationIssue(None, (), IssueMessage("config.save.no_users")))
         with users_lock:
             if request.runtime_active:
                 sync_user_credentials(snapshot.users, UsersConfig.committed_credentials(users_file))

@@ -2,10 +2,11 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QWidget
 
 from app.gui.about_page import AboutPage
 from app.gui.main_window import MainWindow
+from app.gui.release_notes.dialog import ReleaseNotesDialog
 from app.gui.update.model import UpdateSnapshot, UpdateState
 from app.i18n import lang, tr
 
@@ -45,6 +46,82 @@ def test_update_card_state_and_action() -> None:
 
     page.deleteLater()
     app.processEvents()
+
+
+def test_retranslate_keeps_download_and_selected_release_section() -> None:
+    app = QApplication.instance() or QApplication([])
+    previous = lang.get_language()
+    lang.set_language("zh_CN")
+    actions: list[bool] = []
+    page = AboutPage(QIcon(), lambda: actions.append(True))
+    notes = "## First\n\nOld\n\n## Second\n\n> [!WARNING]\n> Keep this text"
+    snapshot = UpdateSnapshot("available", "1.2.3", notes, "2.0.0")
+    dialog = ReleaseNotesDialog(page, snapshot, on_update=lambda: actions.append(True))
+    try:
+        dialog.select_section(2)
+        dialog.notes_browser.selectAll()
+        dialog.do_not_remind_checkbox.setChecked(True)
+        dialog.dismissal_changed.connect(lambda _version, checked: actions.append(checked))
+        lang.set_language("en_US")
+        dialog.retranslate()
+        assert dialog.do_not_remind_checkbox.isChecked()
+        assert dialog.do_not_remind_checkbox.text() == tr("update.release_notes.do_not_remind")
+        assert dialog.section_tabs.items["section-0"].text() == tr("update.release_notes.all_sections")
+        assert dialog.title_label.text() == tr("update.release_notes.title", version="1.2.3")
+        assert "First" not in dialog.notes_browser.toPlainText()
+        assert tr("update.alert.warning") in dialog.notes_browser.toPlainText()
+        assert tr("update.alert.warning") in dialog.notes_browser.textCursor().selectedText()
+
+        downloading = UpdateSnapshot("downloading", "1.2.3", notes, "2.0.0")
+        page.set_update_state(downloading)
+        dialog.set_update_state(downloading)
+        page.set_update_progress(3, 4)
+        dialog.set_update_progress(3, 4)
+        dialog.notes_browser.setTextCursor(dialog.notes_browser.document().find("Keep this text"))
+        lang.set_language("zh_CN")
+        page.retranslate()
+        dialog.retranslate()
+        expected = tr("update.intermediate.downloading", version="1.2.3", latest="2.0.0", percent=75)
+        assert page.description_label.text() == tr("about.description")
+        assert page.update_card.contentLabel.text() == dialog._bridge_text_label.text() == expected
+        assert page.update_progress_bar.value() == dialog.progress_bar.value() == 75
+        assert dialog.status_label.text() == tr("update.state.downloading", version="1.2.3", percent=75)
+        assert not dialog.yesButton.isEnabled()
+        assert dialog.notes_browser.textCursor().selectedText() == "Keep this text"
+        assert tr("update.alert.warning") in page.release_notes_browser.toPlainText()
+        assert actions == []
+    finally:
+        lang.set_language(previous)
+        page.deleteLater()
+        app.processEvents()
+
+
+def test_retranslate_installed_notes_distinguishes_status_from_release_content() -> None:
+    app = QApplication.instance() or QApplication([])
+    previous = lang.get_language()
+    lang.set_language("zh_CN")
+    host = QWidget()
+    dialog = ReleaseNotesDialog(host, UpdateSnapshot("current", "1.2.3"), installed_mode=True)
+    try:
+        dialog.set_installed_status()
+        lang.set_language("en_US")
+        dialog.retranslate()
+        loading = tr("update.release_notes.loading", version="1.2.3")
+        assert dialog.notes_browser.toPlainText() == loading
+        assert dialog.yesButton.text() == tr("update.release_notes.close")
+        dialog.set_installed_status("offline")
+        lang.set_language("zh_CN")
+        dialog.retranslate()
+        assert dialog.notes_browser.toPlainText() == tr("update.error.content", detail="offline")
+        dialog.set_content(UpdateSnapshot("current", "1.2.3", loading), installed_mode=True, on_update=None)
+        lang.set_language("lzh")
+        dialog.retranslate()
+        assert dialog.notes_browser.toPlainText() == loading
+        assert dialog.windowTitle() == tr("update.release_notes.updated_title", version="1.2.3")
+    finally:
+        lang.set_language(previous)
+        host.deleteLater()
+        app.processEvents()
 
 
 # qfluentwidgets/components/navigation/navigation_widget.py:366 `.contains(e.pos())`

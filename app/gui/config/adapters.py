@@ -97,23 +97,40 @@ class FieldAdapter(QWidget):
             control.textChanged.connect(self._text_changed)
         self.control = control
         self.control.setObjectName("configField." + ".".join(spec.path))
-        if isinstance(control, LineEdit | TextEdit) and lang.has_translation(spec.placeholder_key):
-            control.setPlaceholderText(tr(spec.placeholder_key))
         layout.addWidget(control, 1)
         if spec.kind in {FieldKind.SOURCE, FieldKind.AREA}:
             is_source = spec.kind == FieldKind.SOURCE
-            key = "config.template_source.browse" if is_source else "config.selected_area.edit"
             icon = FluentIcon.FOLDER if is_source else FluentIcon.EDIT
-            self.action_button = PushButton(icon, tr(key))
+            self.action_button = PushButton(icon, "")
             self.action_button.clicked.connect(self.action_requested)
             layout.addWidget(self.action_button)
         if spec.kind == FieldKind.SOURCE and isinstance(control, LineEdit):
-            self.clear_button = PushButton(tr("config.template_source.clear"))
+            self.clear_button = PushButton()
             self.clear_button.setEnabled(False)
             control.textChanged.connect(lambda text: self.clear_button.setEnabled(bool(text)))
             self.clear_button.clicked.connect(control.clear)
             layout.addWidget(self.clear_button)
         self.setFocusProxy(control)
+        self.retranslate()
+
+    def retranslate(self) -> None:
+        control = self.control
+        if isinstance(control, LineEdit | TextEdit):
+            key = self.spec.placeholder_key
+            control.setPlaceholderText(tr(key) if lang.has_translation(key) else "")
+        elif isinstance(control, ComboBox):
+            labels = self.spec.choice_labels
+            for index, value in enumerate(self._choice_values):
+                text = tr(labels[index]) if index < len(labels) else tr("config.value.unknown", value=value)
+                control.setItemText(index, text)
+        elif isinstance(control, CheckBox) and control.text():
+            control.setText(tr("config.value.invalid"))
+        if self.action_button is not None:
+            if self.spec.kind == FieldKind.SOURCE:
+                self.action_button.setText(tr("config.template_source.browse"))
+                self.clear_button.setText(tr("config.template_source.clear"))
+            else:
+                self.action_button.setText(tr("config.selected_area.edit"))
 
     def value(self) -> RawValue:
         return deepcopy(self._raw)
@@ -169,10 +186,7 @@ class PurchaseAdapter(FieldAdapter):
         self.mode = ComboBox()
         self.target = LineEdit()
         self.retain = LineEdit()
-        for name, control in (("target_max", self.target), ("retain_droplets", self.retain)):
-            placeholder_key = spec.text_key("placeholder", name)
-            if lang.has_translation(placeholder_key):
-                control.setPlaceholderText(tr(placeholder_key))
+        self._translate_placeholders()
         self.mode_label = HelpFieldLabel(spec.label_key, spec.help_key, self, min_width=LABEL_COLUMN_WIDTH)
         self.target_label = HelpFieldLabel(
             spec.text_key("label", "target_max"),
@@ -211,6 +225,19 @@ class PurchaseAdapter(FieldAdapter):
         self.control = self.mode
         self.mode.setObjectName("configField.auto_purchase")
         self.setFocusProxy(self.mode)
+
+    def _translate_placeholders(self) -> None:
+        for name, control in (("target_max", self.target), ("retain_droplets", self.retain)):
+            key = self.spec.text_key("placeholder", name)
+            control.setPlaceholderText(tr(key) if lang.has_translation(key) else "")
+
+    @override
+    def retranslate(self) -> None:
+        super().retranslate()
+        self.mode_label.retranslate()
+        self.target_label.retranslate()
+        self.retain_label.retranslate()
+        self._translate_placeholders()
 
     @override
     def focus_target(self, path: FieldPath) -> QWidget:
@@ -292,8 +319,16 @@ class ColorsAdapter(FieldAdapter):
     @override
     def set_value(self, value: RawValue) -> None:
         self._raw = deepcopy(value)
-        if isinstance(value, list):
-            text = ", ".join(display_text(item) for item in value)
+        self._refresh_summary()
+
+    @override
+    def retranslate(self) -> None:
+        cast("PushButton", self.action_button).setText(tr("config.colors.edit"))
+        self._refresh_summary()
+
+    def _refresh_summary(self) -> None:
+        if isinstance(self._raw, list):
+            text = ", ".join(display_text(item) for item in self._raw)
             self.summary.setText(text or tr("config.colors.automatic"))
         else:
             self.summary.setText(tr("config.value.invalid"))
