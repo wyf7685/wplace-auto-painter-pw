@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from PySide6.QtCore import QObject, Signal, Slot
 
 lazy from app.const import INSTALL_DIR, IS_FROZEN
-lazy from app.i18n import tr
+lazy from app.i18n import tr, tr_lazy
 lazy from app.log import logger
 lazy from app.update import (
     MigrationPendingError,
@@ -21,7 +21,7 @@ lazy from app.update import (
 lazy from app.utils.func import redact_url_credentials
 lazy from app.version import UNKNOWN_VERSION, BuildInfo, get_build_info, get_version_display
 
-lazy from .model import UpdateSnapshot, UpdateState
+lazy from .model import UpdateErrorDetail, UpdateSnapshot, UpdateState
 lazy from .network import Download, Metadata, create_manager
 
 _SIGNED_URL_QUERY = re.compile(r"(https?://[^\s?]+)\?[^\s]+", re.IGNORECASE)
@@ -44,11 +44,11 @@ def _log_exception(exc: Exception) -> Exception:
     return exc
 
 
-def _error_detail(exc: Exception) -> str:
+def _error_detail(exc: Exception) -> UpdateErrorDetail:
     if isinstance(exc, MigrationPendingError):
-        return tr("update.error.migration_pending")
+        return tr_lazy("update.error.migration_pending")
     if isinstance(exc, UpdatePathError):
-        return tr("update.error.no_path")
+        return tr_lazy("update.error.no_path")
     return _safe_message(str(exc))
 
 
@@ -60,7 +60,7 @@ class _CheckReady:
 
 @dataclass(frozen=True, slots=True)
 class _Failed:
-    detail: str | None
+    detail: UpdateErrorDetail | None
 
 
 type _Result = _CheckReady | PreparedUpdate | _Failed | None
@@ -70,7 +70,7 @@ class GuiUpdateController(QObject):
     state_changed = Signal(object)
     _operation_finished = Signal(object)
     installed_notes_loaded = Signal(str, str, str)
-    installed_notes_failed = Signal(str, str)
+    installed_notes_failed = Signal(str, object)
     progress_changed = Signal(int, int)
     error_occurred = Signal(str)
     restart_requested = Signal()
@@ -231,7 +231,7 @@ class GuiUpdateController(QObject):
         elif isinstance(result, _Failed):
             self._set_state("error")
             if result.detail is not None:
-                self.error_occurred.emit(result.detail)
+                self.error_occurred.emit(str(result.detail))
         else:
             self.restart_requested.emit()
 

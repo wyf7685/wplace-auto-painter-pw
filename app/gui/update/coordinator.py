@@ -12,7 +12,7 @@ lazy from ..release_notes.browser import open_safe_https_url
 lazy from ..state import GUIState
 lazy from .cache import ReleaseNotesCache
 lazy from .controller import GuiUpdateController
-lazy from .model import UpdateSnapshot
+lazy from .model import UpdateErrorDetail, UpdateSnapshot
 lazy from .notifications import UpdateNotifications
 
 
@@ -104,13 +104,13 @@ class UpdateCoordinator:
         else:
             self._open_startup_notes()
 
-    def _handle_installed_notes_failed(self, version: str, detail: str) -> None:
+    def _handle_installed_notes_failed(self, version: str, detail: UpdateErrorDetail) -> None:
         self._startup_notes_pending = False
         if version == get_app_version() and self.window.has_open_installed_notes_dialog:
             self._display_installed(version, error=detail)
 
     def _display_installed(
-        self, version: str, notes: str | None = None, url: str | None = None, *, error: str | None = None
+        self, version: str, notes: str | None = None, url: str | None = None, *, error: UpdateErrorDetail | None = None
     ) -> None:
         if url is None:
             url = f"{REPOSITORY_RELEASES_URL}/tag/v{version}"

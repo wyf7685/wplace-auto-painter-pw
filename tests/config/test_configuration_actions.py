@@ -5,8 +5,9 @@ import pytest
 from app.gui.config.persistence import SaveIntent, SaveResult
 from app.gui.config.validation import ValidationIssue
 from app.gui.configuration_actions import ConfigurationActions, Confirmation
+from app.i18n import tr_lazy
 
-FAILURE = SaveResult((ValidationIssue(None, (), "Cannot save"),))
+FAILURE = SaveResult((ValidationIssue(None, (), tr_lazy("config.save.unexpected_failure")),))
 
 
 class Editor:

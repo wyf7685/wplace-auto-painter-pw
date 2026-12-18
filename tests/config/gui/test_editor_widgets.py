@@ -14,7 +14,7 @@ from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, FieldGroup
 from app.gui.config.form import ConfigForm
 from app.gui.config.help_hint import HelpHintButton
-from app.i18n import Lang, lang, tr
+from app.i18n import Lang, tr
 from app.schemas.fields import FieldPath, RawValue
 
 
@@ -43,7 +43,10 @@ def test_color_replacement_warns_before_discarding_unknown_entries(
 
 @pytest.mark.parametrize("fallback", [True, False])
 def test_optional_field_text_uses_fallback_or_stays_absent(
-    config_editor: tuple[QApplication, ConfigEditorWidget], monkeypatch: pytest.MonkeyPatch, fallback: bool
+    config_editor: tuple[QApplication, ConfigEditorWidget],
+    monkeypatch: pytest.MonkeyPatch,
+    isolated_lang: Lang,
+    fallback: bool,
 ) -> None:
     app, editor = config_editor
     spec = GLOBAL_FIELD_BY_PATH[("proxy",)]
@@ -54,8 +57,8 @@ def test_optional_field_text_uses_fallback_or_stays_absent(
         tables["en_US"].pop(key)
         if not fallback:
             tables["zh_CN"].pop(key)
-    monkeypatch.setattr(Lang, "_current_language", "en_US")
     monkeypatch.setattr(Lang, "_translations", tables)
+    isolated_lang.set_language("en_US")
     form = ConfigForm({FieldGroup.NETWORK: (spec,)}, editor)
     try:
         control = cast("LineEdit", form.adapters[spec.path].control)
@@ -70,7 +73,7 @@ def test_optional_field_text_uses_fallback_or_stays_absent(
 
 
 def test_retranslate_preserves_unknown_purchase_and_updates_preview_error(
-    config_editor: tuple[QApplication, ConfigEditorWidget], monkeypatch: pytest.MonkeyPatch
+    config_editor: tuple[QApplication, ConfigEditorWidget], isolated_lang: Lang
 ) -> None:
     _, editor = config_editor
     form = editor.user_detail_card
@@ -82,17 +85,13 @@ def test_retranslate_preserves_unknown_purchase_and_updates_preview_error(
     assert isinstance(mode, ComboBox)
     changes: list[FieldPath] = []
     form.field_changed.connect(lambda path, _value: changes.append(path))
-    code = lang.get_language()
-    translations = dict(Lang._translations[code])
-    translations["config.value.unknown"] = "Unknown mode: {value}"
-    translations["config.validation.selected_area_format"] = "Malformed area"
-    monkeypatch.setitem(Lang._translations, code, translations)
+    isolated_lang.set_language("en_US" if isolated_lang.get_language() != "en_US" else "zh_CN")
 
     form.retranslate()
 
-    assert mode.text() == "Unknown mode: future"
+    assert mode.text() == tr("config.value.unknown", value="future")
     assert form.value(path) == draft
-    assert form.preview.image.text() == "Malformed area"
+    assert form.preview.image.text() == tr("config.validation.selected_area_format")
     assert changes == []
 
 

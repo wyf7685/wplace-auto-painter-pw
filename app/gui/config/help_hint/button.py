@@ -89,15 +89,9 @@ class HelpHintButton(QAbstractButton):
             label.installEventFilter(self)
 
     def retranslate(self) -> None:
-        text = tr(self.help_key)
         self.setAccessibleName(tr("config.help.button"))
-        self.setAccessibleDescription(text)
+        self.setAccessibleDescription(tr(self.help_key))
         self._sync_label_metrics()
-        tip = HelpHintButton._tip
-        if tip is not None and self._owns_open_tip() and isinstance(tip.view, HelpTipView):
-            tip.view.set_content(text)
-            tip.adjustSize()
-            tip.move(tip.manager.position(tip))
 
     def _disconnect_theme(self) -> None:
         with contextlib.suppress(RuntimeError, TypeError):

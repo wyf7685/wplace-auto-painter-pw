@@ -29,6 +29,7 @@ lazy from ..dialogs import configure_dialog_footer
 lazy from ..update import (
     ACTIONABLE_UPDATE_STATES,
     UPDATE_BUTTON_ACTION_MAP,
+    UpdateErrorDetail,
     UpdateSnapshot,
     download_percent,
     is_intermediate,
@@ -219,7 +220,7 @@ class ReleaseNotesDialog(MessageBoxBase):
         self.section_tabs._currentRouteKey = None  # noqa: SLF001
 
     def _rebuild_sections(self, release_notes: str) -> None:
-        self._sections = parse_release_sections(release_notes, all_title="")
+        self._sections = parse_release_sections(release_notes)
         self._clear_section_tabs()
         for idx, section in enumerate(self._sections):
             self.section_tabs.addItem(
@@ -269,7 +270,7 @@ class ReleaseNotesDialog(MessageBoxBase):
         self._installed_mode = installed_mode
         self._on_update = None if installed_mode else on_update
         self._loading = False
-        self._load_error: str | None = None
+        self._load_error: UpdateErrorDetail | None = None
         self._sync_title()
         if (
             not self._sections
@@ -288,7 +289,7 @@ class ReleaseNotesDialog(MessageBoxBase):
         self.setWindowTitle(title)
         self.title_label.setText(title)
 
-    def set_installed_status(self, error: str | None = None) -> None:
+    def set_installed_status(self, error: UpdateErrorDetail | None = None) -> None:
         self._loading = error is None
         self._load_error = error
         self.notes_browser.set_markdown("", empty_placeholder=self._placeholder())
@@ -306,7 +307,7 @@ class ReleaseNotesDialog(MessageBoxBase):
         self.do_not_remind_checkbox.setText(tr("update.release_notes.do_not_remind"))
         self._sync_title()
         for idx, section in enumerate(self._sections):
-            if not section.title:
+            if section.title is None:
                 self.section_tabs.items[f"section-{idx}"].setText(tr("update.release_notes.all_sections"))
         self.notes_browser.retranslate(self._placeholder())
         self._sync_state_controls()

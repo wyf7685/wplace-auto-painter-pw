@@ -1,5 +1,4 @@
 from collections.abc import Mapping
-from functools import partial
 from pathlib import Path
 from typing import cast, override
 
@@ -8,7 +7,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QWidget
 from qfluentwidgets import InfoBar, InfoBarPosition, LineEdit, TextEdit
 
-from app.i18n import tr
+from app.i18n import tr, tr_lazy
 from app.schemas.fields import FieldPath, RawValue
 from app.schemas.template import TemplateConfig, validate_area_box
 
@@ -78,13 +77,13 @@ class UserDetailCard(ConfigForm):
         try:
             area = self._selected_area()
         except ValueError, TypeError:
-            self.preview.set_source(None, None, partial(tr, "config.validation.selected_area_format"))
+            self.preview.set_source(None, None, tr_lazy("config.validation.selected_area_format"))
             return
         if area is not None:
             try:
                 validate_area_box(area)
             except PydanticCustomError as error:
-                self.preview.set_source(None, None, partial(area_error_message, error.type))
+                self.preview.set_source(None, None, area_error_message(error.type))
                 return
         self.preview.set_source(self._image_path(), area)
 

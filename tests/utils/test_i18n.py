@@ -5,7 +5,7 @@ import pytest
 
 from app.const import assets
 from app.gui.config.fields import GLOBAL_FIELD_BY_PATH
-from app.i18n import Lang, lang
+from app.i18n import Lang, lang, tr_lazy
 from app.schemas.errors import ValidationErrorCode
 
 
@@ -18,6 +18,31 @@ def _load_locale(language: str) -> dict[str, str]:
 
 def _placeholders(template: str) -> set[str]:
     return {field_name for _, field_name, _, _ in Formatter().parse(template) if field_name is not None}
+
+
+def test_lazy_translation_tracks_its_own_language_and_keeps_stable_identity() -> None:
+    local = Lang()
+    local.set_language("zh_CN")
+    label = local.lazy_translate("config.fields.browser.label")
+    message = local.lazy_translate("config.validation.unknown_choice", field=label)
+    original = message.resolve()
+    assert original == local.translate("config.validation.unknown_choice", field=local.translate(label.key))
+    messages = {message: original}
+
+    local.set_language("en_US")
+    expected = local.translate("config.validation.unknown_choice", field=local.translate(label.key))
+    assert original != expected
+    assert str(message) == message.resolve() == expected
+    assert messages[local.lazy_translate(message.key, field=local.lazy_translate(label.key))] == original
+
+
+def test_nested_lazy_text_retains_independent_language() -> None:
+    local = Lang()
+    local.set_language("en_US" if lang.get_language() != "en_US" else "zh_CN")
+    label = local.lazy_translate("config.fields.browser.label")
+    message = tr_lazy("config.validation.unknown_choice", field=label)
+    assert str(label) != lang.translate(label.key)
+    assert f"{message}" == lang.translate(message.key, field=local.translate(label.key))
 
 
 def test_supported_languages_match_config_choices_and_locale_files() -> None:

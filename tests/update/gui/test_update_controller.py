@@ -16,7 +16,7 @@ from app.gui.state import GUIState
 from app.gui.update.controller import GuiUpdateController
 from app.gui.update.network import Metadata
 from app.gui.update.scheduler import AutoUpdateScheduler
-from app.i18n import tr
+from app.i18n import lang, tr
 from app.update.model import (
     MigrationPendingError,
     PackageManifest,
@@ -129,9 +129,36 @@ def test_download_discards_only_unclaimed_staging(
     assert unrelated.is_dir()
 
 
+def test_queued_worker_error_uses_language_at_delivery(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = QApplication.instance() or QApplication([])
+    updater = GuiUpdateController()
+    errors: list[str] = []
+    updater.error_occurred.connect(errors.append)
+
+    def fail() -> BuildInfo:
+        raise UpdatePathError("internal path detail")
+
+    monkeypatch.setattr(update_module, "get_build_info", fail)
+    previous = lang.get_language()
+    try:
+        lang.set_language("zh_CN")
+        updater._start_operation("check", "checking", lambda: updater._check_worker(True))
+        worker = updater._thread
+        assert worker is not None
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+        assert not errors
+        lang.set_language("en_US")
+        app.processEvents()
+        assert errors == [tr("update.error.no_path")]
+    finally:
+        lang.set_language(previous)
+        updater.close()
+
+
 def test_update_errors_omit_signed_queries_and_credentials() -> None:
     error = RuntimeError("Failed https://user:secret@example.com/file?signature=private")
-    for message in (update_module._error_detail(error), str(update_module._log_exception(error))):
+    for message in (str(update_module._error_detail(error)), str(update_module._log_exception(error))):
         assert "example.com/file" in message
         assert "private" not in message
         assert "secret" not in message

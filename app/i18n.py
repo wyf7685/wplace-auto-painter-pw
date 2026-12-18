@@ -1,11 +1,13 @@
 import json
 from collections.abc import Mapping
-from typing import ClassVar, Final, Literal, LiteralString, get_args
+from dataclasses import dataclass
+from typing import ClassVar, Final, Literal, LiteralString, get_args, override
 
 lazy from app.const import assets
 
 type LanguageCode = Literal["zh_CN", "en_US", "lzh"]
 type Translations = Mapping[str, str]
+type TranslationParam = str | int | LocalizedText
 
 _DEFAULT_LANGUAGE: Final[LanguageCode] = "zh_CN"
 _SUPPORTED_LANGUAGES: Final[tuple[LanguageCode, ...]] = get_args(LanguageCode.__value__)
@@ -74,6 +76,28 @@ class Lang:
         except Exception:
             return text
 
+    def lazy_translate(self, key: LiteralString, **kwargs: TranslationParam) -> LocalizedText:
+        return LocalizedText(self, key, tuple(kwargs.items()))
+
+
+@dataclass(frozen=True, slots=True)
+class LocalizedText:
+    """Render the text and any nested labels in the current language on demand."""
+
+    _lang: Lang
+    key: LiteralString
+    params: tuple[tuple[str, TranslationParam], ...]
+
+    def resolve(self) -> str:
+        if not self.params:
+            return self._lang.translate(self.key)
+        return self._lang.translate(self.key, **dict(self.params))
+
+    @override
+    def __str__(self) -> str:
+        return self.resolve()
+
 
 lang = Lang()
 tr = lang.translate
+tr_lazy = lang.lazy_translate

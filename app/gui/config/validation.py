@@ -1,13 +1,13 @@
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any, Literal, LiteralString, override
+from typing import Any, Literal, LiteralString
 
 from pydantic import ValidationError
 from pydantic_core import PydanticCustomError
 
 from app.config import GlobalConfig, UsersConfig
-from app.i18n import tr
+from app.i18n import LocalizedText, tr_lazy
 from app.schemas.errors import ValidationErrorCode
 from app.schemas.fields import FieldKind, FieldPath, RawValue
 
@@ -17,43 +17,17 @@ from .session import ConfigEditSession, SaveSnapshot, UserDraft
 
 
 @dataclass(frozen=True, slots=True)
-class IssueMessage:
-    """Keep nested field labels translatable without retaining drafts or exceptions."""
-
-    key: LiteralString
-    params: tuple[tuple[str, str | int | IssueMessage], ...]
-
-    def __init__(self, key: LiteralString, **params: str | int | IssueMessage) -> None:
-        object.__setattr__(self, "key", key)
-        object.__setattr__(self, "params", tuple(params.items()))
-
-    @override
-    def __str__(self) -> str:
-        return tr(self.key, **dict(self.params)) if self.params else tr(self.key)
-
-
-type _IssueCode = ValidationErrorCode | Literal["area_no_overlap"] | None
-type _Message = str | IssueMessage | tuple[IssueMessage, ...]
-
-
-@dataclass(frozen=True, slots=True)
 class ValidationIssue:
     user_key: str | None
     path: FieldPath
-    _message: _Message
-    code: _IssueCode
-
-    def __init__(self, user_key: str | None, path: FieldPath, message: _Message, code: _IssueCode = None) -> None:
-        object.__setattr__(self, "user_key", user_key)
-        object.__setattr__(self, "path", path)
-        object.__setattr__(self, "_message", message)
-        object.__setattr__(self, "code", code)
+    text: LocalizedText | tuple[LocalizedText, ...]
+    code: ValidationErrorCode | Literal["area_no_overlap"] | None = None
 
     @property
     def message(self) -> str:
-        if isinstance(self._message, tuple):
-            return " ".join(map(str, self._message))
-        return str(self._message)
+        if isinstance(self.text, tuple):
+            return " ".join(part.resolve() for part in self.text)
+        return self.text.resolve()
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,34 +80,34 @@ _LABELED_DECODE_MESSAGES: dict[FieldKind, LiteralString] = {
 }
 
 
-def area_error_message(error_type: str) -> str:
-    return tr(_ERROR_MESSAGES.get(error_type, "config.validation.selected_area_format"))
+def area_error_message(error_type: str) -> LocalizedText:
+    return tr_lazy(_ERROR_MESSAGES.get(error_type, "config.validation.selected_area_format"))
 
 
-def _decode_message(spec: FieldSpec, error: TypeError | ValueError) -> IssueMessage:
+def _decode_message(spec: FieldSpec, error: TypeError | ValueError) -> LocalizedText:
     if isinstance(error, PydanticCustomError) and (key := _ERROR_MESSAGES.get(error.type)):
-        return IssueMessage(key)
+        return tr_lazy(key)
     if spec.path == ("template", "file_id"):
-        return IssueMessage(_ERROR_MESSAGES[ValidationErrorCode.TEMPLATE_FILE_ID_INVALID])
+        return tr_lazy(_ERROR_MESSAGES[ValidationErrorCode.TEMPLATE_FILE_ID_INVALID])
     if key := _DECODE_MESSAGES.get(spec.kind):
-        return IssueMessage(key)
+        return tr_lazy(key)
 
     key = _LABELED_DECODE_MESSAGES.get(spec.kind)
     if key is None:
         key = "config.validation.optional_text" if spec.nullable else "config.validation.text_required"
-    return IssueMessage(key, field=IssueMessage(spec.label_key))
+    return tr_lazy(key, field=tr_lazy(spec.label_key))
 
 
-def _model_message(spec: FieldSpec, path: FieldPath, error_type: str) -> IssueMessage:
+def _model_message(spec: FieldSpec, path: FieldPath, error_type: str) -> LocalizedText:
     if (key := _ERROR_MESSAGES.get(error_type)) is not None:
-        return IssueMessage(key)
+        return tr_lazy(key)
     if error_type == "greater_than" and spec.path in _CHARGE_PATHS:
-        return IssueMessage("config.validation.positive_integer", field=IssueMessage(spec.label_key))
+        return tr_lazy("config.validation.positive_integer", field=tr_lazy(spec.label_key))
     if spec.kind == FieldKind.PURCHASE and len(path) > len(spec.path):
-        label = IssueMessage(spec.text_key("label", path[-1]))
+        label = tr_lazy(spec.text_key("label", path[-1]))
         key = "nonnegative_integer" if error_type == "greater_than_equal" else "integer_required"
-        return IssueMessage("config.validation." + key, field=label)
-    return IssueMessage("config.validation.invalid_value", detail=IssueMessage(spec.label_key))
+        return tr_lazy("config.validation." + key, field=label)
+    return tr_lazy("config.validation.invalid_value", detail=tr_lazy(spec.label_key))
 
 
 def _fallback(spec: FieldSpec, user_index: int | None = None) -> RawValue:
@@ -190,12 +164,12 @@ def _append_model_issues(
             continue
 
         if spec is None:
-            friendly_message = IssueMessage("config.save.validation_failed")
+            friendly_message = tr_lazy("config.save.validation_failed")
         elif spec.kind == FieldKind.COLORS and isinstance(location[-1], int):
-            friendly_message = IssueMessage("config.validation.color_invalid", index=location[-1] + 1)
+            friendly_message = tr_lazy("config.validation.color_invalid", index=location[-1] + 1)
         else:
             friendly_message = _model_message(spec, path, error_type)
-        issues.append(ValidationIssue(user_key=user_key, path=_editable_path(path), message=friendly_message))
+        issues.append(ValidationIssue(user_key, _editable_path(path), friendly_message))
 
 
 def duplicate_identifier_issues(session: ConfigEditSession | SaveSnapshot) -> tuple[ValidationIssue, ...]:
@@ -210,7 +184,7 @@ def duplicate_identifier_issues(session: ConfigEditSession | SaveSnapshot) -> tu
     for identifier, keys in identifiers.items():
         if len(keys) > 1:
             code = ValidationErrorCode.IDENTIFIER_DUPLICATE
-            message = IssueMessage(_ERROR_MESSAGES[code], identifier=identifier)
+            message = tr_lazy(_ERROR_MESSAGES[code], identifier=identifier)
             issues.extend(ValidationIssue(key, ("identifier",), message, code=code) for key in keys)
     return tuple(issues)
 
@@ -262,9 +236,7 @@ def _validate_users(
                 value = spec.to_config(raw)
             except PurchaseValueError as error:
                 for name in error.fields:
-                    message = IssueMessage(
-                        "config.validation.integer_required", field=IssueMessage(spec.text_key("label", name))
-                    )
+                    message = tr_lazy("config.validation.integer_required", field=tr_lazy(spec.text_key("label", name)))
                     issues.append(ValidationIssue(user.key, (*spec.path, name), message))
                 value = error.decoded
             except (TypeError, ValueError) as error:

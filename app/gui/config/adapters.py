@@ -123,8 +123,8 @@ class FieldAdapter(QWidget):
             for index, value in enumerate(self._choice_values):
                 text = tr(labels[index]) if index < len(labels) else tr("config.value.unknown", value=value)
                 control.setItemText(index, text)
-        elif isinstance(control, CheckBox) and control.text():
-            control.setText(tr("config.value.invalid"))
+        elif isinstance(control, CheckBox):
+            self._refresh_boolean_warning(control)
         if self.action_button is not None:
             if self.spec.kind == FieldKind.SOURCE:
                 self.action_button.setText(tr("config.template_source.browse"))
@@ -144,7 +144,7 @@ class FieldAdapter(QWidget):
             self._raw = deepcopy(value)
             if isinstance(self.control, CheckBox):
                 self.control.setChecked(value is True)
-                self.control.setText("" if isinstance(value, bool) else tr("config.value.invalid"))
+                self._refresh_boolean_warning(self.control)
             elif isinstance(self.control, ComboBox):
                 self._choice_values = _populate_combo(self.control, self.spec, display_text(value))
             elif isinstance(self.control, TextEdit):
@@ -158,6 +158,9 @@ class FieldAdapter(QWidget):
         if not self._loading:
             self._raw = deepcopy(value)
             self.changed.emit(self.value())
+
+    def _refresh_boolean_warning(self, control: CheckBox) -> None:
+        control.setText("" if isinstance(self._raw, bool) else tr("config.value.invalid"))
 
     def _boolean_changed(self, value: bool) -> None:
         if not self._loading and isinstance(self.control, CheckBox):

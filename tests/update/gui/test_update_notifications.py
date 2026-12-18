@@ -21,7 +21,8 @@ from app.gui.update.controller import GuiUpdateController
 from app.gui.update.model import UpdateSnapshot
 from app.gui.update.network import Metadata
 from app.gui.update.scheduler import AutoUpdateScheduler
-from app.update.model import ReleaseAssetSpec, UpdateInfo, UpdateManifest
+from app.i18n import lang, tr
+from app.update.model import MigrationPendingError, ReleaseAssetSpec, UpdateInfo, UpdateManifest
 
 
 def _wait_dialog_finished(dialog: ReleaseNotesDialog) -> None:
@@ -389,6 +390,17 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
         updater._notes._fail(RuntimeError("network offline"))
         app.processEvents()
         assert "network offline" in dialog.notes_browser.toPlainText()
+
+        previous = lang.get_language()
+        try:
+            updater._finish_notes("0.3.1", MigrationPendingError("internal migration detail"))
+            lang.set_language("en_US" if previous != "en_US" else "zh_CN")
+            dialog.retranslate()
+            assert dialog.notes_browser.toPlainText() == tr(
+                "update.error.content", detail=tr("update.error.migration_pending")
+            )
+        finally:
+            lang.set_language(previous)
 
         # 2) Reusing open installed-notes dialog for an available update enables update action.
         updater._state = "available"

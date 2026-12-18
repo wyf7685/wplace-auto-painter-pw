@@ -1,6 +1,10 @@
 from dataclasses import dataclass
 from typing import Literal, LiteralString
 
+lazy from app.i18n import LocalizedText
+
+type UpdateErrorDetail = str | LocalizedText
+
 type UpdateState = Literal[
     "idle",
     "unsupported",
