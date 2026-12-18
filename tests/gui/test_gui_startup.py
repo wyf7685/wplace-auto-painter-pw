@@ -7,8 +7,8 @@ import pytest
 
 from app.const import APP_NAME
 
-ROOT = Path(__file__).resolve().parent.parent
-PROBE = ROOT / "tests" / "helpers" / "gui_startup_probe.py"
+ROOT = Path(__file__).resolve().parents[2]
+PROBE = Path(__file__).resolve().with_name("gui_startup_probe.py")
 
 
 @pytest.mark.parametrize("ready_writable", [True, False])

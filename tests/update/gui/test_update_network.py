@@ -1,15 +1,15 @@
 import os
 import threading
-from collections.abc import Buffer, Generator, Iterator
+import time
+from collections.abc import Buffer, Callable, Generator, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import cast
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QByteArray
+from PySide6.QtCore import QByteArray, QEventLoop, QTimer
 from PySide6.QtNetwork import QNetworkReply
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from app.config import GlobalConfig
@@ -18,6 +18,18 @@ from app.update.model import UpdateError
 from app.update.release import validate_url
 
 _PAYLOAD = bytes(range(251)) * 521 + b"tail"
+
+
+def _wait_until(ready: Callable[[], bool], *, timeout_s: float = 2.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    tick = QTimer()
+    tick.setInterval(10)
+    tick.start()
+    try:
+        while not ready() and time.monotonic() < deadline:
+            QApplication.processEvents(QEventLoop.ProcessEventsFlag.WaitForMoreEvents)
+    finally:
+        tick.stop()
 
 
 def test_qbytearray_exports_live_buffer() -> None:
@@ -111,13 +123,22 @@ def test_metadata(
         return first + second
 
     results: list[object] = []
+    loop = QEventLoop()
+    timer = QTimer(loop)
+    timer.setSingleShot(True)
+    timer.timeout.connect(loop.quit)
+
+    def on_completed(result: object) -> None:
+        results.append(result)
+        loop.quit()
+
     job = network.Metadata(manager, workflow())
-    job.completed.connect(results.append)
+    job.completed.connect(on_completed)
     job.run()
-    for _ in range(200):
-        if results:
-            break
-        QTest.qWait(10)
+    timer.start(2000)
+    if not results:
+        loop.exec()
+    timer.stop()
     manager.deleteLater()
     assert len(results) == 1
     if error is None:
@@ -157,10 +178,7 @@ def test_stream_download(server: str, monkeypatch: pytest.MonkeyPatch, cancel: b
     worker.start()
     try:
         if not cancel:
-            for _ in range(200):
-                if not worker.is_alive():
-                    break
-                QTest.qWait(10)
+            _wait_until(lambda: not worker.is_alive())
             assert not worker.is_alive()
             assert received == _PAYLOAD
             assert len(buffers) == 1
@@ -192,10 +210,7 @@ def test_cancel_active_download(server: str) -> None:
     worker = threading.Thread(target=read)
     worker.start()
     try:
-        for _ in range(200):
-            if received.is_set():
-                break
-            QTest.qWait(10)
+        _wait_until(received.is_set)
         assert received.is_set()
         reply = job.reply
         assert reply is not None

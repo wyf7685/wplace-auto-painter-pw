@@ -43,7 +43,7 @@ uv run poe release package --bundle-dir dist/wplace-auto-painter --platform wind
 ## GUI 与保存
 
 - 共享模型不依赖 GUI。用 `Annotated` 声明编辑语义，`model_proxy()` 与 `model_field()` 注册模型字段。`_template_source` 是非持久化选择器；`template.file_id` 由导入器维护。
-- 基础类型推导 `FieldKind`，显式声明优先；重复声明或无法推导时报字段路径。覆盖率、类型、路径与选项对齐由 `tests/test_field_metadata.py` 验证。字段文案用 `config.fields.<path>.<label|help|placeholder>`，用户路径以 `users` 开头，省略下标。
+- 基础类型推导 `FieldKind`，显式声明优先；重复声明或无法推导时报字段路径。覆盖率、类型、路径与选项对齐由 `tests/config/test_field_metadata.py` 验证。字段文案用 `config.fields.<path>.<label|help|placeholder>`，用户路径以 `users` 开头，省略下标。
 - `ConfigEditSession` 按稳定用户 key 保留原始草稿。切换用户、判脏不解析输入；`draft_default` 仅用于新用户，区分未指定与 `None`。错误按模型路径定位，重命名或删除不清除无关问题。
 - 可空文本字段将空白输入转为 `None`。共享模型拒绝空 token 和不安全文件名，保留非空 cookie。购买目标 `None` 表示不限量，零表示停止容量购买；保留未激活分支草稿。
 - 分区可独立保存、重载，读取失败只锁定对应分区。`all` 只处理脏分区；`start` 校验两区并要求至少一名用户，只写脏分区。先提交用户再提交全局，部分成功按 `saved_scopes` 更新基线。
@@ -81,5 +81,5 @@ uv run poe release package --bundle-dir dist/wplace-auto-painter --platform wind
 ## 验证与交付
 
 - 代码改动先跑相关测试，再跑 `uv run poe check`；文档改动核对实现与命令。同步调用方、模型、翻译、测试和打包元数据。
-- 更新器用 `tests/test_update.py` 覆盖成功、回滚及恶意输入。GUI 验证实际界面，状态逻辑可用离屏 Qt。新增 Qt 特性或图片格式时检查 `build.spec` 的平台裁剪；打包改动验证 `uv run poe build-all` 和产物 `--version`。
+- 更新器用 `tests/update/test_update.py` 覆盖成功、回滚及恶意输入。GUI 验证实际界面，状态逻辑可用离屏 Qt。新增 Qt 特性或图片格式时检查 `build.spec` 的平台裁剪；打包改动验证 `uv run poe build-all` 和产物 `--version`。
 - 提交用 Conventional Commits，中文简述。
