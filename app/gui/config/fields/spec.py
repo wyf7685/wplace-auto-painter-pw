@@ -2,7 +2,6 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Literal, LiteralString
 
-from app.i18n import field_text_key
 from app.schemas.fields import FieldKind, FieldPath, RawValue
 
 from .codecs import to_config, to_draft
@@ -36,7 +35,7 @@ class FieldSpec:
         return ("users", *self.path) if self.scope == "user" else self.path
 
     def text_key(self, part: Literal["label", "help", "placeholder"], *child_path: LiteralString) -> LiteralString:
-        return field_text_key((*self.translation_path, *child_path), part)
+        return f"config.fields.{'.'.join(self.translation_path + child_path)}.{part}"
 
     @property
     def label_key(self) -> LiteralString:

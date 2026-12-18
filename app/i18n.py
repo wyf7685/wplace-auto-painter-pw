@@ -3,7 +3,6 @@ from collections.abc import Mapping
 from typing import ClassVar, Final, Literal, LiteralString, get_args
 
 lazy from app.const import assets
-lazy from app.schemas.fields import FieldPath
 
 type LanguageCode = Literal["zh_CN", "en_US", "lzh"]
 type Translations = Mapping[str, str]
@@ -23,11 +22,6 @@ def _load_language(language: LanguageCode) -> Translations:
     if not isinstance(loaded, dict):
         return {}
     return {key: value for key, value in loaded.items() if isinstance(key, str) and isinstance(value, str)}
-
-
-def field_text_key(path: FieldPath, part: Literal["label", "help", "placeholder"]) -> LiteralString:
-    """Use canonical config paths, without list indices, for field text."""
-    return f"config.fields.{'.'.join(path)}.{part}"
 
 
 class Lang:
