@@ -1,0 +1,36 @@
+import os
+from collections.abc import Iterator
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+if os.name == "nt":
+    os.environ.setdefault("QT_QPA_FONTDIR", str(Path(os.environ["WINDIR"]) / "Fonts"))
+
+import pytest
+from PySide6.QtWidgets import QApplication
+
+from app.config import UsersConfig
+from app.gui.config.editor import ConfigEditorWidget
+
+
+@pytest.fixture
+def config_editor(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[tuple[QApplication, ConfigEditorWidget]]:
+    monkeypatch.setattr(UsersConfig, "_cache", None)
+    app = QApplication.instance() or QApplication([])
+    assert isinstance(app, QApplication)
+    editor = ConfigEditorWidget(
+        global_file=tmp_path / "global.json", users_file=tmp_path / "users.json", templates_dir=tmp_path / "templates"
+    )
+    editor.finish_pending_save()
+    editor.add_user_btn.click()
+    editor.session.accept_saved_users(editor.session.snapshot())
+    editor.resize(960, 650)
+    editor.show()
+    app.processEvents()
+    try:
+        yield app, editor
+    finally:
+        editor.finish_pending_save()
+        editor.close()
+        editor.deleteLater()
+        app.processEvents()

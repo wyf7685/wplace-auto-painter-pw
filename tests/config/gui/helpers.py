@@ -1,0 +1,69 @@
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+from PySide6.QtCore import QEventLoop, Qt, QTimer
+from PySide6.QtGui import QImage
+from PySide6.QtTest import QTest
+
+from app.gui.config.editor import ConfigEditorWidget
+from app.gui.config.persistence import SaveResult
+from app.gui.config.template_preview import TemplatePreview
+
+
+def make_test_image(path: Path) -> None:
+    image = QImage(20, 20, QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.red)
+    assert image.save(str(path))
+
+
+def fill_valid_user(editor: ConfigEditorWidget, tmp_path: Path) -> Path:
+    path = tmp_path / "source.png"
+    make_test_image(path)
+    form = editor.user_detail_card
+    form.set_value(("credentials", "token"), "redacted-test-token")
+    form.set_value(("template", "coords"), "1,2,3,4")
+    form.set_value(("_template_source",), str(path))
+    return path
+
+
+def save_users(editor: ConfigEditorWidget, *, show_message: bool = False) -> SaveResult:
+    results: list[SaveResult] = []
+    loop = QEventLoop()
+    timer = QTimer(loop)
+    timer.setSingleShot(True)
+    timer.timeout.connect(loop.quit)
+
+    def completed(result: SaveResult) -> None:
+        results.append(result)
+        loop.quit()
+
+    editor.request_save(completed, show_message=show_message, scope="users")
+    timer.start(10000)
+    if not results:
+        loop.exec()
+    timer.stop()
+    assert results, "Configuration save did not finish"
+    return results[0]
+
+
+def wait_until(ready: Callable[[], bool]) -> None:
+    for _ in range(250):
+        if ready():
+            return
+        QTest.qWait(20)
+    pytest.fail(f"Timed out waiting for {ready}")
+
+
+def reload_users(editor: ConfigEditorWidget) -> None:
+    editor.reload_users_button.click()
+    wait_until(lambda: not editor.is_saving)
+
+
+def wait_preview_image(preview: TemplatePreview) -> QImage:
+    for _ in range(250):
+        pixmap = preview.image.pixmap()
+        if pixmap is not None and not pixmap.isNull():
+            return pixmap.toImage()
+        QTest.qWait(20)
+    pytest.fail(preview.image.text())

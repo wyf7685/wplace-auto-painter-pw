@@ -146,7 +146,7 @@ editor.close()
         capture_output=True,
         text=True,
         encoding="utf-8",
-        cwd=Path(__file__).resolve().parent.parent,
+        cwd=Path(__file__).resolve().parents[2],
     )
     assert result.returncode == 0, result.stdout + result.stderr
     log_files = list((tmp_path / "logs").glob("*.log"))
@@ -272,7 +272,7 @@ finally:
         capture_output=True,
         text=True,
         encoding="utf-8",
-        cwd=Path(__file__).resolve().parent.parent,
+        cwd=Path(__file__).resolve().parents[2],
     )
     assert result.returncode == 0, result.stdout + result.stderr
 
@@ -322,7 +322,7 @@ finally:
         capture_output=True,
         text=True,
         encoding="utf-8",
-        cwd=Path(__file__).resolve().parent.parent,
+        cwd=Path(__file__).resolve().parents[2],
         timeout=30,
     )
     assert result.returncode == 0, result.stdout + result.stderr
@@ -384,7 +384,7 @@ finally:
         capture_output=True,
         text=True,
         encoding="utf-8",
-        cwd=Path(__file__).resolve().parent.parent,
+        cwd=Path(__file__).resolve().parents[2],
         timeout=30,
     )
     assert result.returncode == 0, result.stdout + result.stderr

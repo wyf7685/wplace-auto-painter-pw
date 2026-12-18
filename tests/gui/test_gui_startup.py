@@ -7,7 +7,7 @@ import pytest
 
 from app.const import APP_NAME
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 PROBE = ROOT / "tests" / "helpers" / "gui_startup_probe.py"
 
 

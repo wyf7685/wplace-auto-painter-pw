@@ -112,7 +112,7 @@ def _load_toast(
             return dependency
         return builtins.__import__(name, globals_, locals_, fromlist or (), level)
 
-    path = Path(__file__).resolve().parents[1] / "app" / "utils" / "toast.py"
+    path = Path(__file__).resolve().parents[2] / "app" / "utils" / "toast.py"
     spec = importlib.util.spec_from_file_location("toast_under_test", path)
     assert spec is not None
     assert spec.loader is not None
