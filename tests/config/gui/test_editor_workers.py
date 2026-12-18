@@ -61,6 +61,7 @@ def test_initial_validation_and_scoped_reload(
         assert not editor.has_unsaved_changes()
     finally:
         editor.finish_pending_save()
+        editor.user_detail_card.preview.set_source(None, None)
         editor.close()
         editor.deleteLater()
         app.processEvents()
@@ -84,6 +85,8 @@ def test_only_initial_load_prunes_templates(
         assert not orphan.exists()
     finally:
         restarted.finish_pending_save()
+        restarted.user_detail_card.preview.set_source(None, None)
+        restarted.close()
         restarted.deleteLater()
 
 

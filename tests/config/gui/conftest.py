@@ -7,6 +7,7 @@ if os.name == "nt":
     os.environ.setdefault("QT_QPA_FONTDIR", str(Path(os.environ["WINDIR"]) / "Fonts"))
 
 import pytest
+from PySide6.QtCore import QThreadPool
 from PySide6.QtWidgets import QApplication
 
 import app.gui.config.template_preview as template_preview_module
@@ -33,6 +34,8 @@ def config_editor(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[t
         yield app, editor
     finally:
         editor.finish_pending_save()
+        editor.user_detail_card.preview.set_source(None, None)
+        assert QThreadPool.globalInstance().waitForDone(5000)
         editor.close()
         editor.deleteLater()
         app.processEvents()

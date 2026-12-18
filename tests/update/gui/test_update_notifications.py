@@ -42,6 +42,7 @@ def _wait_dialog_finished(dialog: ReleaseNotesDialog) -> None:
     if not done:
         loop.exec()
     timer.stop()
+    assert done, "Dialog did not finish before timeout"
     QApplication.processEvents()
 
 

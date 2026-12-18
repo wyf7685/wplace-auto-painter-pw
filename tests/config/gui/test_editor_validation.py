@@ -207,8 +207,9 @@ def test_purchase_parameters_focus_invalid_child_then_save_zero(
             assert editor.has_unsaved_changes()
             assert not editor.users_file.exists()
 
-    control.setText("0")
-    assert not editor.issues
+            control.setText("0")
+            assert not editor.issues
+
     assert save_users(editor).success
     payload = json.loads(editor.users_file.read_text(encoding="utf-8"))
     saved = payload["users"][0]["auto_purchase"]
@@ -323,8 +324,9 @@ def test_charge_errors_focus_field_and_allow_corrected_save(
         assert control.text() == invalid
         assert not editor.users_file.exists()
 
-    control.setText(valid)
-    assert not editor.issues
+        control.setText(valid)
+        assert not editor.issues
+
     assert save_users(editor).success
     assert not editor.has_unsaved_changes()
 
@@ -380,6 +382,7 @@ def test_model_errors_preserve_drafts_and_allow_corrected_save(
         assert not (tmp_path / "templates").exists()
 
         form.set_value(field, valid)
+        assert not editor.issues
 
     assert save_users(editor).success
     assert editor.users_file.is_file()
