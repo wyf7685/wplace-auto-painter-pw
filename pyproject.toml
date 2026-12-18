@@ -38,9 +38,6 @@ required_updater_protocol = 1
 [tool.uv]
 package = false
 
-[tool.poe]
-verbosity = -1
-
 [tool.poe.tasks]
 ruff-check.cmd = "ruff check ."
 ruff-format.cmd = "ruff format --check ."
@@ -51,7 +48,7 @@ lint.parallel = ["ruff-check", "ruff-format", "ty-check", "check-paint-script"]
 lint.ignore_fail = "return_non_zero"
 build-paint-script.control.expr = "sys.platform"
 build-paint-script.switch = [{ case = "win32", cmd = "npm.cmd run build" }, { cmd = "npm run build" }]
-test.cmd = "python -m pytest -q -n auto --maxprocesses=4 tests"
+test.cmd = "python -m pytest -q -n auto tests"
 check.sequence = ["lint", "build-paint-script", "test"]
 build-updater.cmd = "pyinstaller --clean --noconfirm build.spec"
 build-updater.env = { BUILD_TARGET = "updater" }
