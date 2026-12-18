@@ -15,6 +15,7 @@ lazy from app.template_store import read_image
 type Area = tuple[int, int, int, int]
 
 _MAX_PREVIEW_HEIGHT = 200
+_PREVIEW_DEBOUNCE_MS = 150
 
 
 async def _thumbnail(data: bytes, area: Area | None) -> QImage | None:
@@ -139,7 +140,7 @@ class TemplatePreview(QWidget):
         # Keep lower fields in view when a preview finishes after error navigation.
         self.image.setMinimumHeight(_MAX_PREVIEW_HEIGHT)
         self.image.setText(tr("config.template_preview.loading"))
-        self._timer.start(150)
+        self._timer.start(_PREVIEW_DEBOUNCE_MS)
 
     def _load(self) -> None:
         if self._path is None:

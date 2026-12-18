@@ -9,6 +9,7 @@ if os.name == "nt":
 import pytest
 from PySide6.QtWidgets import QApplication
 
+import app.gui.config.template_preview as template_preview_module
 from app.config import UsersConfig
 from app.gui.config.editor import ConfigEditorWidget
 
@@ -16,6 +17,7 @@ from app.gui.config.editor import ConfigEditorWidget
 @pytest.fixture
 def config_editor(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[tuple[QApplication, ConfigEditorWidget]]:
     monkeypatch.setattr(UsersConfig, "_cache", None)
+    monkeypatch.setattr(template_preview_module, "_PREVIEW_DEBOUNCE_MS", 0)
     app = QApplication.instance() or QApplication([])
     assert isinstance(app, QApplication)
     editor = ConfigEditorWidget(

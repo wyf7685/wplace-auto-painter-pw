@@ -1,10 +1,11 @@
+import time
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QEventLoop, Qt, QTimer
 from PySide6.QtGui import QImage
-from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.persistence import SaveResult
@@ -48,11 +49,17 @@ def save_users(editor: ConfigEditorWidget, *, show_message: bool = False) -> Sav
 
 
 def wait_until(ready: Callable[[], bool]) -> None:
-    for _ in range(250):
-        if ready():
-            return
-        QTest.qWait(20)
-    pytest.fail(f"Timed out waiting for {ready}")
+    deadline = time.monotonic() + 5.0
+    tick = QTimer()
+    tick.setInterval(10)
+    tick.start()
+    try:
+        while not ready():
+            if time.monotonic() >= deadline:
+                pytest.fail(f"Timed out waiting for {ready}")
+            QApplication.processEvents(QEventLoop.ProcessEventsFlag.WaitForMoreEvents)
+    finally:
+        tick.stop()
 
 
 def reload_users(editor: ConfigEditorWidget) -> None:
@@ -61,9 +68,19 @@ def reload_users(editor: ConfigEditorWidget) -> None:
 
 
 def wait_preview_image(preview: TemplatePreview) -> QImage:
-    for _ in range(250):
+    def _ready() -> bool:
         pixmap = preview.image.pixmap()
-        if pixmap is not None and not pixmap.isNull():
-            return pixmap.toImage()
-        QTest.qWait(20)
-    pytest.fail(preview.image.text())
+        return pixmap is not None and not pixmap.isNull()
+
+    deadline = time.monotonic() + 5.0
+    tick = QTimer()
+    tick.setInterval(10)
+    tick.start()
+    try:
+        while not _ready():
+            if time.monotonic() >= deadline:
+                pytest.fail(preview.image.text())
+            QApplication.processEvents(QEventLoop.ProcessEventsFlag.WaitForMoreEvents)
+    finally:
+        tick.stop()
+    return preview.image.pixmap().toImage()

@@ -1,9 +1,10 @@
 import os
+import time
 from pathlib import Path
 
 import pytest
+from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtGui import QIcon
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 import app.config as config_module
@@ -13,6 +14,7 @@ import app.gui.update.coordinator as controller_module
 from app.config import GlobalConfig, UsersConfig
 from app.gui.controller import Controller
 from app.gui.logging import LogBridge
+from app.gui.release_notes.dialog import ReleaseNotesDialog
 from app.gui.runtime import TaskRuntime
 from app.gui.state import CachedReleaseNotes, GUIState
 from app.gui.update.controller import GuiUpdateController
@@ -20,6 +22,27 @@ from app.gui.update.model import UpdateSnapshot
 from app.gui.update.network import Metadata
 from app.gui.update.scheduler import AutoUpdateScheduler
 from app.update.model import ReleaseAssetSpec, UpdateInfo, UpdateManifest
+
+
+def _wait_dialog_finished(dialog: ReleaseNotesDialog) -> None:
+    loop = QEventLoop()
+    timer = QTimer(loop)
+    timer.setSingleShot(True)
+    timer.timeout.connect(loop.quit)
+    done = False
+
+    def mark_done(*_args: object) -> None:
+        nonlocal done
+        done = True
+        loop.quit()
+
+    dialog.finished.connect(mark_done)
+    dialog.accept()
+    timer.start(2000)
+    if not done:
+        loop.exec()
+    timer.stop()
+    QApplication.processEvents()
 
 
 def _patch_controller_env(
@@ -288,21 +311,28 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
         assert dialog._installed_mode
         assert "data/config.json" in dialog.notes_browser.toPlainText()
         if action in {"notification", "modal"}:
-            assert controller.updates.notifications.banner is None
-            dialog.accept()
-            for _ in range(150):
-                banner = controller.updates.notifications.banner
-                if banner is not None and banner.isVisible():
-                    break
-                QTest.qWait(20)
+            banner = controller.updates.notifications.banner
+            assert banner is None
+            _wait_dialog_finished(dialog)
+            deadline = time.monotonic() + 3.0
+            tick = QTimer()
+            tick.setInterval(10)
+            tick.start()
+            try:
+                while time.monotonic() < deadline:
+                    banner = controller.updates.notifications.banner
+                    if banner is not None and banner.isVisible():
+                        break
+                    QApplication.processEvents(QEventLoop.ProcessEventsFlag.WaitForMoreEvents)
+            finally:
+                tick.stop()
             assert controller.updates.notifications.banner is not None
             assert controller.updates.notifications.banner.isVisible()
             if action == "notification":
                 controller.updates.show_release_notes(installed=True)
                 reopened_notes = window.release_notes.current
                 assert reopened_notes is not None
-                reopened_notes.accept()
-                QTest.qWait(300)
+                _wait_dialog_finished(reopened_notes)
                 assert controller.updates.notifications.banner is None
             return
         dialog.close()

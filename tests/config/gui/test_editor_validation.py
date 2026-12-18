@@ -166,8 +166,6 @@ def test_boolean_repair_clears_control_warning(config_editor: tuple[QApplication
     assert not editor.issues
 
 
-@pytest.mark.parametrize("language", ["zh_CN", "en_US"])
-@pytest.mark.parametrize("invalid", ["-1", "not-a-number"])
 @pytest.mark.parametrize(
     ("mode_index", "field"),
     [(1, "target_max"), (1, "retain_droplets"), (2, "retain_droplets")],
@@ -176,34 +174,38 @@ def test_purchase_parameters_focus_invalid_child_then_save_zero(
     config_editor: tuple[QApplication, ConfigEditorWidget],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    language: str,
-    invalid: str,
     mode_index: int,
     field: LiteralString,
 ) -> None:
     app, editor = config_editor
-    monkeypatch.setattr(Lang, "_current_language", language)
     fill_valid_user(editor, tmp_path)
     purchase = cast("PurchaseAdapter", editor.user_detail_card.adapters[("auto_purchase",)])
     purchase.mode.setCurrentIndex(mode_index)
     control = purchase.target if field == "target_max" else purchase.retain
-    control.setText(invalid)
 
-    result = save_users(editor, show_message=True)
-    app.processEvents()
+    for language in ("zh_CN", "en_US"):
+        monkeypatch.setattr(Lang, "_current_language", language)
+        for invalid in ("-1", "not-a-number"):
+            editor.save_users_button.setFocus()
+            control.setText(invalid)
 
-    assert not result.success
-    assert [issue.path for issue in result.issues] == [("auto_purchase", field)]
-    issue = result.issues[0]
-    label = tr(f"config.fields.users.auto_purchase.{field}.label")
-    key = "nonnegative_integer" if invalid == "-1" else "integer_required"
-    assert issue.message == tr("config.validation." + key, field=label)
-    visible_errors = [label.text() for label in editor.user_detail_card.findChildren(BodyLabel) if label.isVisible()]
-    assert issue.message in visible_errors
-    assert control.text() == invalid
-    assert QApplication.focusWidget() is control
-    assert editor.has_unsaved_changes()
-    assert not editor.users_file.exists()
+            result = save_users(editor, show_message=True)
+            app.processEvents()
+
+            assert not result.success
+            assert [issue.path for issue in result.issues] == [("auto_purchase", field)]
+            issue = result.issues[0]
+            label = tr(f"config.fields.users.auto_purchase.{field}.label")
+            key = "nonnegative_integer" if invalid == "-1" else "integer_required"
+            assert issue.message == tr("config.validation." + key, field=label)
+            visible_errors = [
+                label.text() for label in editor.user_detail_card.findChildren(BodyLabel) if label.isVisible()
+            ]
+            assert issue.message in visible_errors
+            assert control.text() == invalid
+            assert QApplication.focusWidget() is control
+            assert editor.has_unsaved_changes()
+            assert not editor.users_file.exists()
 
     control.setText("0")
     assert not editor.issues
@@ -260,24 +262,23 @@ def test_next_purchase_error_focuses_each_invalid_parameter(
     assert not editor.error_button.isVisible()
 
 
-@pytest.mark.parametrize("language", ["zh_CN", "en_US"])
 def test_negative_area_reports_origin_error(
     config_editor: tuple[QApplication, ConfigEditorWidget],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    language: str,
 ) -> None:
     _, editor = config_editor
-    monkeypatch.setattr(Lang, "_current_language", language)
     fill_valid_user(editor, tmp_path)
-    editor.user_detail_card.set_value(("selected_area",), "-1,0,10,10")
-    assert editor.user_detail_card.preview.image.text() == tr("config.validation.selected_area_origin")
-    result = save_users(editor)
-    assert result.error == tr("config.validation.selected_area_origin")
-    assert not editor.users_file.exists()
+    for language in ("zh_CN", "en_US"):
+        monkeypatch.setattr(Lang, "_current_language", language)
+        editor.user_detail_card.set_value(("selected_area",), "")
+        editor.user_detail_card.set_value(("selected_area",), "-1,0,10,10")
+        assert editor.user_detail_card.preview.image.text() == tr("config.validation.selected_area_origin")
+        result = save_users(editor)
+        assert result.error == tr("config.validation.selected_area_origin")
+        assert not editor.users_file.exists()
 
 
-@pytest.mark.parametrize("language", ["zh_CN", "en_US"])
 @pytest.mark.parametrize(
     ("field", "invalid", "valid", "message_key"),
     [
@@ -290,34 +291,37 @@ def test_charge_errors_focus_field_and_allow_corrected_save(
     config_editor: tuple[QApplication, ConfigEditorWidget],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    language: str,
     field: LiteralString,
     invalid: str,
     valid: str,
     message_key: LiteralString,
 ) -> None:
     app, editor = config_editor
-    monkeypatch.setattr(Lang, "_current_language", language)
     fill_valid_user(editor, tmp_path)
     form = editor.user_detail_card
     control = cast("LineEdit", form.adapters[(field,)].control)
-    control.setText(invalid)
 
-    result = save_users(editor, show_message=True)
-    app.processEvents()
+    for language in ("zh_CN", "en_US"):
+        monkeypatch.setattr(Lang, "_current_language", language)
+        editor.save_users_button.setFocus()
+        form.scroll_area.verticalScrollBar().setValue(0)
+        control.setText(invalid)
 
-    assert not result.success
-    assert [issue.path for issue in result.issues] == [(field,)]
-    message = tr(
-        "config.validation." + message_key,
-        field=tr(f"config.fields.users.{field}.label"),
-    )
-    assert result.issues[0].message == message
-    assert message in [label.text() for label in form.findChildren(BodyLabel) if label.isVisible()]
-    assert QApplication.focusWidget() is control
-    assert form.scroll_area.verticalScrollBar().value() > 0
-    assert control.text() == invalid
-    assert not editor.users_file.exists()
+        result = save_users(editor, show_message=True)
+        app.processEvents()
+
+        assert not result.success
+        assert [issue.path for issue in result.issues] == [(field,)]
+        message = tr(
+            "config.validation." + message_key,
+            field=tr(f"config.fields.users.{field}.label"),
+        )
+        assert result.issues[0].message == message
+        assert message in [label.text() for label in form.findChildren(BodyLabel) if label.isVisible()]
+        assert QApplication.focusWidget() is control
+        assert form.scroll_area.verticalScrollBar().value() > 0
+        assert control.text() == invalid
+        assert not editor.users_file.exists()
 
     control.setText(valid)
     assert not editor.issues
@@ -346,42 +350,37 @@ def test_save_summarizes_errors_and_keeps_detail_on_focused_field(
     assert QApplication.focusWidget() is editor.user_detail_card.adapters[("selected_area",)].control
 
 
-@pytest.mark.parametrize(
-    ("field", "invalid", "valid", "message_key"),
-    [
-        (("credentials", "token"), " \t ", "redacted-test-token", "config.validation.token_empty"),
-        (("template", "coords"), "2048,0,0,0", "1,2,3,4", "config.validation.coords_tile"),
-        (("template", "coords"), "1,2,1000,0", "1,2,3,4", "config.validation.coords_pixel"),
-        (("template", "coords"), "1,2,3", "1,2,3,4", "config.validation.coords_format"),
-    ],
-)
 def test_model_errors_preserve_drafts_and_allow_corrected_save(
     config_editor: tuple[QApplication, ConfigEditorWidget],
     tmp_path: Path,
-    field: FieldPath,
-    invalid: str,
-    valid: str,
-    message_key: LiteralString,
 ) -> None:
     app, editor = config_editor
     fill_valid_user(editor, tmp_path)
     form = editor.user_detail_card
-    form.set_value(field, invalid)
+    cases: tuple[tuple[FieldPath, str, str, LiteralString], ...] = (
+        (("credentials", "token"), " \t ", "redacted-test-token", "config.validation.token_empty"),
+        (("template", "coords"), "2048,0,0,0", "1,2,3,4", "config.validation.coords_tile"),
+        (("template", "coords"), "1,2,1000,0", "1,2,3,4", "config.validation.coords_pixel"),
+        (("template", "coords"), "1,2,3", "1,2,3,4", "config.validation.coords_format"),
+    )
+    for field, invalid, valid, message_key in cases:
+        form.set_value(field, invalid)
 
-    result = save_users(editor, show_message=True)
-    app.processEvents()
+        result = save_users(editor, show_message=True)
+        app.processEvents()
 
-    assert not result.success
-    assert [issue.path for issue in result.issues] == [field]
-    assert result.issues[0].message == tr(message_key)
-    visible_errors = [label.text() for label in form.findChildren(BodyLabel) if label.isVisible()]
-    assert result.issues[0].message in visible_errors
-    assert form.value(field) == invalid
-    assert editor.has_unsaved_changes()
-    assert not editor.users_file.exists()
-    assert not (tmp_path / "templates").exists()
+        assert not result.success
+        assert [issue.path for issue in result.issues] == [field]
+        assert result.issues[0].message == tr(message_key)
+        visible_errors = [label.text() for label in form.findChildren(BodyLabel) if label.isVisible()]
+        assert result.issues[0].message in visible_errors
+        assert form.value(field) == invalid
+        assert editor.has_unsaved_changes()
+        assert not editor.users_file.exists()
+        assert not (tmp_path / "templates").exists()
 
-    form.set_value(field, valid)
+        form.set_value(field, valid)
+
     assert save_users(editor).success
     assert editor.users_file.is_file()
     assert not editor.has_unsaved_changes()

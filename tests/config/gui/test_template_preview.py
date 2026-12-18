@@ -70,7 +70,7 @@ def test_template_preview_tracks_crop_alias_saved_image_and_user(
     assert image.width() == image.height() * 2
     assert image.pixelColor(0, 0).name() == "#ff0000"
     form.scroll_area.ensureWidgetVisible(preview.image)
-    QTest.qWait(100)
+    app.processEvents()
     assert image.height() <= preview.image.height() <= 200
     rendered = editor.grab().toImage()
     center = preview.image.mapTo(editor, preview.image.rect().center())
