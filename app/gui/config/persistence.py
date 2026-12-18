@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 
 lazy from app.config import UsersConfig, users_lock
 lazy from app.i18n import tr
@@ -14,9 +14,10 @@ lazy from .session import ConfigEditSession, SaveSnapshot, UserDraft, sync_user_
 lazy from .validation import ValidationIssue, validate_globals, validate_users
 
 type Section = Literal["global", "users"]
+SECTIONS: tuple[Section, ...] = get_args(Section.__value__)
 type SaveIntent = Literal["global", "users", "all", "start"]
 
-__all__ = ["SaveIntent", "SaveRequest", "SaveResult", "save_session"]
+__all__ = ["SECTIONS", "SaveIntent", "SaveRequest", "SaveResult", "Section", "save_session"]
 
 
 @dataclass(frozen=True, slots=True)

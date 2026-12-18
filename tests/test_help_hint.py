@@ -13,7 +13,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QScrollArea, QVBoxLayout, QWidget
 from qfluentwidgets import TeachingTip
 
-import app.gui.config.editor as editor_module
+import app.gui.config.editor.widget as editor_module
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.help_hint import HelpHintButton
 from app.i18n import tr
