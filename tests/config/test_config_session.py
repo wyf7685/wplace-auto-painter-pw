@@ -295,6 +295,19 @@ def test_inactive_purchase_target_does_not_block_saving(mode: str) -> None:
     assert session.get_user("user-1").fields[("auto_purchase",)] == purchase
 
 
+def test_existing_issue_retranslates_field_label_without_revalidation(isolated_lang: Lang) -> None:
+    isolated_lang.set_language("zh_CN")
+    session = ConfigEditSession({"browser": "other"})
+    (issue,) = validate_globals(session).issues
+    original = issue.message
+    label_key = GLOBAL_FIELD_BY_PATH[("browser",)].label_key
+    assert original == tr("config.validation.unknown_choice", field=tr(label_key))
+
+    isolated_lang.set_language("en_US")
+    assert issue.message != original
+    assert issue.message == tr("config.validation.unknown_choice", field=tr(label_key))
+
+
 def test_empty_token_is_rejected_without_token_content_in_issues() -> None:
     raw_user = _user("token-user", token="")
     session = ConfigEditSession(_raw(raw_user))
@@ -332,9 +345,9 @@ def test_empty_token_is_rejected_without_token_content_in_issues() -> None:
     ],
 )
 def test_loaded_and_blurred_field_feedback(
-    monkeypatch: pytest.MonkeyPatch, language: str, path: FieldPath, value: RawValue, reason: LiteralString
+    isolated_lang: Lang, language: str, path: FieldPath, value: RawValue, reason: LiteralString
 ) -> None:
-    monkeypatch.setattr(Lang, "_current_language", language)
+    isolated_lang.set_language(language)
     if path in GLOBAL_FIELD_BY_PATH:
         spec = GLOBAL_FIELD_BY_PATH[path]
         key = None
@@ -363,8 +376,8 @@ def test_loaded_and_blurred_field_feedback(
 
 
 @pytest.mark.parametrize("language", lang.supported_languages)
-def test_bad_colors_report_one_based_positions(monkeypatch: pytest.MonkeyPatch, language: str) -> None:
-    monkeypatch.setattr(Lang, "_current_language", language)
+def test_bad_colors_report_one_based_positions(isolated_lang: Lang, language: str) -> None:
+    isolated_lang.set_language(language)
     user = _user("sample")
     path: FieldPath = ("preferred_colors",)
     user["preferred_colors"] = [USER_FIELD_BY_PATH[path].choices[0], "unknown-color", 42]
@@ -403,7 +416,7 @@ def test_duplicate_error_only_exposes_public_names() -> None:
 
 
 def test_unknown_area_error_has_localized_fallback() -> None:
-    assert area_error_message("unknown_error") == tr("config.validation.selected_area_format")
+    assert area_error_message("unknown_error").resolve() == tr("config.validation.selected_area_format")
 
 
 def test_duplicate_identifiers_report_each_stable_user_key() -> None:
@@ -444,9 +457,9 @@ def test_loaded_config_cannot_request_template_import() -> None:
     ],
 )
 def test_proxy_error_is_actionable_and_redacted(
-    monkeypatch: pytest.MonkeyPatch, language: str, value: str, reason: LiteralString
+    isolated_lang: Lang, language: str, value: str, reason: LiteralString
 ) -> None:
-    monkeypatch.setattr(Lang, "_current_language", language)
+    isolated_lang.set_language(language)
     session = ConfigEditSession({"proxy": value})
     (issue,) = validate_globals(session).issues
     assert issue.path == ("proxy",)

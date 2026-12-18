@@ -274,8 +274,6 @@
   "config.save.failed.title": "保存配置失败",
   "config.save.success.title": "配置",
   "config.save.success.content": "配置已保存到 {path}",
-  "config.language.change_pending.title": "语言",
-  "config.language.change_pending.content": "语言将在下次启动后生效。",
   "area_editor.title": "编辑选区",
   "area_editor.hint": "左键拖拽: 选择区域 | 右键拖拽: 平移 | 滚轮: 缩放",
   "area_editor.browse": "浏览",

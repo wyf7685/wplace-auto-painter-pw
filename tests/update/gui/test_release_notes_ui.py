@@ -11,6 +11,12 @@ from app.gui.release_notes.parsing import extract_release_summary, parse_release
 from app.gui.update.model import UpdateSnapshot
 
 
+def test_release_sections_distinguish_default_and_literal_titles() -> None:
+    assert parse_release_sections("Plain notes")[0].title is None
+    sections = parse_release_sections("## All\nFirst\n## Fixes\nSecond")
+    assert [section.title for section in sections] == [None, "All", "Fixes"]
+
+
 def test_markdown_preprocessing_sections_summary_and_styles() -> None:
     app = QApplication.instance() or QApplication([])
     raw = (
@@ -42,8 +48,8 @@ def test_markdown_preprocessing_sections_summary_and_styles() -> None:
     assert '"#12"' in processed
     assert "(NEW!!!)" not in processed
 
-    sections = parse_release_sections(raw, all_title="All")
-    assert [section.title for section in sections] == ["All", "升级说明", "新功能"]
+    sections = parse_release_sections(raw)
+    assert [section.title for section in sections] == [None, "升级说明", "新功能"]
     assert sections[0].markdown == raw.strip()
     assert "data/config.json" in sections[1].markdown
     assert "data/config.json" not in sections[2].markdown

@@ -80,15 +80,18 @@ class HelpHintButton(QAbstractButton):
         self.setFixedSize(18, 18)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.setAccessibleName(tr("config.help.button"))
-        self.setAccessibleDescription(tr(help_key))
+        self.retranslate()
         self.clicked.connect(self._on_clicked)
         qconfig.themeChanged.connect(self._on_theme_changed)
         self.destroyed.connect(self._disconnect_theme)
         self.destroyed.connect(self._release_tip)
         if label is not None:
             label.installEventFilter(self)
-            self._sync_label_metrics()
+
+    def retranslate(self) -> None:
+        self.setAccessibleName(tr("config.help.button"))
+        self.setAccessibleDescription(tr(self.help_key))
+        self._sync_label_metrics()
 
     def _disconnect_theme(self) -> None:
         with contextlib.suppress(RuntimeError, TypeError):

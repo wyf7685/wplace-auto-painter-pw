@@ -89,11 +89,11 @@ class ToolRowWidget(SimpleCardWidget):
         layout.setContentsMargins(12, 8, 12, 8)
         layout.setSpacing(8)
 
-        self.start_btn = PrimaryPushButton(FluentIcon.PLAY, tr("main.action.start"), self)
-        self.stop_btn = PushButton(FluentIcon.PAUSE, tr("main.action.stop"), self)
+        self.start_btn = PrimaryPushButton(FluentIcon.PLAY, "", self)
+        self.stop_btn = PushButton(FluentIcon.PAUSE, "", self)
         self.stop_btn.setEnabled(False)
-        self.save_btn = PushButton(FluentIcon.SAVE, tr("main.action.save_config"), self)
-        self.exit_btn = TransparentPushButton(FluentIcon.POWER_BUTTON, tr("main.action.exit"), self)
+        self.save_btn = PushButton(FluentIcon.SAVE, "", self)
+        self.exit_btn = TransparentPushButton(FluentIcon.POWER_BUTTON, "", self)
 
         self._status_pill = QFrame(self)
         self._status_pill.setObjectName("runtimeStatusPill")
@@ -101,7 +101,8 @@ class ToolRowWidget(SimpleCardWidget):
         pill_layout.setContentsMargins(10, 4, 10, 4)
         pill_layout.setSpacing(6)
         self._status_dot = _StatusDot(self._status_pill)
-        self.status_label = CaptionLabel(tr("main.status", state=tr("runtime.state.stopped")), self._status_pill)
+        self.status_label = CaptionLabel(self._status_pill)
+        self.retranslate()
         status_font = self.status_label.font()
         status_font.setWeight(QFont.Weight.DemiBold)
         self.status_label.setFont(status_font)
@@ -135,6 +136,17 @@ class ToolRowWidget(SimpleCardWidget):
         self.destroyed.connect(self._disconnect_theme)
         self._apply_theme()
 
+    def retranslate(self) -> None:
+        self.start_btn.setText(tr("main.action.start"))
+        self.stop_btn.setText(tr("main.action.stop"))
+        self.save_btn.setText(tr("main.action.save_config"))
+        self.exit_btn.setText(tr("main.action.exit"))
+        self._refresh_status_text()
+
+    def _refresh_status_text(self) -> None:
+        state = self._runtime_state
+        self.status_label.setText(tr("main.status", state=tr(f"runtime.state.{state}", state=state)))
+
     def _disconnect_theme(self) -> None:
         with contextlib.suppress(RuntimeError, TypeError):
             qconfig.themeChanged.disconnect(self._apply_theme)
@@ -156,5 +168,5 @@ class ToolRowWidget(SimpleCardWidget):
         self._runtime_state = state
         self.start_btn.setEnabled(not runtime_active(state))
         self.stop_btn.setEnabled(can_stop(state))
-        self.status_label.setText(tr("main.status", state=tr(f"runtime.state.{state}", state=state)))
+        self._refresh_status_text()
         self._apply_theme()

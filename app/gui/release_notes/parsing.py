@@ -39,7 +39,7 @@ _MD_LABEL_ESCAPE_RE = re.compile(r"([\\`\[\]()<>])")
 
 @dataclass(frozen=True)
 class ReleaseSection:
-    title: str
+    title: str | None
     markdown: str
 
 
@@ -201,9 +201,7 @@ def _collect_headings(normalized: str) -> list[tuple[int, int, str]]:
     return headings
 
 
-def _build_split_sections(
-    lines: list[str], split_points: list[tuple[int, str]], all_title: str
-) -> list[ReleaseSection]:
+def _build_split_sections(lines: list[str], split_points: list[tuple[int, str]]) -> list[ReleaseSection]:
     sections: list[ReleaseSection] = []
     preamble = "\n".join(lines[: split_points[0][0]]).strip()
     for pos, (start_idx, raw_title) in enumerate(split_points):
@@ -211,11 +209,11 @@ def _build_split_sections(
         chunk = "\n".join(lines[start_idx:end_idx]).strip()
         if pos == 0 and preamble:
             chunk = f"{preamble}\n\n{chunk}"
-        sections.append(ReleaseSection(_strip_new_marker(raw_title) or all_title, chunk))
+        sections.append(ReleaseSection(_strip_new_marker(raw_title) or None, chunk))
     return sections
 
 
-def parse_release_sections(markdown: str, *, all_title: str) -> list[ReleaseSection]:
+def parse_release_sections(markdown: str) -> list[ReleaseSection]:
     """Split Markdown into navigable sections."""
     normalized = _normalize_markdown(markdown).strip()
     if not normalized:
@@ -223,17 +221,17 @@ def parse_release_sections(markdown: str, *, all_title: str) -> list[ReleaseSect
 
     headings = _collect_headings(normalized)
     if not headings:
-        return [ReleaseSection(all_title, normalized)]
+        return [ReleaseSection(None, normalized)]
 
     counts = {level: sum(1 for _, h_level, _ in headings if h_level == level) for level in (1, 2, 3)}
     split_level = next((level for level in (1, 2, 3) if counts[level] >= 2), headings[0][1])
     split_points = [(idx, raw_title) for idx, level, raw_title in headings if level == split_level]
 
     if len(split_points) < 2:
-        return [ReleaseSection(_strip_new_marker(split_points[0][1]) or all_title, normalized)]
+        return [ReleaseSection(_strip_new_marker(split_points[0][1]) or None, normalized)]
 
-    sections = _build_split_sections(normalized.split("\n"), split_points, all_title)
-    return [ReleaseSection(all_title, normalized), *sections]
+    sections = _build_split_sections(normalized.split("\n"), split_points)
+    return [ReleaseSection(None, normalized), *sections]
 
 
 def _clean_summary_line(raw_line: str) -> str:

@@ -274,8 +274,6 @@
   "config.save.failed.title": "存錄配置失敗",
   "config.save.success.title": "配置",
   "config.save.success.content": "配置業已存錄至 {path}",
-  "config.language.change_pending.title": "語言",
-  "config.language.change_pending.content": "語言將於次番啟行後生效。",
   "area_editor.title": "修訂選區",
   "area_editor.hint": "左鍵拖曳：框選區域 | 右鍵拖曳：平移 | 滾輪：縮放",
   "area_editor.browse": "瀏覽",

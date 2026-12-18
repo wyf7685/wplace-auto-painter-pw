@@ -22,30 +22,37 @@ class AppTrayIcon(QSystemTrayIcon):
         self._on_show = on_show
 
         menu = SystemTrayMenu()
-        show_action = Action(FluentIcon.APPLICATION, tr("tray.open"))
-        show_action.triggered.connect(on_show)
-        menu.addAction(show_action)
+        self._show_action = Action(FluentIcon.APPLICATION, "")
+        self.start_action = Action(FluentIcon.PLAY, "")
+        self.stop_action = Action(FluentIcon.PAUSE, "")
+        self._exit_action = Action(FluentIcon.POWER_BUTTON, "")
+        self.retranslate()
+        self._show_action.triggered.connect(on_show)
+        menu.addAction(self._show_action)
 
-        self.start_action = Action(FluentIcon.PLAY, tr("tray.start"))
         self.start_action.triggered.connect(on_start)
         menu.addAction(self.start_action)
 
-        self.stop_action = Action(FluentIcon.PAUSE, tr("tray.stop"))
         self.stop_action.triggered.connect(on_stop)
         menu.addAction(self.stop_action)
 
         menu.addSeparator()
-        exit_action = Action(FluentIcon.POWER_BUTTON, tr("tray.exit"))
 
         def exit_triggered() -> None:
             logger.info("User triggered tray exit action")
             on_exit()
 
-        exit_action.triggered.connect(exit_triggered)
-        menu.addAction(exit_action)
+        self._exit_action.triggered.connect(exit_triggered)
+        menu.addAction(self._exit_action)
         self.setContextMenu(menu)
         self.set_runtime_state("stopped")
         self.activated.connect(self._on_activated)
+
+    def retranslate(self) -> None:
+        self._show_action.setText(tr("tray.open"))
+        self.start_action.setText(tr("tray.start"))
+        self.stop_action.setText(tr("tray.stop"))
+        self._exit_action.setText(tr("tray.exit"))
 
     def set_runtime_state(self, state: RuntimeState) -> None:
         self.start_action.setEnabled(not runtime_active(state))

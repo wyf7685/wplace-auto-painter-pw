@@ -144,7 +144,30 @@ def test_template_change_only_clears_overlap_error(
     assert [issue.path for issue in editor.issues] == [("selected_area",)]
 
 
-def test_boolean_repair_clears_control_warning(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
+def test_editor_retranslates_existing_feedback_without_reloading(
+    config_editor: tuple[QApplication, ConfigEditorWidget], isolated_lang: Lang
+) -> None:
+    _, editor = config_editor
+    form = editor.user_detail_card
+    path = ("selected_area",)
+    form.set_value(path, "1,2,")
+    form.field_blurred.emit(path)
+    editor.global_file.write_text("{", encoding="utf-8")
+    editor.reload_from_disk("global")
+    editor.finish_pending_save()
+    isolated_lang.set_language("en_US" if isolated_lang.get_language() != "en_US" else "zh_CN")
+    editor.retranslate()
+    assert form.value(path) == "1,2,"
+    assert form._errors[path].text() == tr("config.validation.selected_area_format")
+    assert editor.status_label.text() == tr("config.status.modified_invalid")
+    summary = tr("config.errors.count", count=1)
+    assert editor.users_list.item(0).toolTip() == summary
+    assert editor.error_summary.text() == tr("config.load.read_failed", path=editor.global_file) + "\n" + summary
+
+
+def test_boolean_repair_clears_control_warning(
+    config_editor: tuple[QApplication, ConfigEditorWidget], isolated_lang: Lang
+) -> None:
     app, editor = config_editor
     editor.global_file.write_text('{"check_update":0}', encoding="utf-8")
     editor.reload_from_disk("global")
@@ -153,6 +176,8 @@ def test_boolean_repair_clears_control_warning(config_editor: tuple[QApplication
     app.processEvents()
     control = editor.global_form.adapters[("check_update",)].control
     assert isinstance(control, ErrorCheckBox)
+    isolated_lang.set_language("en_US")
+    editor.global_form.retranslate()
     assert control.text() == tr("config.value.invalid")
     assert control.is_error()
     error = editor.global_form._errors[("check_update",)]
@@ -161,6 +186,8 @@ def test_boolean_repair_clears_control_warning(config_editor: tuple[QApplication
     assert error.sizeHint().height() == line_height
     assert error.height() < line_height * 2
     control.click()
+    isolated_lang.set_language("zh_CN")
+    editor.global_form.retranslate()
     assert not control.text()
     assert not control.is_error()
     assert not editor.issues
@@ -173,7 +200,7 @@ def test_boolean_repair_clears_control_warning(config_editor: tuple[QApplication
 def test_purchase_parameters_focus_invalid_child_then_save_zero(
     config_editor: tuple[QApplication, ConfigEditorWidget],
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    isolated_lang: Lang,
     mode_index: int,
     field: LiteralString,
 ) -> None:
@@ -184,7 +211,7 @@ def test_purchase_parameters_focus_invalid_child_then_save_zero(
     control = purchase.target if field == "target_max" else purchase.retain
 
     for language in ("zh_CN", "en_US"):
-        monkeypatch.setattr(Lang, "_current_language", language)
+        isolated_lang.set_language(language)
         for invalid in ("-1", "not-a-number"):
             editor.save_users_button.setFocus()
             control.setText(invalid)
@@ -266,12 +293,12 @@ def test_next_purchase_error_focuses_each_invalid_parameter(
 def test_negative_area_reports_origin_error(
     config_editor: tuple[QApplication, ConfigEditorWidget],
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    isolated_lang: Lang,
 ) -> None:
     _, editor = config_editor
     fill_valid_user(editor, tmp_path)
     for language in ("zh_CN", "en_US"):
-        monkeypatch.setattr(Lang, "_current_language", language)
+        isolated_lang.set_language(language)
         editor.user_detail_card.set_value(("selected_area",), "")
         editor.user_detail_card.set_value(("selected_area",), "-1,0,10,10")
         assert editor.user_detail_card.preview.image.text() == tr("config.validation.selected_area_origin")
@@ -291,7 +318,7 @@ def test_negative_area_reports_origin_error(
 def test_charge_errors_focus_field_and_allow_corrected_save(
     config_editor: tuple[QApplication, ConfigEditorWidget],
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    isolated_lang: Lang,
     field: LiteralString,
     invalid: str,
     valid: str,
@@ -303,7 +330,7 @@ def test_charge_errors_focus_field_and_allow_corrected_save(
     control = cast("LineEdit", form.adapters[(field,)].control)
 
     for language in ("zh_CN", "en_US"):
-        monkeypatch.setattr(Lang, "_current_language", language)
+        isolated_lang.set_language(language)
         editor.save_users_button.setFocus()
         form.scroll_area.verticalScrollBar().setValue(0)
         control.setText(invalid)

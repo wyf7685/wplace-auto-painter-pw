@@ -4,7 +4,6 @@ lazy from PySide6.QtCore import QTimer
 lazy from PySide6.QtWidgets import QSystemTrayIcon
 
 lazy from app.const import REPOSITORY_RELEASES_URL
-lazy from app.i18n import tr
 lazy from app.version import UNKNOWN_VERSION, get_app_version
 
 lazy from ..configuration_actions import ConfigurationActions
@@ -13,7 +12,7 @@ lazy from ..release_notes.browser import open_safe_https_url
 lazy from ..state import GUIState
 lazy from .cache import ReleaseNotesCache
 lazy from .controller import GuiUpdateController
-lazy from .model import UpdateSnapshot
+lazy from .model import UpdateErrorDetail, UpdateSnapshot
 lazy from .notifications import UpdateNotifications
 
 
@@ -105,18 +104,21 @@ class UpdateCoordinator:
         else:
             self._open_startup_notes()
 
-    def _handle_installed_notes_failed(self, version: str, detail: str) -> None:
+    def _handle_installed_notes_failed(self, version: str, detail: UpdateErrorDetail) -> None:
         self._startup_notes_pending = False
         if version == get_app_version() and self.window.has_open_installed_notes_dialog:
-            safe_detail = tr("update.error.content", detail=detail).replace("@", "@\u200b").replace("#", "#\u200b")
-            self._display_installed(version, safe_detail)
+            self._display_installed(version, error=detail)
 
-    def _display_installed(self, version: str, notes: str, url: str | None = None) -> None:
+    def _display_installed(
+        self, version: str, notes: str | None = None, url: str | None = None, *, error: UpdateErrorDetail | None = None
+    ) -> None:
         if url is None:
             url = f"{REPOSITORY_RELEASES_URL}/tag/v{version}"
-        self.window.show_release_notes_dialog(
-            UpdateSnapshot("current", version, notes, release_url=url), installed_mode=True
+        dialog = self.window.show_release_notes_dialog(
+            UpdateSnapshot("current", version, notes or "", release_url=url), installed_mode=True
         )
+        if notes is None:
+            dialog.set_installed_status(error)
 
     def _defer_notifications(self) -> None:
         self._waiting_for_banner = True
@@ -169,7 +171,7 @@ class UpdateCoordinator:
             else:
                 self._cache.mark_seen(current)
             return
-        self._display_installed(current, tr("update.release_notes.loading", version=current))
+        self._display_installed(current)
         self.updater.fetch_installed_release_notes(current)
 
     def _show_available_release_notes(self) -> None:

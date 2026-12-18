@@ -1,19 +1,23 @@
 from app.gui.config.editor.issues import IssueTracker
 from app.gui.config.session import ConfigEditSession
 from app.gui.config.validation import ValidationIssue
+from app.i18n import tr, tr_lazy
 from app.schemas.errors import ValidationErrorCode
 from app.schemas.fields import RawValue
 
 
 def test_replace_sections_retains_other_field_issues_and_drops_general_messages() -> None:
     tracker = IssueTracker()
-    global_field = ValidationIssue(None, ("proxy",), "bad proxy")
-    user_field = ValidationIssue("user-1", ("min_paint_charges",), "bad min")
-    general = ValidationIssue(None, (), "save failed")
+    global_field = ValidationIssue(None, ("proxy",), tr_lazy("config.validation.proxy_format"))
+    invalid = tr_lazy("config.validation.integer_required", field="Min")
+    user_field = ValidationIssue("user-1", ("min_paint_charges",), invalid)
+    general = ValidationIssue(None, (), tr_lazy("config.save.validation_failed"))
     tracker.replace_sections(("global", "users"), (general, global_field, user_field))
     tracker.mark_focused(global_field)
 
-    replacement = ValidationIssue("user-1", ("max_paint_charges",), "bad max")
+    replacement = ValidationIssue(
+        "user-1", ("max_paint_charges",), tr_lazy("config.validation.integer_required", field="Max")
+    )
     tracker.replace_sections(("users",), (replacement,))
 
     assert tracker.issues == (replacement, global_field)
@@ -24,10 +28,21 @@ def test_apply_field_edit_prunes_purchase_and_template_overlap_issues() -> None:
     session = ConfigEditSession({"users": []})
     user = session.add_user()
     tracker = IssueTracker()
-    target_issue = ValidationIssue(user.key, ("auto_purchase", "target_max"), "bad target")
-    retain_issue = ValidationIssue(user.key, ("auto_purchase", "retain_droplets"), "bad retain")
-    overlap_issue = ValidationIssue(user.key, ("selected_area",), "no overlap", code="area_no_overlap")
-    format_issue = ValidationIssue(user.key, ("selected_area",), "bad format")
+    target_issue = ValidationIssue(
+        user.key, ("auto_purchase", "target_max"), tr_lazy("config.validation.integer_required", field="Target")
+    )
+    retain_issue = ValidationIssue(
+        user.key,
+        ("auto_purchase", "retain_droplets"),
+        tr_lazy("config.validation.integer_required", field="Retain"),
+    )
+    overlap_issue = ValidationIssue(
+        user.key,
+        ("selected_area",),
+        tr_lazy("config.save.selected_area_no_overlap", width=10, height=10),
+        code="area_no_overlap",
+    )
+    format_issue = ValidationIssue(user.key, ("selected_area",), tr_lazy("config.validation.selected_area_format"))
     tracker.replace_sections(("users",), (target_issue, retain_issue, overlap_issue, format_issue))
 
     previous: RawValue = {"type": "max_charges", "target_max": "bad", "retain_droplets": "bad"}
@@ -75,17 +90,17 @@ def test_identifier_edit_and_user_removal_refresh_duplicate_issues() -> None:
 
 def test_queries_and_focus_cycling_skip_general_issues() -> None:
     tracker = IssueTracker()
-    general_a = ValidationIssue(None, (), "disk full")
-    general_dup = ValidationIssue(None, (), "disk full")
-    general_b = ValidationIssue(None, (), "partial save")
-    global_issue = ValidationIssue(None, ("proxy",), "bad proxy")
-    user_issue = ValidationIssue("user-1", ("identifier",), "empty")
+    general_a = ValidationIssue(None, (), tr_lazy("config.save.failed", detail="disk full"))
+    general_dup = ValidationIssue(None, (), tr_lazy("config.save.failed", detail="disk full"))
+    general_b = ValidationIssue(None, (), tr_lazy("config.save.partial"))
+    global_issue = ValidationIssue(None, ("proxy",), tr_lazy("config.validation.proxy_format"))
+    user_issue = ValidationIssue("user-1", ("identifier",), tr_lazy("config.validation.identifier_empty"))
     tracker.replace_sections(("global", "users"), (general_a, global_issue, general_dup, user_issue, general_b))
 
     assert tracker.error_counts() == {None: 1, "user-1": 1}
     assert tracker.global_error_count() == 1
     assert tracker.field_error_count() == 2
-    assert tracker.general_messages() == ("disk full", "partial save")
+    assert tracker.general_messages() == (tr("config.save.failed", detail="disk full"), tr("config.save.partial"))
     assert tracker.for_user(None) == (general_a, global_issue, general_dup, general_b)
     assert tracker.for_user("user-1") == (user_issue,)
 

@@ -4,7 +4,7 @@ from typing import override
 from PySide6.QtCore import QObject, QThread
 
 from app.config import read_global_document, read_users_document
-from app.i18n import tr
+from app.i18n import tr_lazy
 from app.log import logger
 
 from ..persistence import SaveRequest, SaveResult, Section, save_session
@@ -80,4 +80,4 @@ class ConfigSaveThread(QThread):
             )
         except Exception:
             logger.exception("Unexpected configuration save failure; scope={}", self.request.intent)
-            self.result = SaveResult((ValidationIssue(None, (), tr("config.save.unexpected_failure")),))
+            self.result = SaveResult((ValidationIssue(None, (), tr_lazy("config.save.unexpected_failure")),))

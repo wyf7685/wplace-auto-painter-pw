@@ -19,7 +19,7 @@ from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.persistence import SaveResult
 from app.gui.controller import Controller
 from app.gui.dialogs import ConfirmDialog, UnsavedChangesDialog
-from app.gui.logging import LogBridge
+from app.gui.logging import LogBridge, LogEntry
 from app.gui.runtime import TaskRuntime
 from app.gui.state import GUIState
 from app.gui.theme import apply_configured_theme
@@ -89,6 +89,7 @@ def controller(
     monkeypatch.setattr(controller.tray, "show", lambda: None)
     monkeypatch.setattr(controller.runtime, "start", lambda: pytest.fail("Unexpected painter start"))
     previous_theme = qconfig.themeMode.value
+    previous_language = lang.get_language()
     try:
         controller.start()
         controller.window.config_editor.finish_pending_save()
@@ -97,6 +98,7 @@ def controller(
         yield controller
     finally:
         controller.close()
+        lang.set_language(previous_language)
         setTheme(previous_theme)
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         app.processEvents()
@@ -176,6 +178,94 @@ def test_corrupt_config_disables_checks(tmp_path: Path, monkeypatch: pytest.Monk
     monkeypatch.setattr(config_module, "GLOBAL_CONFIG_FILE", path)
     monkeypatch.setattr(GlobalConfig, "_cache", None)
     assert not Controller._auto_update_check_enabled()
+
+
+def test_language_changes_only_for_committed_globals(controller: Controller, tmp_path: Path) -> None:
+    editor = controller.window.config_editor
+    _configure(editor, tmp_path)
+    editor.global_form.set_value(("language",), "en_US")
+    assert lang.get_language() == "zh_CN"
+    assert _save_result(editor, editor.save_users_button.click).success
+    assert lang.get_language() == "zh_CN"
+
+    editor.global_form.set_value(("proxy",), "https://127.0.0.1:8080")
+    assert not _save_result(editor, editor.save_global_button.click).success
+    assert lang.get_language() == "zh_CN"
+    editor.global_form.set_value(("proxy",), "")
+    editor.request_save(scope="global", show_message=False)
+    editor.session.set_value(None, ("language",), "lzh")
+    editor.finish_pending_save()
+    assert GlobalConfig.load().language == lang.get_language() == "en_US"
+    assert editor.session.has_global_changes()
+    assert editor.global_form.value(("language",)) == "lzh"
+
+
+def test_partial_save_defers_language_until_global_retry(controller: Controller, tmp_path: Path) -> None:
+    editor = controller.window.config_editor
+    _configure(editor, tmp_path)
+    editor.global_form.set_value(("language",), "en_US")
+    global_file = editor.global_file
+    editor.global_file = tmp_path
+    save = controller.window._tool_rows[0].save_btn.click
+    assert _save_result(editor, save).saved_scopes == {"users"}
+    assert lang.get_language() == "zh_CN"
+    editor.global_file = global_file
+    assert _save_result(editor, save).saved_scopes == {"global"}
+    assert lang.get_language() == "en_US"
+
+
+def test_live_language_preserves_active_window_and_invalid_draft(controller: Controller, app: QApplication) -> None:
+    window = controller.window
+    editor = window.config_editor
+    user_key = editor.session.selected_key
+    form = editor.user_detail_card
+    path = ("selected_area",)
+    form.set_value(path, "1,2,")
+    form.field_blurred.emit(path)
+    viewer = window.log_viewer
+    viewer._level_filter.setCurrentIndex(3)
+    viewer._auto_scroll.setChecked(False)
+    viewer.append_entry(LogEntry("original log", 20, 1))
+    controller.runtime.state_changed.emit("running")
+    app.processEvents()
+    for language in ("en_US", "lzh", "zh_CN"):
+        editor.global_form.set_value(("language",), language)
+        assert _save_result(editor, editor.save_global_button.click).success
+        app.processEvents()
+        assert lang.get_language() == language
+        assert editor.title_label.text() == tr("config.title")
+        assert editor.runtime_hint.text() == tr("config.runtime.account_locked")
+        assert not editor.add_user_btn.isEnabled()
+        assert editor.session.selected_key == user_key
+        assert editor.session.has_users_changes()
+        assert form.value(path) == "1,2,"
+        assert form._errors[path].text() == tr("config.validation.selected_area_format")
+        assert controller.tray.start_action.text() == tr("tray.start")
+        assert not controller.tray.start_action.isEnabled()
+        assert window._navigation_items["main.nav.logs"].toolTip() == tr("main.nav.logs")
+        for row in window._tool_rows:
+            assert row.start_btn.text() == tr("main.action.start")
+            assert row.status_label.text() == tr("main.status", state=tr("runtime.state.running"))
+            assert row.stop_btn.isEnabled()
+        assert viewer._level_filter.currentIndex() == 3
+        assert viewer._level_filter.itemText(0) == tr("log.all_levels")
+        assert not viewer._auto_scroll.isChecked()
+        assert viewer._text.toPlainText() == "original log"
+        assert window._about_content is None
+
+
+def test_language_follows_valid_global_reload(controller: Controller) -> None:
+    editor = controller.window.config_editor
+    editor.global_file.write_text('{"language":"en_US"}', encoding="utf-8")
+    editor.reload_from_disk("global")
+    editor.finish_pending_save()
+    assert lang.get_language() == "en_US"
+    assert editor.title_label.text() == tr("config.title")
+    editor.global_file.write_text("{", encoding="utf-8")
+    editor.reload_from_disk("global")
+    editor.finish_pending_save()
+    assert lang.get_language() == "en_US"
+    assert editor.error_summary.text() == tr("config.load.read_failed", path=editor.global_file)
 
 
 def test_only_saved_theme_preference_updates_application_theme(controller: Controller, app: QApplication) -> None:

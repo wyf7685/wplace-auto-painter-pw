@@ -274,8 +274,6 @@
   "config.save.failed.title": "Config save failed",
   "config.save.success.title": "Config",
   "config.save.success.content": "Saved to {path}",
-  "config.language.change_pending.title": "Language",
-  "config.language.change_pending.content": "Language will be applied on next restart.",
   "area_editor.title": "Edit Selected Area",
   "area_editor.hint": "Left drag: select area | Right drag: pan | Wheel: zoom",
   "area_editor.browse": "Browse",

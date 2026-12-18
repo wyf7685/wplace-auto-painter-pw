@@ -10,7 +10,7 @@ from qfluentwidgets import InfoBar, InfoBarPosition, isDarkTheme, qconfig
 
 from app.config import UsersConfig
 from app.const import GLOBAL_CONFIG_FILE, TEMPLATES_DIR, USERS_CONFIG_FILE
-from app.i18n import lang, tr
+from app.i18n import LocalizedText, lang, tr, tr_lazy
 from app.schemas.fields import FieldPath, RawValue
 
 from ...dialogs import ConfirmDialog
@@ -33,6 +33,7 @@ class ConfigEditorWidget(QWidget):
 
     config_saved = Signal()
     global_config_saved = Signal()
+    language_committed = Signal(str)
     save_finished = Signal(object)
 
     def __init__(
@@ -49,7 +50,7 @@ class ConfigEditorWidget(QWidget):
         self._sync_pending = False
         self._show_save_message = True
         self._issue_tracker = IssueTracker()
-        self._load_errors: dict[Section, str] = {}
+        self._load_errors: dict[Section, LocalizedText] = {}
         self.session = ConfigEditSession({"users": []})
         self._build_layout()
         qconfig.themeChanged.connect(self._apply_theme)
@@ -88,7 +89,7 @@ class ConfigEditorWidget(QWidget):
         self._header.reload_requested.connect(self._on_header_reload)
         root.addWidget(self._header)
 
-        self._runtime_banner = RuntimeLockBanner(tr("config.runtime.account_locked"))
+        self._runtime_banner = RuntimeLockBanner()
         self.runtime_hint = self._runtime_banner.label
         root.addWidget(self._runtime_banner)
 
@@ -127,6 +128,29 @@ class ConfigEditorWidget(QWidget):
         self.editing_host.setStretchFactor(0, 1)
         self.editing_host.setStretchFactor(1, 4)
         root.addWidget(self.editing_host, 1)
+
+    def retranslate(self) -> None:
+        HelpHintButton.close_tip()
+        self._header.retranslate()
+        self._sidebar.retranslate()
+        self._runtime_banner.retranslate()
+        self.global_form.retranslate()
+        self.user_detail_card.retranslate()
+        self._refresh_feedback()
+
+    def _refresh_feedback(self) -> None:
+        self._refresh_users()
+        self._show_current_issues()
+        self._refresh_status()
+
+    def _refresh_after_commit(self, language: RawValue = None) -> None:
+        if language is not None:
+            previous = lang.get_language()
+            self.language_committed.emit(language)
+            # The controller synchronously retranslates the entire window on a language change.
+            if lang.get_language() != previous:
+                return
+        self._refresh_feedback()
 
     def _apply_theme(self, *_args: object) -> None:
         handle_hover = "rgba(255, 255, 255, 0.14)" if isDarkTheme() else "rgba(0, 0, 0, 0.12)"
@@ -188,7 +212,7 @@ class ConfigEditorWidget(QWidget):
                 self._load_errors.pop(section, None)
             else:
                 path = self.global_file if section == "global" else self.users_file
-                self._load_errors[section] = tr("config.load.read_failed", path=path)
+                self._load_errors[section] = tr_lazy("config.load.read_failed", path=str(path))
         if "global" in loaded:
             self.global_form.bind(self.session.globals)
         self._issue_tracker.replace_sections(loaded, loader.issues)
@@ -199,9 +223,8 @@ class ConfigEditorWidget(QWidget):
         self.user_detail_card.setEnabled(users_enabled)
         self._sidebar.set_sections_enabled(globals_enabled=globals_enabled, users_enabled=users_enabled)
         if not loader.startup and "users" not in loaded:
-            self._refresh_users()
-            self._show_current_issues()
-            self._refresh_status()
+            language = self.session.globals[("language",)] if "global" in loaded and not loader.issues else None
+            self._refresh_after_commit(language)
         elif self.session.selected_key is not None and users_enabled:
             self.select_user(self.session.selected_key)
         else:
@@ -345,7 +368,7 @@ class ConfigEditorWidget(QWidget):
             status = base_status
             status_group = base_status
         self._header.set_status(status, status_group)
-        messages = list(self._load_errors.values())
+        messages = [error.resolve() for error in self._load_errors.values()]
         if self.issues:
             messages.append(tr("config.errors.count", count=len(self.issues)))
             messages.extend(self._issue_tracker.general_messages())
@@ -387,14 +410,14 @@ class ConfigEditorWidget(QWidget):
     ) -> None:
         request = SaveRequest.resolve(self.session, scope, runtime_active=self._runtime_active)
         message = (
-            tr("config.save.busy")
+            tr_lazy("config.save.busy")
             if self.is_saving
             else next((self._load_errors[key] for key in request.check if key in self._load_errors), None)
         )
         if message:
             result = SaveResult((ValidationIssue(None, (), message),))
             if show_message:
-                InfoBar.error(tr("config.save.failed.title"), message, **self.infobar_options(duration=-1))
+                InfoBar.error(tr("config.save.failed.title"), message.resolve(), **self.infobar_options(duration=-1))
             self.save_finished.emit(result)
             if callback:
                 callback(result)
@@ -421,7 +444,7 @@ class ConfigEditorWidget(QWidget):
         if thread is None:
             return
         thread.wait()
-        result = thread.result or SaveResult((ValidationIssue(None, (), tr("config.save.unexpected_failure")),))
+        result = thread.result or SaveResult((ValidationIssue(None, (), tr_lazy("config.save.unexpected_failure")),))
         self._thread = None
         thread.deleteLater()
         callback, self._callback = self._callback, None
@@ -435,9 +458,8 @@ class ConfigEditorWidget(QWidget):
                 self.user_detail_card.bind(self.session.get_user(self.session.selected_key).fields)
         self._sync_committed_credentials_if_ready()
         self._issue_tracker.replace_sections(thread.request.check, result.issues)
-        self._refresh_users()
-        self._show_current_issues()
-        self._refresh_status()
+        language = thread.snapshot.globals[("language",)] if "global" in result.saved_scopes else None
+        self._refresh_after_commit(language)
         if "global" in result.saved_scopes:
             self.global_config_saved.emit()
         if result.saved_scopes:
@@ -454,12 +476,6 @@ class ConfigEditorWidget(QWidget):
                     tr("config.save.success.content", path=", ".join(paths)),
                     **self.infobar_options(),
                 )
-                if "global" in result.saved_scopes and self.session.globals[("language",)] != lang.get_language():
-                    InfoBar.info(
-                        tr("config.language.change_pending.title"),
-                        tr("config.language.change_pending.content"),
-                        **self.infobar_options(),
-                    )
         elif self._show_save_message:
             first = result.issues[0]
             detail = tr("config.errors.count", count=len(result.issues)) if first.path else first.message
