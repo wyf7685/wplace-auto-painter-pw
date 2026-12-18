@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 from qfluentwidgets import InfoBar, Theme, qconfig, setTheme
 
 import app.config as config_module
-import app.gui.config.editor as editor_module
+import app.gui.config.editor.widget as editor_module
 from app.config import GlobalConfig, UsersConfig
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.persistence import SaveResult

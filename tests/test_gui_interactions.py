@@ -13,7 +13,7 @@ from PySide6.QtGui import QIcon, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
 
-import app.gui.config.editor as editor_module
+import app.gui.config.editor.widget as editor_module
 import app.gui.runtime as runtime_module
 from app.gui.config.area_editor_dialog import AreaEditorDialog
 from app.gui.main_window import MainWindow

@@ -14,9 +14,9 @@ from PySide6.QtCore import QEvent, QEventLoop, QRect, Qt, QTimer
 from PySide6.QtGui import QFocusEvent, QFont, QImage, QPainter
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog
-from qfluentwidgets import BodyLabel, ComboBox, LineEdit, MessageBoxBase, Theme, qconfig, setTheme
+from qfluentwidgets import BodyLabel, ComboBox, InfoBar, LineEdit, MessageBoxBase, Theme, qconfig, setTheme
 
-import app.gui.config.editor as editor_module
+import app.gui.config.editor.workers as editor_workers_module
 import app.gui.config.feedback as feedback_module
 from app.config import UsersConfig
 from app.const import assets
@@ -26,7 +26,7 @@ from app.gui.config.feedback import ErrorCheckBox
 from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, FieldGroup
 from app.gui.config.form import ConfigForm
 from app.gui.config.help_hint import HelpHintButton
-from app.gui.config.persistence import SaveResult
+from app.gui.config.persistence import SaveRequest, SaveResult
 from app.gui.config.session import SaveSnapshot
 from app.gui.config.template_preview import TemplatePreview
 from app.gui.dialogs import ConfirmDialog
@@ -134,7 +134,7 @@ def test_initial_validation_and_scoped_reload(
         editor.show()
         app.processEvents()
         assert not editor.has_unsaved_changes()
-        assert {(issue.user_key, issue.path) for issue in editor._issues} == {
+        assert {(issue.user_key, issue.path) for issue in editor.issues} == {
             (None, ("proxy",)),
             ("user-1", ("min_paint_charges",)),
         }
@@ -146,7 +146,7 @@ def test_initial_validation_and_scoped_reload(
         editor.global_file.write_text("{}", encoding="utf-8")
         editor.reload_from_disk("global")
         editor.finish_pending_save()
-        assert [issue.path for issue in editor._issues] == [("min_paint_charges",)]
+        assert [issue.path for issue in editor.issues] == [("min_paint_charges",)]
         assert editor.error_button.text() == tr("config.errors.locate")
         document["users"][0]["min_paint_charges"] = 30
         editor.users_file.write_text(json.dumps(document), encoding="utf-8")
@@ -180,10 +180,10 @@ def test_proxy_focus_out_and_save_share_feedback(config_editor: tuple[QApplicati
     assert control.isError()
     assert editor.global_button.toolTip() == tr("config.errors.count", count=1)
     assert editor.status_label.text() == tr("config.status.modified_invalid")
-    before = editor._issues
+    before = editor.issues
     editor.request_save(scope="global", show_message=False)
     editor.finish_pending_save()
-    assert editor._issues == before
+    assert editor.issues == before
     control.setText("localhost:99999")
     assert not control.isError()
     assert not editor.error_button.isVisible()
@@ -208,15 +208,15 @@ def test_blur_only_refreshes_related_constraints(config_editor: tuple[QApplicati
 
     blur("selected_area", "1,2,")
     blur("max_paint_charges", "12")
-    assert [issue.path for issue in editor._issues] == [("selected_area",), ("max_paint_charges",)]
+    assert [issue.path for issue in editor.issues] == [("selected_area",), ("max_paint_charges",)]
     blur("min_paint_charges", "10")
-    assert [issue.path for issue in editor._issues] == [("selected_area",)]
+    assert [issue.path for issue in editor.issues] == [("selected_area",)]
     second = editor.session.add_user()
     editor.select_user(second.key)
     blur("identifier", "user-1")
-    assert {issue.user_key for issue in editor._issues if issue.path == ("identifier",)} == {"user-1", second.key}
+    assert {issue.user_key for issue in editor.issues if issue.path == ("identifier",)} == {"user-1", second.key}
     blur("identifier", "unique")
-    assert [issue.path for issue in editor._issues] == [("selected_area",)]
+    assert [issue.path for issue in editor.issues] == [("selected_area",)]
     assert not form._errors[("selected_area",)].isVisible()
     editor.error_button.click()
     assert form.value(("selected_area",)) == "1,2,"
@@ -234,14 +234,14 @@ def test_purchase_blur_preserves_invalid_sibling(
     purchase.retain.setText("-1")
     QApplication.sendEvent(purchase.target, QFocusEvent(QEvent.Type.FocusOut))
     QApplication.sendEvent(purchase.retain, QFocusEvent(QEvent.Type.FocusOut))
-    assert [issue.path for issue in editor._issues] == [
+    assert [issue.path for issue in editor.issues] == [
         ("auto_purchase", "target_max"),
         ("auto_purchase", "retain_droplets"),
     ]
-    before = editor._issues
+    before = editor.issues
     assert _save(editor).issues == before
     purchase.mode.setCurrentIndex(2)
-    assert [issue.path for issue in editor._issues] == [("auto_purchase", "retain_droplets")]
+    assert [issue.path for issue in editor.issues] == [("auto_purchase", "retain_droplets")]
     assert purchase.target.text() == "bad"
 
 
@@ -279,13 +279,13 @@ def test_template_change_only_clears_overlap_error(
     image.fill(Qt.GlobalColor.blue)
     assert image.save(str(larger))
     form.set_value(("_template_source",), str(larger))
-    assert [issue.path for issue in editor._issues] == [("min_paint_charges",)]
+    assert [issue.path for issue in editor.issues] == [("min_paint_charges",)]
     form.set_value(("min_paint_charges",), "30")
     assert _save(editor).success
     form.set_value(("selected_area",), "bad")
     assert not _save(editor).success
     form.set_value(("_template_source",), str(original))
-    assert [issue.path for issue in editor._issues] == [("selected_area",)]
+    assert [issue.path for issue in editor.issues] == [("selected_area",)]
 
 
 def test_boolean_repair_clears_control_warning(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
@@ -307,7 +307,7 @@ def test_boolean_repair_clears_control_warning(config_editor: tuple[QApplication
     control.click()
     assert not control.text()
     assert not control.is_error()
-    assert not editor._issues
+    assert not editor.issues
 
 
 @pytest.mark.parametrize("accept", [False, True])
@@ -559,7 +559,7 @@ def test_purchase_parameters_focus_invalid_child_then_save_zero(
     assert not editor.users_file.exists()
 
     control.setText("0")
-    assert not editor._issues
+    assert not editor.issues
     assert _save(editor).success
     payload = json.loads(editor.users_file.read_text(encoding="utf-8"))
     saved = payload["users"][0]["auto_purchase"]
@@ -678,7 +678,7 @@ def test_next_purchase_error_focuses_each_invalid_parameter(
     assert purchase.retain.text() == "-2"
 
     purchase.target.setText("0")
-    assert editor._issues == (result.issues[1],)
+    assert editor.issues == (result.issues[1],)
     assert not purchase.target.isError()
     assert purchase.retain.isError()
     assert editor.error_button.isVisible()
@@ -751,7 +751,7 @@ def test_charge_errors_focus_field_and_allow_corrected_save(
     assert not editor.users_file.exists()
 
     control.setText(valid)
-    assert not editor._issues
+    assert not editor.issues
     assert _save(editor).success
     assert not editor.has_unsaved_changes()
 
@@ -811,8 +811,8 @@ def test_identifier_conflicts_refresh_related_users_without_discarding_other_err
     app.processEvents()
 
     expected_conflicts = set(keys[1:]) if count > 2 else set()
-    assert {issue.user_key for issue in editor._issues if issue.user_key in keys} == expected_conflicts
-    assert tuple(issue for issue in editor._issues if issue.user_key == other.key) == other_issues
+    assert {issue.user_key for issue in editor.issues if issue.user_key in keys} == expected_conflicts
+    assert tuple(issue for issue in editor.issues if issue.user_key == other.key) == other_issues
     for index, user in enumerate(editor.session.users):
         item = editor.users_list.item(index)
         assert bool(item.data(Qt.ItemDataRole.UserRole)) == (user.key in expected_conflicts or user.key == other.key)
@@ -830,7 +830,7 @@ def test_identifier_conflicts_refresh_related_users_without_discarding_other_err
     if expected_conflicts:
         editor.select_user(keys[1])
         editor.user_detail_card.set_value(("identifier",), "second-name")
-    assert not editor._issues
+    assert not editor.issues
     assert not editor.error_summary.isVisible()
     assert _save(editor).success
     assert not editor.has_unsaved_changes()
@@ -867,7 +867,7 @@ def test_corrupt_config_is_read_only_until_reload(
     assert finished[0].error == tr("config.load.read_failed", path=editor.users_file)
     assert callbacks == (finished if with_callback else [])
     assert not editor.is_saving
-    bars = editor.findChildren(editor_module.InfoBar)
+    bars = editor.findChildren(InfoBar)
     assert bool(bars) is show_message
     if show_message:
         assert bars[-1].duration < 0
@@ -887,7 +887,7 @@ def test_save_summarizes_errors_and_keeps_detail_on_focused_field(
     app.processEvents()
     assert not result.success
     assert result.issues[0].path == ("selected_area",)
-    bars = editor.findChildren(editor_module.InfoBar)
+    bars = editor.findChildren(InfoBar)
     assert bars
     assert bars[-1].duration > 0
     assert bars[-1].contentLabel.text() == tr("config.errors.count", count=1)
@@ -950,7 +950,7 @@ def test_save_keeps_event_loop_responsive_and_rejects_duplicate_request(
     _, editor = config_editor
     _valid_user(editor, tmp_path)
     entered, release = threading.Event(), threading.Event()
-    real_save = editor_module.save_session
+    real_save = editor_workers_module.save_session
 
     def held_save(
         session: SaveSnapshot,
@@ -958,7 +958,7 @@ def test_save_keeps_event_loop_responsive_and_rejects_duplicate_request(
         global_file: Path,
         users_file: Path,
         templates_dir: Path,
-        request: editor_module.SaveRequest,
+        request: SaveRequest,
     ) -> SaveResult:
         entered.set()
         assert release.wait(5)
@@ -966,7 +966,7 @@ def test_save_keeps_event_loop_responsive_and_rejects_duplicate_request(
             session, global_file=global_file, users_file=users_file, templates_dir=templates_dir, request=request
         )
 
-    monkeypatch.setattr(editor_module, "save_session", held_save)
+    monkeypatch.setattr(editor_workers_module, "save_session", held_save)
     results: list[SaveResult] = []
     ticks: list[bool] = []
     finished: list[SaveResult] = []
@@ -992,7 +992,7 @@ def test_save_keeps_event_loop_responsive_and_rejects_duplicate_request(
         assert not editor.reload_global_button.isEnabled()
         assert not editor.reload_users_button.isEnabled()
         assert not editor.editing_host.isEnabled()
-        assert bool(editor.findChildren(editor_module.InfoBar)) is show_message
+        assert bool(editor.findChildren(InfoBar)) is show_message
         assert not results
     finally:
         release.set()
@@ -1265,15 +1265,15 @@ def test_config_editor_preserves_label_styles_across_theme_switches(
         editor.set_runtime_active(True)
         setTheme(Theme.DARK)
         app.processEvents()
-        assert "#ff9ca3af" in editor._users_section_label.styleSheet().lower()
-        assert editor._users_section_label.font().weight() == QFont.Weight.DemiBold
+        assert "#ff9ca3af" in editor._sidebar.users_section_label.styleSheet().lower()
+        assert editor._sidebar.users_section_label.font().weight() == QFont.Weight.DemiBold
         assert "#ffd1d5db" in editor.status_label.styleSheet().lower()
         assert editor.status_label.font().weight() == QFont.Weight.DemiBold
         assert "#fffde68a" in editor._runtime_banner.label.styleSheet().lower()
 
         setTheme(Theme.LIGHT)
         app.processEvents()
-        assert "#ff6b7280" in editor._users_section_label.styleSheet().lower()
+        assert "#ff6b7280" in editor._sidebar.users_section_label.styleSheet().lower()
         assert "#ff4b5563" in editor.status_label.styleSheet().lower()
         assert "#ff78350f" in editor._runtime_banner.label.styleSheet().lower()
     finally:

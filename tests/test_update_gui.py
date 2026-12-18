@@ -11,7 +11,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
 import app.config as config_module
-import app.gui.config.editor as editor_module
+import app.gui.config.editor.widget as editor_module
 import app.gui.update.controller as update_module
 import app.gui.update.coordinator as controller_module
 import app.update.service as service_module
