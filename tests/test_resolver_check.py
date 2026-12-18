@@ -46,19 +46,19 @@ async def resolve_js():
         raise OSError("chunk download failed")
     if scenario == "grouped-failure":
         from app.exception import ResolveTemporarilyUnavailable
-        from app.wplace import resolver
+        from app.wplace.resolver import service
         hidden = chunks.parent / "nodes"
         hidden.mkdir()
         hidden.joinpath("outside.js").write_bytes(b"not a download")
         Path.is_junction = lambda path: path == hidden
-        async def download():
+        async def fetch():
             try:
                 raise OSError("upstream disconnected")
             except OSError as cause:
                 blocked = ResolveTemporarilyUnavailable("nodes/blocked.js", status=429, retry_at=200)
                 blocked.__cause__ = cause
                 raise ExceptionGroup("workers", [ExceptionGroup("nested", [blocked]), ValueError("bad chunk")])
-        resolver.ChunkDownloader.download = staticmethod(download)
+        service._fetch_resolved_js = fetch
         return await real_resolve_js()
     from app.wplace.script_data import ModuleReference, ResolvedJs, ScriptModules
     return ResolvedJs(

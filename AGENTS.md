@@ -60,12 +60,12 @@ uv run poe release package --bundle-dir dist/wplace-auto-painter --platform wind
 - 原子认领颜色，冲突跳过，`finally` 释放。保留选区回退；绘制或购买成功后清除用户信息缓存。受阻时禁止忙等。
 - 异常组取最晚的单调 `RetryableError.retry_at`，先关闭上下文再等待。可恢复错误不计失败；`PaintFinished` 优先于重试，其他 `ShouldQuit` 继续传播。
 - `paint_input_mode` 同步 GUI、分发、翻译与测试。回溯只重复移动，计费与提交只算原始目标。购买在浏览器上下文内发起，不显式设置 `Content-Type`。
-- 保持 `app/wplace/script_data.py`、`scripts/paint_btn.ts` 与 `WplacePage` 消息一致。页面等待绘制入口，面板打开后等待提交桥；每个 payload 只提交一次，以 `submit-success` 判定批次完成。修改脚本后运行 `uv run poe build-paint-script`，同步提交 `app/assets/js/paint_btn.js`。`uv run poe check` 包含脚本类型检查和编译。
+- 保持 `app/wplace/script_data.py`、`scripts/paint_btn.ts`、`app/wplace/resolver/browser.py` 接口校验与 `WplacePage` 消息一致。页面等待绘制入口，面板打开后等待提交桥；每个 payload 只提交一次，以 `submit-success` 判定批次完成。修改脚本后运行 `uv run poe build-paint-script`，同步提交 `app/assets/js/paint_btn.js`。`uv run poe check` 包含脚本类型检查和编译。
 
 ## Resolver 与缓存
 
 - 不依赖压缩符号名。`resolve_js()` 按 painter、worker、season 顺序返回模块引用及最新数字补丁版本，站点脚本执行前同步写入两个补丁版本标记。
-- 依赖图抓取与读取限时 30 s，超时先关闭上下文。解析失败或空图抛 `ResolveFailed`；传输与 HTTP 失败共享冷却元数据，不缓存异常。冷却期跳过发现和下载，到期并发只刷新一次。
+- 依赖图抓取与模块契约校验复用同一匿名发现页，各限时 30 s，超时先关闭上下文。校验仅动态导入并检查类型，不调用站点函数；解析、源块缺失、导出或类型不符抛 `ResolveFailed`，导入、传输与 HTTP 失败共享冷却元数据，不缓存异常。冷却期跳过发现、下载与校验，到期并发只刷新一次。
 - 分块遇 401/403/429 或 `Retry-After` 立即延期，支持秒数及带时区的 HTTP 日期。普通失败延迟 1 s 重新入队，最多重试 3 次，不阻塞就绪任务。耗尽后网络错误保留末次原因并延期，其他错误传播。取消不重试、不退避。
 - 已完成的 ETag 写入用 shield；元数据失败记录 traceback，不改变下载或取消结果。按发现的块名分别清理元数据和过期脚本，禁止用 ETag key 拼接删除路径。
 
