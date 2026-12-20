@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QApplication, QSplitter, QStackedWidget, QVBoxLayo
 from qfluentwidgets import InfoBar, InfoBarPosition, isDarkTheme, qconfig
 
 from app.const import GLOBAL_CONFIG_FILE, TEMPLATES_DIR, USERS_CONFIG_FILE
-from app.i18n import lang, tr
+from app.i18n import tr
 from app.schemas.fields import FieldPath, RawValue
 
 from ...dialogs import ConfirmDialog
@@ -31,9 +31,8 @@ from .workers import ConfigLoadThread
 class ConfigEditorWidget(QWidget):
     """Own one editing session and its background load/save operations."""
 
-    config_saved = Signal()
-    global_config_saved = Signal()
-    language_committed = Signal(str)
+    global_config_saved = Signal(str)
+    global_config_reloaded = Signal(str)
     save_finished = Signal(object)
 
     def __init__(
@@ -142,15 +141,6 @@ class ConfigEditorWidget(QWidget):
         self._show_current_issues()
         self._refresh_status()
 
-    def _refresh_after_commit(self, language: RawValue = None) -> None:
-        if language is not None:
-            previous = lang.get_language()
-            self.language_committed.emit(language)
-            # The controller synchronously retranslates the entire window on a language change.
-            if lang.get_language() != previous:
-                return
-        self._refresh_feedback()
-
     def _apply_theme(self, *_args: object) -> None:
         handle_hover = "rgba(255, 255, 255, 0.14)" if isDarkTheme() else "rgba(0, 0, 0, 0.12)"
         self.editing_host.setStyleSheet(
@@ -200,8 +190,9 @@ class ConfigEditorWidget(QWidget):
         self.user_detail_card.setEnabled(users_enabled)
         self._sidebar.set_sections_enabled(globals_enabled=globals_enabled, users_enabled=users_enabled)
         if not loader.startup and "users" not in loaded:
-            language = self.session.globals[("language",)] if "global" in loaded and not loader.issues else None
-            self._refresh_after_commit(language)
+            self._refresh_feedback()
+            if "global" in loaded and not loader.issues:
+                self.global_config_reloaded.emit(self.session.globals[("language",)])
         elif self.session.selected_key is not None and users_enabled:
             self.select_user(self.session.selected_key)
         else:
@@ -398,11 +389,9 @@ class ConfigEditorWidget(QWidget):
         if "users" in result.saved_scopes and self.session.selected_key is not None:
             self.user_detail_card.bind(self.session.get_user(self.session.selected_key).fields)
         self._issue_tracker.replace_sections(request.check, result.issues)
-        self._refresh_after_commit(language)
+        self._refresh_feedback()
         if "global" in result.saved_scopes:
-            self.global_config_saved.emit()
-        if result.saved_scopes:
-            self.config_saved.emit()
+            self.global_config_saved.emit(language)
         if result.success:
             if show_message and result.saved_scopes:
                 paths = [

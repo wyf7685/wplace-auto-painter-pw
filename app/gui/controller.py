@@ -65,8 +65,8 @@ class Controller:
             gui_state,
             on_persist_state=on_persist_state,
         )
-        self.window.config_editor.config_saved.connect(self._sync_auto_update_checks)
-        self.window.config_editor.global_config_saved.connect(self._sync_theme)
+        self.window.config_editor.global_config_saved.connect(self._apply_saved_preferences)
+        self.window.config_editor.global_config_reloaded.connect(self._sync_language)
         self.window.set_close_to_tray(tray_available)
         self.window.hidden_to_tray.connect(self._show_tray_hint)
         bridge.connect_receiver(self.window.append_log)
@@ -82,7 +82,10 @@ class Controller:
             on_exit=lambda: self.actions.exit("tray"),
         )
 
-        self.window.config_editor.language_committed.connect(self._sync_language)
+    def _apply_saved_preferences(self, language: str) -> None:
+        self._sync_language(language)
+        apply_configured_theme()
+        self._scheduler.sync(self._auto_update_check_enabled())
 
     def _sync_language(self, language: str) -> None:
         if language != lang.get_language():
@@ -90,7 +93,7 @@ class Controller:
             retranslate_all(self.window, self.tray)
 
     def start(self) -> None:
-        self._sync_theme()
+        apply_configured_theme()
         if self._tray_available:
             self.tray.show()
         self.window.show_main_window()
@@ -119,13 +122,6 @@ class Controller:
                 GLOBAL_CONFIG_FILE,
             )
             return False
-
-    def _sync_auto_update_checks(self) -> None:
-        self._scheduler.sync(self._auto_update_check_enabled())
-
-    @staticmethod
-    def _sync_theme() -> None:
-        apply_configured_theme()
 
     @staticmethod
     def _desktop_notifications_enabled() -> bool:
