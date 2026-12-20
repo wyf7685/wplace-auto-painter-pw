@@ -14,6 +14,8 @@ lazy from .model import UpdateSnapshot, is_intermediate
 class NotificationView(Protocol):
     @property
     def can_show_notification(self) -> bool: ...
+    @property
+    def has_open_available_notes_dialog(self) -> bool: ...
     def window(self) -> QWidget: ...
 
 
@@ -59,6 +61,9 @@ class UpdateNotifications:
         if snapshot.state != "available" or not version:
             self._pending_version = None
             self._close_banner()
+            return
+        if self._view.has_open_available_notes_dialog:
+            self.mark_viewed(version)
             return
         if version in {self._notified_version, self._pending_version, dismissed}:
             return

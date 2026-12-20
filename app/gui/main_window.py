@@ -8,8 +8,6 @@ lazy from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 lazy from qfluentwidgets import (
     DotInfoBadge,
     FluentIcon,
-    InfoBar,
-    InfoBarPosition,
     NavigationDisplayMode,
     NavigationItemPosition,
 )
@@ -69,7 +67,6 @@ class MainWindow(FluentWindow):
         self._update_state = UpdateSnapshot("idle")
         self._update_progress: tuple[int, int] | None = None
         self._dismissed_version: str | None = None
-        self._notified_version = ""
 
         self.setWindowTitle(tr("main.window_title", app_name=APP_NAME))
         self.setWindowIcon(icon)
@@ -236,21 +233,6 @@ class MainWindow(FluentWindow):
             progress=self._update_progress,
         )
 
-    def _maybe_show_fallback_update_bar(self, version: str, latest_version: str) -> None:
-        target = latest_version or version
-        dismissed = bool(version) and self._dismissed_version == version
-        if target == self._notified_version or dismissed:
-            return
-        self._notified_version = target
-        if self._on_show_release_notes is None and self.isVisible() and not self.isMinimized():
-            InfoBar.info(
-                tr("update.title"),
-                tr("update.state.available", version=target),
-                position=InfoBarPosition.TOP,
-                duration=3000,
-                parent=self,
-            )
-
     def set_dismissed_version(self, version: str | None) -> None:
         self._dismissed_version = version
         self.release_notes.set_dismissed_version(version)
@@ -267,13 +249,8 @@ class MainWindow(FluentWindow):
             self._about_content.set_update_state(snapshot)
         self.release_notes.set_update_state(snapshot)
 
-        if state == "available":
-            self._maybe_show_fallback_update_bar(snapshot.version, snapshot.latest_version)
+        if state != "checking":
             self._sync_update_badge()
-        elif state in {"downloading", "ready"}:
-            self._sync_update_badge()
-        elif state != "checking":
-            self._update_badge.hide()
 
     @Slot(int, int)
     def set_update_progress(self, downloaded: int, total: int) -> None:
