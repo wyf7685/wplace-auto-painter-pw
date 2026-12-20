@@ -2,10 +2,17 @@ from collections.abc import Callable
 from typing import LiteralString, override
 
 from PySide6.QtCore import Signal, Slot
-lazy from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
+lazy from PySide6.QtCore import QAbstractAnimation, QEvent, QPoint, Qt, QTimer
 lazy from PySide6.QtGui import QCloseEvent, QIcon
 lazy from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
-lazy from qfluentwidgets import DotInfoBadge, FluentIcon, InfoBar, InfoBarPosition, NavigationItemPosition
+lazy from qfluentwidgets import (
+    DotInfoBadge,
+    FluentIcon,
+    InfoBar,
+    InfoBarPosition,
+    NavigationDisplayMode,
+    NavigationItemPosition,
+)
 lazy from qfluentwidgets.components.navigation.navigation_widget import NavigationTreeWidget
 
 lazy from app.const import APP_NAME
@@ -66,7 +73,6 @@ class MainWindow(FluentWindow):
         self.setWindowTitle(tr("main.window_title", app_name=APP_NAME))
         self.setWindowIcon(icon)
         self.resize(1160, 760)
-        self.navigationInterface.setExpandWidth(120)
         self.navigationInterface.setReturnButtonVisible(False)
 
         self.config_editor = ConfigEditorWidget()
@@ -85,6 +91,8 @@ class MainWindow(FluentWindow):
                 ("main.nav.about", self.about_page, FluentIcon.INFO, NavigationItemPosition.BOTTOM),
             )
         }
+        self._adjust_nav_expand_width()
+
         self._update_badge: DotInfoBadge = DotInfoBadge.error(
             parent=self._navigation_items["main.nav.about"].itemWidget
         )
@@ -95,12 +103,35 @@ class MainWindow(FluentWindow):
         self._update_badge.hide()
         self.switchTo(self.config_page)
 
+    def _adjust_nav_expand_width(self) -> None:
+        max_width = max(item.fontMetrics().horizontalAdvance(item.text()) for item in self._navigation_items.values())
+        width = max_width + 80
+        self.navigationInterface.setExpandWidth(width)
+        panel = self.navigationInterface.panel
+        if panel.displayMode not in (NavigationDisplayMode.EXPAND, NavigationDisplayMode.MENU):
+            return
+
+        # setExpandWidth only updates the sizes used on the next expansion.
+        for item in self._navigation_items.values():
+            item.setFixedWidth(item.EXPAND_WIDTH)
+            item.itemWidget.setFixedWidth(item.EXPAND_WIDTH)
+
+        animation = panel.expandAni
+        if animation.state() == QAbstractAnimation.State.Running:
+            if animation.property("expand"):
+                target = animation.endValue()
+                target.setWidth(width)
+                animation.setEndValue(target)
+        else:
+            panel.resize(width, panel.height())
+
     def retranslate(self) -> None:
         self.setWindowTitle(tr("main.window_title", app_name=APP_NAME))
         for key, item in self._navigation_items.items():
             text = tr(key)
             item.setText(text)
             item.setToolTip(text)
+        self._adjust_nav_expand_width()
         for row in self._tool_rows:
             row.retranslate()
         self.config_editor.retranslate()
