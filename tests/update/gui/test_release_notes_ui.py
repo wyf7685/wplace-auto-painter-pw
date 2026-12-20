@@ -4,10 +4,10 @@ from PySide6.QtGui import QIcon
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
-from app.gui.main_window import MainWindow
 from app.gui.release_notes.browser import StyledMarkdownBrowser, is_safe_https_url
 from app.gui.release_notes.dialog import ReleaseNotesDialog
 from app.gui.release_notes.parsing import extract_release_summary, parse_release_sections, preprocess_release_markdown
+from app.gui.shell import MainWindow
 from app.gui.update.model import UpdateSnapshot
 
 

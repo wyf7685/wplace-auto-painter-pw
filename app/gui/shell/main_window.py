@@ -16,16 +16,16 @@ lazy from qfluentwidgets.components.navigation.navigation_widget import Navigati
 lazy from app.const import APP_NAME
 lazy from app.i18n import tr
 
-from ._frameless import FluentWindow
+from .._frameless import FluentWindow
+lazy from ..config import ConfigEditorWidget
+lazy from ..logging import AnsiLogViewer, LogEntry
+lazy from ..release_notes import ReleaseNotesDialog, ReleaseNotesHost
+lazy from ..retranslation import retranslate_all
+lazy from ..runtime import RuntimeState, runtime_active
+lazy from ..state import MainWindowState
+lazy from ..update import UpdateSnapshot
 lazy from .about_page import AboutPage
-lazy from .config import ConfigEditorWidget
-lazy from .logging import AnsiLogViewer, LogEntry
-lazy from .release_notes import ReleaseNotesDialog, ReleaseNotesHost
-lazy from .retranslation import retranslate_all
-lazy from .runtime import RuntimeState, runtime_active
-lazy from .state import MainWindowState
 lazy from .tool_row import ToolRowWidget
-lazy from .update import UpdateSnapshot
 
 
 class MainWindow(FluentWindow):

@@ -4,9 +4,8 @@ from PySide6.QtGui import QIcon
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
-from app.gui.about_page import AboutPage
-from app.gui.main_window import MainWindow
 from app.gui.release_notes.dialog import ReleaseNotesDialog
+from app.gui.shell import AboutPage, MainWindow
 from app.gui.update.model import UpdateSnapshot, UpdateState
 from app.i18n import lang, tr
 

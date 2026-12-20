@@ -23,8 +23,8 @@ lazy from app.const import APP_NAME, REPOSITORY_RELEASES_URL, REPOSITORY_URL
 lazy from app.i18n import tr, tr_lazy
 lazy from app.version import get_commit_hash, get_version_display
 
-lazy from .release_notes import StyledMarkdownBrowser
-lazy from .update import (
+lazy from ..release_notes import StyledMarkdownBrowser
+lazy from ..update import (
     ACTIONABLE_UPDATE_STATES,
     UPDATE_BUTTON_ACTION_MAP,
     UpdateSnapshot,

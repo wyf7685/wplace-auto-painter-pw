@@ -21,7 +21,7 @@ lazy from qfluentwidgets import (
 lazy from app.i18n import tr
 lazy from app.log import logger
 
-lazy from .runtime import RuntimeState, can_stop, runtime_active
+lazy from ..runtime import RuntimeState, can_stop, runtime_active
 
 _STATE_PALETTES: dict[str, tuple[tuple[str, str, str], tuple[str, str, str]]] = {
     # state: ((light_dot, light_fg, light_bg), (dark_dot, dark_fg, dark_bg))
