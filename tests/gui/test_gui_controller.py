@@ -145,6 +145,31 @@ def _configure(editor: ConfigEditorWidget, tmp_path: Path) -> None:
     editor.user_detail_card.set_value(("_template_source",), str(source))
 
 
+@pytest.mark.parametrize("terminal", ["stopped", "error"])
+def test_cancel_reload_after_runtime_ends_restores_actions(controller: Controller, terminal: str) -> None:
+    editor = controller.window.config_editor
+    editor.select_globals()
+    controller.runtime.state_changed.emit("running")
+    editor.global_form.set_value(("check_update",), False)
+
+    def stop_and_cancel() -> None:
+        dialog = QApplication.activeModalWidget()
+        assert isinstance(dialog, ConfirmDialog)
+        controller.runtime.state_changed.emit(terminal)
+        dialog.no_button.click()
+
+    QTimer.singleShot(0, stop_and_cancel)
+    editor.reload_global_button.click()
+    assert not editor.is_busy
+    assert editor.global_form.value(("check_update",)) is False
+    assert editor.session.has_global_changes()
+    assert editor.status_label.text() == tr("config.status.modified")
+    assert editor.save_global_button.isEnabled()
+    assert editor.reload_global_button.isEnabled()
+    assert editor.save_users_button.isEnabled()
+    assert editor.reload_users_button.isEnabled()
+
+
 def test_reload_confirmation_blocks_tray_actions(controller: Controller, exits: list[str]) -> None:
     editor = controller.window.config_editor
     editor.global_form.set_value(("check_update",), False)
@@ -286,6 +311,24 @@ def test_live_language_preserves_active_window_and_invalid_draft(controller: Con
         assert not viewer._auto_scroll.isChecked()
         assert viewer._text.toPlainText() == "original log"
         assert window._about_content is None
+
+
+@pytest.mark.parametrize("reload", [True, False])
+def test_language_change_avoids_rebuilding_users_in_old_language(controller: Controller, reload: bool) -> None:
+    editor = controller.window.config_editor
+    resets: list[str] = []
+    editor.users_list.model().modelReset.connect(lambda: resets.append(lang.get_language()))
+    if reload:
+        editor.global_file.write_text('{"language":"en_US"}', encoding="utf-8")
+        editor.reload_from_disk("global")
+    else:
+        editor.global_form.set_value(("language",), "en_US")
+        editor.request_save(scope="global", show_message=False)
+    editor.finish_pending_operations()
+    assert lang.get_language() == "en_US"
+    assert len(resets) <= 1
+    assert "zh_CN" not in resets
+    assert editor.users_list.currentRow() == 0
 
 
 def test_language_follows_valid_global_reload(controller: Controller) -> None:

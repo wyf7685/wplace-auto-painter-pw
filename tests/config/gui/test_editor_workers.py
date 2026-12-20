@@ -155,16 +155,8 @@ def test_corrupt_config_is_read_only_until_reload(
     assert editor.editing_host.isEnabled()
 
 
-@pytest.mark.parametrize(("show_message", "with_callback"), [(False, True), (True, False)])
-def test_save_keeps_event_loop_responsive_and_rejects_duplicate_request(
-    config_editor: tuple[QApplication, ConfigEditorWidget],
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    show_message: bool,
-    with_callback: bool,
-) -> None:
-    _, editor = config_editor
-    fill_valid_user(editor, tmp_path)
+@pytest.fixture
+def held_save_events(monkeypatch: pytest.MonkeyPatch) -> tuple[threading.Event, threading.Event]:
     entered, release = threading.Event(), threading.Event()
     real_save = editor_workers_module.save_session
 
@@ -183,6 +175,20 @@ def test_save_keeps_event_loop_responsive_and_rejects_duplicate_request(
         )
 
     monkeypatch.setattr(editor_workers_module, "save_session", held_save)
+    return entered, release
+
+
+@pytest.mark.parametrize(("show_message", "with_callback"), [(False, True), (True, False)])
+def test_save_keeps_event_loop_responsive_and_rejects_duplicate_request(
+    config_editor: tuple[QApplication, ConfigEditorWidget],
+    held_save_events: tuple[threading.Event, threading.Event],
+    tmp_path: Path,
+    show_message: bool,
+    with_callback: bool,
+) -> None:
+    _, editor = config_editor
+    fill_valid_user(editor, tmp_path)
+    entered, release = held_save_events
     results: list[SaveResult] = []
     ticks: list[bool] = []
     finished: list[SaveResult] = []
@@ -216,6 +222,30 @@ def test_save_keeps_event_loop_responsive_and_rejects_duplicate_request(
     assert len(finished) == 2
     assert finished[1] == results[0]
     assert editor.editing_host.isEnabled()
+
+
+def test_queued_load_completion_does_not_drain_next_save(
+    config_editor: tuple[QApplication, ConfigEditorWidget], held_save_events: tuple[threading.Event, threading.Event]
+) -> None:
+    app, editor = config_editor
+    entered, release = held_save_events
+    editor.reload_from_disk("global")
+    editor.finish_pending_operations()
+    editor.global_form.set_value(("check_update",), False)
+    results: list[SaveResult] = []
+    try:
+        editor.request_save(results.append, scope="global", show_message=False)
+        assert entered.wait(5)
+        app.processEvents()
+        assert editor.is_busy
+        assert not editor.editing_host.isEnabled()
+        assert not results
+    finally:
+        release.set()
+        editor.finish_pending_operations()
+    app.processEvents()
+    assert [result.success for result in results] == [True]
+    assert not editor.session.has_global_changes()
 
 
 def test_migration_keeps_editor_responsive(

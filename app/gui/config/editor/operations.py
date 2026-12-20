@@ -39,8 +39,12 @@ class EditorOperations(QObject):
         self._show_message = True
 
     @property
+    def worker_active(self) -> bool:
+        return self._worker is not None
+
+    @property
     def busy(self) -> bool:
-        return self._closing or self._confirming or self._worker is not None
+        return self._closing or self._confirming or self.worker_active
 
     @property
     def closing(self) -> bool:

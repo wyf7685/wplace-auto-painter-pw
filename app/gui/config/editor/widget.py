@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QApplication, QSplitter, QStackedWidget, QVBoxLayo
 from qfluentwidgets import InfoBar, InfoBarPosition, isDarkTheme, qconfig
 
 from app.const import GLOBAL_CONFIG_FILE, TEMPLATES_DIR, USERS_CONFIG_FILE
-from app.i18n import tr
+from app.i18n import lang, tr
 from app.schemas.fields import FieldPath, RawValue
 
 from ...dialogs import ConfirmDialog
@@ -141,6 +141,13 @@ class ConfigEditorWidget(QWidget):
         self._show_current_issues()
         self._refresh_status()
 
+    def _refresh_after_global_change(self, notify: Callable[[RawValue], None], language: RawValue) -> None:
+        previous_language = lang.get_language()
+        notify(language)
+        # A synchronous retranslation already refreshed the list, errors and status.
+        if lang.get_language() == previous_language:
+            self._refresh_feedback()
+
     def _apply_theme(self, *_args: object) -> None:
         handle_hover = "rgba(255, 255, 255, 0.14)" if isDarkTheme() else "rgba(0, 0, 0, 0.12)"
         self.editing_host.setStyleSheet(
@@ -190,9 +197,10 @@ class ConfigEditorWidget(QWidget):
         self.user_detail_card.setEnabled(users_enabled)
         self._sidebar.set_sections_enabled(globals_enabled=globals_enabled, users_enabled=users_enabled)
         if not loader.startup and "users" not in loaded:
-            self._refresh_feedback()
             if "global" in loaded and not loader.issues:
-                self.global_config_reloaded.emit(self.session.globals[("language",)])
+                self._refresh_after_global_change(self.global_config_reloaded.emit, self.session.globals[("language",)])
+            else:
+                self._refresh_feedback()
         elif self.session.selected_key is not None and users_enabled:
             self.select_user(self.session.selected_key)
         else:
@@ -317,14 +325,16 @@ class ConfigEditorWidget(QWidget):
         self._sidebar.set_mutations_enabled(
             can_add=editable, can_remove=editable and self.session.selected_key is not None
         )
+        # A modal confirmation blocks competing requests but does not start a worker.
+        working = self._operations.worker_active
         self._header.set_actions_enabled(
-            saving=self.is_busy,
+            saving=working,
             global_locked="global" in self._operations.load_errors,
             users_locked="users" in self._operations.load_errors,
         )
-        base_status = "saving" if self.is_busy else "modified" if self.has_unsaved_changes() else "saved"
+        base_status = "saving" if working else "modified" if self.has_unsaved_changes() else "saved"
         field_count = self._issue_tracker.field_error_count()
-        if field_count and not self.is_busy:
+        if field_count and not working:
             status = base_status + "_invalid"
             status_group = "invalid"
         else:
@@ -339,7 +349,7 @@ class ConfigEditorWidget(QWidget):
         self._banner.setVisible(bool(messages))
         self.error_button.setText(tr("config.errors.next" if field_count > 1 else "config.errors.locate"))
         self.error_button.setVisible(field_count > 0)
-        self.error_button.setEnabled(not self.is_busy)
+        self.error_button.setEnabled(not working)
 
     def _show_current_issues(self) -> None:
         key = self.session.selected_key
@@ -389,9 +399,10 @@ class ConfigEditorWidget(QWidget):
         if "users" in result.saved_scopes and self.session.selected_key is not None:
             self.user_detail_card.bind(self.session.get_user(self.session.selected_key).fields)
         self._issue_tracker.replace_sections(request.check, result.issues)
-        self._refresh_feedback()
         if "global" in result.saved_scopes:
-            self.global_config_saved.emit(language)
+            self._refresh_after_global_change(self.global_config_saved.emit, language)
+        else:
+            self._refresh_feedback()
         if result.success:
             if show_message and result.saved_scopes:
                 paths = [

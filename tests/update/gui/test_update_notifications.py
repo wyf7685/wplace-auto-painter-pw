@@ -426,6 +426,41 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
         app.processEvents()
 
 
+def test_available_update_viewed_in_open_dialog_is_not_announced_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    app = QApplication.instance() or QApplication([])
+    _patch_controller_env(monkeypatch, tmp_path, version="0.3.1", check_update=False)
+    updater = GuiUpdateController()
+    controller = Controller(
+        gui_state=GUIState(),
+        icon=QIcon(),
+        bridge=LogBridge(),
+        runtime=TaskRuntime(),
+        updater=updater,
+        scheduler=AutoUpdateScheduler(updater),
+        tray_available=False,
+        on_exit=lambda _: None,
+    )
+    try:
+        controller.start()
+        controller.window.config_editor.finish_pending_operations()
+        app.processEvents()
+        snapshot = UpdateSnapshot("available", "0.4.0", "Upgrade")
+        dialog = controller.window.show_release_notes_dialog(snapshot)
+        updater.state_changed.emit(snapshot)
+        _wait_dialog_finished(dialog)
+        assert controller.window.can_show_notification
+        assert controller.updates.notifications.banner is None
+        updater.state_changed.emit(snapshot)
+        assert controller.updates.notifications.banner is None
+        updater.state_changed.emit(UpdateSnapshot("available", "0.4.1", "New release"))
+        assert controller.updates.notifications.banner is not None
+    finally:
+        controller.close()
+        app.processEvents()
+
+
 def test_failed_dialog_open_keeps_first_boot_pending(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     app = QApplication.instance() or QApplication([])
     _patch_controller_env(monkeypatch, tmp_path, version="1.0.0", check_update=False, empty_users_cache=False)
