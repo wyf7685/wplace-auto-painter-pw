@@ -1,11 +1,25 @@
+"""Translate application text using the shared ``lang`` instance.
+
+Use ``tr`` for a string to display now. Use ``tr_lazy`` for a message that
+may outlive a language change, including any translatable arguments::
+
+    message = tr_lazy("config.validation.unknown_choice", field=tr_lazy("config.fields.browser.label"))
+    label.setText(message.resolve())
+
+Repeat the display step in ``retranslate()``. Changing the language does not
+update strings already passed to widgets.
+"""
+
 import json
 from collections.abc import Mapping
-from typing import ClassVar, Final, Literal, LiteralString, get_args
+from dataclasses import dataclass
+from typing import ClassVar, Final, Literal, LiteralString, get_args, override
 
 lazy from app.const import assets
 
 type LanguageCode = Literal["zh_CN", "en_US", "lzh"]
 type Translations = Mapping[str, str]
+type TranslationParam = str | int | LocalizedText
 
 _DEFAULT_LANGUAGE: Final[LanguageCode] = "zh_CN"
 _SUPPORTED_LANGUAGES: Final[tuple[LanguageCode, ...]] = get_args(LanguageCode.__value__)
@@ -66,6 +80,10 @@ class Lang:
         )
 
     def translate(self, key: LiteralString, **kwargs: object) -> str:
+        """Return a string in the current language, falling back to zh_CN and then the key.
+
+        Missing arguments or formatting errors leave the template unformatted.
+        """
         text = self._ensure_key(key)
         if not kwargs:
             return text
@@ -74,6 +92,38 @@ class Lang:
         except Exception:
             return text
 
+    def lazy_translate(self, key: LiteralString, **kwargs: TranslationParam) -> LocalizedText:
+        """Bind the key and arguments to this instance without fixing the language.
+
+        Pass strings and integers for literal values and LocalizedText for labels
+        that should follow their own Lang instance when the message is rendered.
+        """
+        return LocalizedText(self, key, tuple(kwargs.items()))
+
+
+@dataclass(frozen=True, slots=True)
+class LocalizedText:
+    """Immutable message created by ``tr_lazy`` or ``Lang.lazy_translate``.
+
+    Equality and hashing use the bound instance, key and argument tuple, not the
+    rendered text. Use ``resolve()`` or ``str(message)`` where a string is required.
+    """
+
+    _lang: Lang
+    key: LiteralString
+    params: tuple[tuple[str, TranslationParam], ...]
+
+    def resolve(self) -> str:
+        """Render using the bound instance's current language on every call."""
+        if not self.params:
+            return self._lang.translate(self.key)
+        return self._lang.translate(self.key, **dict(self.params))
+
+    @override
+    def __str__(self) -> str:
+        return self.resolve()
+
 
 lang = Lang()
 tr = lang.translate
+tr_lazy = lang.lazy_translate

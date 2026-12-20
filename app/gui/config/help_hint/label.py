@@ -27,12 +27,26 @@ class HelpFieldLabel(QWidget):
             self.setMinimumWidth(min_width)
         if top_margin > 0:
             self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.MinimumExpanding)
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, top_margin, 0, 0)
-        layout.setSpacing(6)
-        alignment = Qt.AlignmentFlag.AlignTop if top_margin > 0 else Qt.AlignmentFlag.AlignVCenter
-        label = BodyLabel(tr(title_key), self)
-        layout.addWidget(label, alignment=alignment)
-        if lang.has_translation(help_key):
-            layout.addWidget(HelpHintButton(help_key, self, label=label), alignment=alignment)
-        layout.addStretch(1)
+        self._title_key = title_key
+        self._help_key = help_key
+        self._layout = QHBoxLayout(self)
+        self._layout.setContentsMargins(0, top_margin, 0, 0)
+        self._layout.setSpacing(6)
+        self._alignment = Qt.AlignmentFlag.AlignTop if top_margin > 0 else Qt.AlignmentFlag.AlignVCenter
+        self._label = BodyLabel(self)
+        self._hint: HelpHintButton | None = None
+        self._layout.addWidget(self._label, alignment=self._alignment)
+        self._layout.addStretch(1)
+        self.retranslate()
+
+    def retranslate(self) -> None:
+        self._label.setText(tr(self._title_key))
+        available = lang.has_translation(self._help_key)
+        if self._hint is None:
+            if available:
+                self._hint = HelpHintButton(self._help_key, self, label=self._label)
+                self._layout.insertWidget(1, self._hint, alignment=self._alignment)
+        else:
+            self._hint.setVisible(available)
+            if available:
+                self._hint.retranslate()

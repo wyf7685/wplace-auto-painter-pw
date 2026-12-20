@@ -1,11 +1,12 @@
 from collections.abc import Callable
-from typing import override
+from typing import LiteralString, override
 
 from PySide6.QtCore import Signal, Slot
 lazy from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
 lazy from PySide6.QtGui import QCloseEvent, QIcon
 lazy from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 lazy from qfluentwidgets import DotInfoBadge, FluentIcon, InfoBar, InfoBarPosition, NavigationItemPosition
+lazy from qfluentwidgets.components.navigation.navigation_widget import NavigationTreeWidget
 
 lazy from app.const import APP_NAME
 lazy from app.i18n import tr
@@ -76,21 +77,38 @@ class MainWindow(FluentWindow):
         self.about_page = QWidget(self)
         self.about_page.setObjectName("AboutPage")
 
-        self.addSubInterface(self.config_page, FluentIcon.SETTING, tr("main.nav.config"))
-        self.addSubInterface(self.logs_page, FluentIcon.DOCUMENT, tr("main.nav.logs"))
-        about_item = self.addSubInterface(
-            self.about_page,
-            FluentIcon.INFO,
-            tr("main.nav.about"),
-            position=NavigationItemPosition.BOTTOM,
+        self._navigation_items: dict[LiteralString, NavigationTreeWidget] = {
+            key: self.addSubInterface(page, icon, tr(key), position=position)
+            for key, page, icon, position in (
+                ("main.nav.config", self.config_page, FluentIcon.SETTING, NavigationItemPosition.TOP),
+                ("main.nav.logs", self.logs_page, FluentIcon.DOCUMENT, NavigationItemPosition.TOP),
+                ("main.nav.about", self.about_page, FluentIcon.INFO, NavigationItemPosition.BOTTOM),
+            )
+        }
+        self._update_badge: DotInfoBadge = DotInfoBadge.error(
+            parent=self._navigation_items["main.nav.about"].itemWidget
         )
-        self._update_badge: DotInfoBadge = DotInfoBadge.error(parent=about_item.itemWidget)
         self._update_badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         # The icon stays at the left edge even when navigation expands.
         self._update_badge.setFixedSize(7, 7)
         self._update_badge.move(26, 3)
         self._update_badge.hide()
         self.switchTo(self.config_page)
+
+    def retranslate(self) -> None:
+        self.setWindowTitle(tr("main.window_title", app_name=APP_NAME))
+        for key, item in self._navigation_items.items():
+            text = tr(key)
+            item.setText(text)
+            item.setToolTip(text)
+        for row in self._tool_rows:
+            row.retranslate()
+        self.config_editor.retranslate()
+        self.log_viewer.retranslate()
+        if self._about_content is not None:
+            self._about_content.retranslate()
+        if dialog := self.release_notes.current:
+            dialog.retranslate()
 
     def _build_page(self, content: QWidget, name: str) -> QWidget:
         page = QWidget(self)

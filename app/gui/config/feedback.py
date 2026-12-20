@@ -137,7 +137,7 @@ class ErrorBanner(QFrame):
 class RuntimeLockBanner(QFrame):
     """Subtle notice bar shown while active painting locks account mutations."""
 
-    def __init__(self, text: str) -> None:
+    def __init__(self) -> None:
         super().__init__()
         self.setObjectName("configRuntimeBanner")
         layout = QHBoxLayout(self)
@@ -145,7 +145,8 @@ class RuntimeLockBanner(QFrame):
         layout.setSpacing(10)
         icon = IconWidget(InfoBarIcon.WARNING, self)
         icon.setFixedSize(16, 16)
-        self.label = BodyLabel(text, self)
+        self.label = BodyLabel(self)
+        self.retranslate()
         self.label.setTextColor(QColor("#78350f"), QColor("#fde68a"))
         self.label.setWordWrap(True)
         layout.addWidget(icon, alignment=Qt.AlignmentFlag.AlignVCenter)
@@ -166,6 +167,9 @@ class RuntimeLockBanner(QFrame):
         self.setStyleSheet(
             f"QFrame#configRuntimeBanner {{ background: {bg}; border: 1px solid {border}; border-radius: 8px; }}"
         )
+
+    def retranslate(self) -> None:
+        self.label.setText(tr("config.runtime.account_locked"))
 
 
 def set_control_error(control: QWidget, invalid: bool) -> None:
@@ -244,14 +248,13 @@ class GlobalSettingsButton(QAbstractButton):
     def __init__(self) -> None:
         super().__init__()
         self.setObjectName("globalSettingsNavButton")
-        self.setText(tr("config.global.title"))
         self._count = 0
         self._selected = False
         self._hovered = False
         self.setFixedHeight(36)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         setFont(self, 14)
-        self.setMinimumWidth(self.fontMetrics().horizontalAdvance(self.text()) + 76)
+        self.retranslate()
         qconfig.themeChanged.connect(self._on_theme_changed)
         self.destroyed.connect(self._disconnect_theme)
 
@@ -261,6 +264,16 @@ class GlobalSettingsButton(QAbstractButton):
 
     def _on_theme_changed(self, *_args: object) -> None:
         self.update()
+
+    def retranslate(self) -> None:
+        self.setText(tr("config.global.title"))
+        self.setMinimumWidth(self.fontMetrics().horizontalAdvance(self.text()) + 76)
+        self._refresh_summary()
+
+    def _refresh_summary(self) -> None:
+        summary = tr("config.errors.count", count=self._count) if self._count else ""
+        self.setToolTip(summary)
+        self.setAccessibleDescription(summary)
 
     def is_selected(self) -> bool:
         return self._selected
@@ -273,9 +286,7 @@ class GlobalSettingsButton(QAbstractButton):
     def set_error_count(self, count: int) -> None:
         if count != self._count:
             self._count = count
-            summary = tr("config.errors.count", count=count) if count else ""
-            self.setToolTip(summary)
-            self.setAccessibleDescription(summary)
+            self._refresh_summary()
             self.update()
 
     @override

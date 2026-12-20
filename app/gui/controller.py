@@ -8,7 +8,7 @@ lazy from qfluentwidgets import InfoBar, InfoBarPosition
 lazy from app.config import GlobalConfig
 lazy from app.const import APP_NAME, GLOBAL_CONFIG_FILE
 lazy from app.exception import ConfigError
-lazy from app.i18n import tr
+lazy from app.i18n import lang, tr
 lazy from app.log import logger
 
 lazy from .config import SaveResult
@@ -80,6 +80,14 @@ class Controller:
             on_stop=runtime.stop,
             on_exit=lambda: self.actions.exit("tray"),
         )
+
+        self.window.config_editor.language_committed.connect(self._sync_language)
+
+    def _sync_language(self, language: str) -> None:
+        if language != lang.get_language():
+            lang.set_language(language)
+            self.window.retranslate()
+            self.tray.retranslate()
 
     def start(self) -> None:
         self._sync_theme()

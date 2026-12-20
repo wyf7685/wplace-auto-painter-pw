@@ -47,26 +47,27 @@ class AnsiLogViewer(QWidget):
 
         self._level_filter = ComboBox()
         self._level_filter.setMinimumWidth(120)
-        self._level_filter.addItem(tr("log.all_levels"), userData=0)
+        self._level_filter.addItem("", userData=0)
         for name in ("TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"):
             self._level_filter.addItem(name, userData=logger.level(name).no)
         self._level_filter.currentIndexChanged.connect(self._on_level_changed)
 
-        self._auto_scroll = CheckBox(tr("log.auto_scroll"))
+        self._auto_scroll = CheckBox()
         self._auto_scroll.setChecked(True)
-
-        clear_btn = PushButton(FluentIcon.DELETE, tr("log.clear"))
-        clear_btn.clicked.connect(self.clear)
+        self._minimum_label = BodyLabel()
+        self._clear_btn = PushButton(FluentIcon.DELETE, "")
+        self._clear_btn.clicked.connect(self.clear)
+        self.retranslate()
 
         toolbar = QHBoxLayout()
         toolbar.setContentsMargins(0, 0, 0, 0)
         toolbar.setSpacing(10)
-        toolbar.addWidget(BodyLabel(tr("log.minimum_level")), alignment=Qt.AlignmentFlag.AlignVCenter)
+        toolbar.addWidget(self._minimum_label, alignment=Qt.AlignmentFlag.AlignVCenter)
         toolbar.addWidget(self._level_filter, alignment=Qt.AlignmentFlag.AlignVCenter)
         toolbar.addSpacing(4)
         toolbar.addWidget(self._auto_scroll, alignment=Qt.AlignmentFlag.AlignVCenter)
         toolbar.addStretch(1)
-        toolbar.addWidget(clear_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
+        toolbar.addWidget(self._clear_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -90,6 +91,12 @@ class AnsiLogViewer(QWidget):
             ),
         )
         self._text.viewport().setStyleSheet("background: transparent;")
+
+    def retranslate(self) -> None:
+        self._level_filter.setItemText(0, tr("log.all_levels"))
+        self._auto_scroll.setText(tr("log.auto_scroll"))
+        self._minimum_label.setText(tr("log.minimum_level"))
+        self._clear_btn.setText(tr("log.clear"))
 
     @Slot(object)
     def append_entry(self, entry: LogEntry) -> None:

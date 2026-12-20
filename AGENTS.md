@@ -24,7 +24,7 @@ uv run poe release package --bundle-dir dist/wplace-auto-painter --platform wind
 
 ## 代码约定
 
-- 源码、注释和文档字符串用英文。GUI 用 `tr()`，同步 `zh_CN`、`en_US`。仅应用户要求更新英文 `README.md`。
+- 源码、注释和文档字符串用英文。GUI 文案同步 `zh_CN`、`en_US`、`lzh` 的键和占位符。仅应用户要求更新英文 `README.md`。
 - 包 `__init__.py` 统一用显式 `__all__` 声明公共导出（不用 `X as X` 重导出），入口与汇总包用 `lazy from .<mod>` 延迟导出；跨包优先从顶层公开入口导入，同包内使用相对导入。
 - 保留启动路径、重型三方库及较重/按需标准库（如 `asyncio`、`multiprocessing`、`subprocess`、`concurrent.futures`、`shutil`、`tempfile`、`tarfile`、`zipfile`、`urllib`、`email`）的 `lazy import`；轻量标准库及 Pydantic 模型构建链路直接用普通导入。纯类型用的重型或平台特有符号放 `TYPE_CHECKING`，隔离平台导入以满足 `ty` 全平台检查；依赖变更同步 `pyproject.toml` 与 `uv.lock`。
 - 按职责和功能归属放置组件。位置合理、职责清晰的小模块优于持续膨胀的大模块，不为减少文件数而合并独立组件。
@@ -42,6 +42,8 @@ uv run poe release package --bundle-dir dist/wplace-auto-painter --platform wind
 
 ## GUI 与保存
 
+- 从 `app.i18n` 导入 `tr` 和 `tr_lazy`。立即展示的文案用 `tr()`；跨语言切换保留或由后台任务传递的可翻译消息用 `tr_lazy()` 创建 `LocalizedText`，展示时调用 `.resolve()`。嵌套字段名也用 `tr_lazy()`；数字和已脱敏的外部错误详情按原值传入。
+- 全局配置提交成功或有效重载后同步语言。常驻组件在 `retranslate()` 中按当前状态重新设置文案，不重载草稿、不重新校验、不重置进度。测试通过 `lang.set_language()` 切换并恢复原语言；配置测试可用 `isolated_lang`。
 - 共享模型不依赖 GUI。用 `Annotated` 声明编辑语义，`model_proxy()` 与 `model_field()` 注册模型字段。`_template_source` 是非持久化选择器；`template.file_id` 由导入器维护。
 - 基础类型推导 `FieldKind`，显式声明优先；重复声明或无法推导时报字段路径。覆盖率、类型、路径与选项对齐由 `tests/config/test_field_metadata.py` 验证。字段文案用 `config.fields.<path>.<label|help|placeholder>`，用户路径以 `users` 开头，省略下标。
 - `ConfigEditSession` 按稳定用户 key 保留原始草稿。切换用户、判脏不解析输入；`draft_default` 仅用于新用户，区分未指定与 `None`。错误按模型路径定位，重命名或删除不清除无关问题。

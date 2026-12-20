@@ -9,7 +9,7 @@ from qfluentwidgets import BodyLabel, FluentIcon, TransparentPushButton, isDarkT
 lazy import anyio
 lazy from bot7685_ext.wplace import template_dimensions, template_thumbnail_rgba
 
-from app.i18n import tr
+from app.i18n import LocalizedText, tr, tr_lazy
 lazy from app.template_store import read_image
 
 type Area = tuple[int, int, int, int]
@@ -67,7 +67,7 @@ class TemplatePreview(QWidget):
 
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
-        self.toggle = TransparentPushButton(FluentIcon.CHEVRON_RIGHT_MED, tr("config.template_preview.expand"), self)
+        self.toggle = TransparentPushButton(FluentIcon.CHEVRON_RIGHT_MED, "", self)
         self.toggle.setCheckable(True)
         self.toggle.toggled.connect(self._toggle)
         header.addWidget(self.toggle)
@@ -91,7 +91,8 @@ class TemplatePreview(QWidget):
         self._pending = False
         self._path: Path | None = None
         self._area: Area | None = None
-        self._error = ""
+        self._error: LocalizedText | None = None
+        self._message: LocalizedText | None = None
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._load)
@@ -113,7 +114,13 @@ class TemplatePreview(QWidget):
             f"QFrame#templatePreviewWell {{ background: {bg}; border: 1px solid {border}; border-radius: 8px; }}"
         )
 
-    def set_source(self, path: Path | None, area: Area | None, error: str = "") -> None:
+    def retranslate(self) -> None:
+        key = "config.template_preview.collapse" if self.toggle.isChecked() else "config.template_preview.expand"
+        self.toggle.setText(tr(key))
+        if self._message is not None:
+            self.image.setText(self._message.resolve())
+
+    def set_source(self, path: Path | None, area: Area | None, error: LocalizedText | None = None) -> None:
         self._path = path
         self._area = area
         self._error = error
@@ -121,7 +128,6 @@ class TemplatePreview(QWidget):
 
     def _toggle(self, expanded: bool) -> None:
         self.toggle.setIcon(FluentIcon.CHEVRON_DOWN_MED if expanded else FluentIcon.CHEVRON_RIGHT_MED)
-        self.toggle.setText(tr("config.template_preview.collapse" if expanded else "config.template_preview.expand"))
         self._well.setVisible(expanded)
         self.image.setVisible(expanded)
         self._refresh()
@@ -133,14 +139,15 @@ class TemplatePreview(QWidget):
         self.image.clear()
         self.image.setMinimumHeight(0)
         if not self.toggle.isChecked():
-            return
-        if self._error or self._path is None:
-            self.image.setText(self._error or tr("config.template_preview.empty"))
-            return
-        # Keep lower fields in view when a preview finishes after error navigation.
-        self.image.setMinimumHeight(_MAX_PREVIEW_HEIGHT)
-        self.image.setText(tr("config.template_preview.loading"))
-        self._timer.start(_PREVIEW_DEBOUNCE_MS)
+            self._message = None
+        elif self._error or self._path is None:
+            self._message = self._error or tr_lazy("config.template_preview.empty")
+        else:
+            # Keep lower fields in view when a preview finishes after error navigation.
+            self.image.setMinimumHeight(_MAX_PREVIEW_HEIGHT)
+            self._message = tr_lazy("config.template_preview.loading")
+            self._timer.start(_PREVIEW_DEBOUNCE_MS)
+        self.retranslate()
 
     def _load(self) -> None:
         if self._path is None:
@@ -163,8 +170,10 @@ class TemplatePreview(QWidget):
             return
         if image is None:
             self.image.setMinimumHeight(0)
-            self.image.setText(tr(error_key))
+            self._message = tr_lazy(error_key)
+            self.image.setText(self._message.resolve())
         else:
+            self._message = None
             # A wrapping label can otherwise collapse to zero height in the scroll form.
             self.image.setMinimumHeight(image.height())
             self.image.setPixmap(QPixmap.fromImage(image))

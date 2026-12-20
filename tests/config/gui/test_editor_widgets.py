@@ -6,7 +6,7 @@ import pytest
 from PySide6.QtCore import QEvent, QRect, Qt, QTimer
 from PySide6.QtGui import QFocusEvent, QFont, QPainter
 from PySide6.QtWidgets import QApplication
-from qfluentwidgets import BodyLabel, LineEdit, MessageBoxBase, Theme, qconfig, setTheme
+from qfluentwidgets import BodyLabel, ComboBox, LineEdit, MessageBoxBase, Theme, qconfig, setTheme
 
 import app.gui.config.feedback as feedback_module
 from app.const import assets
@@ -15,7 +15,7 @@ from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, FieldGroup
 from app.gui.config.form import ConfigForm
 from app.gui.config.help_hint import HelpHintButton
 from app.i18n import Lang, tr
-from app.schemas.fields import FieldPath
+from app.schemas.fields import FieldPath, RawValue
 
 
 @pytest.mark.parametrize("accept", [False, True])
@@ -43,7 +43,10 @@ def test_color_replacement_warns_before_discarding_unknown_entries(
 
 @pytest.mark.parametrize("fallback", [True, False])
 def test_optional_field_text_uses_fallback_or_stays_absent(
-    config_editor: tuple[QApplication, ConfigEditorWidget], monkeypatch: pytest.MonkeyPatch, fallback: bool
+    config_editor: tuple[QApplication, ConfigEditorWidget],
+    monkeypatch: pytest.MonkeyPatch,
+    isolated_lang: Lang,
+    fallback: bool,
 ) -> None:
     app, editor = config_editor
     spec = GLOBAL_FIELD_BY_PATH[("proxy",)]
@@ -54,8 +57,8 @@ def test_optional_field_text_uses_fallback_or_stays_absent(
         tables["en_US"].pop(key)
         if not fallback:
             tables["zh_CN"].pop(key)
-    monkeypatch.setattr(Lang, "_current_language", "en_US")
     monkeypatch.setattr(Lang, "_translations", tables)
+    isolated_lang.set_language("en_US")
     form = ConfigForm({FieldGroup.NETWORK: (spec,)}, editor)
     try:
         control = cast("LineEdit", form.adapters[spec.path].control)
@@ -67,6 +70,29 @@ def test_optional_field_text_uses_fallback_or_stays_absent(
     finally:
         form.deleteLater()
         app.processEvents()
+
+
+def test_retranslate_preserves_unknown_purchase_and_updates_preview_error(
+    config_editor: tuple[QApplication, ConfigEditorWidget], isolated_lang: Lang
+) -> None:
+    _, editor = config_editor
+    form = editor.user_detail_card
+    path: FieldPath = ("auto_purchase",)
+    draft: RawValue = {"type": "future", "target_max": 123, "retain_droplets": None}
+    form.set_value(path, draft)
+    form.set_value(("selected_area",), "invalid")
+    mode = form.adapters[path].control
+    assert isinstance(mode, ComboBox)
+    changes: list[FieldPath] = []
+    form.field_changed.connect(lambda path, _value: changes.append(path))
+    isolated_lang.set_language("en_US" if isolated_lang.get_language() != "en_US" else "zh_CN")
+
+    form.retranslate()
+
+    assert mode.text() == tr("config.value.unknown", value="future")
+    assert form.value(path) == draft
+    assert form.preview.image.text() == tr("config.validation.selected_area_format")
+    assert changes == []
 
 
 def test_nullable_text_default_stays_valid_before_and_after_editing(

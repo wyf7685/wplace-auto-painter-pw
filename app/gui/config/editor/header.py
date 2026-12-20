@@ -39,7 +39,7 @@ class EditorHeader(QWidget):
         layout.setContentsMargins(2, 0, 2, 0)
         layout.setSpacing(8)
 
-        self.title_label = SubtitleLabel(tr("config.title"), self)
+        self.title_label = SubtitleLabel(self)
 
         self._status_pill = QFrame(self)
         self._status_pill.setObjectName("configStatusPill")
@@ -56,13 +56,14 @@ class EditorHeader(QWidget):
         layout.addWidget(self._status_pill, alignment=Qt.AlignmentFlag.AlignVCenter)
         layout.addStretch(1)
 
-        self.save_global_button = PushButton(FluentIcon.SAVE, tr("config.save.global"), self)
-        self.reload_global_button = TransparentPushButton(FluentIcon.SYNC, tr("config.reload.global"), self)
+        self.save_global_button = PushButton(FluentIcon.SAVE, "", self)
+        self.reload_global_button = TransparentPushButton(FluentIcon.SYNC, "", self)
         self._header_divider = QFrame(self)
         self._header_divider.setObjectName("configHeaderDivider")
         self._header_divider.setFixedSize(1, 18)
-        self.save_users_button = PushButton(FluentIcon.SAVE, tr("config.save.users"), self)
-        self.reload_users_button = TransparentPushButton(FluentIcon.SYNC, tr("config.reload.users"), self)
+        self.save_users_button = PushButton(FluentIcon.SAVE, "", self)
+        self.reload_users_button = TransparentPushButton(FluentIcon.SYNC, "", self)
+        self.retranslate()
 
         self.save_global_button.clicked.connect(lambda: self.save_requested.emit("global"))
         self.save_users_button.clicked.connect(lambda: self.save_requested.emit("users"))
@@ -78,6 +79,13 @@ class EditorHeader(QWidget):
         qconfig.themeChanged.connect(self._apply_theme)
         self.destroyed.connect(self._disconnect_theme)
         self._apply_theme()
+
+    def retranslate(self) -> None:
+        self.title_label.setText(tr("config.title"))
+        self.save_global_button.setText(tr("config.save.global"))
+        self.reload_global_button.setText(tr("config.reload.global"))
+        self.save_users_button.setText(tr("config.save.users"))
+        self.reload_users_button.setText(tr("config.reload.users"))
 
     def _disconnect_theme(self) -> None:
         with contextlib.suppress(RuntimeError, TypeError):

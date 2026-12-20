@@ -7,7 +7,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QWidget
 from qfluentwidgets import InfoBar, InfoBarPosition, LineEdit, TextEdit
 
-from app.i18n import tr
+from app.i18n import tr, tr_lazy
 from app.schemas.fields import FieldPath, RawValue
 from app.schemas.template import TemplateConfig, validate_area_box
 
@@ -29,6 +29,11 @@ class UserDetailCard(ConfigForm):
         self._group_layouts[FieldGroup.TEMPLATE].addRow(self.preview)
         self.field_changed.connect(self._preview_changed)
         self.action_requested.connect(self._handle_action)
+
+    @override
+    def retranslate(self) -> None:
+        super().retranslate()
+        self.preview.retranslate()
 
     def set_account_locked(self, locked: bool) -> None:
         for path, adapter in self.adapters.items():
@@ -72,7 +77,7 @@ class UserDetailCard(ConfigForm):
         try:
             area = self._selected_area()
         except ValueError, TypeError:
-            self.preview.set_source(None, None, tr("config.validation.selected_area_format"))
+            self.preview.set_source(None, None, tr_lazy("config.validation.selected_area_format"))
             return
         if area is not None:
             try:
