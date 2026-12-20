@@ -89,7 +89,7 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(
     monkeypatch.setattr(controller.tray, "showMessage", lambda _title, text, *_args: tray_messages.append(text))
     try:
         controller.start()
-        controller.window.config_editor.finish_pending_save()
+        controller.window.config_editor.finish_pending_operations()
         app.processEvents()
 
         # Hidden-to-tray update discovery defers the in-window InfoBar until restored (MAA GrowlHelper pattern).
@@ -179,7 +179,7 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(
     try:
         controller2.start()
         controller2.window.hide()
-        controller2.window.config_editor.finish_pending_save()
+        controller2.window.config_editor.finish_pending_operations()
         app.processEvents()
         assert state.cached_release_notes.pending_first_boot
         assert controller2.window.release_notes.current is None
@@ -228,7 +228,7 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
     )
     try:
         controller.start()
-        controller.window.config_editor.finish_pending_save()
+        controller.window.config_editor.finish_pending_operations()
         notes_job = updater._notes
         assert notes_job is not None
         window = controller.window
@@ -379,7 +379,7 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
     )
     try:
         controller.start()
-        controller.window.config_editor.finish_pending_save()
+        controller.window.config_editor.finish_pending_operations()
         app.processEvents()
 
         # 1) Failed manual fetch replaces loading state in open dialog.

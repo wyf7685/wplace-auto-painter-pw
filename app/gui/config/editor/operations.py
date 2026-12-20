@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from pathlib import Path
+from typing import Protocol
 
 from PySide6.QtCore import QObject, Signal, Slot
 
@@ -12,28 +13,56 @@ from ..validation import ValidationIssue
 from .workers import ConfigLoadThread, ConfigSaveThread
 
 
+class EditorPaths(Protocol):
+    global_file: Path
+    users_file: Path
+    templates_dir: Path
+
+
 class EditorOperations(QObject):
     started = Signal()
     loaded = Signal(object)
-    saved = Signal(object, object, bool)
+    saved = Signal(object, object, bool, object)
     credentials_synced = Signal()
 
-    def __init__(self, parent: QObject, global_file: Path, users_file: Path, templates_dir: Path) -> None:
-        super().__init__(parent)
-        self.global_file = global_file
-        self.users_file = users_file
-        self.templates_dir = templates_dir
+    def __init__(self, paths: EditorPaths) -> None:
+        super().__init__()
+        self._paths = paths
         self.session = ConfigEditSession()
         self.load_errors: dict[Section, LocalizedText] = {}
         self.runtime_active = False
         self._sync_pending = False
+        self._confirming = False
+        self._closing = False
         self._worker: ConfigLoadThread | ConfigSaveThread | None = None
         self._callback: Callable[[SaveResult], None] | None = None
         self._show_message = True
 
     @property
     def busy(self) -> bool:
-        return self._worker is not None
+        return self._closing or self._confirming or self._worker is not None
+
+    @property
+    def closing(self) -> bool:
+        return self._closing
+
+    def confirm(self, prompt: Callable[[], bool]) -> bool:
+        if self.busy:
+            return False
+        self._confirming = True
+        try:
+            accepted = prompt()
+        finally:
+            self._confirming = False
+            self._sync_credentials()
+        return accepted and not self._closing
+
+    @Slot()
+    def shutdown(self) -> None:
+        # Drain disk writes without dispatching a start or install after the event loop exits.
+        self._closing = True
+        self._callback = None
+        self.finish_pending()
 
     def set_runtime_active(self, active: bool) -> None:
         self.runtime_active = active
@@ -44,7 +73,7 @@ class EditorOperations(QObject):
     def _sync_credentials(self) -> None:
         if self._sync_pending and not self.busy:
             self._sync_pending = False
-            self.session.sync_credentials(UsersConfig.committed_credentials(self.users_file))
+            self.session.sync_credentials(UsersConfig.committed_credentials(self._paths.users_file))
             self.credentials_synced.emit()
 
     def load(self, sections: tuple[Section, ...], *, startup: bool) -> None:
@@ -52,9 +81,9 @@ class EditorOperations(QObject):
             return
         self._start(
             ConfigLoadThread(
-                global_file=self.global_file,
-                users_file=self.users_file,
-                templates_dir=self.templates_dir,
+                global_file=self._paths.global_file,
+                users_file=self._paths.users_file,
+                templates_dir=self._paths.templates_dir,
                 sections=sections,
                 startup=startup,
                 parent=self,
@@ -70,7 +99,7 @@ class EditorOperations(QObject):
         )
         if message:
             result = SaveResult((ValidationIssue(None, (), message),))
-            self.saved.emit(None, result, show_message)
+            self.saved.emit(None, result, show_message, None)
             if callback:
                 callback(result)
             return
@@ -80,9 +109,9 @@ class EditorOperations(QObject):
             ConfigSaveThread(
                 self.session.snapshot(request.check),
                 request,
-                global_file=self.global_file,
-                users_file=self.users_file,
-                templates_dir=self.templates_dir,
+                global_file=self._paths.global_file,
+                users_file=self._paths.users_file,
+                templates_dir=self._paths.templates_dir,
                 parent=self,
             )
         )
@@ -106,13 +135,15 @@ class EditorOperations(QObject):
         worker.wait()
         self._worker = None
         worker.deleteLater()
+        if self._closing:
+            return
         if isinstance(worker, ConfigLoadThread):
             self.session.adopt_loaded(worker.session, tuple(worker.loaded))
             for section in worker.sections:
                 if section in worker.loaded:
                     self.load_errors.pop(section, None)
                 else:
-                    path = self.global_file if section == "global" else self.users_file
+                    path = self._paths.global_file if section == "global" else self._paths.users_file
                     self.load_errors[section] = tr_lazy("config.load.read_failed", path=str(path))
             self._sync_credentials()
             self.loaded.emit(worker)
@@ -126,6 +157,7 @@ class EditorOperations(QObject):
         if "users" in result.saved_scopes:
             self.session.accept_saved_users(worker.snapshot)
         self._sync_credentials()
-        self.saved.emit(worker.request, result, show_message)
-        if callback:
+        language = worker.snapshot.globals[("language",)] if "global" in result.saved_scopes else None
+        self.saved.emit(worker.request, result, show_message, language)
+        if callback and not self._closing:
             callback(result)

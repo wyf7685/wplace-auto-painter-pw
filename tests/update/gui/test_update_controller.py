@@ -207,7 +207,7 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
     window = controller.window
     editor = window.config_editor
     try:
-        editor.finish_pending_save()
+        editor.finish_pending_operations()
         window.switchTo(window.about_page)
         page = window._about_content
         assert page is not None

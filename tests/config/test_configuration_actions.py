@@ -19,7 +19,7 @@ class Editor:
         self.callback: Callable[[SaveResult], None] | None = None
 
     @property
-    def is_saving(self) -> bool:
+    def is_busy(self) -> bool:
         return self.callback is not None
 
     def has_unsaved_changes(self) -> bool:
@@ -27,7 +27,7 @@ class Editor:
 
     def request_save(self, callback: Callable[[SaveResult], None], *, show_message: bool, scope: SaveIntent) -> None:
         del show_message
-        assert not self.is_saving
+        assert not self.is_busy
         self.requests += 1
         self.scope = scope
         if self.reject:

@@ -102,7 +102,7 @@ class Controller:
         self.updates.close()
         self.tray.hide()
         try:
-            self.window.config_editor.finish_pending_save()
+            self.window.config_editor.shutdown()
         finally:
             self._scheduler.stop()
             self.window.allow_exit()

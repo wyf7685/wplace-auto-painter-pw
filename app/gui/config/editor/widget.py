@@ -44,7 +44,7 @@ class ConfigEditorWidget(QWidget):
         self.users_file = USERS_CONFIG_FILE if users_file is None else users_file
         self.templates_dir = TEMPLATES_DIR if templates_dir is None else templates_dir
         self._issue_tracker = IssueTracker()
-        self._operations = EditorOperations(self, self.global_file, self.users_file, self.templates_dir)
+        self._operations = EditorOperations(self)
         self.session = self._operations.session
         self._operations.started.connect(self._operation_started)
         self._operations.loaded.connect(self._finish_load)
@@ -56,14 +56,14 @@ class ConfigEditorWidget(QWidget):
         self._apply_theme()
         self._operations.load(SECTIONS, startup=True)
         if app := QApplication.instance():
-            app.aboutToQuit.connect(self.finish_pending_save)
+            app.aboutToQuit.connect(self.shutdown)
 
     def _disconnect_theme(self) -> None:
         with contextlib.suppress(RuntimeError, TypeError):
             qconfig.themeChanged.disconnect(self._apply_theme)
 
     @property
-    def is_saving(self) -> bool:
+    def is_busy(self) -> bool:
         return self._operations.busy
 
     @property
@@ -167,16 +167,18 @@ class ConfigEditorWidget(QWidget):
             self.reload_from_disk(section)
 
     def reload_from_disk(self, section: Section) -> None:
-        if self.is_saving:
+        if self.is_busy:
             return
         dirty = self.session.has_global_changes() if section == "global" else self.session.has_users_changes()
-        if dirty and not ConfirmDialog.ask(
-            self.window(),
-            tr(f"config.reload.{section}"),
-            tr(f"config.reload.confirm.{section}"),
-            yes_text=tr("area_editor.ok"),
-            no_text=tr("area_editor.cancel"),
-            default_yes=False,
+        if dirty and not self._operations.confirm(
+            lambda: ConfirmDialog.ask(
+                self.window(),
+                tr(f"config.reload.{section}"),
+                tr(f"config.reload.confirm.{section}"),
+                yes_text=tr("area_editor.ok"),
+                no_text=tr("area_editor.cancel"),
+                default_yes=False,
+            )
         ):
             return
         self._operations.load((section,), startup=False)
@@ -234,7 +236,7 @@ class ConfigEditorWidget(QWidget):
             self._validate_field(self.session.selected_key, path)
 
     def _validate_field(self, key: str | None, path: FieldPath) -> None:
-        if self.is_saving:
+        if self.is_busy:
             return
         if self._issue_tracker.validate_field(self.session, key, path):
             if key is None:
@@ -274,13 +276,15 @@ class ConfigEditorWidget(QWidget):
         if key is None:
             return
         identifier = self.session.get_user(key).fields[("identifier",)]
-        if not ConfirmDialog.ask(
-            self.window(),
-            tr("config.user.remove_confirm.title"),
-            tr("config.user.remove_confirm.content", identifier=identifier),
-            yes_text=tr("config.user.remove"),
-            no_text=tr("area_editor.cancel"),
-            default_yes=False,
+        if not self._operations.confirm(
+            lambda: ConfirmDialog.ask(
+                self.window(),
+                tr("config.user.remove_confirm.title"),
+                tr("config.user.remove_confirm.content", identifier=identifier),
+                yes_text=tr("config.user.remove"),
+                no_text=tr("area_editor.cancel"),
+                default_yes=False,
+            )
         ):
             return
         self.session.remove_user(key)
@@ -323,13 +327,13 @@ class ConfigEditorWidget(QWidget):
             can_add=editable, can_remove=editable and self.session.selected_key is not None
         )
         self._header.set_actions_enabled(
-            saving=self.is_saving,
+            saving=self.is_busy,
             global_locked="global" in self._operations.load_errors,
             users_locked="users" in self._operations.load_errors,
         )
-        base_status = "saving" if self.is_saving else "modified" if self.has_unsaved_changes() else "saved"
+        base_status = "saving" if self.is_busy else "modified" if self.has_unsaved_changes() else "saved"
         field_count = self._issue_tracker.field_error_count()
-        if field_count and not self.is_saving:
+        if field_count and not self.is_busy:
             status = base_status + "_invalid"
             status_group = "invalid"
         else:
@@ -344,7 +348,7 @@ class ConfigEditorWidget(QWidget):
         self._banner.setVisible(bool(messages))
         self.error_button.setText(tr("config.errors.next" if field_count > 1 else "config.errors.locate"))
         self.error_button.setVisible(field_count > 0)
-        self.error_button.setEnabled(not self.is_saving)
+        self.error_button.setEnabled(not self.is_busy)
 
     def _show_current_issues(self) -> None:
         key = self.session.selected_key
@@ -378,7 +382,9 @@ class ConfigEditorWidget(QWidget):
     ) -> None:
         self._operations.save(scope, callback, show_message=show_message)
 
-    def _finish_save(self, request: SaveRequest | None, result: SaveResult, show_message: bool) -> None:
+    def _finish_save(
+        self, request: SaveRequest | None, result: SaveResult, show_message: bool, language: RawValue
+    ) -> None:
         if request is None:
             if show_message:
                 InfoBar.error(
@@ -392,7 +398,6 @@ class ConfigEditorWidget(QWidget):
         if "users" in result.saved_scopes and self.session.selected_key is not None:
             self.user_detail_card.bind(self.session.get_user(self.session.selected_key).fields)
         self._issue_tracker.replace_sections(request.check, result.issues)
-        language = self.session.globals[("language",)] if "global" in result.saved_scopes else None
         self._refresh_after_commit(language)
         if "global" in result.saved_scopes:
             self.global_config_saved.emit()
@@ -420,12 +425,16 @@ class ConfigEditorWidget(QWidget):
         self.save_finished.emit(result)
 
     @Slot()
-    def finish_pending_save(self) -> None:
+    def shutdown(self) -> None:
+        self._operations.shutdown()
+
+    @Slot()
+    def finish_pending_operations(self) -> None:
         self._operations.finish_pending()
 
     @override
     def closeEvent(self, event: QCloseEvent) -> None:
-        if self.is_saving:
+        if self.is_busy and not self._operations.closing:
             event.ignore()
         else:
             super().closeEvent(event)

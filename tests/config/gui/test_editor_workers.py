@@ -36,7 +36,7 @@ def test_initial_validation_and_scoped_reload(
         global_file=source.global_file, users_file=source.users_file, templates_dir=source.templates_dir
     )
     try:
-        editor.finish_pending_save()
+        editor.finish_pending_operations()
         editor.show()
         app.processEvents()
         assert not editor.has_unsaved_changes()
@@ -51,7 +51,7 @@ def test_initial_validation_and_scoped_reload(
         assert editor.user_detail_card._errors[("min_paint_charges",)].isVisible()
         editor.global_file.write_text("{}", encoding="utf-8")
         editor.reload_from_disk("global")
-        editor.finish_pending_save()
+        editor.finish_pending_operations()
         assert [issue.path for issue in editor.issues] == [("min_paint_charges",)]
         assert editor.error_button.text() == tr("config.errors.locate")
         document["users"][0]["min_paint_charges"] = 30
@@ -60,7 +60,7 @@ def test_initial_validation_and_scoped_reload(
         assert not editor.error_summary.isVisible()
         assert not editor.has_unsaved_changes()
     finally:
-        editor.finish_pending_save()
+        editor.finish_pending_operations()
         editor.user_detail_card.preview.set_source(None, None)
         editor.close()
         editor.deleteLater()
@@ -81,10 +81,10 @@ def test_only_initial_load_prunes_templates(
         global_file=editor.global_file, users_file=editor.users_file, templates_dir=editor.templates_dir
     )
     try:
-        wait_until(lambda: not restarted.is_saving)
+        wait_until(lambda: not restarted.is_busy)
         assert not orphan.exists()
     finally:
-        restarted.finish_pending_save()
+        restarted.finish_pending_operations()
         restarted.user_detail_card.preview.set_source(None, None)
         restarted.close()
         restarted.deleteLater()
@@ -144,7 +144,7 @@ def test_corrupt_config_is_read_only_until_reload(
     assert not finished[0].success
     assert finished[0].error == tr("config.load.read_failed", path=editor.users_file)
     assert callbacks == (finished if with_callback else [])
-    assert not editor.is_saving
+    assert not editor.is_busy
     bars = editor.findChildren(InfoBar)
     assert bool(bars) is show_message
     if show_message:
@@ -202,7 +202,7 @@ def test_save_keeps_event_loop_responsive_and_rejects_duplicate_request(
         assert not finished[0].success
         assert finished[0].error == tr("config.save.busy")
         assert duplicate == (finished if with_callback else [])
-        assert editor.is_saving
+        assert editor.is_busy
         assert not editor.reload_global_button.isEnabled()
         assert not editor.reload_users_button.isEnabled()
         assert not editor.editing_host.isEnabled()
@@ -210,7 +210,7 @@ def test_save_keeps_event_loop_responsive_and_rejects_duplicate_request(
         assert not results
     finally:
         release.set()
-        editor.finish_pending_save()
+        editor.finish_pending_operations()
     assert len(results) == 1
     assert results[0].success
     assert len(finished) == 2
@@ -255,7 +255,7 @@ def test_migration_keeps_editor_responsive(
         assert results[0].error == tr("config.save.busy")
     finally:
         release.set()
-    wait_until(lambda: not editor.is_saving)
+    wait_until(lambda: not editor.is_busy)
     assert editor.editing_host.isEnabled()
     file_id = editor.session.users[0].fields[("template", "file_id")]
     assert isinstance(file_id, str)
@@ -270,14 +270,14 @@ def test_save_settings_with_incomplete_user(config_editor: tuple[QApplication, C
     editor.select_globals()
     editor.global_form.set_value(("check_update",), False)
     editor.save_global_button.click()
-    wait_until(lambda: not editor.is_saving)
+    wait_until(lambda: not editor.is_busy)
     assert not json.loads(editor.global_file.read_bytes())["check_update"]
     assert not editor.users_file.exists()
     assert editor.session.has_users_changes()
     assert not editor.session.has_global_changes()
     editor.session.remove_user("user-1")
     editor.save_users_button.click()
-    wait_until(lambda: not editor.is_saving)
+    wait_until(lambda: not editor.is_busy)
     assert json.loads(editor.users_file.read_bytes())["users"] == []
     results: list[SaveResult] = []
     editor.request_save(results.append, scope="start", show_message=False)
@@ -308,7 +308,7 @@ def test_reload_discards_only_confirmed_section(
 
         QTimer.singleShot(0, respond)
         button.click()
-        wait_until(lambda: not editor.is_saving)
+        wait_until(lambda: not editor.is_busy)
         if not accept:
             assert editor.session.has_users_changes()
             assert editor.session.has_global_changes()
