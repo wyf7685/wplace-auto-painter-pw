@@ -36,6 +36,11 @@ class ReleaseNotesHost:
         dialog = self._current
         return bool(dialog is not None and not dialog.is_closing and dialog.is_installed_mode)
 
+    @property
+    def available_visible(self) -> bool:
+        dialog = self._current
+        return dialog is not None and not dialog.is_closing and not dialog.is_installed_mode
+
     def set_dismissed_version(self, version: str | None) -> None:
         if self._current is not None:
             self._current.set_dismissed_version(version)

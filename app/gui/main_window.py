@@ -217,6 +217,10 @@ class MainWindow(FluentWindow):
     def has_open_installed_notes_dialog(self) -> bool:
         return self.release_notes.installed_visible
 
+    @property
+    def has_open_available_notes_dialog(self) -> bool:
+        return self.release_notes.available_visible
+
     def set_current_release_notes_available(self, available: bool) -> None:
         self._has_current_release_notes = available
         if self._about_content is not None:

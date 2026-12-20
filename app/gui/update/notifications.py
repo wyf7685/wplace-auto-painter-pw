@@ -1,25 +1,31 @@
 from collections.abc import Callable
+from typing import Protocol
 
 lazy from PySide6.QtCore import Qt
-lazy from PySide6.QtWidgets import QSystemTrayIcon
+lazy from PySide6.QtWidgets import QSystemTrayIcon, QWidget
 lazy from qfluentwidgets import FluentIcon, InfoBar, InfoBarPosition, PushButton
 
 lazy from app.i18n import tr
 
-lazy from ..main_window import MainWindow
 lazy from ..release_notes import extract_release_summary
 lazy from .model import UpdateSnapshot, is_intermediate
+
+
+class NotificationView(Protocol):
+    @property
+    def can_show_notification(self) -> bool: ...
+    def window(self) -> QWidget: ...
 
 
 class UpdateNotifications:
     def __init__(
         self,
-        window: MainWindow,
+        window: NotificationView,
         show_tray_message: Callable[[str, QSystemTrayIcon.MessageIcon, int], bool],
         show_notes: Callable[[], None],
         on_banner_closed: Callable[[], None],
     ) -> None:
-        self.window = window
+        self._view = window
         self._show_tray_message = show_tray_message
         self._show_notes = show_notes
         self._on_banner_closed = on_banner_closed
@@ -57,14 +63,15 @@ class UpdateNotifications:
         if version in {self._notified_version, self._pending_version, dismissed}:
             return
         self._pending_version = version
-        if not self.window.isVisible() or self.window.isMinimized():
+        parent = self._view.window()
+        if not parent.isVisible() or parent.isMinimized():
             title, summary = self._message(snapshot)
             self._show_tray_message(f"{title}\n{summary}", QSystemTrayIcon.MessageIcon.Information, 10000)
         self.flush(snapshot, dismissed)
 
     def flush(self, snapshot: UpdateSnapshot, dismissed: str | None) -> None:
         version = self._pending_version
-        if not version or not self.window.can_show_notification:
+        if not version or not self._view.can_show_notification:
             return
         self._pending_version = None
         if snapshot.state != "available" or snapshot.version != version or dismissed == version:
@@ -96,7 +103,7 @@ class UpdateNotifications:
             orient=Qt.Orientation.Vertical,
             position=InfoBarPosition.TOP_RIGHT,
             duration=15000,
-            parent=self.window,
+            parent=self._view.window(),
         )
         view_button = PushButton(FluentIcon.DOCUMENT, tr("update.release_notes.view"), bar)
         view_button.clicked.connect(lambda: self._show_notes())
@@ -119,5 +126,5 @@ class UpdateNotifications:
             orient=Qt.Orientation.Horizontal,
             position=InfoBarPosition.TOP,
             duration=10000,
-            parent=self.window,
+            parent=self._view.window(),
         )
