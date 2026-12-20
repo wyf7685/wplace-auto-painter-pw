@@ -10,6 +10,46 @@ from app.gui.update.model import UpdateSnapshot, UpdateState
 from app.i18n import lang, tr
 
 
+@pytest.mark.parametrize("language", lang.supported_languages)
+@pytest.mark.parametrize("commit_hash", [None, "abc1234"])
+def test_about_card_text_and_layout_on_start_and_language_change(
+    monkeypatch: pytest.MonkeyPatch, language: str, commit_hash: str | None
+) -> None:
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr("app.gui.shell.about_page.get_commit_hash", lambda: commit_hash)
+    previous = lang.get_language()
+    lang.set_language(language)
+    page = AboutPage(QIcon(), lambda: None)
+    try:
+        page.resize(960, 720)
+        page.show()
+        for current in (language, "zh_CN" if language == "en_US" else "en_US"):
+            if current != language:
+                lang.set_language(current)
+                page.retranslate()
+            app.processEvents()
+            assert page.application_group.titleLabel.text() == tr("about.section.application")
+            assert page.update_card.button.text() == tr("update.action.check")
+            assert page.repository_card.linkButton.text() == tr("about.open")
+            for card, title, content in (
+                (page.commit_card, tr("about.commit"), commit_hash or tr("about.commit.unknown")),
+                (page.repository_card, tr("about.repository"), tr("about.repository.description")),
+                (page.releases_card, tr("about.releases"), tr("about.releases.description")),
+                (page.license_card, tr("about.license"), tr("about.license.description")),
+                (page.update_card, tr("update.title"), tr("update.state.idle")),
+            ):
+                assert card.titleLabel.text() == title
+                assert card.contentLabel.text() == content
+                assert card.contentLabel.isVisible()
+                assert card.titleLabel.geometry().bottom() < card.contentLabel.geometry().top()
+                assert card.contentLabel.geometry().bottom() < card.height()
+    finally:
+        lang.set_language(previous)
+        page.close()
+        page.deleteLater()
+        app.processEvents()
+
+
 def test_update_card_state_and_action() -> None:
     app = QApplication.instance() or QApplication([])
     invoked: list[bool] = []

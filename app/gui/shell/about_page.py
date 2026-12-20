@@ -66,6 +66,7 @@ class AboutPage(SmoothScrollArea):
         layout.addWidget(self._build_application_group())
         layout.addWidget(self._build_release_notes_card())
         layout.addStretch()
+        self.retranslate()
 
     @staticmethod
     def _fixed_font() -> QFont:
@@ -96,36 +97,34 @@ class AboutPage(SmoothScrollArea):
         text_layout = QVBoxLayout()
         text_layout.setSpacing(5)
         text_layout.addWidget(TitleLabel(APP_NAME, card))
-        self.description_label = BodyLabel(tr("about.description"), card)
+        self.description_label = BodyLabel(card)
         text_layout.addWidget(self.description_label)
 
-        self.build_label = CaptionLabel(tr("about.build", version=get_version_display()), card)
+        self.build_label = CaptionLabel(card)
         self.build_label.setFont(self._fixed_font())
         text_layout.addWidget(self.build_label)
         text_layout.addStretch()
 
         layout.addLayout(text_layout, stretch=1)
 
-        self.current_release_notes_button = PushButton(
-            FluentIcon.DOCUMENT,
-            tr("update.release_notes.view_current"),
-            card,
-        )
+        self.current_release_notes_button = PushButton(FluentIcon.DOCUMENT, "", card)
         self.current_release_notes_button.hide()
         self.current_release_notes_button.clicked.connect(lambda: self._request_release_notes(installed=True))
         layout.addWidget(self.current_release_notes_button, alignment=Qt.AlignmentFlag.AlignVCenter)
         return card
 
     def _build_application_group(self) -> SettingCardGroup:
-        group = SettingCardGroup(tr("about.section.application"), self)
+        group = SettingCardGroup("", self)
+        # SettingCard fixes its height at construction, before we apply the translated text.
+        two_line_content = " "
         commit_hash = get_commit_hash()
 
         if commit_hash:
             commit_card = HyperlinkCard(
                 f"{REPOSITORY_URL}/commit/{commit_hash}",
-                tr("about.open"),
+                "",
                 FluentIcon.CODE,
-                tr("about.commit"),
+                "",
                 commit_hash,
                 group,
             )
@@ -134,29 +133,11 @@ class AboutPage(SmoothScrollArea):
             commit_card.contentLabel.setToolTip(commit_hash)
             commit_card.contentLabel.setFont(self._fixed_font())
         else:
-            commit_card = SettingCard(
-                FluentIcon.CODE,
-                tr("about.commit"),
-                tr("about.commit.unknown"),
-                group,
-            )
+            commit_card = SettingCard(FluentIcon.CODE, "", two_line_content, group)
 
-        repository_card = HyperlinkCard(
-            REPOSITORY_URL,
-            tr("about.open"),
-            FluentIcon.GITHUB,
-            tr("about.repository"),
-            tr("about.repository.description"),
-            group,
-        )
+        repository_card = HyperlinkCard(REPOSITORY_URL, "", FluentIcon.GITHUB, "", two_line_content, group)
         repository_card.linkButton.setIcon(FluentIcon.LINK)
-        self.update_card = PrimaryPushSettingCard(
-            tr("update.action.check"),
-            FluentIcon.UPDATE,
-            tr("update.title"),
-            tr("update.state.idle"),
-            group,
-        )
+        self.update_card = PrimaryPushSettingCard("", FluentIcon.UPDATE, "", two_line_content, group)
         self.update_progress_bar = ProgressBar(self.update_card)
         self.update_progress_bar.setRange(0, 100)
         self.update_progress_bar.setMinimumWidth(240)
@@ -164,20 +145,10 @@ class AboutPage(SmoothScrollArea):
         self.update_card.vBoxLayout.addWidget(self.update_progress_bar)
         self.update_card.clicked.connect(self._on_update)
         releases_card = HyperlinkCard(
-            REPOSITORY_RELEASES_URL,
-            tr("about.open"),
-            FluentIcon.CLOUD_DOWNLOAD,
-            tr("about.releases"),
-            tr("about.releases.description"),
-            group,
+            REPOSITORY_RELEASES_URL, "", FluentIcon.CLOUD_DOWNLOAD, "", two_line_content, group
         )
         releases_card.linkButton.setIcon(FluentIcon.LINK)
-        license_card = SettingCard(
-            FluentIcon.CERTIFICATE,
-            tr("about.license"),
-            tr("about.license.description"),
-            group,
-        )
+        license_card = SettingCard(FluentIcon.CERTIFICATE, "", two_line_content, group)
 
         self.application_group = group
         self.commit_card = commit_card
@@ -199,11 +170,7 @@ class AboutPage(SmoothScrollArea):
         self.release_notes_title = StrongBodyLabel("", card)
         header_row.addWidget(self.release_notes_title, stretch=1)
 
-        self.expand_release_notes_button = PushButton(
-            FluentIcon.DOCUMENT,
-            tr("update.release_notes.expand"),
-            card,
-        )
+        self.expand_release_notes_button = PushButton(FluentIcon.DOCUMENT, "", card)
         self.expand_release_notes_button.setVisible(self._on_show_release_notes is not None)
         self.expand_release_notes_button.clicked.connect(lambda: self._request_release_notes(installed=False))
         header_row.addWidget(self.expand_release_notes_button)
@@ -226,39 +193,50 @@ class AboutPage(SmoothScrollArea):
         self.current_release_notes_button.setVisible(available and self._on_show_release_notes is not None)
 
     def retranslate(self) -> None:
+        self._translate_header()
+        self._translate_application_group()
+        self.expand_release_notes_button.setText(tr("update.release_notes.expand"))
+        if not self.release_notes_card.isHidden():
+            self._sync_release_notes_title()
+            self.release_notes_browser.retranslate()
+
+    def _translate_header(self) -> None:
         self.description_label.setText(tr("about.description"))
         self.build_label.setText(tr("about.build", version=get_version_display()))
+        self.current_release_notes_button.setText(tr("update.release_notes.view_current"))
+
+    def _translate_application_group(self) -> None:
         self.application_group.titleLabel.setText(tr("about.section.application"))
         self.commit_card.setTitle(tr("about.commit"))
+        open_text = tr("about.open")
         if isinstance(self.commit_card, HyperlinkCard):
-            self.commit_card.linkButton.setText(tr("about.open"))
+            self.commit_card.linkButton.setText(open_text)
         else:
             self.commit_card.setContent(tr("about.commit.unknown"))
         self.repository_card.setTitle(tr("about.repository"))
         self.repository_card.setContent(tr("about.repository.description"))
-        self.repository_card.linkButton.setText(tr("about.open"))
+        self.repository_card.linkButton.setText(open_text)
         self.releases_card.setTitle(tr("about.releases"))
         self.releases_card.setContent(tr("about.releases.description"))
-        self.releases_card.linkButton.setText(tr("about.open"))
+        self.releases_card.linkButton.setText(open_text)
         self.license_card.setTitle(tr("about.license"))
         self.license_card.setContent(tr("about.license.description"))
-        self.current_release_notes_button.setText(tr("update.release_notes.view_current"))
-        self.expand_release_notes_button.setText(tr("update.release_notes.expand"))
         self.update_card.setTitle(tr("update.title"))
         self._sync_update_text()
-        if not self.release_notes_card.isHidden():
-            self.release_notes_title.setText(tr("update.release_notes.title", version=self._snapshot.version))
-            self.release_notes_browser.retranslate()
 
-    def _set_release_notes(self, state: str, version: str, release_notes: str) -> None:
-        if not version or state not in ACTIONABLE_UPDATE_STATES:
+    def _sync_release_notes_title(self) -> None:
+        self.release_notes_title.setText(tr("update.release_notes.title", version=self._snapshot.version))
+
+    def _set_release_notes(self) -> None:
+        snapshot = self._snapshot
+        if not snapshot.version or snapshot.state not in ACTIONABLE_UPDATE_STATES:
             self.release_notes_card.hide()
             self.release_notes_browser.clear_markdown()
             return
 
-        self.release_notes_title.setText(tr("update.release_notes.title", version=version))
+        self._sync_release_notes_title()
         self.release_notes_browser.set_markdown(
-            release_notes,
+            snapshot.release_notes,
             empty_placeholder=tr_lazy("update.release_notes.empty"),
         )
         self.release_notes_card.show()
@@ -286,7 +264,7 @@ class AboutPage(SmoothScrollArea):
             self.update_progress_bar.setValue(0)
         self._sync_update_text()
         self.update_card.button.setEnabled(snapshot.state not in {"checking", "downloading", "applying"})
-        self._set_release_notes(snapshot.state, snapshot.version, snapshot.release_notes)
+        self._set_release_notes()
 
     def set_update_progress(self, downloaded: int, total: int) -> None:
         if self._snapshot.state != "downloading":

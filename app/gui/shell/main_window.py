@@ -68,7 +68,6 @@ class MainWindow(FluentWindow):
         self._update_progress: tuple[int, int] | None = None
         self._dismissed_version: str | None = None
 
-        self.setWindowTitle(tr("main.window_title", app_name=APP_NAME))
         self.setWindowIcon(icon)
         self.resize(1160, 760)
         self.navigationInterface.setReturnButtonVisible(False)
@@ -82,14 +81,14 @@ class MainWindow(FluentWindow):
         self.about_page.setObjectName("AboutPage")
 
         self._navigation_items: dict[LiteralString, NavigationTreeWidget] = {
-            key: self.addSubInterface(page, icon, tr(key), position=position)
+            key: self.addSubInterface(page, icon, "", position=position)
             for key, page, icon, position in (
                 ("main.nav.config", self.config_page, FluentIcon.SETTING, NavigationItemPosition.TOP),
                 ("main.nav.logs", self.logs_page, FluentIcon.DOCUMENT, NavigationItemPosition.TOP),
                 ("main.nav.about", self.about_page, FluentIcon.INFO, NavigationItemPosition.BOTTOM),
             )
         }
-        self._adjust_nav_expand_width()
+        self._translate_navigation()
 
         self._update_badge: DotInfoBadge = DotInfoBadge.error(
             parent=self._navigation_items["main.nav.about"].itemWidget
@@ -123,13 +122,16 @@ class MainWindow(FluentWindow):
         else:
             panel.resize(width, panel.height())
 
-    def retranslate(self) -> None:
+    def _translate_navigation(self) -> None:
         self.setWindowTitle(tr("main.window_title", app_name=APP_NAME))
         for key, item in self._navigation_items.items():
             text = tr(key)
             item.setText(text)
             item.setToolTip(text)
         self._adjust_nav_expand_width()
+
+    def retranslate(self) -> None:
+        self._translate_navigation()
         retranslate_all(
             *self._tool_rows,
             self.config_editor,
