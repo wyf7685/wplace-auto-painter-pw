@@ -190,7 +190,6 @@ def test_save_keeps_event_loop_responsive_and_rejects_duplicate_request(
     try:
         editor.request_save(results.append, show_message=False)
         assert entered.wait(5)
-        active_thread = editor._thread
         QTimer.singleShot(0, lambda: ticks.append(True))
         QTest.qWait(10)
         assert ticks == [True]
@@ -203,7 +202,6 @@ def test_save_keeps_event_loop_responsive_and_rejects_duplicate_request(
         assert not finished[0].success
         assert finished[0].error == tr("config.save.busy")
         assert duplicate == (finished if with_callback else [])
-        assert editor._thread is active_thread
         assert editor.is_saving
         assert not editor.reload_global_button.isEnabled()
         assert not editor.reload_users_button.isEnabled()

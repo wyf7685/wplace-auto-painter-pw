@@ -1,0 +1,131 @@
+from collections.abc import Callable
+from pathlib import Path
+
+from PySide6.QtCore import QObject, Signal, Slot
+
+from app.config import UsersConfig
+from app.i18n import LocalizedText, tr_lazy
+
+from ..persistence import SaveIntent, SaveRequest, SaveResult, Section
+from ..session import ConfigEditSession
+from ..validation import ValidationIssue
+from .workers import ConfigLoadThread, ConfigSaveThread
+
+
+class EditorOperations(QObject):
+    started = Signal()
+    loaded = Signal(object)
+    saved = Signal(object, object, bool)
+    credentials_synced = Signal()
+
+    def __init__(self, parent: QObject, global_file: Path, users_file: Path, templates_dir: Path) -> None:
+        super().__init__(parent)
+        self.global_file = global_file
+        self.users_file = users_file
+        self.templates_dir = templates_dir
+        self.session = ConfigEditSession()
+        self.load_errors: dict[Section, LocalizedText] = {}
+        self.runtime_active = False
+        self._sync_pending = False
+        self._worker: ConfigLoadThread | ConfigSaveThread | None = None
+        self._callback: Callable[[SaveResult], None] | None = None
+        self._show_message = True
+
+    @property
+    def busy(self) -> bool:
+        return self._worker is not None
+
+    def set_runtime_active(self, active: bool) -> None:
+        self.runtime_active = active
+        # A pending worker may still apply an older snapshot before editing resumes.
+        self._sync_pending = not active
+        self._sync_credentials()
+
+    def _sync_credentials(self) -> None:
+        if self._sync_pending and not self.busy:
+            self._sync_pending = False
+            self.session.sync_credentials(UsersConfig.committed_credentials(self.users_file))
+            self.credentials_synced.emit()
+
+    def load(self, sections: tuple[Section, ...], *, startup: bool) -> None:
+        if self.busy:
+            return
+        self._start(
+            ConfigLoadThread(
+                global_file=self.global_file,
+                users_file=self.users_file,
+                templates_dir=self.templates_dir,
+                sections=sections,
+                startup=startup,
+                parent=self,
+            )
+        )
+
+    def save(self, scope: SaveIntent, callback: Callable[[SaveResult], None] | None, *, show_message: bool) -> None:
+        request = SaveRequest.resolve(self.session, scope, runtime_active=self.runtime_active)
+        message = (
+            tr_lazy("config.save.busy")
+            if self.busy
+            else next((self.load_errors[key] for key in request.check if key in self.load_errors), None)
+        )
+        if message:
+            result = SaveResult((ValidationIssue(None, (), message),))
+            self.saved.emit(None, result, show_message)
+            if callback:
+                callback(result)
+            return
+        self._callback = callback
+        self._show_message = show_message
+        self._start(
+            ConfigSaveThread(
+                self.session.snapshot(request.check),
+                request,
+                global_file=self.global_file,
+                users_file=self.users_file,
+                templates_dir=self.templates_dir,
+                parent=self,
+            )
+        )
+
+    def _start(self, worker: ConfigLoadThread | ConfigSaveThread) -> None:
+        self._worker = worker
+        worker.finished.connect(self._finished)
+        self.started.emit()
+        worker.start()
+
+    @Slot()
+    def _finished(self) -> None:
+        # A synchronous drain can leave the old worker's completion queued.
+        if self.sender() is self._worker:
+            self.finish_pending()
+
+    def finish_pending(self) -> None:
+        worker = self._worker
+        if worker is None:
+            return
+        worker.wait()
+        self._worker = None
+        worker.deleteLater()
+        if isinstance(worker, ConfigLoadThread):
+            self.session.adopt_loaded(worker.session, tuple(worker.loaded))
+            for section in worker.sections:
+                if section in worker.loaded:
+                    self.load_errors.pop(section, None)
+                else:
+                    path = self.global_file if section == "global" else self.users_file
+                    self.load_errors[section] = tr_lazy("config.load.read_failed", path=str(path))
+            self._sync_credentials()
+            self.loaded.emit(worker)
+            return
+
+        result = worker.result or SaveResult((ValidationIssue(None, (), tr_lazy("config.save.unexpected_failure")),))
+        callback, self._callback = self._callback, None
+        show_message = self._show_message
+        if "global" in result.saved_scopes:
+            self.session.accept_saved_globals(worker.snapshot)
+        if "users" in result.saved_scopes:
+            self.session.accept_saved_users(worker.snapshot)
+        self._sync_credentials()
+        self.saved.emit(worker.request, result, show_message)
+        if callback:
+            callback(result)

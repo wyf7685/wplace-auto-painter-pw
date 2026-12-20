@@ -488,7 +488,7 @@ def test_stop_with_save_result_in_flight(controller: Controller, tmp_path: Path)
     controller.runtime.state_changed.emit("running")
     editor.user_detail_card.set_value(("template", "alias"), "next-run")
     editor.save_users_button.click()
-    worker = editor._thread
+    worker = editor._operations._worker
     assert worker is not None
     assert worker.wait(5000)
     user = UsersConfig.load().users[0]
