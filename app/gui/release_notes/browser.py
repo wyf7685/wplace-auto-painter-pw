@@ -23,6 +23,8 @@ lazy from PySide6.QtGui import (
 lazy from PySide6.QtWidgets import QWidget
 lazy from qfluentwidgets import isDarkTheme, qconfig, themeColor
 
+lazy from app.i18n import LocalizedText
+
 lazy from .parsing import AlertKind, preprocess_release_markdown
 
 
@@ -285,7 +287,7 @@ class StyledMarkdownBrowser(TextBrowser):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._raw_markdown = ""
-        self._empty_placeholder = ""
+        self._empty_placeholder: LocalizedText | None = None
         self._alert_groups: dict[int, AlertKind] = {}
         self.setOpenLinks(False)
         self.setOpenExternalLinks(False)
@@ -320,18 +322,17 @@ class StyledMarkdownBrowser(TextBrowser):
 
     def clear_markdown(self) -> None:
         self._raw_markdown = ""
-        self._empty_placeholder = ""
+        self._empty_placeholder = None
         self._alert_groups = {}
         self.clear()
 
-    def set_markdown(self, markdown: str, *, empty_placeholder: str = "") -> None:
+    def set_markdown(self, markdown: str, *, empty_placeholder: LocalizedText | None = None) -> None:
         self._raw_markdown = markdown.strip()
         self._empty_placeholder = empty_placeholder
         self._render()
 
-    def retranslate(self, empty_placeholder: str) -> None:
-        self._empty_placeholder = empty_placeholder
-        if self._raw_markdown and not self._alert_groups:
+    def retranslate(self) -> None:
+        if not self._alert_groups and (self._raw_markdown or self._empty_placeholder is None):
             return
 
         # Localized alert prefixes can change length. Anchor the remaining text to the block end.
@@ -361,13 +362,12 @@ class StyledMarkdownBrowser(TextBrowser):
         self.verticalScrollBar().setValue(scroll)
 
     def _render(self) -> None:
-        source = self._raw_markdown or self._empty_placeholder
-        if not source:
-            self._alert_groups = {}
-            self.clear()
-            return
-        processed, self._alert_groups = preprocess_release_markdown(source)
         self.document().setDocumentMargin(16.0)
+        if not self._raw_markdown:
+            self._alert_groups = {}
+            self.setPlainText(self._empty_placeholder.resolve() if self._empty_placeholder is not None else "")
+            return
+        processed, self._alert_groups = preprocess_release_markdown(self._raw_markdown)
         self.setMarkdown(processed)
         _apply_document_styles(self.document())
         self.viewport().update()

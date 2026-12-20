@@ -23,6 +23,7 @@ lazy from .about_page import AboutPage
 lazy from .config import ConfigEditorWidget
 lazy from .logging import AnsiLogViewer, LogEntry
 lazy from .release_notes import ReleaseNotesDialog, ReleaseNotesHost
+lazy from .retranslation import retranslate_all
 lazy from .runtime import RuntimeState, runtime_active
 lazy from .state import MainWindowState
 lazy from .tool_row import ToolRowWidget
@@ -132,14 +133,13 @@ class MainWindow(FluentWindow):
             item.setText(text)
             item.setToolTip(text)
         self._adjust_nav_expand_width()
-        for row in self._tool_rows:
-            row.retranslate()
-        self.config_editor.retranslate()
-        self.log_viewer.retranslate()
-        if self._about_content is not None:
-            self._about_content.retranslate()
-        if dialog := self.release_notes.current:
-            dialog.retranslate()
+        retranslate_all(
+            *self._tool_rows,
+            self.config_editor,
+            self.log_viewer,
+            self._about_content,
+            self.release_notes.current,
+        )
 
     def _build_page(self, content: QWidget, name: str) -> QWidget:
         page = QWidget(self)

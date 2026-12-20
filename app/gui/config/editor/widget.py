@@ -14,6 +14,7 @@ from app.i18n import LocalizedText, lang, tr, tr_lazy
 from app.schemas.fields import FieldPath, RawValue
 
 from ...dialogs import ConfirmDialog
+from ...retranslation import retranslate_all
 from ..feedback import ErrorBanner, RuntimeLockBanner
 from ..fields import GLOBAL_FIELD_GROUPS
 from ..form import ConfigForm
@@ -131,11 +132,13 @@ class ConfigEditorWidget(QWidget):
 
     def retranslate(self) -> None:
         HelpHintButton.close_tip()
-        self._header.retranslate()
-        self._sidebar.retranslate()
-        self._runtime_banner.retranslate()
-        self.global_form.retranslate()
-        self.user_detail_card.retranslate()
+        retranslate_all(
+            self._header,
+            self._sidebar,
+            self._runtime_banner,
+            self.global_form,
+            self.user_detail_card,
+        )
         self._refresh_feedback()
 
     def _refresh_feedback(self) -> None:

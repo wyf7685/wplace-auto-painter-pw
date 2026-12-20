@@ -23,7 +23,7 @@ lazy from qfluentwidgets import (
 )
 
 lazy from app.const import REPOSITORY_RELEASES_URL
-lazy from app.i18n import tr
+lazy from app.i18n import tr, tr_lazy
 
 lazy from ..dialogs import configure_dialog_footer
 lazy from ..update import (
@@ -191,7 +191,7 @@ class ReleaseNotesDialog(MessageBoxBase):
         self.section_tabs.setCurrentItem(f"section-{index}")
         self.notes_browser.set_markdown(
             self._sections[index].markdown,
-            empty_placeholder=tr("update.release_notes.empty"),
+            empty_placeholder=tr_lazy("update.release_notes.empty"),
         )
         self.notes_browser.verticalScrollBar().setValue(0)
 
@@ -233,7 +233,7 @@ class ReleaseNotesDialog(MessageBoxBase):
         if self._sections:
             self.select_section(0)
         else:
-            self.notes_browser.set_markdown(release_notes, empty_placeholder=tr("update.release_notes.empty"))
+            self.notes_browser.set_markdown(release_notes, empty_placeholder=tr_lazy("update.release_notes.empty"))
             self.notes_browser.verticalScrollBar().setValue(0)
 
     def _sync_bridge_banner(self, percent: int = 0) -> bool:
@@ -269,8 +269,6 @@ class ReleaseNotesDialog(MessageBoxBase):
         self._snapshot = snapshot
         self._installed_mode = installed_mode
         self._on_update = None if installed_mode else on_update
-        self._loading = False
-        self._load_error: UpdateErrorDetail | None = None
         self._sync_title()
         if (
             not self._sections
@@ -290,17 +288,12 @@ class ReleaseNotesDialog(MessageBoxBase):
         self.title_label.setText(title)
 
     def set_installed_status(self, error: UpdateErrorDetail | None = None) -> None:
-        self._loading = error is None
-        self._load_error = error
-        self.notes_browser.set_markdown("", empty_placeholder=self._placeholder())
-
-    def _placeholder(self) -> str:
-        if self._loading:
-            return tr("update.release_notes.loading", version=self._snapshot.version)
-        if self._load_error is not None:
-            message = tr("update.error.content", detail=self._load_error)
-            return message.replace("@", "@\u200b").replace("#", "#\u200b")
-        return tr("update.release_notes.empty")
+        placeholder = (
+            tr_lazy("update.release_notes.loading", version=self._snapshot.version)
+            if error is None
+            else tr_lazy("update.error.content", detail=error)
+        )
+        self.notes_browser.set_markdown("", empty_placeholder=placeholder)
 
     def retranslate(self) -> None:
         self.open_release_button.setText(tr("about.releases"))
@@ -309,7 +302,7 @@ class ReleaseNotesDialog(MessageBoxBase):
         for idx, section in enumerate(self._sections):
             if section.title is None:
                 self.section_tabs.items[f"section-{idx}"].setText(tr("update.release_notes.all_sections"))
-        self.notes_browser.retranslate(self._placeholder())
+        self.notes_browser.retranslate()
         self._sync_state_controls()
 
     def set_update_state(self, snapshot: UpdateSnapshot) -> None:

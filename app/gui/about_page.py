@@ -20,7 +20,7 @@ lazy from qfluentwidgets import (
 )
 
 lazy from app.const import APP_NAME, REPOSITORY_RELEASES_URL, REPOSITORY_URL
-lazy from app.i18n import tr
+lazy from app.i18n import tr, tr_lazy
 lazy from app.version import get_commit_hash, get_version_display
 
 lazy from .release_notes import StyledMarkdownBrowser
@@ -248,7 +248,7 @@ class AboutPage(SmoothScrollArea):
         self._sync_update_text()
         if not self.release_notes_card.isHidden():
             self.release_notes_title.setText(tr("update.release_notes.title", version=self._snapshot.version))
-            self.release_notes_browser.retranslate(tr("update.release_notes.empty"))
+            self.release_notes_browser.retranslate()
 
     def _set_release_notes(self, state: str, version: str, release_notes: str) -> None:
         if not version or state not in ACTIONABLE_UPDATE_STATES:
@@ -259,7 +259,7 @@ class AboutPage(SmoothScrollArea):
         self.release_notes_title.setText(tr("update.release_notes.title", version=version))
         self.release_notes_browser.set_markdown(
             release_notes,
-            empty_placeholder=tr("update.release_notes.empty"),
+            empty_placeholder=tr_lazy("update.release_notes.empty"),
         )
         self.release_notes_card.show()
 

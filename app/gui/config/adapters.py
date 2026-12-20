@@ -24,6 +24,7 @@ from app.i18n import lang, tr
 from app.schemas.fields import FieldKind, FieldPath, RawValue
 
 from ..dialogs import configure_dialog_footer
+from ..retranslation import retranslate_all
 from .feedback import ErrorCheckBox, ErrorLabel
 from .fields import FieldSpec
 from .help_hint import HelpFieldLabel
@@ -237,9 +238,11 @@ class PurchaseAdapter(FieldAdapter):
     @override
     def retranslate(self) -> None:
         super().retranslate()
-        self.mode_label.retranslate()
-        self.target_label.retranslate()
-        self.retain_label.retranslate()
+        retranslate_all(
+            self.mode_label,
+            self.target_label,
+            self.retain_label,
+        )
         self._translate_placeholders()
 
     @override

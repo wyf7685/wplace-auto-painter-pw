@@ -96,6 +96,28 @@ def test_retranslate_keeps_download_and_selected_release_section() -> None:
         app.processEvents()
 
 
+def test_empty_release_notes_retranslate_until_cleared() -> None:
+    app = QApplication.instance() or QApplication([])
+    previous = lang.get_language()
+    page = AboutPage(QIcon(), lambda: None)
+    browser = page.release_notes_browser
+    try:
+        lang.set_language("zh_CN")
+        page.set_update_state(UpdateSnapshot("available", "1.2.3", "  "))
+        assert browser.toPlainText() == tr("update.release_notes.empty")
+        lang.set_language("en_US")
+        page.retranslate()
+        assert browser.toPlainText() == tr("update.release_notes.empty")
+        browser.clear_markdown()
+        lang.set_language("lzh")
+        browser.retranslate()
+        assert browser.toPlainText() == ""
+    finally:
+        lang.set_language(previous)
+        page.deleteLater()
+        app.processEvents()
+
+
 def test_retranslate_installed_notes_distinguishes_status_from_release_content() -> None:
     app = QApplication.instance() or QApplication([])
     previous = lang.get_language()
@@ -109,10 +131,11 @@ def test_retranslate_installed_notes_distinguishes_status_from_release_content()
         loading = tr("update.release_notes.loading", version="1.2.3")
         assert dialog.notes_browser.toPlainText() == loading
         assert dialog.yesButton.text() == tr("update.release_notes.close")
-        dialog.set_installed_status("offline")
+        detail = "@user #123 [offline](https://example.com)"
+        dialog.set_installed_status(detail)
         lang.set_language("zh_CN")
         dialog.retranslate()
-        assert dialog.notes_browser.toPlainText() == tr("update.error.content", detail="offline")
+        assert dialog.notes_browser.toPlainText() == tr("update.error.content", detail=detail)
         dialog.set_content(UpdateSnapshot("current", "1.2.3", loading), installed_mode=True, on_update=None)
         lang.set_language("lzh")
         dialog.retranslate()
