@@ -1,4 +1,4 @@
-from typing import LiteralString
+from typing import Literal, LiteralString
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFont
@@ -16,7 +16,9 @@ from app.i18n import tr
 from ... import colors
 from ...theme import ThemeContext, bind_theme, current_theme, set_label_color
 
-_STATUS_PILL_TONES: dict[str, colors.SemanticTone] = {
+type StatusGroup = Literal["saved", "modified", "saving", "invalid"]
+
+_STATUS_PILL_TONES: dict[StatusGroup, colors.SemanticTone] = {
     "saved": "neutral",
     "modified": "warning",
     "saving": "info",
@@ -32,7 +34,7 @@ class EditorHeader(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._status_group = "saved"
+        self._status_group: StatusGroup = "saved"
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(2, 0, 2, 0)
@@ -92,14 +94,14 @@ class EditorHeader(QWidget):
         self._apply_status_pill_style(theme)
 
     def _apply_status_pill_style(self, theme: ThemeContext) -> None:
-        palette = colors.PILLS[_STATUS_PILL_TONES.get(self._status_group, "neutral")]
+        palette = colors.PILLS[_STATUS_PILL_TONES[self._status_group]]
         bg = theme.color(palette.bg)
         self._status_pill.setStyleSheet(
             f"QFrame#configStatusPill {{ background-color: {bg}; border-radius: 10px; border: none; }}"
         )
         set_label_color(self.status_label, palette.fg)
 
-    def set_status(self, status: LiteralString, group: str) -> None:
+    def set_status(self, status: LiteralString, group: StatusGroup) -> None:
         self._status_group = group
         self.status_label.setText(tr("config.status." + status))
         self._apply_status_pill_style(current_theme())
