@@ -109,7 +109,7 @@ class ConfigForm(QWidget):
         bind_theme(self)
 
     def _apply_theme(self, theme: ThemeContext) -> None:
-        line = theme.choose("rgba(0, 0, 0, 0.06)", "rgba(255, 255, 255, 0.07)")
+        line = theme.divider_subtle
         for divider in self._dividers:
             divider.setStyleSheet(f"QFrame#configGroupDivider {{ background-color: {line}; border: none; }}")
 

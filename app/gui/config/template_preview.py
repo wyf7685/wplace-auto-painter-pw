@@ -102,8 +102,8 @@ class TemplatePreview(QWidget):
         self.toggle.setChecked(True)
 
     def _apply_theme(self, theme: ThemeContext) -> None:
-        bg = theme.choose("rgba(0, 0, 0, 0.022)", "rgba(255, 255, 255, 0.03)")
-        border = theme.choose("rgba(0, 0, 0, 0.07)", "rgba(255, 255, 255, 0.08)")
+        bg = theme.surface_subtle
+        border = theme.border_subtle
         self._well.setStyleSheet(
             f"QFrame#templatePreviewWell {{ background: {bg}; border: 1px solid {border}; border-radius: 8px; }}"
         )

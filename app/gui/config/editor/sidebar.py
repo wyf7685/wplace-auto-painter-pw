@@ -1,7 +1,7 @@
 from collections.abc import Mapping, Sequence
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QFrame, QListWidgetItem, QVBoxLayout, QWidget
 from qfluentwidgets import (
     CaptionLabel,
@@ -14,7 +14,7 @@ from qfluentwidgets import (
 
 from app.i18n import tr
 
-from ...theme import ThemeContext, bind_theme
+from ...theme import TEXT_MUTED, ThemeContext, bind_theme, set_label_color
 from ..feedback import GlobalSettingsButton, UserErrorDelegate
 from ..session import UserDraft
 
@@ -47,7 +47,7 @@ class NavigationSidebar(SimpleCardWidget):
 
         self.users_section_label = CaptionLabel(self)
         self.users_section_label.setContentsMargins(6, 2, 6, 0)
-        self.users_section_label.setTextColor(QColor("#57606a"), QColor("#9ca3af"))
+        set_label_color(self.users_section_label, TEXT_MUTED)
         section_font = self.users_section_label.font()
         section_font.setWeight(QFont.Weight.DemiBold)
         self.users_section_label.setFont(section_font)
@@ -80,7 +80,7 @@ class NavigationSidebar(SimpleCardWidget):
         self.remove_user_btn.setText(tr("config.user.remove"))
 
     def _apply_theme(self, theme: ThemeContext) -> None:
-        nav_line = theme.choose("rgba(0, 0, 0, 0.07)", "rgba(255, 255, 255, 0.08)")
+        nav_line = theme.divider_subtle
         self._nav_divider.setStyleSheet(f"QFrame#configNavDivider {{ background-color: {nav_line}; border: none; }}")
 
     def _on_row_changed(self, row: int) -> None:

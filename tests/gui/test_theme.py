@@ -9,11 +9,22 @@ import pytest
 from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QApplication, QWidget
-from qfluentwidgets import Theme, qconfig, setTheme
+from qfluentwidgets import BodyLabel, Theme, qconfig, setTheme
 
 from app.gui.config.feedback import ErrorBanner
 from app.gui.release_notes.browser import StyledMarkdownBrowser
-from app.gui.theme import ThemeContext, bind_theme
+from app.gui.theme import (
+    BANNER_PALETTES,
+    DIVIDER,
+    DIVIDER_SUBTLE,
+    PILL_PALETTES,
+    SURFACE_SUBTLE,
+    TEXT_MUTED,
+    TEXT_PRIMARY,
+    ThemeContext,
+    bind_theme,
+    set_label_color,
+)
 from app.i18n import tr_lazy
 
 
@@ -101,3 +112,33 @@ def test_markdown_placeholder_updates_foreground_across_themes(app: QApplication
         assert "color: #e6edf3;" in browser.styleSheet()
     finally:
         browser.close()
+
+
+def test_theme_context_resolves_semantic_tokens_and_label_colors(app: QApplication) -> None:
+    light = ThemeContext(dark=False, accent="#009faa")
+    dark = ThemeContext(dark=True, accent="#009faa")
+    assert light.text_primary == TEXT_PRIMARY.light
+    assert dark.text_primary == TEXT_PRIMARY.dark
+    assert light.text_muted == TEXT_MUTED.light
+    assert dark.text_muted == TEXT_MUTED.dark
+    assert light.divider == DIVIDER.light
+    assert dark.divider == DIVIDER.dark
+    assert light.divider_subtle == DIVIDER_SUBTLE.light
+    assert dark.divider_subtle == DIVIDER_SUBTLE.dark
+    assert light.surface_subtle == SURFACE_SUBTLE.light
+    assert dark.surface_subtle == SURFACE_SUBTLE.dark
+    assert set(PILL_PALETTES) == {"neutral", "info", "success", "warning", "error"}
+    assert set(BANNER_PALETTES) == {"neutral", "warning", "error"}
+
+    label = BodyLabel("muted")
+    set_label_color(label, TEXT_MUTED)
+    try:
+        setTheme(Theme.LIGHT)
+        app.processEvents()
+        assert f"#ff{TEXT_MUTED.light.lstrip('#').lower()}" in label.styleSheet().lower()
+
+        setTheme(Theme.DARK)
+        app.processEvents()
+        assert f"#ff{TEXT_MUTED.dark.lstrip('#').lower()}" in label.styleSheet().lower()
+    finally:
+        label.deleteLater()

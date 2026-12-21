@@ -4,7 +4,7 @@ from typing import override
 from PySide6.QtCore import Signal
 from qfluentwidgets import MessageBoxBase
 lazy from PySide6.QtCore import Qt
-lazy from PySide6.QtGui import QCloseEvent, QColor
+lazy from PySide6.QtGui import QCloseEvent
 lazy from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QWidget
 lazy from qfluentwidgets import (
     BodyLabel,
@@ -23,7 +23,7 @@ lazy from app.const import REPOSITORY_RELEASES_URL
 lazy from app.i18n import tr, tr_lazy
 
 lazy from ..dialogs import configure_dialog_footer
-lazy from ..theme import ThemeContext, bind_theme
+lazy from ..theme import BANNER_PALETTES, TEXT_MUTED, ThemeContext, bind_theme, set_label_color
 lazy from ..update import (
     ACTIONABLE_UPDATE_STATES,
     UPDATE_BUTTON_ACTION_MAP,
@@ -91,7 +91,7 @@ class ReleaseNotesDialog(MessageBoxBase):
         self._bridge_icon.setFixedSize(16, 16)
         banner_layout.addWidget(self._bridge_icon, alignment=Qt.AlignmentFlag.AlignVCenter)
         self._bridge_text_label = BodyLabel("", self._bridge_banner)
-        self._bridge_text_label.setTextColor(QColor("#1f2328"), QColor("#e6edf3"))
+        set_label_color(self._bridge_text_label, BANNER_PALETTES["neutral"].fg)
         self._bridge_text_label.setWordWrap(True)
         banner_layout.addWidget(self._bridge_text_label, stretch=1)
         self._bridge_banner.hide()
@@ -115,7 +115,7 @@ class ReleaseNotesDialog(MessageBoxBase):
         self._translate_controls()
         self.do_not_remind_checkbox.toggled.connect(self._on_do_not_remind_toggled)
         self.status_label = CaptionLabel("", self.buttonGroup)
-        self.status_label.setTextColor(QColor("#57606a"), QColor("#9ca3af"))
+        set_label_color(self.status_label, TEXT_MUTED)
         self._configure_footer_layout()
 
         bind_theme(self)
@@ -134,8 +134,9 @@ class ReleaseNotesDialog(MessageBoxBase):
         )
 
     def _apply_theme(self, theme: ThemeContext) -> None:
-        bg = theme.choose("rgba(0, 0, 0, 0.03)", "rgba(255, 255, 255, 0.045)")
-        border = theme.choose("rgba(0, 0, 0, 0.09)", "rgba(255, 255, 255, 0.10)")
+        palette = BANNER_PALETTES["neutral"]
+        bg = theme.color(palette.bg)
+        border = theme.color(palette.border)
         self._bridge_banner.setStyleSheet(
             f"QFrame#ReleaseBridgeBanner {{ background-color: {bg}; border: 1px solid {border}; border-radius: 6px; }}"
         )

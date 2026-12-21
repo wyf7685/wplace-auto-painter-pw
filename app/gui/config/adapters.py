@@ -2,7 +2,6 @@ from copy import deepcopy
 from typing import ClassVar, LiteralString, cast, override
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QFormLayout, QFrame, QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (
     BodyLabel,
@@ -23,7 +22,7 @@ from app.schemas.fields import FieldKind, FieldPath, RawValue
 
 from ..dialogs import configure_dialog_footer
 from ..retranslation import retranslate_all
-from ..theme import ThemeContext, bind_theme
+from ..theme import BANNER_PALETTES, ThemeContext, bind_theme, set_label_color
 from .feedback import ErrorCheckBox, ErrorLabel
 from .fields import FieldSpec
 from .help_hint import HelpFieldLabel
@@ -294,15 +293,16 @@ class _ColorsReplaceBanner(QFrame):
         icon = IconWidget(InfoBarIcon.WARNING, self)
         icon.setFixedSize(16, 16)
         self.label = BodyLabel(text, self)
-        self.label.setTextColor(QColor("#78350f"), QColor("#fde68a"))
+        set_label_color(self.label, BANNER_PALETTES["warning"].fg)
         self.label.setWordWrap(True)
         layout.addWidget(icon, alignment=Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.label, 1)
         bind_theme(self)
 
     def _apply_theme(self, theme: ThemeContext) -> None:
-        bg = theme.choose("rgba(245, 158, 11, 0.08)", "rgba(245, 158, 11, 0.12)")
-        border = theme.choose("rgba(217, 119, 6, 0.26)", "rgba(251, 191, 36, 0.28)")
+        palette = BANNER_PALETTES["warning"]
+        bg = theme.color(palette.bg)
+        border = theme.color(palette.border)
         self.setStyleSheet(
             f"QFrame#colorsReplaceBanner {{ background: {bg}; border: 1px solid {border}; border-radius: 8px; }}"
         )
@@ -336,8 +336,8 @@ class ColorsAdapter(FieldAdapter):
         self.retranslate()
 
     def _apply_theme(self, theme: ThemeContext) -> None:
-        bg = theme.choose("rgba(0, 0, 0, 0.024)", "rgba(255, 255, 255, 0.045)")
-        border = theme.choose("rgba(0, 0, 0, 0.08)", "rgba(255, 255, 255, 0.09)")
+        bg = theme.surface_subtle
+        border = theme.border_subtle
         self._summary_box.setStyleSheet(
             f"QFrame#colorsSummaryBox {{ background: {bg}; border: 1px solid {border}; border-radius: 6px; }}"
         )

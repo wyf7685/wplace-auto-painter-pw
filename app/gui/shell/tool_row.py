@@ -19,33 +19,20 @@ lazy from app.i18n import tr
 lazy from app.log import logger
 
 lazy from ..runtime import RuntimeState, can_stop, runtime_active
-lazy from ..theme import ThemeContext, bind_theme, current_theme
+lazy from ..theme import PILL_PALETTES, SemanticTone, ThemeContext, bind_theme, current_theme, set_label_color
 
-_STATE_PALETTES: dict[str, tuple[tuple[str, str, str], tuple[str, str, str]]] = {
-    # state: ((light_dot, light_fg, light_bg), (dark_dot, dark_fg, dark_bg))
-    "running": (
-        ("#059669", "#065f46", "rgba(16, 185, 129, 0.13)"),
-        ("#34d399", "#a7f3d0", "rgba(16, 185, 129, 0.18)"),
-    ),
-    "stopping": (
-        ("#d97706", "#92400e", "rgba(245, 158, 11, 0.14)"),
-        ("#fbbf24", "#fde68a", "rgba(245, 158, 11, 0.18)"),
-    ),
-    "error": (
-        ("#b42318", "#912018", "rgba(232, 90, 100, 0.13)"),
-        ("#ff99a4", "#fecdd3", "rgba(232, 90, 100, 0.18)"),
-    ),
-    "stopped": (
-        ("#6b7280", "#4b5563", "rgba(0, 0, 0, 0.045)"),
-        ("#9ca3af", "#d1d5db", "rgba(255, 255, 255, 0.065)"),
-    ),
+_STATE_TONES: dict[str, SemanticTone] = {
+    "running": "success",
+    "stopping": "warning",
+    "error": "error",
+    "stopped": "neutral",
 }
 
 
 class _StatusDot(QWidget):
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
-        self._color = QColor("#6b7280")
+        self._color = QColor(PILL_PALETTES["neutral"].dot.light)
         self.setFixedSize(8, 8)
 
     def set_color(self, color: str) -> None:
@@ -150,13 +137,13 @@ class ToolRowWidget(SimpleCardWidget):
         self._apply_status_style(theme)
 
     def _apply_status_style(self, theme: ThemeContext) -> None:
-        light_palette, dark_palette = _STATE_PALETTES.get(self._runtime_state, _STATE_PALETTES["stopped"])
-        dot, _, bg = theme.choose(light_palette, dark_palette)
+        palette = PILL_PALETTES[_STATE_TONES.get(self._runtime_state, "neutral")]
+        bg = theme.color(palette.bg)
         self._status_pill.setStyleSheet(
             f"QFrame#runtimeStatusPill {{ background-color: {bg}; border-radius: 11px; border: none; }}"
         )
-        self.status_label.setTextColor(QColor(light_palette[1]), QColor(dark_palette[1]))
-        self._status_dot.set_color(dot)
+        set_label_color(self.status_label, palette.fg)
+        self._status_dot.set_color(theme.color(palette.dot))
 
     def set_runtime_state(self, state: RuntimeState) -> None:
         self._runtime_state = state

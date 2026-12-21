@@ -24,7 +24,7 @@ lazy from qfluentwidgets import isDarkTheme, themeColor
 
 lazy from app.i18n import LocalizedText
 
-lazy from ..theme import ThemeContext, bind_theme
+lazy from ..theme import TEXT_MUTED, ThemeContext, bind_theme
 lazy from .parsing import AlertKind, preprocess_release_markdown
 
 
@@ -65,14 +65,14 @@ class _DocumentPalette:
 
     @classmethod
     def current(cls) -> _DocumentPalette:
-        dark = isDarkTheme()
+        dark: bool = isDarkTheme()
         fixed_font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         fixed_font.setPointSizeF(9.6)
         fixed_font.setFixedPitch(True)
         return cls(
             heading=QColor("#f0f6fc" if dark else "#1f2328"),
             body=QColor("#e6edf3" if dark else "#24292f"),
-            placeholder=QColor("#9ca3af" if dark else "#57606a"),
+            placeholder=QColor(TEXT_MUTED.pick(dark=dark)),
             quote=QColor("#c9d1d9" if dark else "#4b5563"),
             inline_code=QColor("#e6edf3" if dark else "#1f2328"),
             code_block_bg=QColor("#181c22" if dark else "#eaeef2"),
@@ -307,7 +307,7 @@ class StyledMarkdownBrowser(TextBrowser):
         return None
 
     def _apply_theme(self, theme: ThemeContext) -> None:
-        bg = theme.choose("rgba(0, 0, 0, 0.024)", "rgba(255, 255, 255, 0.035)")
+        bg = theme.surface_subtle
         fg = theme.choose("#24292f", "#e6edf3")
         self.setStyleSheet(
             f"TextBrowser {{ background-color: {bg}; color: {fg}; border: none; border-radius: 8px; padding: 2px; }}"

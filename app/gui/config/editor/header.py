@@ -1,7 +1,7 @@
 from typing import LiteralString
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QWidget
 from qfluentwidgets import (
     CaptionLabel,
@@ -13,14 +13,13 @@ from qfluentwidgets import (
 
 from app.i18n import tr
 
-from ...theme import ThemeContext, bind_theme, current_theme
+from ...theme import PILL_PALETTES, SemanticTone, ThemeContext, bind_theme, current_theme, set_label_color
 
-_STATUS_PILL_STYLES: dict[str, tuple[tuple[str, str], tuple[str, str]]] = {
-    # status_group: ((light_fg, light_bg), (dark_fg, dark_bg))
-    "saved": (("#4b5563", "rgba(0, 0, 0, 0.045)"), ("#d1d5db", "rgba(255, 255, 255, 0.065)")),
-    "modified": (("#92400e", "rgba(245, 158, 11, 0.14)"), ("#fde68a", "rgba(245, 158, 11, 0.18)")),
-    "saving": (("#075985", "rgba(14, 165, 233, 0.14)"), ("#bae6fd", "rgba(14, 165, 233, 0.18)")),
-    "invalid": (("#912018", "rgba(232, 90, 100, 0.13)"), ("#fecdd3", "rgba(232, 90, 100, 0.18)")),
+_STATUS_PILL_TONES: dict[str, SemanticTone] = {
+    "saved": "neutral",
+    "modified": "warning",
+    "saving": "info",
+    "invalid": "error",
 }
 
 
@@ -92,12 +91,12 @@ class EditorHeader(QWidget):
         self._apply_status_pill_style(theme)
 
     def _apply_status_pill_style(self, theme: ThemeContext) -> None:
-        light_pair, dark_pair = _STATUS_PILL_STYLES.get(self._status_group, _STATUS_PILL_STYLES["saved"])
-        bg = theme.choose(light_pair[1], dark_pair[1])
+        palette = PILL_PALETTES[_STATUS_PILL_TONES.get(self._status_group, "neutral")]
+        bg = theme.color(palette.bg)
         self._status_pill.setStyleSheet(
             f"QFrame#configStatusPill {{ background-color: {bg}; border-radius: 10px; border: none; }}"
         )
-        self.status_label.setTextColor(QColor(light_pair[0]), QColor(dark_pair[0]))
+        set_label_color(self.status_label, palette.fg)
 
     def set_status(self, status: LiteralString, group: str) -> None:
         self._status_group = group
