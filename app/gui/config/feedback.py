@@ -1,4 +1,3 @@
-import contextlib
 from typing import override
 
 from PySide6.QtCore import QEvent, QModelIndex, QPersistentModelIndex, QRect, QRectF, QSize, Qt
@@ -23,7 +22,6 @@ from qfluentwidgets import (
     PushButton,
     TextEdit,
     isDarkTheme,
-    qconfig,
     setCustomStyleSheet,
     setFont,
     themeColor,
@@ -31,6 +29,8 @@ from qfluentwidgets import (
 from qfluentwidgets.components.widgets.list_view import ListItemDelegate
 
 from app.i18n import tr
+
+from ..theme import ThemeContext, bind_theme
 
 _LIGHT = "#B42318"
 _DARK = "#FF99A4"
@@ -116,19 +116,12 @@ class ErrorBanner(QFrame):
         layout.addWidget(icon, alignment=Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.summary, 1)
         layout.addWidget(self.button, alignment=Qt.AlignmentFlag.AlignVCenter)
-        qconfig.themeChanged.connect(self._apply_theme)
-        self.destroyed.connect(self._disconnect_theme)
-        self._apply_theme()
+        bind_theme(self)
         self.hide()
 
-    def _disconnect_theme(self) -> None:
-        with contextlib.suppress(RuntimeError, TypeError):
-            qconfig.themeChanged.disconnect(self._apply_theme)
-
-    def _apply_theme(self, *_args: object) -> None:
-        dark = isDarkTheme()
-        bg = "rgba(232, 90, 100, 0.14)" if dark else "rgba(217, 45, 32, 0.065)"
-        border = "rgba(255, 153, 164, 0.34)" if dark else "rgba(217, 119, 112, 0.45)"
+    def _apply_theme(self, theme: ThemeContext) -> None:
+        bg = theme.choose("rgba(217, 45, 32, 0.065)", "rgba(232, 90, 100, 0.14)")
+        border = theme.choose("rgba(217, 119, 112, 0.45)", "rgba(255, 153, 164, 0.34)")
         self.setStyleSheet(
             f"QFrame#configErrorBanner {{ background: {bg}; border: 1px solid {border}; border-radius: 8px; }}"
         )
@@ -151,19 +144,12 @@ class RuntimeLockBanner(QFrame):
         self.label.setWordWrap(True)
         layout.addWidget(icon, alignment=Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.label, 1)
-        qconfig.themeChanged.connect(self._apply_theme)
-        self.destroyed.connect(self._disconnect_theme)
-        self._apply_theme()
+        bind_theme(self)
         self.hide()
 
-    def _disconnect_theme(self) -> None:
-        with contextlib.suppress(RuntimeError, TypeError):
-            qconfig.themeChanged.disconnect(self._apply_theme)
-
-    def _apply_theme(self, *_args: object) -> None:
-        dark = isDarkTheme()
-        bg = "rgba(245, 158, 11, 0.12)" if dark else "rgba(245, 158, 11, 0.08)"
-        border = "rgba(251, 191, 36, 0.28)" if dark else "rgba(217, 119, 6, 0.26)"
+    def _apply_theme(self, theme: ThemeContext) -> None:
+        bg = theme.choose("rgba(245, 158, 11, 0.08)", "rgba(245, 158, 11, 0.12)")
+        border = theme.choose("rgba(217, 119, 6, 0.26)", "rgba(251, 191, 36, 0.28)")
         self.setStyleSheet(
             f"QFrame#configRuntimeBanner {{ background: {bg}; border: 1px solid {border}; border-radius: 8px; }}"
         )
@@ -255,14 +241,9 @@ class GlobalSettingsButton(QAbstractButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         setFont(self, 14)
         self.retranslate()
-        qconfig.themeChanged.connect(self._on_theme_changed)
-        self.destroyed.connect(self._disconnect_theme)
+        bind_theme(self)
 
-    def _disconnect_theme(self) -> None:
-        with contextlib.suppress(RuntimeError, TypeError):
-            qconfig.themeChanged.disconnect(self._on_theme_changed)
-
-    def _on_theme_changed(self, *_args: object) -> None:
+    def _apply_theme(self, _theme: ThemeContext) -> None:
         self.update()
 
     def retranslate(self) -> None:

@@ -1,4 +1,3 @@
-import contextlib
 from collections.abc import Callable
 from typing import override
 
@@ -18,14 +17,13 @@ lazy from qfluentwidgets import (
     PushButton,
     SegmentedWidget,
     SubtitleLabel,
-    isDarkTheme,
-    qconfig,
 )
 
 lazy from app.const import REPOSITORY_RELEASES_URL
 lazy from app.i18n import tr, tr_lazy
 
 lazy from ..dialogs import configure_dialog_footer
+lazy from ..theme import ThemeContext, bind_theme
 lazy from ..update import (
     ACTIONABLE_UPDATE_STATES,
     UPDATE_BUTTON_ACTION_MAP,
@@ -118,9 +116,7 @@ class ReleaseNotesDialog(MessageBoxBase):
         self.status_label = CaptionLabel("", self.buttonGroup)
         self._configure_footer_layout()
 
-        qconfig.themeChanged.connect(self._apply_banner_theme)
-        self.destroyed.connect(self._disconnect_theme)
-        self._apply_banner_theme()
+        bind_theme(self)
 
         self.yesButton.clicked.disconnect()
         self.yesButton.clicked.connect(self._on_primary_clicked)
@@ -135,16 +131,11 @@ class ReleaseNotesDialog(MessageBoxBase):
             cancel_min_width=96,
         )
 
-    def _disconnect_theme(self) -> None:
-        with contextlib.suppress(RuntimeError, TypeError):
-            qconfig.themeChanged.disconnect(self._apply_banner_theme)
-
-    def _apply_banner_theme(self, *_args: object) -> None:
-        dark = isDarkTheme()
-        bg = "rgba(255, 255, 255, 0.045)" if dark else "rgba(0, 0, 0, 0.03)"
-        border = "rgba(255, 255, 255, 0.10)" if dark else "rgba(0, 0, 0, 0.09)"
-        fg = "#e6edf3" if dark else "#1f2328"
-        muted = "#9ca3af" if dark else "#6b7280"
+    def _apply_theme(self, theme: ThemeContext) -> None:
+        bg = theme.choose("rgba(0, 0, 0, 0.03)", "rgba(255, 255, 255, 0.045)")
+        border = theme.choose("rgba(0, 0, 0, 0.09)", "rgba(255, 255, 255, 0.10)")
+        fg = theme.choose("#1f2328", "#e6edf3")
+        muted = theme.choose("#6b7280", "#9ca3af")
         self._bridge_banner.setStyleSheet(
             f"QFrame#ReleaseBridgeBanner {{ background-color: {bg}; border: 1px solid {border}; border-radius: 6px; }}"
         )

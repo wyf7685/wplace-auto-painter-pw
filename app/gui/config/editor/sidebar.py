@@ -1,4 +1,3 @@
-import contextlib
 from collections.abc import Mapping, Sequence
 
 from PySide6.QtCore import Qt, Signal
@@ -11,12 +10,11 @@ from qfluentwidgets import (
     PrimaryPushButton,
     PushButton,
     SimpleCardWidget,
-    isDarkTheme,
-    qconfig,
 )
 
 from app.i18n import tr
 
+from ...theme import ThemeContext, bind_theme
 from ..feedback import GlobalSettingsButton, UserErrorDelegate
 from ..session import UserDraft
 
@@ -70,9 +68,7 @@ class NavigationSidebar(SimpleCardWidget):
         layout.addWidget(self.add_user_btn)
         layout.addWidget(self.remove_user_btn)
 
-        qconfig.themeChanged.connect(self._apply_theme)
-        self.destroyed.connect(self._disconnect_theme)
-        self._apply_theme()
+        bind_theme(self)
 
     def retranslate(self) -> None:
         self.global_button.retranslate()
@@ -83,12 +79,8 @@ class NavigationSidebar(SimpleCardWidget):
         self.add_user_btn.setText(tr("config.user.add"))
         self.remove_user_btn.setText(tr("config.user.remove"))
 
-    def _disconnect_theme(self) -> None:
-        with contextlib.suppress(RuntimeError, TypeError):
-            qconfig.themeChanged.disconnect(self._apply_theme)
-
-    def _apply_theme(self, *_args: object) -> None:
-        nav_line = "rgba(255, 255, 255, 0.08)" if isDarkTheme() else "rgba(0, 0, 0, 0.07)"
+    def _apply_theme(self, theme: ThemeContext) -> None:
+        nav_line = theme.choose("rgba(0, 0, 0, 0.07)", "rgba(255, 255, 255, 0.08)")
         self._nav_divider.setStyleSheet(f"QFrame#configNavDivider {{ background-color: {nav_line}; border: none; }}")
 
     def _on_row_changed(self, row: int) -> None:

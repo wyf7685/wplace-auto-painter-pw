@@ -1,4 +1,3 @@
-import contextlib
 from dataclasses import dataclass
 from typing import override
 
@@ -21,10 +20,11 @@ lazy from PySide6.QtGui import (
     QTextLine,
 )
 lazy from PySide6.QtWidgets import QWidget
-lazy from qfluentwidgets import isDarkTheme, qconfig, themeColor
+lazy from qfluentwidgets import isDarkTheme, themeColor
 
 lazy from app.i18n import LocalizedText
 
+lazy from ..theme import ThemeContext, bind_theme
 lazy from .parsing import AlertKind, preprocess_release_markdown
 
 
@@ -292,9 +292,7 @@ class StyledMarkdownBrowser(TextBrowser):
         self.setOpenLinks(False)
         self.setOpenExternalLinks(False)
         self.anchorClicked.connect(open_safe_https_url)
-        self._apply_surface_style()
-        qconfig.themeChanged.connect(self._refresh_theme)
-        self.destroyed.connect(self._disconnect_theme)
+        bind_theme(self)
 
     @override
     def setSource(self, name: QUrl | str, /, type: QTextDocument.ResourceType | int = 0) -> None:
@@ -306,19 +304,12 @@ class StyledMarkdownBrowser(TextBrowser):
         # Block local file and UNC/SMB resource fetches triggered by embedded images or HTML.
         return None
 
-    def _disconnect_theme(self) -> None:
-        with contextlib.suppress(RuntimeError, TypeError):
-            qconfig.themeChanged.disconnect(self._refresh_theme)
-
-    def _apply_surface_style(self) -> None:
-        bg = "rgba(255, 255, 255, 0.035)" if isDarkTheme() else "rgba(0, 0, 0, 0.024)"
+    def _apply_theme(self, theme: ThemeContext) -> None:
+        bg = theme.choose("rgba(0, 0, 0, 0.024)", "rgba(255, 255, 255, 0.035)")
         self.setStyleSheet(f"TextBrowser {{ background-color: {bg}; border: none; border-radius: 8px; padding: 2px; }}")
         self.viewport().setStyleSheet("background: transparent;")
-
-    def _refresh_theme(self, *_args: object) -> None:
-        self._apply_surface_style()
         if self._raw_markdown or self._empty_placeholder:
-            self._render()
+            self._rerender_preserving_view()
 
     def clear_markdown(self) -> None:
         self._raw_markdown = ""
@@ -335,6 +326,9 @@ class StyledMarkdownBrowser(TextBrowser):
         if not self._alert_groups and (self._raw_markdown or self._empty_placeholder is None):
             return
 
+        self._rerender_preserving_view()
+
+    def _rerender_preserving_view(self) -> None:
         # Localized alert prefixes can change length. Anchor the remaining text to the block end.
         document = self.document()
         cursor = self.textCursor()

@@ -1,8 +1,51 @@
-lazy from qfluentwidgets import Theme, qconfig, setTheme
+from dataclasses import dataclass
+from typing import Protocol
+from weakref import ref
+
+lazy from PySide6.QtCore import QObject, SignalInstance
+lazy from qfluentwidgets import Theme, isDarkTheme, qconfig, setTheme, themeColor
 
 lazy from app.config import GlobalConfig, ThemeMode
 lazy from app.const import GLOBAL_CONFIG_FILE
 lazy from app.log import logger
+
+
+@dataclass(frozen=True, slots=True)
+class ThemeContext:
+    dark: bool
+    accent: str
+
+    def choose[T](self, light: T, dark: T) -> T:
+        return dark if self.dark else light
+
+    @property
+    def divider(self) -> str:
+        return self.choose("rgba(0, 0, 0, 0.10)", "rgba(255, 255, 255, 0.12)")
+
+
+class ThemeAware(Protocol):
+    @property
+    def destroyed(self) -> SignalInstance: ...
+
+    def _apply_theme(self, theme: ThemeContext, /) -> None: ...
+
+
+def current_theme() -> ThemeContext:
+    return ThemeContext(dark=isDarkTheme(), accent=themeColor().name())
+
+
+def bind_theme(widget: ThemeAware) -> None:
+    # The global signal must not keep the widget alive through a bound method.
+    owner = ref(widget)
+
+    def refresh() -> None:
+        if (target := owner()) is not None:
+            target._apply_theme(current_theme())  # noqa: SLF001
+
+    # Fluent replaces widget stylesheets after themeChanged.
+    connection = qconfig.themeChangedFinished.connect(refresh)
+    widget.destroyed.connect(lambda: QObject.disconnect(connection))
+    refresh()
 
 
 def resolve_theme(mode: ThemeMode) -> Theme:

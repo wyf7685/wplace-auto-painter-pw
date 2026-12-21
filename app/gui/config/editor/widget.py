@@ -1,4 +1,3 @@
-import contextlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, override
@@ -6,7 +5,7 @@ from typing import Any, override
 from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QApplication, QSplitter, QStackedWidget, QVBoxLayout, QWidget
-from qfluentwidgets import InfoBar, InfoBarPosition, isDarkTheme, qconfig
+from qfluentwidgets import InfoBar, InfoBarPosition
 
 from app.const import GLOBAL_CONFIG_FILE, TEMPLATES_DIR, USERS_CONFIG_FILE
 from app.i18n import lang, tr
@@ -14,6 +13,7 @@ from app.schemas.fields import FieldPath, RawValue
 
 from ...dialogs import ConfirmDialog
 from ...retranslation import retranslate_all
+from ...theme import ThemeContext, bind_theme
 from ..feedback import ErrorBanner, RuntimeLockBanner
 from ..fields import GLOBAL_FIELD_GROUPS
 from ..form import ConfigForm
@@ -50,16 +50,10 @@ class ConfigEditorWidget(QWidget):
         self._operations.saved.connect(self._finish_save)
         self._operations.credentials_synced.connect(self._refresh_credentials)
         self._build_layout()
-        qconfig.themeChanged.connect(self._apply_theme)
-        self.destroyed.connect(self._disconnect_theme)
-        self._apply_theme()
+        bind_theme(self)
         self._operations.load(SECTIONS, startup=True)
         if app := QApplication.instance():
             app.aboutToQuit.connect(self.shutdown)
-
-    def _disconnect_theme(self) -> None:
-        with contextlib.suppress(RuntimeError, TypeError):
-            qconfig.themeChanged.disconnect(self._apply_theme)
 
     @property
     def is_busy(self) -> bool:
@@ -148,8 +142,8 @@ class ConfigEditorWidget(QWidget):
         if lang.get_language() == previous_language:
             self._refresh_feedback()
 
-    def _apply_theme(self, *_args: object) -> None:
-        handle_hover = "rgba(255, 255, 255, 0.14)" if isDarkTheme() else "rgba(0, 0, 0, 0.12)"
+    def _apply_theme(self, theme: ThemeContext) -> None:
+        handle_hover = theme.choose("rgba(0, 0, 0, 0.12)", "rgba(255, 255, 255, 0.14)")
         self.editing_host.setStyleSheet(
             "QSplitter#configSplitter::handle { background: transparent; margin: 12px 4px; border-radius: 2px; }"
             f"QSplitter#configSplitter::handle:hover {{ background: {handle_hover}; }}"

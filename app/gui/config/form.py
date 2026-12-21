@@ -1,14 +1,14 @@
-import contextlib
 from collections.abc import Mapping
 from typing import override
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import QFormLayout, QFrame, QVBoxLayout, QWidget
-from qfluentwidgets import SimpleCardWidget, SmoothScrollArea, StrongBodyLabel, isDarkTheme, qconfig
+from qfluentwidgets import SimpleCardWidget, SmoothScrollArea, StrongBodyLabel
 
 from app.i18n import tr
 from app.schemas.fields import FieldKind, FieldPath, RawValue
 
+from ..theme import ThemeContext, bind_theme
 from .adapters import LABEL_COLUMN_WIDTH, FieldAdapter, PurchaseAdapter
 from .feedback import ErrorLabel, set_control_error
 from .fields import FieldGroup, FieldSpec
@@ -106,16 +106,10 @@ class ConfigForm(QWidget):
         self.scroll_area.setWidget(host)
         root.addWidget(self.scroll_area)
 
-        qconfig.themeChanged.connect(self._apply_divider_style)
-        self.destroyed.connect(self._disconnect_theme)
-        self._apply_divider_style()
+        bind_theme(self)
 
-    def _disconnect_theme(self) -> None:
-        with contextlib.suppress(RuntimeError, TypeError):
-            qconfig.themeChanged.disconnect(self._apply_divider_style)
-
-    def _apply_divider_style(self, *_args: object) -> None:
-        line = "rgba(255, 255, 255, 0.07)" if isDarkTheme() else "rgba(0, 0, 0, 0.06)"
+    def _apply_theme(self, theme: ThemeContext) -> None:
+        line = theme.choose("rgba(0, 0, 0, 0.06)", "rgba(255, 255, 255, 0.07)")
         for divider in self._dividers:
             divider.setStyleSheet(f"QFrame#configGroupDivider {{ background-color: {line}; border: none; }}")
 

@@ -1,4 +1,3 @@
-import contextlib
 from typing import LiteralString
 
 from PySide6.QtCore import Qt, Signal
@@ -10,11 +9,11 @@ from qfluentwidgets import (
     PushButton,
     SubtitleLabel,
     TransparentPushButton,
-    isDarkTheme,
-    qconfig,
 )
 
 from app.i18n import tr
+
+from ...theme import ThemeContext, bind_theme, current_theme
 
 _STATUS_PILL_STYLES: dict[str, tuple[tuple[str, str], tuple[str, str]]] = {
     # status_group: ((light_fg, light_bg), (dark_fg, dark_bg))
@@ -76,9 +75,7 @@ class EditorHeader(QWidget):
         layout.addWidget(self.save_users_button, alignment=Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.reload_users_button, alignment=Qt.AlignmentFlag.AlignVCenter)
 
-        qconfig.themeChanged.connect(self._apply_theme)
-        self.destroyed.connect(self._disconnect_theme)
-        self._apply_theme()
+        bind_theme(self)
 
     def retranslate(self) -> None:
         self.title_label.setText(tr("config.title"))
@@ -87,20 +84,16 @@ class EditorHeader(QWidget):
         self.save_users_button.setText(tr("config.save.users"))
         self.reload_users_button.setText(tr("config.reload.users"))
 
-    def _disconnect_theme(self) -> None:
-        with contextlib.suppress(RuntimeError, TypeError):
-            qconfig.themeChanged.disconnect(self._apply_theme)
-
-    def _apply_theme(self, *_args: object) -> None:
-        divider_color = "rgba(255, 255, 255, 0.12)" if isDarkTheme() else "rgba(0, 0, 0, 0.10)"
+    def _apply_theme(self, theme: ThemeContext) -> None:
+        divider_color = theme.divider
         self._header_divider.setStyleSheet(
             f"QFrame#configHeaderDivider {{ background-color: {divider_color}; border: none; }}"
         )
-        self._apply_status_pill_style()
+        self._apply_status_pill_style(theme)
 
-    def _apply_status_pill_style(self) -> None:
+    def _apply_status_pill_style(self, theme: ThemeContext) -> None:
         light_pair, dark_pair = _STATUS_PILL_STYLES.get(self._status_group, _STATUS_PILL_STYLES["saved"])
-        bg = dark_pair[1] if isDarkTheme() else light_pair[1]
+        bg = theme.choose(light_pair[1], dark_pair[1])
         self._status_pill.setStyleSheet(
             f"QFrame#configStatusPill {{ background-color: {bg}; border-radius: 10px; border: none; }}"
         )
@@ -109,7 +102,7 @@ class EditorHeader(QWidget):
     def set_status(self, status: LiteralString, group: str) -> None:
         self._status_group = group
         self.status_label.setText(tr("config.status." + status))
-        self._apply_status_pill_style()
+        self._apply_status_pill_style(current_theme())
 
     def set_actions_enabled(self, *, saving: bool, global_locked: bool, users_locked: bool) -> None:
         self.save_global_button.setEnabled(not saving and not global_locked)

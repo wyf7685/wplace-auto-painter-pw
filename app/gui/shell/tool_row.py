@@ -1,4 +1,3 @@
-import contextlib
 from collections.abc import Callable
 from typing import override
 
@@ -14,14 +13,13 @@ lazy from qfluentwidgets import (
     PrimaryPushButton,
     PushButton,
     TransparentPushButton,
-    isDarkTheme,
-    qconfig,
 )
 
 lazy from app.i18n import tr
 lazy from app.log import logger
 
 lazy from ..runtime import RuntimeState, can_stop, runtime_active
+lazy from ..theme import ThemeContext, bind_theme, current_theme
 
 _STATE_PALETTES: dict[str, tuple[tuple[str, str, str], tuple[str, str, str]]] = {
     # state: ((light_dot, light_fg, light_bg), (dark_dot, dark_fg, dark_bg))
@@ -132,9 +130,7 @@ class ToolRowWidget(SimpleCardWidget):
         layout.addWidget(self.exit_btn)
 
         self.state_changed.connect(self.set_runtime_state)
-        qconfig.themeChanged.connect(self._apply_theme)
-        self.destroyed.connect(self._disconnect_theme)
-        self._apply_theme()
+        bind_theme(self)
 
     def retranslate(self) -> None:
         self.start_btn.setText(tr("main.action.start"))
@@ -147,17 +143,15 @@ class ToolRowWidget(SimpleCardWidget):
         state = self._runtime_state
         self.status_label.setText(tr("main.status", state=tr(f"runtime.state.{state}", state=state)))
 
-    def _disconnect_theme(self) -> None:
-        with contextlib.suppress(RuntimeError, TypeError):
-            qconfig.themeChanged.disconnect(self._apply_theme)
-
-    def _apply_theme(self, *_args: object) -> None:
-        dark = isDarkTheme()
-        light_palette, dark_palette = _STATE_PALETTES.get(self._runtime_state, _STATE_PALETTES["stopped"])
-        dot, _, bg = dark_palette if dark else light_palette
-        divider_color = "rgba(255, 255, 255, 0.12)" if dark else "rgba(0, 0, 0, 0.10)"
+    def _apply_theme(self, theme: ThemeContext) -> None:
+        divider_color = theme.divider
         for divider in (self._left_divider, self._right_divider):
             divider.setStyleSheet(f"QFrame#toolRowDivider {{ background-color: {divider_color}; border: none; }}")
+        self._apply_status_style(theme)
+
+    def _apply_status_style(self, theme: ThemeContext) -> None:
+        light_palette, dark_palette = _STATE_PALETTES.get(self._runtime_state, _STATE_PALETTES["stopped"])
+        dot, _, bg = theme.choose(light_palette, dark_palette)
         self._status_pill.setStyleSheet(
             f"QFrame#runtimeStatusPill {{ background-color: {bg}; border-radius: 11px; border: none; }}"
         )
@@ -169,4 +163,4 @@ class ToolRowWidget(SimpleCardWidget):
         self.start_btn.setEnabled(not runtime_active(state))
         self.stop_btn.setEnabled(can_stop(state))
         self._refresh_status_text()
-        self._apply_theme()
+        self._apply_status_style(current_theme())
