@@ -5,6 +5,7 @@ from typing import cast, override
 from PySide6.QtCore import QObject, QUrl, Signal, Slot
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
+from app.const import UPDATER_NAME
 lazy from app.config import GlobalConfig
 lazy from app.update import API_VERSION, MAX_METADATA_BYTES, ReleaseWorkflow, UpdateError, validate_url
 
@@ -43,7 +44,7 @@ class _Transfer(QObject):
         validate_url(target.toString())
         self.manager.setProxy(network_proxy(url, self._proxy))
         request = QNetworkRequest(target)
-        request.setRawHeader(b"User-Agent", b"wplace-auto-painter-updater")
+        request.setRawHeader(b"User-Agent", UPDATER_NAME.encode("ascii"))
         request.setRawHeader(b"Accept", b"application/vnd.github+json")
         request.setRawHeader(b"X-GitHub-Api-Version", API_VERSION.encode("ascii"))
         request.setRawHeader(b"Accept-Encoding", b"identity")

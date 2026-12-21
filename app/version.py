@@ -5,9 +5,8 @@ import tomllib
 lazy import shutil
 lazy import subprocess
 
-from app.const import ASSETS_DIR, IS_FROZEN, PROJECT_ROOT
+from app.const import IS_FROZEN, PROJECT_ROOT, assets
 
-BUILD_INFO_FILE = ASSETS_DIR / "build_info.json"
 UNKNOWN_VERSION = "unknown"
 SHORT_COMMIT_LENGTH = 7
 UPDATER_PROTOCOL = 2
@@ -63,7 +62,7 @@ def _read_git_commit() -> str | None:
 
 def _read_frozen_build_info() -> BuildInfo | None:
     try:
-        data = json.loads(BUILD_INFO_FILE.read_text("utf-8"))
+        data = json.loads(assets.build_info.read_text("utf-8"))
         version = data["version"]
         tag = data["tag"]
         commit = data.get("commit")

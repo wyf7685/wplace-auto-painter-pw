@@ -13,12 +13,10 @@ from PyInstaller.building.api import COLLECT, EXE, PYZ
 from PyInstaller.building.build_main import Analysis
 from PyInstaller.config import CONF
 
+from app.const import APP_NAME, EXECUTABLE_SUFFIX, UPDATER_NAME
 from app.version import UPDATER_PROTOCOL
 from scripts.release import read_required_updater_protocol
 
-APP_NAME = "wplace-auto-painter"
-UPDATER_NAME = "wplace-auto-painter-updater"
-EXECUTABLE_SUFFIX = ".exe" if sys.platform == "win32" else ""
 APP_ENTRYPOINT = ROOT / "main.py"
 UPDATER_ENTRYPOINT = ROOT / "app" / "update_helper.py"
 ASSETS = ROOT / "app" / "assets"
@@ -197,14 +195,15 @@ def build_app(updater_file: Path) -> COLLECT:
 
     build_info = write_build_info()
 
+    bundle_assets = ASSETS.relative_to(ROOT)
     analysis = Analysis(
         scripts=[APP_ENTRYPOINT],
         pathex=[ROOT],
         binaries=[],
         datas=[
-            (ASSETS, ASSETS.relative_to(ROOT)),
-            (BUILD_INFO_FILE, ASSETS.relative_to(ROOT)),
-            (updater_file, ASSETS.relative_to(ROOT) / "updater"),
+            (ASSETS, bundle_assets),
+            (BUILD_INFO_FILE, bundle_assets),
+            (updater_file, bundle_assets.joinpath("updater")),
         ],
         hiddenimports=[],
         hookspath=[],

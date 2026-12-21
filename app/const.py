@@ -7,6 +7,8 @@ IS_FROZEN = bool(getattr(sys, "frozen", False))
 APP_NAME = "wplace-auto-painter"
 APP_ID = "com.wyf7685.wplace-auto-painter"
 APP_NAME_HUMAN_READABLE = "WPlace Auto Painter"
+UPDATER_NAME = f"{APP_NAME}-updater"
+EXECUTABLE_SUFFIX = ".exe" if sys.platform == "win32" else ""
 REPOSITORY_OWNER = "wyf7685"
 REPOSITORY_NAME = "wplace-auto-painter-pw"
 REPOSITORY_URL = f"https://github.com/{REPOSITORY_OWNER}/{REPOSITORY_NAME}"
@@ -38,11 +40,10 @@ def ensure_runtime_directories() -> None:
 
 
 class Assets:
-    icon: Path = ASSETS_DIR / "icon" / "gui.ico"
-    locales: Path = ASSETS_DIR / "locales"
-    update_helper: Path = (
-        ASSETS_DIR / "updater" / f"wplace-auto-painter-updater{'.exe' if sys.platform == 'win32' else ''}"
-    )
+    icon = ASSETS_DIR / "icon" / "gui.ico"
+    locales = ASSETS_DIR / "locales"
+    build_info = ASSETS_DIR / "build_info.json"
+    update_helper = ASSETS_DIR / "updater" / f"{UPDATER_NAME}{EXECUTABLE_SUFFIX}"
 
     def __init__(self) -> None:
         # Keyed by path, holding (mtime_ns, content) so edits are picked up without a restart.
