@@ -3,16 +3,13 @@ from typing import override
 
 from PySide6.QtCore import Signal
 from qfluentwidgets import MessageBoxBase
-lazy from PySide6.QtCore import Qt
+lazy from PySide6.QtCore import QSignalBlocker, Qt
 lazy from PySide6.QtGui import QCloseEvent
-lazy from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QWidget
+lazy from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 lazy from qfluentwidgets import (
-    BodyLabel,
     CaptionLabel,
     CheckBox,
     FluentIcon,
-    IconWidget,
-    InfoBarIcon,
     ProgressBar,
     PushButton,
     SegmentedWidget,
@@ -24,7 +21,8 @@ lazy from app.i18n import tr, tr_lazy
 
 lazy from .. import colors
 lazy from ..dialogs import configure_dialog_footer
-lazy from ..theme import ThemeContext, bind_theme, set_label_color
+lazy from ..notice_banner import NoticeBanner
+lazy from ..theme import set_label_color
 lazy from ..update import (
     ACTIONABLE_UPDATE_STATES,
     UPDATE_BUTTON_ACTION_MAP,
@@ -83,18 +81,7 @@ class ReleaseNotesDialog(MessageBoxBase):
         header_layout.addWidget(self.open_release_button, alignment=Qt.AlignmentFlag.AlignVCenter)
         self.viewLayout.addLayout(header_layout)
 
-        self._bridge_banner = QFrame(self.widget)
-        self._bridge_banner.setObjectName("ReleaseBridgeBanner")
-        banner_layout = QHBoxLayout(self._bridge_banner)
-        banner_layout.setContentsMargins(12, 9, 12, 9)
-        banner_layout.setSpacing(10)
-        self._bridge_icon = IconWidget(InfoBarIcon.WARNING, self._bridge_banner)
-        self._bridge_icon.setFixedSize(16, 16)
-        banner_layout.addWidget(self._bridge_icon, alignment=Qt.AlignmentFlag.AlignVCenter)
-        self._bridge_text_label = BodyLabel("", self._bridge_banner)
-        set_label_color(self._bridge_text_label, colors.BANNERS["neutral"].fg)
-        self._bridge_text_label.setWordWrap(True)
-        banner_layout.addWidget(self._bridge_text_label, stretch=1)
+        self._bridge_banner = NoticeBanner("neutral", self.widget)
         self._bridge_banner.hide()
         self.viewLayout.addWidget(self._bridge_banner)
 
@@ -119,8 +106,6 @@ class ReleaseNotesDialog(MessageBoxBase):
         set_label_color(self.status_label, colors.TEXT_MUTED)
         self._configure_footer_layout()
 
-        bind_theme(self)
-
         self.yesButton.clicked.disconnect()
         self.yesButton.clicked.connect(self._on_primary_clicked)
 
@@ -134,14 +119,6 @@ class ReleaseNotesDialog(MessageBoxBase):
             cancel_min_width=96,
         )
 
-    def _apply_theme(self, theme: ThemeContext) -> None:
-        palette = colors.BANNERS["neutral"]
-        bg = theme.color(palette.bg)
-        border = theme.color(palette.border)
-        self._bridge_banner.setStyleSheet(
-            f"QFrame#ReleaseBridgeBanner {{ background-color: {bg}; border: 1px solid {border}; border-radius: 6px; }}"
-        )
-
     def _open_release_url(self) -> None:
         open_safe_https_url(_safe_release_url(self._snapshot.release_url))
 
@@ -151,9 +128,9 @@ class ReleaseNotesDialog(MessageBoxBase):
 
     def set_dismissed_version(self, version: str | None) -> None:
         self._dismissed_version = version
-        self.do_not_remind_checkbox.blockSignals(True)
-        self.do_not_remind_checkbox.setChecked(bool(self._snapshot.version) and version == self._snapshot.version)
-        self.do_not_remind_checkbox.blockSignals(False)
+        checked = bool(self._snapshot.version) and version == self._snapshot.version
+        with QSignalBlocker(self.do_not_remind_checkbox):
+            self.do_not_remind_checkbox.setChecked(checked)
 
     @property
     def is_closing(self) -> bool:
@@ -241,9 +218,9 @@ class ReleaseNotesDialog(MessageBoxBase):
         )
         if not intermediate:
             self._bridge_banner.hide()
-            self._bridge_text_label.clear()
+            self._bridge_banner.label.clear()
             return False
-        self._bridge_text_label.setText(
+        self._bridge_banner.label.setText(
             tr(
                 f"update.intermediate.{snapshot.state}",
                 version=snapshot.version,

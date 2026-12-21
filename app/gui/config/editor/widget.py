@@ -84,7 +84,7 @@ class ConfigEditorWidget(QWidget):
         root.addWidget(self._runtime_banner)
 
         self._banner = ErrorBanner()
-        self.error_summary = self._banner.summary
+        self.error_summary = self._banner.label
         self.error_button = self._banner.button
         self.error_button.clicked.connect(self._focus_next_issue)
         root.addWidget(self._banner)
