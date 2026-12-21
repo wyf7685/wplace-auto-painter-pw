@@ -47,7 +47,7 @@ class NavigationSidebar(SimpleCardWidget):
 
         self.users_section_label = CaptionLabel(self)
         self.users_section_label.setContentsMargins(6, 2, 6, 0)
-        self.users_section_label.setTextColor(QColor("#6b7280"), QColor("#9ca3af"))
+        self.users_section_label.setTextColor(QColor("#57606a"), QColor("#9ca3af"))
         section_font = self.users_section_label.font()
         section_font.setWeight(QFont.Weight.DemiBold)
         self.users_section_label.setFont(section_font)

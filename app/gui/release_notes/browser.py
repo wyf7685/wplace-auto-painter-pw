@@ -55,6 +55,7 @@ def _quote_bar_color(kind: AlertKind | None, *, dark: bool) -> QColor:
 class _DocumentPalette:
     heading: QColor
     body: QColor
+    placeholder: QColor
     quote: QColor
     inline_code: QColor
     code_block_bg: QColor
@@ -71,11 +72,12 @@ class _DocumentPalette:
         return cls(
             heading=QColor("#f0f6fc" if dark else "#1f2328"),
             body=QColor("#e6edf3" if dark else "#24292f"),
+            placeholder=QColor("#9ca3af" if dark else "#57606a"),
             quote=QColor("#c9d1d9" if dark else "#4b5563"),
             inline_code=QColor("#e6edf3" if dark else "#1f2328"),
             code_block_bg=QColor("#181c22" if dark else "#eaeef2"),
             code_block_fg=QColor("#e6edf3" if dark else "#1f2328"),
-            link=QColor("#4493f8" if dark else "#0969da"),
+            link=QColor("#6cb6ff" if dark else "#085ec4"),
             fixed_font=fixed_font,
         )
 
@@ -306,7 +308,10 @@ class StyledMarkdownBrowser(TextBrowser):
 
     def _apply_theme(self, theme: ThemeContext) -> None:
         bg = theme.choose("rgba(0, 0, 0, 0.024)", "rgba(255, 255, 255, 0.035)")
-        self.setStyleSheet(f"TextBrowser {{ background-color: {bg}; border: none; border-radius: 8px; padding: 2px; }}")
+        fg = theme.choose("#24292f", "#e6edf3")
+        self.setStyleSheet(
+            f"TextBrowser {{ background-color: {bg}; color: {fg}; border: none; border-radius: 8px; padding: 2px; }}"
+        )
         self.viewport().setStyleSheet("background: transparent;")
         if self._raw_markdown or self._empty_placeholder:
             self._rerender_preserving_view()
@@ -360,6 +365,14 @@ class StyledMarkdownBrowser(TextBrowser):
         if not self._raw_markdown:
             self._alert_groups = {}
             self.setPlainText(self._empty_placeholder.resolve() if self._empty_placeholder is not None else "")
+            if self._empty_placeholder is not None:
+                palette = _DocumentPalette.current()
+                cursor = QTextCursor(self.document())
+                cursor.select(QTextCursor.SelectionType.Document)
+                fmt = QTextCharFormat()
+                fmt.setForeground(palette.placeholder)
+                cursor.mergeCharFormat(fmt)
+            self.viewport().update()
             return
         processed, self._alert_groups = preprocess_release_markdown(self._raw_markdown)
         self.setMarkdown(processed)
@@ -414,7 +427,7 @@ class StyledMarkdownBrowser(TextBrowser):
         if not plan.pills and not plan.quote_bars:
             return
         pill_bg = QColor(255, 255, 255, 24) if dark else QColor(175, 184, 193, 56)
-        link_pill_bg = QColor(56, 139, 253, 36) if dark else QColor(9, 105, 218, 22)
+        link_pill_bg = QColor(56, 139, 253, 32) if dark else QColor(9, 105, 218, 18)
 
         painter = QPainter(self.viewport())
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)

@@ -14,6 +14,7 @@ from qfluentwidgets import Theme, qconfig, setTheme
 from app.gui.config.feedback import ErrorBanner
 from app.gui.release_notes.browser import StyledMarkdownBrowser
 from app.gui.theme import ThemeContext, bind_theme
+from app.i18n import tr_lazy
 
 
 @pytest.fixture
@@ -79,5 +80,24 @@ def test_theme_switch_preserves_markdown_view(app: QApplication) -> None:
             assert browser.verticalScrollBar().value() == scroll
             if mode != Theme.AUTO:
                 assert (browser.grab().toImage().pixelColor(20, 20) != light) == (mode == Theme.DARK)
+    finally:
+        browser.close()
+
+
+def test_markdown_placeholder_updates_foreground_across_themes(app: QApplication) -> None:
+    browser = StyledMarkdownBrowser()
+    browser.set_markdown("", empty_placeholder=tr_lazy("update.release_notes.empty"))
+    try:
+        setTheme(Theme.LIGHT)
+        app.processEvents()
+        light_fg = browser.document().begin().begin().fragment().charFormat().foreground().color().name()
+        assert light_fg == "#57606a"
+        assert "color: #24292f;" in browser.styleSheet()
+
+        setTheme(Theme.DARK)
+        app.processEvents()
+        dark_fg = browser.document().begin().begin().fragment().charFormat().foreground().color().name()
+        assert dark_fg == "#9ca3af"
+        assert "color: #e6edf3;" in browser.styleSheet()
     finally:
         browser.close()

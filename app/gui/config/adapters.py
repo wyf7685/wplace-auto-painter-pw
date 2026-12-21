@@ -2,6 +2,7 @@ from copy import deepcopy
 from typing import ClassVar, LiteralString, cast, override
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QFormLayout, QFrame, QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (
     BodyLabel,
@@ -284,16 +285,26 @@ class PurchaseAdapter(FieldAdapter):
 
 
 class _ColorsReplaceBanner(QFrame):
-    def __init__(self, parent: QWidget) -> None:
+    def __init__(self, text: str, parent: QWidget) -> None:
         super().__init__(parent)
         self.setObjectName("colorsReplaceBanner")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setSpacing(10)
+        icon = IconWidget(InfoBarIcon.WARNING, self)
+        icon.setFixedSize(16, 16)
+        self.label = BodyLabel(text, self)
+        self.label.setTextColor(QColor("#78350f"), QColor("#fde68a"))
+        self.label.setWordWrap(True)
+        layout.addWidget(icon, alignment=Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(self.label, 1)
         bind_theme(self)
 
     def _apply_theme(self, theme: ThemeContext) -> None:
         bg = theme.choose("rgba(245, 158, 11, 0.08)", "rgba(245, 158, 11, 0.12)")
-        border = theme.choose("rgba(217, 119, 6, 0.25)", "rgba(251, 191, 36, 0.28)")
+        border = theme.choose("rgba(217, 119, 6, 0.26)", "rgba(251, 191, 36, 0.28)")
         self.setStyleSheet(
-            f"QFrame#colorsReplaceBanner {{ background: {bg}; border: 1px solid {border}; border-radius: 6px; }}"
+            f"QFrame#colorsReplaceBanner {{ background: {bg}; border: 1px solid {border}; border-radius: 8px; }}"
         )
 
 
@@ -361,17 +372,7 @@ class ColorsAdapter(FieldAdapter):
         layout.setSpacing(12)
         layout.addWidget(SubtitleLabel(tr(self.spec.label_key), dialog.widget))
         if not isinstance(original, list) or any(item not in self.spec.choices for item in original):
-            banner = _ColorsReplaceBanner(dialog.widget)
-            banner_layout = QHBoxLayout(banner)
-            banner_layout.setContentsMargins(12, 8, 12, 8)
-            banner_layout.setSpacing(10)
-            icon = IconWidget(InfoBarIcon.WARNING, banner)
-            icon.setFixedSize(16, 16)
-            warning = BodyLabel(tr("config.colors.replace_invalid"), banner)
-            warning.setWordWrap(True)
-            banner_layout.addWidget(icon, alignment=Qt.AlignmentFlag.AlignVCenter)
-            banner_layout.addWidget(warning, 1)
-            layout.addWidget(banner)
+            layout.addWidget(_ColorsReplaceBanner(tr("config.colors.replace_invalid"), dialog.widget))
         layout.addWidget(editor)
         dialog.viewLayout.addLayout(layout)
         dialog.yesButton.setText(tr("area_editor.ok"))

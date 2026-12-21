@@ -172,7 +172,7 @@ def test_config_editor_preserves_label_styles_across_theme_switches(
 
         setTheme(Theme.LIGHT)
         app.processEvents()
-        assert "#ff6b7280" in editor._sidebar.users_section_label.styleSheet().lower()
+        assert "#ff57606a" in editor._sidebar.users_section_label.styleSheet().lower()
         assert "#ff4b5563" in editor.status_label.styleSheet().lower()
         assert "#ff78350f" in editor._runtime_banner.label.styleSheet().lower()
     finally:
