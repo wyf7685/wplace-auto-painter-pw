@@ -18,11 +18,11 @@ from qfluentwidgets import (
 from app.i18n import lang, tr
 from app.schemas.fields import FieldKind, FieldPath, RawValue
 
-from ..theme import ThemeContext, bind_theme, colors
-from ..widgets import NoticeBanner, configure_dialog_footer, retranslate_all
+from ...theme import ThemeContext, bind_theme, colors
+from ...widgets import NoticeBanner, configure_dialog_footer, retranslate_all
+from ..fields import FieldSpec
+from ..help_hint import HelpFieldLabel
 from .feedback import ErrorCheckBox, ErrorLabel
-from .fields import FieldSpec
-from .help_hint import HelpFieldLabel
 from .preferred_colors import PreferredColorsEditor
 
 LABEL_COLUMN_WIDTH = 168

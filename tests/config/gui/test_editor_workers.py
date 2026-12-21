@@ -12,8 +12,8 @@ from qfluentwidgets import InfoBar
 
 import app.gui.config.editor.workers as editor_workers_module
 from app.config import UsersConfig
-from app.gui.config.adapters import PurchaseAdapter
 from app.gui.config.editor import ConfigEditorWidget
+from app.gui.config.forms.adapters import PurchaseAdapter
 from app.gui.config.persistence import SaveRequest, SaveResult
 from app.gui.config.session import SaveSnapshot
 from app.gui.widgets import ConfirmDialog

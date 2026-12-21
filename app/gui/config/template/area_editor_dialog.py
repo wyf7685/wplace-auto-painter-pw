@@ -8,9 +8,9 @@ lazy from qfluentwidgets import CaptionLabel, FluentIcon, InfoBar, InfoBarPositi
 
 lazy from app.i18n import tr
 
-lazy from ..theme import colors, set_label_color
-lazy from ..widgets import configure_dialog_footer
-lazy from .help_hint import HelpHintButton
+lazy from ...theme import colors, set_label_color
+lazy from ...widgets import configure_dialog_footer
+lazy from ..help_hint import HelpHintButton
 lazy from .image_drop_label import ImageDropLabel
 
 

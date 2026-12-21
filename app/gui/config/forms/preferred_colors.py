@@ -15,7 +15,7 @@ lazy from qfluentwidgets import (
 
 from app.i18n import tr
 
-lazy from ..theme import colors, set_label_color
+lazy from ...theme import colors, set_label_color
 
 
 class PreferredColorsEditor(QWidget):

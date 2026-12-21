@@ -13,13 +13,12 @@ from app.schemas.fields import FieldPath, RawValue
 
 from ...theme import ThemeContext, bind_theme
 from ...widgets import ConfirmDialog, retranslate_all
-from ..feedback import ErrorBanner, RuntimeLockBanner
 from ..fields import GLOBAL_FIELD_GROUPS
-from ..form import ConfigForm
+from ..forms import ConfigForm, UserDetailCard
 from ..help_hint import HelpHintButton
 from ..persistence import SECTIONS, SaveIntent, SaveRequest, SaveResult, Section
-from ..user_detail_card import UserDetailCard
 from ..validation import ValidationIssue
+from .banners import ErrorBanner, RuntimeLockBanner
 from .header import EditorHeader
 from .issues import IssueTracker
 from .operations import EditorOperations

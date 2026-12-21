@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
 
 import app.gui.config.editor.widget as editor_module
 import app.gui.runtime as runtime_module
-from app.gui.config.area_editor_dialog import AreaEditorDialog
+from app.gui.config.template import AreaEditorDialog
 from app.gui.runtime import TaskRuntime
 from app.gui.shell import AppTrayIcon, MainWindow
 

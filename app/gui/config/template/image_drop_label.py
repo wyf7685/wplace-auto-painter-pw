@@ -19,7 +19,7 @@ lazy from qfluentwidgets import themeColor
 
 lazy from app.i18n import tr
 
-lazy from ..theme import ThemeContext, bind_theme, colors
+lazy from ...theme import ThemeContext, bind_theme, colors
 
 _MIN_SCALE = 0.1
 _MAX_SCALE = 8.0

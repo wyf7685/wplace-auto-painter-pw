@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QApplication
 
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.persistence import SaveResult
-from app.gui.config.template_preview import TemplatePreview
+from app.gui.config.template import TemplatePreview
 
 
 def make_test_image(path: Path) -> None:
