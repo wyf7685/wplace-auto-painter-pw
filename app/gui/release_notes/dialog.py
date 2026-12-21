@@ -22,8 +22,9 @@ lazy from qfluentwidgets import (
 lazy from app.const import REPOSITORY_RELEASES_URL
 lazy from app.i18n import tr, tr_lazy
 
+lazy from .. import colors
 lazy from ..dialogs import configure_dialog_footer
-lazy from ..theme import BANNER_PALETTES, TEXT_MUTED, ThemeContext, bind_theme, set_label_color
+lazy from ..theme import ThemeContext, bind_theme, set_label_color
 lazy from ..update import (
     ACTIONABLE_UPDATE_STATES,
     UPDATE_BUTTON_ACTION_MAP,
@@ -91,7 +92,7 @@ class ReleaseNotesDialog(MessageBoxBase):
         self._bridge_icon.setFixedSize(16, 16)
         banner_layout.addWidget(self._bridge_icon, alignment=Qt.AlignmentFlag.AlignVCenter)
         self._bridge_text_label = BodyLabel("", self._bridge_banner)
-        set_label_color(self._bridge_text_label, BANNER_PALETTES["neutral"].fg)
+        set_label_color(self._bridge_text_label, colors.BANNERS["neutral"].fg)
         self._bridge_text_label.setWordWrap(True)
         banner_layout.addWidget(self._bridge_text_label, stretch=1)
         self._bridge_banner.hide()
@@ -115,7 +116,7 @@ class ReleaseNotesDialog(MessageBoxBase):
         self._translate_controls()
         self.do_not_remind_checkbox.toggled.connect(self._on_do_not_remind_toggled)
         self.status_label = CaptionLabel("", self.buttonGroup)
-        set_label_color(self.status_label, TEXT_MUTED)
+        set_label_color(self.status_label, colors.TEXT_MUTED)
         self._configure_footer_layout()
 
         bind_theme(self)
@@ -134,7 +135,7 @@ class ReleaseNotesDialog(MessageBoxBase):
         )
 
     def _apply_theme(self, theme: ThemeContext) -> None:
-        palette = BANNER_PALETTES["neutral"]
+        palette = colors.BANNERS["neutral"]
         bg = theme.color(palette.bg)
         border = theme.color(palette.border)
         self._bridge_banner.setStyleSheet(

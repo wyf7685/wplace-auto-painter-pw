@@ -8,8 +8,9 @@ lazy from qfluentwidgets import CaptionLabel, FluentIcon, InfoBar, InfoBarPositi
 
 lazy from app.i18n import tr
 
+lazy from .. import colors
 lazy from ..dialogs import configure_dialog_footer
-lazy from ..theme import TEXT_MUTED, set_label_color
+lazy from ..theme import set_label_color
 lazy from .help_hint import HelpHintButton
 lazy from .image_drop_label import ImageDropLabel
 
@@ -45,7 +46,7 @@ class AreaEditorDialog(MessageBoxBase):
 
         title = SubtitleLabel(tr("area_editor.title"), self)
         hint = CaptionLabel(tr("area_editor.hint"), self)
-        set_label_color(hint, TEXT_MUTED)
+        set_label_color(hint, colors.TEXT_MUTED)
 
         self._image_label = ImageDropLabel()
         self._image_label.selection_changed.connect(self._on_selection_changed)

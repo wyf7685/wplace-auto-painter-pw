@@ -18,10 +18,11 @@ lazy from qfluentwidgets import (
 lazy from app.i18n import tr
 lazy from app.log import logger
 
+lazy from .. import colors
 lazy from ..runtime import RuntimeState, can_stop, runtime_active
-lazy from ..theme import PILL_PALETTES, SemanticTone, ThemeContext, bind_theme, current_theme, set_label_color
+lazy from ..theme import ThemeContext, bind_theme, current_theme, set_label_color
 
-_STATE_TONES: dict[str, SemanticTone] = {
+_STATE_TONES: dict[RuntimeState, colors.SemanticTone] = {
     "running": "success",
     "stopping": "warning",
     "error": "error",
@@ -32,7 +33,7 @@ _STATE_TONES: dict[str, SemanticTone] = {
 class _StatusDot(QWidget):
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
-        self._color = QColor(PILL_PALETTES["neutral"].dot.light)
+        self._color = QColor(colors.PILLS["neutral"].dot.light)
         self.setFixedSize(8, 8)
 
     def set_color(self, color: str) -> None:
@@ -131,13 +132,13 @@ class ToolRowWidget(SimpleCardWidget):
         self.status_label.setText(tr("main.status", state=tr(f"runtime.state.{state}", state=state)))
 
     def _apply_theme(self, theme: ThemeContext) -> None:
-        divider_color = theme.divider
+        divider_color = theme.color(colors.DIVIDER)
         for divider in (self._left_divider, self._right_divider):
             divider.setStyleSheet(f"QFrame#toolRowDivider {{ background-color: {divider_color}; border: none; }}")
         self._apply_status_style(theme)
 
     def _apply_status_style(self, theme: ThemeContext) -> None:
-        palette = PILL_PALETTES[_STATE_TONES.get(self._runtime_state, "neutral")]
+        palette = colors.PILLS[_STATE_TONES.get(self._runtime_state, "neutral")]
         bg = theme.color(palette.bg)
         self._status_pill.setStyleSheet(
             f"QFrame#runtimeStatusPill {{ background-color: {bg}; border-radius: 11px; border: none; }}"

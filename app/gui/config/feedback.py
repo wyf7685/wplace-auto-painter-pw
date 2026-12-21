@@ -30,7 +30,8 @@ from qfluentwidgets.components.widgets.list_view import ListItemDelegate
 
 from app.i18n import tr
 
-from ..theme import BANNER_PALETTES, ERROR_ACCENT, ERROR_BORDER, ThemeContext, bind_theme, set_label_color
+from .. import colors
+from ..theme import ThemeContext, bind_theme, current_theme, set_label_color
 
 _MAX_LAYOUT_WIDTH = 16_777_215
 
@@ -38,7 +39,7 @@ _MAX_LAYOUT_WIDTH = 16_777_215
 class ErrorLabel(BodyLabel):
     def __init__(self) -> None:
         super().__init__()
-        set_label_color(self, ERROR_ACCENT)
+        set_label_color(self, colors.ERROR_ACCENT)
         setFont(self, 12)
         self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self.setWordWrap(True)
@@ -78,13 +79,13 @@ class ErrorCheckBox(CheckBox):
         opt.initFrom(self)
         rect = self.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, opt, self)
         focused = self.hasFocus()
-        dark: bool = isDarkTheme()
-        color = QColor((ERROR_ACCENT if focused else ERROR_BORDER).pick(dark=dark))
+        theme = current_theme()
+        color = QColor(theme.color(colors.ERROR_ACCENT if focused else colors.ERROR_BORDER))
         with QPainter(self) as painter:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             if self.checkState() == Qt.CheckState.Unchecked:
                 fill = QColor(color)
-                fill.setAlpha(28 if dark else 16)
+                fill.setAlpha(theme.choose(16, 28))
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(fill)
                 painter.drawRoundedRect(QRectF(rect), 4.5, 4.5)
@@ -104,7 +105,7 @@ class ErrorBanner(QFrame):
         icon = IconWidget(InfoBarIcon.ERROR, self)
         icon.setFixedSize(16, 16)
         self.summary = BodyLabel()
-        set_label_color(self.summary, BANNER_PALETTES["error"].fg)
+        set_label_color(self.summary, colors.BANNERS["error"].fg)
         self.summary.setWordWrap(True)
         self.summary.setTextFormat(Qt.TextFormat.PlainText)
         self.button = PushButton()
@@ -115,7 +116,7 @@ class ErrorBanner(QFrame):
         self.hide()
 
     def _apply_theme(self, theme: ThemeContext) -> None:
-        palette = BANNER_PALETTES["error"]
+        palette = colors.BANNERS["error"]
         bg = theme.color(palette.bg)
         border = theme.color(palette.border)
         self.setStyleSheet(
@@ -136,7 +137,7 @@ class RuntimeLockBanner(QFrame):
         icon.setFixedSize(16, 16)
         self.label = BodyLabel(self)
         self.retranslate()
-        set_label_color(self.label, BANNER_PALETTES["warning"].fg)
+        set_label_color(self.label, colors.BANNERS["warning"].fg)
         self.label.setWordWrap(True)
         layout.addWidget(icon, alignment=Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.label, 1)
@@ -144,7 +145,7 @@ class RuntimeLockBanner(QFrame):
         self.hide()
 
     def _apply_theme(self, theme: ThemeContext) -> None:
-        palette = BANNER_PALETTES["warning"]
+        palette = colors.BANNERS["warning"]
         bg = theme.color(palette.bg)
         border = theme.color(palette.border)
         self.setStyleSheet(
@@ -178,8 +179,8 @@ def set_control_error(control: QWidget, invalid: bool) -> None:
 
     setCustomStyleSheet(
         control,
-        style(ERROR_BORDER.light, ERROR_ACCENT.light),
-        style(ERROR_BORDER.dark, ERROR_ACCENT.dark),
+        style(colors.ERROR_BORDER.light, colors.ERROR_ACCENT.light),
+        style(colors.ERROR_BORDER.dark, colors.ERROR_ACCENT.dark),
     )
 
 
@@ -202,10 +203,10 @@ def _paint_count(painter: QPainter, rect: QRect, count: int) -> None:
     text = str(count)
     width = _badge_width(font, count)
     badge = QRect(rect.right() - width - 9, rect.center().y() - 9, width, 18)
-    dark: bool = isDarkTheme()
-    color = QColor(ERROR_ACCENT.pick(dark=dark))
+    theme = current_theme()
+    color = QColor(theme.color(colors.ERROR_ACCENT))
     fill = QColor(color)
-    fill.setAlpha(40 if dark else 24)
+    fill.setAlpha(theme.choose(24, 40))
     painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(fill)
     painter.drawRoundedRect(badge, 9, 9)

@@ -8,6 +8,7 @@ from qfluentwidgets import SimpleCardWidget, SmoothScrollArea, StrongBodyLabel
 from app.i18n import tr
 from app.schemas.fields import FieldKind, FieldPath, RawValue
 
+from .. import colors
 from ..theme import ThemeContext, bind_theme
 from .adapters import LABEL_COLUMN_WIDTH, FieldAdapter, PurchaseAdapter
 from .feedback import ErrorLabel, set_control_error
@@ -109,7 +110,7 @@ class ConfigForm(QWidget):
         bind_theme(self)
 
     def _apply_theme(self, theme: ThemeContext) -> None:
-        line = theme.divider_subtle
+        line = theme.color(colors.DIVIDER_SUBTLE)
         for divider in self._dividers:
             divider.setStyleSheet(f"QFrame#configGroupDivider {{ background-color: {line}; border: none; }}")
 

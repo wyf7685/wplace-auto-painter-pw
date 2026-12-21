@@ -13,9 +13,10 @@ from qfluentwidgets import (
 
 from app.i18n import tr
 
-from ...theme import PILL_PALETTES, SemanticTone, ThemeContext, bind_theme, current_theme, set_label_color
+from ... import colors
+from ...theme import ThemeContext, bind_theme, current_theme, set_label_color
 
-_STATUS_PILL_TONES: dict[str, SemanticTone] = {
+_STATUS_PILL_TONES: dict[str, colors.SemanticTone] = {
     "saved": "neutral",
     "modified": "warning",
     "saving": "info",
@@ -84,14 +85,14 @@ class EditorHeader(QWidget):
         self.reload_users_button.setText(tr("config.reload.users"))
 
     def _apply_theme(self, theme: ThemeContext) -> None:
-        divider_color = theme.divider
+        divider_color = theme.color(colors.DIVIDER)
         self._header_divider.setStyleSheet(
             f"QFrame#configHeaderDivider {{ background-color: {divider_color}; border: none; }}"
         )
         self._apply_status_pill_style(theme)
 
     def _apply_status_pill_style(self, theme: ThemeContext) -> None:
-        palette = PILL_PALETTES[_STATUS_PILL_TONES.get(self._status_group, "neutral")]
+        palette = colors.PILLS[_STATUS_PILL_TONES.get(self._status_group, "neutral")]
         bg = theme.color(palette.bg)
         self._status_pill.setStyleSheet(
             f"QFrame#configStatusPill {{ background-color: {bg}; border-radius: 10px; border: none; }}"

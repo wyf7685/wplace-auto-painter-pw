@@ -19,6 +19,7 @@ lazy from qfluentwidgets import themeColor
 
 lazy from app.i18n import tr
 
+lazy from .. import colors
 lazy from ..theme import ThemeContext, bind_theme
 
 _MIN_SCALE = 0.1
@@ -64,7 +65,7 @@ class ImageDropLabel(QLabel):
 
     def _apply_theme(self, theme: ThemeContext) -> None:
         border_color = theme.choose("rgba(0, 0, 0, 0.18)", "rgba(255, 255, 255, 0.24)")
-        text_color = theme.text_muted
+        text_color = theme.color(colors.TEXT_MUTED)
         base_bg = theme.choose("rgba(0, 0, 0, 0.018)", "rgba(255, 255, 255, 0.025)")
         hover_bg = theme.choose("rgba(0, 0, 0, 0.035)", "rgba(255, 255, 255, 0.05)")
         self.setStyleSheet(f"""

@@ -11,6 +11,7 @@ lazy from bot7685_ext.wplace import template_dimensions, template_thumbnail_rgba
 from app.i18n import LocalizedText, tr, tr_lazy
 lazy from app.template_store import read_image
 
+from .. import colors
 from ..theme import ThemeContext, bind_theme
 
 type Area = tuple[int, int, int, int]
@@ -102,8 +103,8 @@ class TemplatePreview(QWidget):
         self.toggle.setChecked(True)
 
     def _apply_theme(self, theme: ThemeContext) -> None:
-        bg = theme.surface_subtle
-        border = theme.border_subtle
+        bg = theme.color(colors.SURFACE_SUBTLE)
+        border = theme.color(colors.BORDER_SUBTLE)
         self._well.setStyleSheet(
             f"QFrame#templatePreviewWell {{ background: {bg}; border: 1px solid {border}; border-radius: 8px; }}"
         )

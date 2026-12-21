@@ -20,9 +20,10 @@ from qfluentwidgets import (
 from app.i18n import lang, tr
 from app.schemas.fields import FieldKind, FieldPath, RawValue
 
+from .. import colors
 from ..dialogs import configure_dialog_footer
 from ..retranslation import retranslate_all
-from ..theme import BANNER_PALETTES, ThemeContext, bind_theme, set_label_color
+from ..theme import ThemeContext, bind_theme, set_label_color
 from .feedback import ErrorCheckBox, ErrorLabel
 from .fields import FieldSpec
 from .help_hint import HelpFieldLabel
@@ -293,14 +294,14 @@ class _ColorsReplaceBanner(QFrame):
         icon = IconWidget(InfoBarIcon.WARNING, self)
         icon.setFixedSize(16, 16)
         self.label = BodyLabel(text, self)
-        set_label_color(self.label, BANNER_PALETTES["warning"].fg)
+        set_label_color(self.label, colors.BANNERS["warning"].fg)
         self.label.setWordWrap(True)
         layout.addWidget(icon, alignment=Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.label, 1)
         bind_theme(self)
 
     def _apply_theme(self, theme: ThemeContext) -> None:
-        palette = BANNER_PALETTES["warning"]
+        palette = colors.BANNERS["warning"]
         bg = theme.color(palette.bg)
         border = theme.color(palette.border)
         self.setStyleSheet(
@@ -336,8 +337,8 @@ class ColorsAdapter(FieldAdapter):
         self.retranslate()
 
     def _apply_theme(self, theme: ThemeContext) -> None:
-        bg = theme.surface_subtle
-        border = theme.border_subtle
+        bg = theme.color(colors.SURFACE_SUBTLE)
+        border = theme.color(colors.BORDER_SUBTLE)
         self._summary_box.setStyleSheet(
             f"QFrame#colorsSummaryBox {{ background: {bg}; border: 1px solid {border}; border-radius: 6px; }}"
         )

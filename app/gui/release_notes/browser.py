@@ -24,8 +24,11 @@ lazy from qfluentwidgets import isDarkTheme, themeColor
 
 lazy from app.i18n import LocalizedText
 
-lazy from ..theme import TEXT_MUTED, ThemeContext, bind_theme
+from .. import colors
+lazy from ..theme import ThemeContext, bind_theme, current_theme
 lazy from .parsing import AlertKind, preprocess_release_markdown
+
+_BODY_COLOR = colors.ColorPair("#24292f", "#e6edf3")
 
 
 def is_safe_https_url(url: str | QUrl) -> bool:
@@ -65,19 +68,19 @@ class _DocumentPalette:
 
     @classmethod
     def current(cls) -> _DocumentPalette:
-        dark: bool = isDarkTheme()
+        theme = current_theme()
         fixed_font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         fixed_font.setPointSizeF(9.6)
         fixed_font.setFixedPitch(True)
         return cls(
-            heading=QColor("#f0f6fc" if dark else "#1f2328"),
-            body=QColor("#e6edf3" if dark else "#24292f"),
-            placeholder=QColor(TEXT_MUTED.pick(dark=dark)),
-            quote=QColor("#c9d1d9" if dark else "#4b5563"),
-            inline_code=QColor("#e6edf3" if dark else "#1f2328"),
-            code_block_bg=QColor("#181c22" if dark else "#eaeef2"),
-            code_block_fg=QColor("#e6edf3" if dark else "#1f2328"),
-            link=QColor("#6cb6ff" if dark else "#085ec4"),
+            heading=QColor(theme.choose("#1f2328", "#f0f6fc")),
+            body=QColor(theme.color(_BODY_COLOR)),
+            placeholder=QColor(theme.color(colors.TEXT_MUTED)),
+            quote=QColor(theme.choose("#4b5563", "#c9d1d9")),
+            inline_code=QColor(theme.choose("#1f2328", "#e6edf3")),
+            code_block_bg=QColor(theme.choose("#eaeef2", "#181c22")),
+            code_block_fg=QColor(theme.choose("#1f2328", "#e6edf3")),
+            link=QColor(theme.choose("#085ec4", "#6cb6ff")),
             fixed_font=fixed_font,
         )
 
@@ -307,8 +310,8 @@ class StyledMarkdownBrowser(TextBrowser):
         return None
 
     def _apply_theme(self, theme: ThemeContext) -> None:
-        bg = theme.surface_subtle
-        fg = theme.choose("#24292f", "#e6edf3")
+        bg = theme.color(colors.SURFACE_SUBTLE)
+        fg = theme.color(_BODY_COLOR)
         self.setStyleSheet(
             f"TextBrowser {{ background-color: {bg}; color: {fg}; border: none; border-radius: 8px; padding: 2px; }}"
         )
