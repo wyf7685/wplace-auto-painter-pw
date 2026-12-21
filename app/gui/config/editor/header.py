@@ -11,9 +11,8 @@ from qfluentwidgets import (
 
 from app.i18n import tr
 
-from ... import colors
-from ...status_pill import StatusPill
-from ...theme import ThemeContext, bind_theme
+from ...theme import ThemeContext, bind_theme, colors
+from ...widgets import StatusPill
 
 type StatusGroup = Literal["saved", "modified", "saving", "invalid"]
 

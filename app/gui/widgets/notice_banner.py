@@ -2,8 +2,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QWidget
 from qfluentwidgets import BodyLabel, IconWidget, InfoBarIcon
 
-from . import colors
-from .theme import ThemeContext, bind_theme, set_label_color
+from ..theme import ThemeContext, bind_theme, colors, set_label_color
 
 
 class NoticeBanner(QFrame):

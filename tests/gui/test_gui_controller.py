@@ -18,7 +18,6 @@ from app.config import GlobalConfig, UsersConfig
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.persistence import SaveResult
 from app.gui.controller import Controller
-from app.gui.dialogs import ConfirmDialog, UnsavedChangesDialog
 from app.gui.logging import LogBridge, LogEntry
 from app.gui.runtime import TaskRuntime
 from app.gui.shell import ToolRowWidget
@@ -26,6 +25,7 @@ from app.gui.state import GUIState
 from app.gui.theme import apply_configured_theme
 from app.gui.update.controller import GuiUpdateController
 from app.gui.update.scheduler import AutoUpdateScheduler
+from app.gui.widgets import ConfirmDialog, UnsavedChangesDialog
 from app.i18n import lang, tr
 from app.log import logger
 

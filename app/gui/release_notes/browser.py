@@ -24,7 +24,7 @@ lazy from qfluentwidgets import isDarkTheme, themeColor
 
 lazy from app.i18n import LocalizedText
 
-from .. import colors
+from ..theme import colors
 lazy from ..theme import ThemeContext, bind_theme, current_theme
 lazy from .parsing import AlertKind, preprocess_release_markdown
 

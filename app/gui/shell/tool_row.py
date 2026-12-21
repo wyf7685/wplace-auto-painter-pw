@@ -15,10 +15,9 @@ lazy from qfluentwidgets import (
 lazy from app.i18n import tr
 lazy from app.log import logger
 
-lazy from .. import colors
 lazy from ..runtime import RuntimeState, can_stop, runtime_active
-lazy from ..status_pill import StatusPill
-lazy from ..theme import ThemeContext, bind_theme
+lazy from ..theme import ThemeContext, bind_theme, colors
+lazy from ..widgets import StatusPill
 
 _STATE_TONES: dict[RuntimeState, colors.SemanticTone] = {
     "running": "success",

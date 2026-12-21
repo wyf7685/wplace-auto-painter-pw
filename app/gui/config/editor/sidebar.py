@@ -14,8 +14,7 @@ from qfluentwidgets import (
 
 from app.i18n import tr
 
-from ... import colors
-from ...theme import ThemeContext, bind_theme, set_label_color
+from ...theme import ThemeContext, bind_theme, colors, set_label_color
 from ..feedback import GlobalSettingsButton, UserErrorDelegate
 from ..session import UserDraft
 

@@ -19,10 +19,7 @@ lazy from qfluentwidgets import (
 lazy from app.const import REPOSITORY_RELEASES_URL
 lazy from app.i18n import tr, tr_lazy
 
-lazy from .. import colors
-lazy from ..dialogs import configure_dialog_footer
-lazy from ..notice_banner import NoticeBanner
-lazy from ..theme import set_label_color
+lazy from ..theme import colors, set_label_color
 lazy from ..update import (
     ACTIONABLE_UPDATE_STATES,
     UPDATE_BUTTON_ACTION_MAP,
@@ -31,6 +28,7 @@ lazy from ..update import (
     download_percent,
     is_intermediate,
 )
+lazy from ..widgets import NoticeBanner, configure_dialog_footer
 lazy from .browser import StyledMarkdownBrowser, is_safe_https_url, open_safe_https_url
 lazy from .parsing import ReleaseSection, parse_release_sections
 

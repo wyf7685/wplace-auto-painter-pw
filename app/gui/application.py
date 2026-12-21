@@ -17,13 +17,13 @@ lazy from app.log_archive import log_archiving
 lazy from app.version import get_version_display
 
 lazy from .controller import Controller
-lazy from .dialogs import show_info_dialog
 lazy from .logging import LogBridge
 lazy from .runtime import TaskRuntime
 lazy from .shell import MainWindow
 lazy from .state import GUIState, GUIStateStore
 lazy from .theme import apply_configured_theme
 lazy from .update import AutoUpdateScheduler, GuiUpdateController
+lazy from .widgets import show_info_dialog
 
 
 class _StartupPaintFilter(QObject):

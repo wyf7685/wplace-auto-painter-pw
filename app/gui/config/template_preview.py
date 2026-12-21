@@ -11,8 +11,7 @@ lazy from bot7685_ext.wplace import template_dimensions, template_thumbnail_rgba
 from app.i18n import LocalizedText, tr, tr_lazy
 lazy from app.template_store import read_image
 
-from .. import colors
-from ..theme import ThemeContext, bind_theme
+from ..theme import ThemeContext, bind_theme, colors
 
 type Area = tuple[int, int, int, int]
 

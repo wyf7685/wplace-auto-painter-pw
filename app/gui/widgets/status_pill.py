@@ -5,8 +5,7 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPaintEvent
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QWidget
 from qfluentwidgets import CaptionLabel
 
-from . import colors
-from .theme import ThemeContext, bind_theme, current_theme, set_label_color
+from ..theme import ThemeContext, bind_theme, colors, current_theme, set_label_color
 
 
 class _StatusDot(QWidget):

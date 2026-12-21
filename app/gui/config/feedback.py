@@ -26,9 +26,8 @@ from qfluentwidgets.components.widgets.list_view import ListItemDelegate
 
 from app.i18n import tr
 
-from .. import colors
-from ..notice_banner import NoticeBanner
-from ..theme import ThemeContext, bind_theme, current_theme, set_label_color
+from ..theme import ThemeContext, bind_theme, colors, current_theme, set_label_color
+from ..widgets import NoticeBanner
 
 _MAX_LAYOUT_WIDTH = 16_777_215
 

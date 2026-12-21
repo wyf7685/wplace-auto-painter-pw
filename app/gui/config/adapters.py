@@ -18,11 +18,8 @@ from qfluentwidgets import (
 from app.i18n import lang, tr
 from app.schemas.fields import FieldKind, FieldPath, RawValue
 
-from .. import colors
-from ..dialogs import configure_dialog_footer
-from ..notice_banner import NoticeBanner
-from ..retranslation import retranslate_all
-from ..theme import ThemeContext, bind_theme
+from ..theme import ThemeContext, bind_theme, colors
+from ..widgets import NoticeBanner, configure_dialog_footer, retranslate_all
 from .feedback import ErrorCheckBox, ErrorLabel
 from .fields import FieldSpec
 from .help_hint import HelpFieldLabel
