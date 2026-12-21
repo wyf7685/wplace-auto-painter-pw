@@ -115,7 +115,7 @@ class AboutPage(SmoothScrollArea):
 
     def _build_application_group(self) -> SettingCardGroup:
         group = SettingCardGroup("", self)
-        # SettingCard fixes its height at construction, before we apply the translated text.
+        # Non-empty initial content reserves two lines; SettingCard.setContent() does not adjust the fixed height.
         two_line_content = " "
         commit_hash = get_commit_hash()
 

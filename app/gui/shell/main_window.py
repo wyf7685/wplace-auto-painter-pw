@@ -80,8 +80,9 @@ class MainWindow(FluentWindow):
         self.about_page = QWidget(self)
         self.about_page.setObjectName("AboutPage")
 
+        # Only non-empty initial text installs NavigationToolTipFilter; setToolTip() alone cannot add it later.
         self._navigation_items: dict[LiteralString, NavigationTreeWidget] = {
-            key: self.addSubInterface(page, icon, "", position=position)
+            key: self.addSubInterface(page, icon, " ", position=position)
             for key, page, icon, position in (
                 ("main.nav.config", self.config_page, FluentIcon.SETTING, NavigationItemPosition.TOP),
                 ("main.nav.logs", self.logs_page, FluentIcon.DOCUMENT, NavigationItemPosition.TOP),
