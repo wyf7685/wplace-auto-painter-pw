@@ -8,14 +8,15 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import anyio
 import pytest
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QIcon, QImage
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtGui import QIcon, QImage, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
 
 import app.gui.config.editor.widget as editor_module
 import app.gui.runtime as runtime_module
-from app.gui.config.template import AreaEditorDialog
+from app.gui.config.template import Area, AreaEditorDialog
+from app.gui.config.template.image_selection_canvas import ImageSelectionCanvas
 from app.gui.runtime import TaskRuntime
 from app.gui.shell import AppTrayIcon, MainWindow
 
@@ -34,6 +35,56 @@ def _write_image(path: Path, color: Qt.GlobalColor) -> None:
     assert image.save(str(path))
 
 
+def test_canvas_preserves_original_selection_across_view_changes(qt_app: QApplication, tmp_path: Path) -> None:
+    path = str(tmp_path / "template.png")
+    image = QImage(400, 300, QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.blue)
+    assert image.save(path)
+    canvas = ImageSelectionCanvas()
+    canvas.resize(400, 300)
+    canvas.show()
+    try:
+        qt_app.processEvents()
+        edits: list[Area | None] = []
+        canvas.selection_changed.connect(lambda: edits.append(canvas.selection()))
+        canvas.set_image(path)
+        area = (360, 270, 40, 30)
+        canvas.set_selection(area)
+        assert canvas.selection() == area
+
+        anchor = QPointF(200, 150)
+        wheel = QWheelEvent(
+            anchor,
+            canvas.mapToGlobal(anchor),
+            QPoint(),
+            QPoint(0, 120),
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+            Qt.ScrollPhase.ScrollUpdate,
+            False,
+        )
+        QApplication.sendEvent(canvas, wheel)
+        assert canvas.selection() == area
+        QTest.mousePress(canvas, Qt.MouseButton.RightButton, pos=QPoint(200, 150))
+        QTest.mouseMove(canvas, QPoint(189, 139))
+        QTest.mouseRelease(canvas, Qt.MouseButton.RightButton, pos=QPoint(189, 139))
+        canvas.resize(406, 302)
+        assert canvas.selection() == area
+        assert not edits
+
+        # Zoom about the center and pan by (-11, -11): the image origin is now (-31, -26).
+        QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=QPoint(189, 194))
+        QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=QPoint(80, 85))
+        assert edits == [(100, 100, 100, 100)]
+        canvas.set_selection(None)
+        assert canvas.selection() is None
+        assert len(edits) == 1
+    finally:
+        canvas.close()
+        canvas.deleteLater()
+        qt_app.processEvents()
+
+
 def test_area_editor_resets_selection_when_image_changes(
     qt_app: QApplication,
     tmp_path: Path,
@@ -47,7 +98,7 @@ def test_area_editor_resets_selection_when_image_changes(
     host.resize(900, 700)
     dialog = AreaEditorDialog(host, image_path=str(old_image), selected_area=(2, 3, 4, 5))
     try:
-        dialog._image_label.set_image(str(new_image))
+        dialog._canvas.set_image(str(new_image))
 
         assert dialog.validate()
         assert dialog.result_image_path == str(new_image)
@@ -71,7 +122,7 @@ def test_area_editor_rejects_invalid_replacement_image(
     host.resize(900, 700)
     dialog = AreaEditorDialog(host, image_path=str(old_image), selected_area=(2, 3, 4, 5))
     try:
-        dialog._image_label.set_image(str(invalid_image))
+        dialog._canvas.set_image(str(invalid_image))
 
         assert not dialog.validate()
         assert dialog.result_image_path is None
@@ -107,7 +158,7 @@ def test_empty_image_preview_opens_file_picker_from_config_editor(
     def choose_image(dialog: AreaEditorDialog) -> int:
         dialog.show()
         qt_app.processEvents()
-        QTest.mouseClick(dialog._image_label, Qt.MouseButton.LeftButton)
+        QTest.mouseClick(dialog._canvas, Qt.MouseButton.LeftButton)
         qt_app.processEvents()
         assert dialog.validate()
         return int(dialog.DialogCode.Accepted)

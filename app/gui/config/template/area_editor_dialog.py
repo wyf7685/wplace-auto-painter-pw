@@ -2,16 +2,17 @@ from pathlib import Path
 from typing import LiteralString
 
 from qfluentwidgets import MessageBoxBase
-lazy from PySide6.QtCore import QRect, Qt
+lazy from PySide6.QtCore import Qt
 lazy from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QWidget
 lazy from qfluentwidgets import CaptionLabel, FluentIcon, InfoBar, InfoBarPosition, PushButton, SubtitleLabel
 
 lazy from app.i18n import tr
 
+from . import Area
 lazy from ...theme import colors, set_label_color
 lazy from ...widgets import configure_dialog_footer
 lazy from ..help_hint import HelpHintButton
-lazy from .image_drop_label import ImageDropLabel
+lazy from .image_selection_canvas import ImageSelectionCanvas
 
 
 def _button_with_help(button: PushButton, help_key: LiteralString, parent: QWidget) -> QHBoxLayout:
@@ -24,21 +25,21 @@ def _button_with_help(button: PushButton, help_key: LiteralString, parent: QWidg
 
 
 class AreaEditorDialog(MessageBoxBase):
-    """Modal dialog for editing selected_area with ImageDropLabel."""
+    """Edit a template image and its selection in original image pixels."""
 
     def __init__(
         self,
         parent: QWidget | None = None,
         *,
         image_path: str | None,
-        selected_area: tuple[int, int, int, int] | None,
+        selected_area: Area | None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(tr("area_editor.title"))
         self.widget.setMinimumWidth(820)
         self.viewLayout.setSpacing(12)
 
-        self._result_area: tuple[int, int, int, int] | None = selected_area
+        self._result_area: Area | None = selected_area
         self._result_image_path: str | None = image_path
         self._area_dirty = False
         self._loading_initial_image = True
@@ -47,10 +48,10 @@ class AreaEditorDialog(MessageBoxBase):
         hint = CaptionLabel(tr("area_editor.hint"), self)
         set_label_color(hint, colors.TEXT_MUTED)
 
-        self._image_label = ImageDropLabel()
-        self._image_label.selection_changed.connect(self._on_selection_changed)
-        self._image_label.image_changed.connect(self._on_image_changed)
-        self._image_label.image_requested.connect(self._pick_image)
+        self._canvas = ImageSelectionCanvas()
+        self._canvas.selection_changed.connect(self._on_selection_changed)
+        self._canvas.image_changed.connect(self._on_image_changed)
+        self._canvas.image_requested.connect(self._pick_image)
 
         browse_btn = PushButton(FluentIcon.FOLDER, tr("area_editor.browse"))
         browse_btn.clicked.connect(self._pick_image)
@@ -72,23 +73,22 @@ class AreaEditorDialog(MessageBoxBase):
 
         self.viewLayout.addWidget(title)
         self.viewLayout.addLayout(tools)
-        self.viewLayout.addWidget(self._image_label, 1)
+        self.viewLayout.addWidget(self._canvas, 1)
 
         self.yesButton.setText(tr("area_editor.ok"))
         self.cancelButton.setText(tr("area_editor.cancel"))
         configure_dialog_footer(self)
 
         if image_path and Path(image_path).is_file():
-            self._image_label.set_image(image_path)
-            if self._image_label.filepath is not None and selected_area is not None:
-                self._image_label.set_selection_from_original_rect(QRect(*selected_area))
-        if self._image_label.filepath is None:
+            self._canvas.set_image(image_path)
+            self._canvas.set_selection(selected_area)
+        if self._canvas.filepath is None:
             self._result_image_path = None
             self._result_area = None
         self._loading_initial_image = False
 
     @property
-    def result_area(self) -> tuple[int, int, int, int] | None:
+    def result_area(self) -> Area | None:
         return self._result_area
 
     @property
@@ -104,7 +104,7 @@ class AreaEditorDialog(MessageBoxBase):
         )
         if not file_path:
             return
-        self._image_label.set_image(file_path)
+        self._canvas.set_image(file_path)
 
     def _on_image_changed(self, file_path: str) -> None:
         if self._loading_initial_image:
@@ -117,19 +117,19 @@ class AreaEditorDialog(MessageBoxBase):
         self._area_dirty = True
 
     def _sync_selection(self) -> None:
-        self._result_area = self._image_label.selection_rect()
+        self._result_area = self._canvas.selection()
         self._area_dirty = True
 
     def _clear_selection(self) -> None:
         self._result_area = None
-        self._image_label.clear_selection()
+        self._canvas.set_selection(None)
         self._area_dirty = True
 
     def validate(self) -> bool:
-        if self._image_label.filepath:
-            self._result_image_path = self._image_label.filepath
+        if self._canvas.filepath:
+            self._result_image_path = self._canvas.filepath
             if self._area_dirty:
-                self._result_area = self._image_label.selection_rect()
+                self._result_area = self._canvas.selection()
 
         if not self._result_image_path or not Path(self._result_image_path).is_file():
             InfoBar.warning(

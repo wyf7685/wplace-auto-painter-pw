@@ -2,7 +2,7 @@ from pathlib import Path
 from typing import override
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QLabel
+from PySide6.QtWidgets import QFrame
 lazy from PySide6.QtCore import QPoint, QPointF, QRect, Qt
 lazy from PySide6.QtGui import (
     QDragEnterEvent,
@@ -19,6 +19,7 @@ lazy from qfluentwidgets import themeColor
 
 lazy from app.i18n import tr
 
+from . import Area
 lazy from ...theme import ThemeContext, bind_theme, colors
 
 _MIN_SCALE = 0.1
@@ -26,7 +27,7 @@ _MAX_SCALE = 8.0
 _ZOOM_STEP = 1.1
 
 
-class ImageDropLabel(QLabel):
+class ImageSelectionCanvas(QFrame):
     """Preview with left-drag selection, right-drag panning and wheel zoom.
 
     Keep selection endpoints in original image pixels: a resize, pan or zoom must never
@@ -40,12 +41,9 @@ class ImageDropLabel(QLabel):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setText(tr("image_drop.placeholder"))
-        bind_theme(self)
+        self._set_message(tr("image_drop.placeholder"))
         self.setAcceptDrops(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setMouseTracking(True)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setMinimumSize(400, 300)
         self.filepath: str | None = None
@@ -61,6 +59,11 @@ class ImageDropLabel(QLabel):
         self._sel_start: QPointF | None = None
         self._sel_end: QPointF | None = None
         self._is_drawing = False
+        bind_theme(self)
+
+    def _set_message(self, message: str) -> None:
+        self._message = message
+        self.setAccessibleName(message)
 
     def _apply_theme(self, theme: ThemeContext) -> None:
         border_color = theme.choose("rgba(0, 0, 0, 0.18)", "rgba(255, 255, 255, 0.24)")
@@ -68,7 +71,7 @@ class ImageDropLabel(QLabel):
         base_bg = theme.choose("rgba(0, 0, 0, 0.018)", "rgba(255, 255, 255, 0.025)")
         hover_bg = theme.choose("rgba(0, 0, 0, 0.035)", "rgba(255, 255, 255, 0.05)")
         self.setStyleSheet(f"""
-            ImageDropLabel {{
+            ImageSelectionCanvas {{
                 border: 1.5px dashed {border_color};
                 border-radius: 10px;
                 padding: 12px;
@@ -76,7 +79,7 @@ class ImageDropLabel(QLabel):
                 font-size: 14px;
                 background-color: {base_bg};
             }}
-            ImageDropLabel:hover {{
+            ImageSelectionCanvas:hover {{
                 background-color: {hover_bg};
                 border-color: {theme.accent};
             }}
@@ -100,11 +103,11 @@ class ImageDropLabel(QLabel):
     def set_image(self, path: str) -> None:
         pix = QPixmap(path)
         if pix.isNull():
-            self.setText(tr("image_drop.invalid_image"))
+            self._set_message(tr("image_drop.invalid_image"))
             self.filepath = None
             self._orig_pixmap = None
             self._display_pixmap = None
-            self.clear_selection()
+            self.set_selection(None)
             self.image_changed.emit("")
             return
 
@@ -115,8 +118,8 @@ class ImageDropLabel(QLabel):
         )
         self._rescale()
         self._center_offsets()
-        self.setPixmap(QPixmap())
-        self.clear_selection()
+        self._set_message("")
+        self.set_selection(None)
         self.image_changed.emit(path)
 
     def _rescale(self) -> None:
@@ -137,11 +140,11 @@ class ImageDropLabel(QLabel):
         return (disp.width(), disp.height())
 
     @staticmethod
-    def _clamp_offset(offset: int, extent: int, label_extent: int) -> int:
+    def _clamp_offset(offset: int, extent: int, viewport_extent: int) -> int:
         """Center small images; clamp larger ones to avoid exposing empty space."""
-        if extent <= label_extent:
-            return (label_extent - extent) // 2
-        return max(label_extent - extent, min(offset, 0))
+        if extent <= viewport_extent:
+            return (viewport_extent - extent) // 2
+        return max(viewport_extent - extent, min(offset, 0))
 
     def _center_offsets(self) -> None:
         disp_w, disp_h = self._display_size()
@@ -164,16 +167,17 @@ class ImageDropLabel(QLabel):
     def _to_display(self, point: QPointF) -> QPoint:
         return QPoint(round(point.x() * self._scale) + self._offset_x, round(point.y() * self._scale) + self._offset_y)
 
-    def has_selection(self) -> bool:
-        return self._sel_start is not None and self._sel_end is not None
-
-    def clear_selection(self) -> None:
-        self._sel_start = None
-        self._sel_end = None
+    def set_selection(self, area: Area | None) -> None:
+        if area is None or self._orig_pixmap is None:
+            self._sel_start = self._sel_end = None
+        else:
+            x, y, width, height = area
+            self._sel_start = QPointF(x, y)
+            self._sel_end = QPointF(x + width, y + height)
         self._is_drawing = False
         self.update()
 
-    def get_selection_display_rect(self) -> QRect | None:
+    def _selection_display_rect(self) -> QRect | None:
         if self._sel_start is None or self._sel_end is None:
             return None
         p1 = self._to_display(self._sel_start)
@@ -182,7 +186,7 @@ class ImageDropLabel(QLabel):
         y1, y2 = sorted((p1.y(), p2.y()))
         return QRect(x1, y1, x2 - x1, y2 - y1)
 
-    def get_selection_origin_rect(self) -> QRect | None:
+    def selection(self) -> Area | None:
         if (orig := self._orig_pixmap) is None or self._sel_start is None or self._sel_end is None:
             return None
         x1, x2 = sorted((self._sel_start.x(), self._sel_end.x()))
@@ -191,19 +195,7 @@ class ImageDropLabel(QLabel):
         top = max(0, min(orig.height() - 1, int(y1)))
         right = max(left + 1, min(orig.width(), round(x2)))
         bottom = max(top + 1, min(orig.height(), round(y2)))
-        return QRect(left, top, right - left, bottom - top)
-
-    def set_selection_from_original_rect(self, rect: QRect) -> None:
-        if self._orig_pixmap is None:
-            return
-        self._sel_start = QPointF(rect.x(), rect.y())
-        self._sel_end = QPointF(rect.x() + rect.width(), rect.y() + rect.height())
-        self.update()
-
-    def selection_rect(self) -> tuple[int, int, int, int] | None:
-        if self.filepath is None or (rect := self.get_selection_origin_rect()) is None:
-            return None
-        return (rect.x(), rect.y(), rect.width(), rect.height())
+        return left, top, right - left, bottom - top
 
     @override
     def resizeEvent(self, event: QResizeEvent) -> None:
@@ -222,30 +214,31 @@ class ImageDropLabel(QLabel):
 
         if event.button() == Qt.MouseButton.RightButton:
             self._panning = True
-            self._pan_last_pos = event.pos()
+            self._pan_last_pos = event.position().toPoint()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
         elif event.button() == Qt.MouseButton.LeftButton:
-            self._sel_start = self._sel_end = self._to_origin(event.pos())
+            self._sel_start = self._sel_end = self._to_origin(event.position().toPoint())
             self._is_drawing = self._sel_start is not None
             self.update()
 
     @override
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         if self._panning and self._pan_last_pos is not None:
-            delta = event.pos() - self._pan_last_pos
+            position = event.position().toPoint()
+            delta = position - self._pan_last_pos
             self._offset_x += delta.x()
             self._offset_y += delta.y()
             self._clamp_offsets()
-            self._pan_last_pos = event.pos()
+            self._pan_last_pos = position
             self.update()
         elif self._is_drawing:
-            self._sel_end = self._to_origin(event.pos())
+            self._sel_end = self._to_origin(event.position().toPoint())
             self.update()
 
     @override
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton and self._is_drawing:
-            self._sel_end = self._to_origin(event.pos())
+            self._sel_end = self._to_origin(event.position().toPoint())
             self._is_drawing = False
             self.update()
             self.selection_changed.emit()
@@ -272,21 +265,21 @@ class ImageDropLabel(QLabel):
             self._offset_x = round(anchor.x() - origin_at_anchor.x() * new_scale)
             self._offset_y = round(anchor.y() - origin_at_anchor.y() * new_scale)
         self._clamp_offsets()
-        self.setPixmap(QPixmap())
         self.update()
 
     @override
     def paintEvent(self, event: QPaintEvent) -> None:
         super().paintEvent(event)
-        if self._display_pixmap is None:
-            return
+        with QPainter(self) as painter:
+            if self._display_pixmap is None:
+                painter.setPen(self.palette().windowText().color())
+                painter.drawText(self.contentsRect(), Qt.AlignmentFlag.AlignCenter, self._message)
+                return
 
-        painter = QPainter(self)
-        painter.drawPixmap(self._offset_x, self._offset_y, self._display_pixmap)
-        if (rect := self.get_selection_display_rect()) is not None:
-            color = themeColor()
-            painter.setPen(color)
-            color.setAlpha(50)
-            painter.setBrush(color)
-            painter.drawRect(rect)
-        painter.end()
+            painter.drawPixmap(self._offset_x, self._offset_y, self._display_pixmap)
+            if (rect := self._selection_display_rect()) is not None:
+                color = themeColor()
+                painter.setPen(color)
+                color.setAlpha(50)
+                painter.setBrush(color)
+                painter.drawRect(rect)
