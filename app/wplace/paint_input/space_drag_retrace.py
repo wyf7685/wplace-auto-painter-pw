@@ -3,7 +3,7 @@ from collections.abc import Iterable
 
 import anyio.to_thread
 
-lazy from app.utils.func import LoggerWrapper
+lazy from app.log import LoggerWrapper
 
 from .common import SPACE_DRAG_MAX_RADIUS, Pixel, paint_strokes
 lazy from ..page import WplacePage

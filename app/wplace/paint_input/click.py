@@ -1,4 +1,4 @@
-lazy from app.utils.func import LoggerWrapper
+lazy from app.log import LoggerWrapper
 
 from .common import switch_color, take_short_break
 lazy from ..page import WplacePage

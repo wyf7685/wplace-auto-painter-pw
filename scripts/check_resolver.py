@@ -32,8 +32,8 @@ def _failure_details(exc: Exception) -> dict[str, object]:
 
 
 async def check(output_dir: Path) -> int:
+    from app.exception import flatten_exception_group
     from app.log import logger
-    from app.utils import flatten_exception_group
 
     started = time.monotonic()
     report: dict[str, object] = {"status": "failed"}

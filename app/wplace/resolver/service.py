@@ -1,7 +1,8 @@
 import time
 from dataclasses import dataclass
 
-from app.utils import flatten_exception_group, with_semaphore
+from app.exception import flatten_exception_group
+from app.utils import with_semaphore
 lazy from app.exception import ResolveTemporarilyUnavailable
 lazy from app.log import logger
 

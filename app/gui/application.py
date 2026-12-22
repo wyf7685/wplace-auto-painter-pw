@@ -12,8 +12,7 @@ lazy from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 lazy from app.const import APP_NAME, DATA_DIR, assets
 lazy from app.i18n import tr
-lazy from app.log import logger
-lazy from app.log_archive import log_archiving
+lazy from app.log import log_archiving, logger
 lazy from app.version import get_version_display
 
 lazy from .controller import Controller

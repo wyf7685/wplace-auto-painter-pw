@@ -3,7 +3,7 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field
 lazy from pydantic import ValidationError
 
-lazy from app.config_storage import write_document, write_temp_bytes
+lazy from app.config import write_document, write_temp_bytes
 lazy from app.log import logger
 
 

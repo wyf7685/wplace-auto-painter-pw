@@ -10,8 +10,9 @@ from uuid import UUID, uuid4
 
 lazy from bot7685_ext.wplace import template_dimensions
 
-lazy from app.config_storage import write_temp_bytes
 lazy from app.log import logger
+
+lazy from .storage import write_temp_bytes
 
 
 def is_template_id(name: str) -> bool:

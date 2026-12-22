@@ -16,9 +16,9 @@ lazy from app.config import UsersConfig
 lazy from app.const import APP_NAME_HUMAN_READABLE, USER_CONTEXT_DIR, assets
 lazy from app.exception import FetchFailed, TokenExpired
 lazy from app.i18n import tr
-lazy from app.log import escape_tag
+lazy from app.log import escape_tag, logger_wrapper
 lazy from app.schemas import UserConfig, WplaceCredentials, WplaceUserInfo
-lazy from app.utils import logger_wrapper, toast
+lazy from app.utils import toast
 
 lazy from ..script_data import ScriptData
 lazy from .page import WplacePage

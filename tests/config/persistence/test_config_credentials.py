@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import pytest
 
-import app.config as config_module
+import app.config.model as config_module
 from app.config import UsersConfig
 from app.gui.config.persistence import SaveRequest, save_session
 from app.gui.config.session import ConfigEditSession

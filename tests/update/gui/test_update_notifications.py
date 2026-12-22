@@ -7,7 +7,7 @@ from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
-import app.config as config_module
+import app.config.model as config_module
 import app.gui.config.editor.widget as editor_module
 import app.gui.update.controller as update_module
 import app.gui.update.coordinator as controller_module

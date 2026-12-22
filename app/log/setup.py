@@ -6,8 +6,9 @@ from collections.abc import Callable
 import loguru
 
 from app.const import LOGS_DIR
-from app.log_archive import on_log_rotation
 lazy from app.config import GlobalConfig
+
+from .archive import on_log_rotation
 
 logger: loguru.Logger = loguru.logger
 

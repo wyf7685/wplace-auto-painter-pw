@@ -8,8 +8,8 @@ from qfluentwidgets import BodyLabel, CheckBox, ComboBox, FluentIcon, PushButton
 
 from app.i18n import tr
 from app.log import logger
-from app.utils.ansi_qt import LOG_BG, iter_segments
 
+from .ansi import LOG_BG, iter_segments
 from .log_entry import LogEntry
 
 _MAX_BLOCK_COUNT = 5000

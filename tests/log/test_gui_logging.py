@@ -14,8 +14,8 @@ from qfluentwidgets import Theme, qconfig, setTheme
 import app.gui.logging.log_viewer as log_viewer_module
 import app.gui.state as state_module
 from app.gui.logging import AnsiLogViewer, LogEntry
+from app.gui.logging.ansi import LOG_BG
 from app.log import logger
-from app.utils.ansi_qt import LOG_BG
 
 
 @pytest.fixture
@@ -54,7 +54,7 @@ def test_runtime_reports_config_section(
 ) -> None:
     import threading
 
-    import app.config as config
+    import app.config.model as config
     from app.exception import ConfigError, ConfigParseFailed
     from app.gui.runtime import TaskRuntime
 
@@ -241,7 +241,7 @@ from PySide6.QtWidgets import QApplication
 import app.const as constants
 constants.LOGS_DIR = Path(sys.argv[1]) / "logs"
 constants.CONFIG_FILE = Path(sys.argv[1]) / "config.json"
-import app.log as log_module
+import app.log.setup as log_module
 from app.log import logger
 from app.gui.logging import AnsiLogViewer, LogBridge
 log_module.get_log_level = lambda: 50
@@ -285,7 +285,7 @@ from PySide6.QtWidgets import QApplication
 import app.const as constants
 constants.LOGS_DIR = Path(sys.argv[1]) / "logs"
 constants.CONFIG_FILE = Path(sys.argv[1]) / "config.json"
-import app.log as log_module
+import app.log.setup as log_module
 from app.log import logger
 from app.gui.logging import AnsiLogViewer, LogBridge
 log_module.get_log_level = lambda: 50
@@ -336,7 +336,7 @@ from PySide6.QtWidgets import QApplication
 import app.const as constants
 constants.LOGS_DIR = Path(sys.argv[1]) / "logs"
 constants.CONFIG_FILE = Path(sys.argv[1]) / "config.json"
-import app.log as log_module
+import app.log.setup as log_module
 from app.log import logger
 from app.gui.logging import AnsiLogViewer, LogBridge
 log_module.get_log_level = lambda: 50

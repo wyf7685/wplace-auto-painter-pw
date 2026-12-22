@@ -13,8 +13,7 @@ lazy import zipfile
 
 lazy from packaging.version import Version
 
-lazy from app.config import migration_complete
-lazy from app.config_storage import write_document
+lazy from app.config import migration_complete, write_document
 lazy from app.const import APP_NAME, INSTALL_DIR, IS_FROZEN, PACKAGE_MANIFEST_FILE, UPDATES_DIR, assets
 lazy from app.utils import subprocess_options
 lazy from app.version import UNKNOWN_VERSION, get_build_info

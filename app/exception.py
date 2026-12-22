@@ -1,4 +1,24 @@
-from typing import Literal
+from collections.abc import Generator
+from typing import TYPE_CHECKING, Literal, cast, overload
+
+
+@overload
+def flatten_exception_group[T: BaseException](exc: BaseExceptionGroup[T]) -> Generator[T]: ...
+@overload
+def flatten_exception_group[T: BaseException](exc: BaseExceptionGroup[T] | T) -> Generator[T]: ...
+
+
+def flatten_exception_group[T: BaseException](
+    exc: BaseExceptionGroup[T] | T,
+) -> Generator[T]:
+    if not isinstance(exc, BaseExceptionGroup):
+        yield exc
+        return
+
+    if TYPE_CHECKING:
+        exc = cast("BaseExceptionGroup[T]", exc)
+    for child in exc.exceptions:
+        yield from flatten_exception_group(child)
 
 
 class AppException(Exception):

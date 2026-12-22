@@ -10,17 +10,20 @@ lazy from bot7685_ext.wplace import ColorEntry, group_adjacent
 lazy from bot7685_ext.wplace.consts import ColorName
 
 from app.log import escape_tag, log_prefix_width, logger
-lazy from app.config import UserConfig, UsersConfig
+lazy from app.config import UsersConfig
 lazy from app.exception import (
     PaintFinished,
     PaintRequestFailed,
     RetryableError,
     ShouldQuit,
     TokenExpired,
+    flatten_exception_group,
 )
-lazy from app.schemas import TemplateConfig, WplacePixelCoords, WplaceUserInfo
-lazy from app.utils import Highlight, draw_ansi, flatten_exception_group, is_token_expired, logger_wrapper
+lazy from app.log import logger_wrapper
+lazy from app.schemas import TemplateConfig, UserConfig, WplacePixelCoords, WplaceUserInfo
+lazy from app.utils import Highlight, draw_ansi
 
+lazy from .credentials import is_token_expired
 lazy from .page import CANVAS_ZOOM, UserContext
 lazy from .paint_input import PAINT_INPUT_HANDLERS
 lazy from .paint_input.common import Pixel

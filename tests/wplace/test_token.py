@@ -7,7 +7,7 @@ from typing import Self
 
 import pytest
 
-import app.utils.func as func
+import app.wplace.credentials as credentials
 
 NOW = dt.datetime(2037, 1, 1, tzinfo=dt.UTC)
 NOW_TS = int(NOW.timestamp())
@@ -40,7 +40,7 @@ def freeze_utc_clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[dt.datetime],
                 assert tz is dt.UTC
                 return cls.fromtimestamp(now.timestamp(), tz)
 
-        monkeypatch.setattr(func, "dt", SimpleNamespace(datetime=FrozenDateTime, UTC=dt.UTC))
+        monkeypatch.setattr(credentials, "dt", SimpleNamespace(datetime=FrozenDateTime, UTC=dt.UTC))
 
     return freeze
 
@@ -59,7 +59,7 @@ def test_expiration_and_ahead_threshold(
 ) -> None:
     freeze_utc_clock(NOW)
 
-    assert func.is_token_expired(token_for_timestamps(NOW_TS + seconds_from_now), ahead_secs) is expected
+    assert credentials.is_token_expired(token_for_timestamps(NOW_TS + seconds_from_now), ahead_secs) is expected
 
 
 @pytest.mark.parametrize("claim", ["exp", "iat"])
@@ -78,7 +78,7 @@ def test_unrepresentable_timestamps_fail_validation_and_expire(
     payload[claim] = timestamp
     payload_json = json.dumps(payload)
 
-    assert func.is_token_expired(token_from_payload_bytes(payload_json.encode())) is True
+    assert credentials.is_token_expired(token_from_payload_bytes(payload_json.encode())) is True
 
 
 @pytest.mark.parametrize(
@@ -92,19 +92,19 @@ def test_post_2038_timestamp_remains_unix_seconds(
     exp = int(expected.timestamp())
     token = token_for_timestamps(exp)
 
-    assert func.is_token_expired(token, ahead_secs=0) is False
+    assert credentials.is_token_expired(token, ahead_secs=0) is False
 
 
 def test_integer_string_timestamps_keep_normal_parsing(freeze_utc_clock: Callable[[dt.datetime], None]) -> None:
     freeze_utc_clock(NOW)
-    assert func.is_token_expired(token_for_timestamps(str(NOW_TS + 60), "0")) is False
+    assert credentials.is_token_expired(token_for_timestamps(str(NOW_TS + 60), "0")) is False
 
 
 @pytest.mark.parametrize("token", ["", "header.payload", "header.payload.signature.extra"])
 def test_malformed_token_structure_is_expired(token: str) -> None:
-    assert func.is_token_expired(token) is True
+    assert credentials.is_token_expired(token) is True
 
 
 @pytest.mark.parametrize("payload", [b"not-json", b"\xff", b"{}"])
 def test_malformed_payload_is_expired(payload: bytes) -> None:
-    assert func.is_token_expired(token_from_payload_bytes(payload)) is True
+    assert credentials.is_token_expired(token_from_payload_bytes(payload)) is True

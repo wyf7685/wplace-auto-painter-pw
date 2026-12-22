@@ -1,6 +1,14 @@
+import re
 from dataclasses import dataclass, field
 from typing import Literal
 lazy from urllib.parse import unquote, urlsplit
+
+_URL_CREDENTIALS_RE = re.compile(r"\b([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s]+@")
+
+
+def redact_url_credentials(text: str) -> str:
+    """Strip embedded `user:pass@` credentials from URLs before logging or displaying errors."""
+    return _URL_CREDENTIALS_RE.sub(r"\1***@", text)
 
 
 class ProxyError(ValueError):

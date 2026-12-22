@@ -8,6 +8,7 @@ from PySide6.QtCore import QObject, Signal, Slot
 lazy from app.const import INSTALL_DIR, IS_FROZEN
 lazy from app.i18n import tr, tr_lazy
 lazy from app.log import logger
+lazy from app.proxy import redact_url_credentials
 lazy from app.update import (
     MigrationPendingError,
     PreparedUpdate,
@@ -18,7 +19,6 @@ lazy from app.update import (
     check_release,
     release_notes,
 )
-lazy from app.utils.func import redact_url_credentials
 lazy from app.version import UNKNOWN_VERSION, BuildInfo, get_build_info, get_version_display
 
 lazy from .model import UpdateErrorDetail, UpdateSnapshot, UpdateState

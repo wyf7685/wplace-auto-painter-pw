@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import pytest
 
-import app.config as config_module
+import app.config.model as config_module
 from app.config import UsersConfig
 from app.gui.config.validation import validate_users
 from tests.config.persistence.helpers import make_png, make_session, save_all, symlink_to

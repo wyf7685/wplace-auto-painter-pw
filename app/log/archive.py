@@ -8,7 +8,8 @@ lazy from tempfile import NamedTemporaryFile
 lazy from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
 lazy from app.const import LOGS_DIR
-lazy from app.log import logger
+
+lazy from .setup import logger
 
 ARCHIVE_DELAY_DAYS = 3
 

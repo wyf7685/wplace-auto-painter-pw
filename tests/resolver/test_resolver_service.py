@@ -6,8 +6,7 @@ from typing import Any, cast
 import anyio
 import pytest
 
-from app.exception import ResolveFailed, ResolveTemporarilyUnavailable
-from app.utils import flatten_exception_group
+from app.exception import ResolveFailed, ResolveTemporarilyUnavailable, flatten_exception_group
 from app.wplace.resolver import browser, parse, service
 from app.wplace.resolver.cache import Chunks
 from app.wplace.resolver.download import ChunkDownloader

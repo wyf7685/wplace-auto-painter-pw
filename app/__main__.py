@@ -8,12 +8,11 @@ lazy import multiprocessing
 
 lazy import anyio
 
-lazy from app.config import GlobalConfig, export_config_schema, load_runtime_config
-lazy from app.config_storage import migrate_legacy_config
+lazy from app.config import GlobalConfig, export_config_schema, load_runtime_config, migrate_legacy_config
 lazy from app.const import APP_NAME, IS_FROZEN, ensure_runtime_directories
 lazy from app.gui import run_gui
 lazy from app.i18n import lang
-lazy from app.log_archive import log_archiving
+lazy from app.log import log_archiving
 lazy from app.version import get_version_display
 lazy from app.wplace import run_painter
 

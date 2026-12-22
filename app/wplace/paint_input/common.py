@@ -5,7 +5,7 @@ from typing import NamedTuple
 import anyio
 from bot7685_ext.wplace.consts import COLORS_NAME
 
-lazy from app.utils.func import LoggerWrapper
+lazy from app.log import LoggerWrapper
 
 lazy from ..page import WplacePage
 lazy from ..page.panel import PaintPanel

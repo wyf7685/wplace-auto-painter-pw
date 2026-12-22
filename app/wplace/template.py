@@ -2,14 +2,24 @@ lazy import anyio
 lazy import bot7685_ext.wplace
 lazy import httpx2
 
-from app.log import logger
-from app.utils import PerfLog
+from app.log import PerfLog, logger
 lazy from app.config import GlobalConfig
 lazy from app.proxy import proxy_url
 lazy from app.schemas import TemplateConfig, WplacePixelCoords
-lazy from app.utils import parse_rgb_str, with_retry, with_semaphore
+lazy from app.utils import with_retry, with_semaphore
 
 logger = logger.opt(colors=True)
+
+
+def _parse_rgb_str(s: str) -> tuple[int, int, int] | None:
+    if not (s := s.removeprefix("#").lower()) or len(s) != 6:
+        return None
+
+    if any(c not in "0123456789abcdef" for c in s):
+        return None
+
+    r, g, b = (int(s[i : i + 2], 16) for i in (0, 2, 4))
+    return r, g, b
 
 
 @PerfLog.for_method()
@@ -45,7 +55,7 @@ async def download_preview(
             [*tiles.items()],
             coord1.as_tuple(),
             coord2.as_tuple(),
-            parse_rgb_str(background) if background else None,
+            _parse_rgb_str(background) if background else None,
         )
     logger.info(f"Created image in <y>{perf.elapsed:.2f}</>s")
     return image

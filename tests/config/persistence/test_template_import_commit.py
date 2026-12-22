@@ -5,8 +5,8 @@ from uuid import UUID, uuid4
 
 import pytest
 
-import app.config as config_module
-import app.template_store as store
+import app.config.model as config_module
+import app.config.templates as store
 from app.config import UsersConfig
 from app.gui.config.persistence import SaveRequest, save_session
 from app.gui.config.validation import validate_users

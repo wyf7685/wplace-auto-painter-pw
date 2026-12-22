@@ -8,7 +8,7 @@ lazy import ayafileio
 
 from app.const import DATA_DIR
 from app.exception import ResolveFailed
-lazy from app.config_storage import write_document
+lazy from app.config import write_document
 lazy from app.log import logger
 
 # Computed at import time: the resolver probe redirects `DATA_DIR` before importing this package.

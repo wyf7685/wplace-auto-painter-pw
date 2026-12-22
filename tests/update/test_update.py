@@ -10,8 +10,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 from packaging.version import Version
 
-import app.config as config_module
-import app.config_storage as storage
+import app.config.model as config_module
+import app.config.storage as storage
 import app.update.service as service
 from app.const import REPOSITORY_API_URL
 from app.proxy import proxy_url

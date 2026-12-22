@@ -9,9 +9,8 @@ import anyio
 import httpx2
 import pytest
 
-from app.exception import ResolveFailed, ResolveTemporarilyUnavailable
+from app.exception import ResolveFailed, ResolveTemporarilyUnavailable, flatten_exception_group
 from app.log import logger
-from app.utils import flatten_exception_group
 from app.wplace.resolver import backoff, cache, download
 from app.wplace.resolver.download import ChunkDownloader
 from app.wplace.resolver.parse import find_patch_version

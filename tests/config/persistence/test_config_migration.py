@@ -6,7 +6,7 @@ from uuid import UUID
 
 import pytest
 
-import app.config as config_module
+import app.config.model as config_module
 from app.config import UsersConfig
 from app.gui.config.persistence import SaveRequest, save_session
 from app.gui.config.validation import validate_users
@@ -122,7 +122,7 @@ def test_migration_failure_keeps_original_config(tmp_path: Path, monkeypatch: py
 def test_split_only_writes_missing_sections(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing: str | None
 ) -> None:
-    import app.config_storage as storage
+    import app.config.storage as storage
 
     settings = tmp_path / "global.json"
     users = tmp_path / "users.json"

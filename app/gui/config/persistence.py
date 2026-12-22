@@ -4,10 +4,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, get_args
 
-lazy from app.config import UsersConfig, users_lock
+lazy from app.config import (
+    TemplatePlan,
+    TemplateSaveError,
+    TemplateTransaction,
+    UsersConfig,
+    image_dimensions,
+    read_image,
+    users_lock,
+)
 lazy from app.i18n import LocalizedText, tr_lazy
 lazy from app.log import logger
-lazy from app.template_store import TemplatePlan, TemplateSaveError, TemplateTransaction, image_dimensions, read_image
 
 lazy from .fields import USER_FIELD_BY_PATH
 lazy from .session import ConfigEditSession, SaveSnapshot, UserDraft, sync_user_credentials
