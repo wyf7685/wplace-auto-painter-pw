@@ -56,8 +56,8 @@ def migrate_templates(document: dict[str, Any], path: Path, directory: Path, *, 
                     if image_dimensions(data) is None:
                         continue
                     imports[old_id] = TemplatePlan.from_content(directory, user_config.identifier, data)
-                except OSError as exc:
-                    logger.opt(exception=exc).warning("Cannot migrate template; source={!s}", source)
+                except OSError:
+                    logger.opt(exception=True).warning("Cannot migrate template; source={!s}", source)
                     continue
             file_id = imports[old_id].target.stem
             user_config.template.file_id = file_id

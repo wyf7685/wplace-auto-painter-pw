@@ -38,10 +38,10 @@ def prune_orphan_templates(directory: Path, referenced: set[str]) -> None:
                 continue
             try:
                 path.unlink(missing_ok=True)
-            except OSError as exc:
-                logger.opt(exception=exc).warning("Cannot remove orphan template; path={!s}", path)
-    except OSError as exc:
-        logger.opt(exception=exc).warning("Cannot scan orphan templates; directory={!s}", directory)
+            except OSError:
+                logger.opt(exception=True).warning("Cannot remove orphan template; path={!s}", path)
+    except OSError:
+        logger.opt(exception=True).warning("Cannot scan orphan templates; directory={!s}", directory)
 
 
 def read_image(path: Path) -> bytes:
@@ -196,7 +196,7 @@ class TemplateTransaction:
                 continue
             except OSError as exc:
                 errors.append(f"{target.name}: {exc}")
-                logger.opt(exception=exc).error("Configuration save rollback failed; target={!s}", target)
+                logger.exception("Configuration save rollback failed; target={!s}", target)
         self.cleanup()
         for directory in self.created_directories:
             with suppress(OSError):
