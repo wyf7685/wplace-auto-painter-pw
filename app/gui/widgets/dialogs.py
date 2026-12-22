@@ -6,6 +6,8 @@ lazy from PySide6.QtCore import Qt
 lazy from PySide6.QtWidgets import QHBoxLayout, QWidget
 lazy from qfluentwidgets import FluentIcon, IconWidget, InfoBarIcon, PushButton, SubtitleLabel
 
+lazy from app.i18n import tr
+
 from ._frameless import Dialog
 
 type UnsavedChoice = Literal["save", "discard", "cancel"]
@@ -80,8 +82,8 @@ class ConfirmDialog(Dialog):
         content: str,
         parent: QWidget | None = None,
         *,
-        yes_text: str,
-        no_text: str,
+        yes_text: str | None = None,
+        no_text: str | None = None,
         default_yes: bool = False,
         icon: InfoBarIcon | None = None,
     ) -> None:
@@ -93,13 +95,13 @@ class ConfirmDialog(Dialog):
         self.buttonLayout.setContentsMargins(24, 14, 24, 14)
         self.buttonLayout.setSpacing(10)
 
-        self.yesButton.setText(yes_text)
+        self.yesButton.setText(tr("common.ok") if yes_text is None else yes_text)
         self.yesButton.setMinimumWidth(96)
         self.cancelButton.setDefault(False)
         self.cancelButton.setAutoDefault(False)
         self.cancelButton.hide()
 
-        self.no_button = PushButton(no_text, self.buttonGroup)
+        self.no_button = PushButton(tr("common.cancel") if no_text is None else no_text, self.buttonGroup)
         self.no_button.setMinimumWidth(96)
         self.no_button.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
         self.no_button.clicked.connect(self.reject)
@@ -124,8 +126,8 @@ class ConfirmDialog(Dialog):
         title: str,
         content: str,
         *,
-        yes_text: str,
-        no_text: str,
+        yes_text: str | None = None,
+        no_text: str | None = None,
         default_yes: bool = False,
     ) -> bool:
         dialog = cls(title, content, parent, yes_text=yes_text, no_text=no_text, default_yes=default_yes)
@@ -139,15 +141,12 @@ class UnsavedChangesDialog(Dialog):
 
     def __init__(
         self,
-        title: str,
-        content: str,
         parent: QWidget | None,
         *,
-        save_text: str,
-        discard_text: str,
-        cancel_text: str,
         on_result: Callable[[UnsavedChoice], None],
     ) -> None:
+        title = tr("dialog.unsaved.title")
+        content = tr("dialog.unsaved.content")
         super().__init__(title, content, parent)
         self._choice: UnsavedChoice = "cancel"
         self._on_result = on_result
@@ -163,14 +162,14 @@ class UnsavedChangesDialog(Dialog):
         self.cancelButton.hide()
         self.save_button = self.yesButton
         self.save_button.setIcon(FluentIcon.SAVE)
-        self.save_button.setText(save_text)
+        self.save_button.setText(tr("dialog.unsaved.save"))
         self.save_button.setMinimumWidth(104)
 
-        self.discard_button = PushButton(discard_text, self.buttonGroup)
+        self.discard_button = PushButton(tr("dialog.unsaved.discard"), self.buttonGroup)
         self.discard_button.setMinimumWidth(96)
         self.discard_button.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
 
-        self.cancel_button = PushButton(cancel_text, self.buttonGroup)
+        self.cancel_button = PushButton(tr("common.cancel"), self.buttonGroup)
         self.cancel_button.setMinimumWidth(92)
         self.cancel_button.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
 
@@ -213,13 +212,7 @@ class UnsavedChangesDialog(Dialog):
         self._on_result(choice)
 
 
-def show_info_dialog(
-    parent: QWidget | None,
-    title: str,
-    content: str,
-    *,
-    ok_text: str,
-) -> None:
+def show_info_dialog(parent: QWidget | None, title: str, content: str) -> None:
     dialog = Dialog(title, content, parent)
     _polish_dialog_shell(dialog, title, content, InfoBarIcon.INFORMATION)
     while dialog.buttonLayout.count():
@@ -228,7 +221,7 @@ def show_info_dialog(
     dialog.cancelButton.setDefault(False)
     dialog.cancelButton.setAutoDefault(False)
     dialog.cancelButton.hide()
-    dialog.yesButton.setText(ok_text)
+    dialog.yesButton.setText(tr("common.ok"))
     dialog.yesButton.setMinimumWidth(96)
     dialog.yesButton.setAutoDefault(True)
     dialog.yesButton.setDefault(True)

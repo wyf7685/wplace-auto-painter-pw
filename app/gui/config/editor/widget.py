@@ -164,9 +164,6 @@ class ConfigEditorWidget(QWidget):
                 self.window(),
                 tr(f"config.reload.{section}"),
                 tr(f"config.reload.confirm.{section}"),
-                yes_text=tr("common.ok"),
-                no_text=tr("common.cancel"),
-                default_yes=False,
             )
         ):
             return
@@ -273,8 +270,6 @@ class ConfigEditorWidget(QWidget):
                 tr("config.user.remove_confirm.title"),
                 tr("config.user.remove_confirm.content", identifier=identifier),
                 yes_text=tr("config.user.remove"),
-                no_text=tr("common.cancel"),
-                default_yes=False,
             )
         ):
             return

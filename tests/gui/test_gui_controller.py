@@ -419,8 +419,10 @@ def test_exit_prompt_cancel_save_failure_and_discard(
         trigger()
         assert _dialog() is dialog
         assert dialog.save_button.isDefault()
-        assert dialog.save_button.text() == tr("config.unsaved.save")
-        assert dialog.discard_button.text() == tr("config.unsaved.discard")
+        assert dialog.windowTitle() == tr("dialog.unsaved.title")
+        assert dialog.contentLabel.text() == tr("dialog.unsaved.content")
+        assert dialog.save_button.text() == tr("dialog.unsaved.save")
+        assert dialog.discard_button.text() == tr("dialog.unsaved.discard")
         assert dialog.cancel_button.text() == tr("common.cancel")
         QTest.keyClick(dialog, Qt.Key.Key_Escape)
         app.processEvents()
@@ -578,9 +580,11 @@ def test_stop_with_save_result_in_flight(controller: Controller, tmp_path: Path)
 
 
 def test_dialogs_activate_focused_button_on_return(app: QApplication) -> None:
-    confirm_no = ConfirmDialog("T", "C", yes_text="Yes", no_text="No", default_yes=False)
+    confirm_no = ConfirmDialog("T", "C")
     try:
         confirm_no.show()
+        assert confirm_no.yes_button.text() == tr("common.ok")
+        assert confirm_no.no_button.text() == tr("common.cancel")
         confirm_no.yes_button.setFocus()
         app.processEvents()
         QTest.keyClick(confirm_no.yes_button, Qt.Key.Key_Return)
@@ -593,6 +597,8 @@ def test_dialogs_activate_focused_button_on_return(app: QApplication) -> None:
     confirm_yes = ConfirmDialog("T", "C", yes_text="Yes", no_text="No", default_yes=True)
     try:
         confirm_yes.show()
+        assert confirm_yes.yes_button.text() == "Yes"
+        assert confirm_yes.no_button.text() == "No"
         confirm_yes.no_button.setFocus()
         app.processEvents()
         QTest.keyClick(confirm_yes.no_button, Qt.Key.Key_Return)
@@ -604,15 +610,7 @@ def test_dialogs_activate_focused_button_on_return(app: QApplication) -> None:
 
     for attr, expected in (("discard_button", "discard"), ("cancel_button", "cancel"), ("save_button", "save")):
         choices: list[str] = []
-        dialog = UnsavedChangesDialog(
-            "T",
-            "C",
-            None,
-            save_text="Save",
-            discard_text="Discard",
-            cancel_text="Cancel",
-            on_result=choices.append,
-        )
+        dialog = UnsavedChangesDialog(None, on_result=choices.append)
         try:
             dialog.show()
             button = getattr(dialog, attr)

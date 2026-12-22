@@ -220,15 +220,7 @@ class Controller:
     def confirm_unsaved(self, callback: Callable[[Confirmation], None]) -> None:
         self.window.show_main_window()
         self.window.goto_config_page()
-        dialog = UnsavedChangesDialog(
-            tr("config.unsaved.title"),
-            tr("config.unsaved.content"),
-            self.window,
-            save_text=tr("config.unsaved.save"),
-            discard_text=tr("config.unsaved.discard"),
-            cancel_text=tr("common.cancel"),
-            on_result=callback,
-        )
+        dialog = UnsavedChangesDialog(self.window, on_result=callback)
         dialog.open()
 
     def accept_exit(self, source: str) -> None:
