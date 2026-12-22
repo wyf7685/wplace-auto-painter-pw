@@ -1,4 +1,3 @@
-import contextlib
 from pathlib import Path
 from typing import override
 
@@ -16,9 +15,12 @@ lazy from PySide6.QtGui import (
     QWheelEvent,
 )
 lazy from PySide6.QtWidgets import QSizePolicy, QWidget
-lazy from qfluentwidgets import isDarkTheme, qconfig, themeColor
+lazy from qfluentwidgets import themeColor
 
 lazy from app.i18n import tr
+
+lazy from .. import colors
+lazy from ..theme import ThemeContext, bind_theme
 
 _MIN_SCALE = 0.1
 _MAX_SCALE = 8.0
@@ -40,9 +42,7 @@ class ImageDropLabel(QLabel):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setText(tr("image_drop.placeholder"))
-        self._update_style()
-        qconfig.themeChanged.connect(self._update_style)
-        self.destroyed.connect(self._disconnect_theme)
+        bind_theme(self)
         self.setAcceptDrops(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -63,17 +63,11 @@ class ImageDropLabel(QLabel):
         self._sel_end: QPointF | None = None
         self._is_drawing = False
 
-    def _disconnect_theme(self) -> None:
-        with contextlib.suppress(RuntimeError, TypeError):
-            qconfig.themeChanged.disconnect(self._update_style)
-
-    def _update_style(self, *_args: object) -> None:
-        dark = isDarkTheme()
-        border_color = "rgba(255, 255, 255, 0.24)" if dark else "rgba(0, 0, 0, 0.18)"
-        text_color = "#9ca3af" if dark else "#57606a"
-        base_bg = "rgba(255, 255, 255, 0.025)" if dark else "rgba(0, 0, 0, 0.018)"
-        hover_bg = "rgba(255, 255, 255, 0.05)" if dark else "rgba(0, 0, 0, 0.035)"
-        accent = themeColor().name()
+    def _apply_theme(self, theme: ThemeContext) -> None:
+        border_color = theme.choose("rgba(0, 0, 0, 0.18)", "rgba(255, 255, 255, 0.24)")
+        text_color = theme.color(colors.TEXT_MUTED)
+        base_bg = theme.choose("rgba(0, 0, 0, 0.018)", "rgba(255, 255, 255, 0.025)")
+        hover_bg = theme.choose("rgba(0, 0, 0, 0.035)", "rgba(255, 255, 255, 0.05)")
         self.setStyleSheet(f"""
             ImageDropLabel {{
                 border: 1.5px dashed {border_color};
@@ -85,7 +79,7 @@ class ImageDropLabel(QLabel):
             }}
             ImageDropLabel:hover {{
                 background-color: {hover_bg};
-                border-color: {accent};
+                border-color: {theme.accent};
             }}
         """)
 

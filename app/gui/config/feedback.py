@@ -1,4 +1,3 @@
-import contextlib
 from typing import override
 
 from PySide6.QtCore import QEvent, QModelIndex, QPersistentModelIndex, QRect, QRectF, QSize, Qt
@@ -23,7 +22,6 @@ from qfluentwidgets import (
     PushButton,
     TextEdit,
     isDarkTheme,
-    qconfig,
     setCustomStyleSheet,
     setFont,
     themeColor,
@@ -32,17 +30,16 @@ from qfluentwidgets.components.widgets.list_view import ListItemDelegate
 
 from app.i18n import tr
 
-_LIGHT = "#B42318"
-_DARK = "#FF99A4"
-_LIGHT_BORDER = "#D97770"
-_DARK_BORDER = "#C5747D"
+from .. import colors
+from ..theme import ThemeContext, bind_theme, current_theme, set_label_color
+
 _MAX_LAYOUT_WIDTH = 16_777_215
 
 
 class ErrorLabel(BodyLabel):
     def __init__(self) -> None:
         super().__init__()
-        self.setTextColor(QColor(_LIGHT), QColor(_DARK))
+        set_label_color(self, colors.ERROR_ACCENT)
         setFont(self, 12)
         self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self.setWordWrap(True)
@@ -82,14 +79,13 @@ class ErrorCheckBox(CheckBox):
         opt.initFrom(self)
         rect = self.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, opt, self)
         focused = self.hasFocus()
-        color = QColor(
-            (_DARK if focused else _DARK_BORDER) if isDarkTheme() else (_LIGHT if focused else _LIGHT_BORDER)
-        )
+        theme = current_theme()
+        color = QColor(theme.color(colors.ERROR_ACCENT if focused else colors.ERROR_BORDER))
         with QPainter(self) as painter:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             if self.checkState() == Qt.CheckState.Unchecked:
                 fill = QColor(color)
-                fill.setAlpha(28 if isDarkTheme() else 16)
+                fill.setAlpha(theme.choose(16, 28))
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(fill)
                 painter.drawRoundedRect(QRectF(rect), 4.5, 4.5)
@@ -109,26 +105,20 @@ class ErrorBanner(QFrame):
         icon = IconWidget(InfoBarIcon.ERROR, self)
         icon.setFixedSize(16, 16)
         self.summary = BodyLabel()
-        self.summary.setTextColor(QColor(_LIGHT), QColor(_DARK))
+        set_label_color(self.summary, colors.BANNERS["error"].fg)
         self.summary.setWordWrap(True)
         self.summary.setTextFormat(Qt.TextFormat.PlainText)
         self.button = PushButton()
         layout.addWidget(icon, alignment=Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.summary, 1)
         layout.addWidget(self.button, alignment=Qt.AlignmentFlag.AlignVCenter)
-        qconfig.themeChanged.connect(self._apply_theme)
-        self.destroyed.connect(self._disconnect_theme)
-        self._apply_theme()
+        bind_theme(self)
         self.hide()
 
-    def _disconnect_theme(self) -> None:
-        with contextlib.suppress(RuntimeError, TypeError):
-            qconfig.themeChanged.disconnect(self._apply_theme)
-
-    def _apply_theme(self, *_args: object) -> None:
-        dark = isDarkTheme()
-        bg = "rgba(232, 90, 100, 0.14)" if dark else "rgba(217, 45, 32, 0.065)"
-        border = "rgba(255, 153, 164, 0.34)" if dark else "rgba(217, 119, 112, 0.45)"
+    def _apply_theme(self, theme: ThemeContext) -> None:
+        palette = colors.BANNERS["error"]
+        bg = theme.color(palette.bg)
+        border = theme.color(palette.border)
         self.setStyleSheet(
             f"QFrame#configErrorBanner {{ background: {bg}; border: 1px solid {border}; border-radius: 8px; }}"
         )
@@ -147,23 +137,17 @@ class RuntimeLockBanner(QFrame):
         icon.setFixedSize(16, 16)
         self.label = BodyLabel(self)
         self.retranslate()
-        self.label.setTextColor(QColor("#78350f"), QColor("#fde68a"))
+        set_label_color(self.label, colors.BANNERS["warning"].fg)
         self.label.setWordWrap(True)
         layout.addWidget(icon, alignment=Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.label, 1)
-        qconfig.themeChanged.connect(self._apply_theme)
-        self.destroyed.connect(self._disconnect_theme)
-        self._apply_theme()
+        bind_theme(self)
         self.hide()
 
-    def _disconnect_theme(self) -> None:
-        with contextlib.suppress(RuntimeError, TypeError):
-            qconfig.themeChanged.disconnect(self._apply_theme)
-
-    def _apply_theme(self, *_args: object) -> None:
-        dark = isDarkTheme()
-        bg = "rgba(245, 158, 11, 0.12)" if dark else "rgba(245, 158, 11, 0.08)"
-        border = "rgba(251, 191, 36, 0.28)" if dark else "rgba(217, 119, 6, 0.26)"
+    def _apply_theme(self, theme: ThemeContext) -> None:
+        palette = colors.BANNERS["warning"]
+        bg = theme.color(palette.bg)
+        border = theme.color(palette.border)
         self.setStyleSheet(
             f"QFrame#configRuntimeBanner {{ background: {bg}; border: 1px solid {border}; border-radius: 8px; }}"
         )
@@ -193,7 +177,11 @@ def set_control_error(control: QWidget, invalid: bool) -> None:
             f"{name}:focus {{ border-bottom: 2px solid {focus}; }}"
         )
 
-    setCustomStyleSheet(control, style(_LIGHT_BORDER, _LIGHT), style(_DARK_BORDER, _DARK))
+    setCustomStyleSheet(
+        control,
+        style(colors.ERROR_BORDER.light, colors.ERROR_ACCENT.light),
+        style(colors.ERROR_BORDER.dark, colors.ERROR_ACCENT.dark),
+    )
 
 
 def _badge_font(base: QFont) -> QFont:
@@ -215,9 +203,10 @@ def _paint_count(painter: QPainter, rect: QRect, count: int) -> None:
     text = str(count)
     width = _badge_width(font, count)
     badge = QRect(rect.right() - width - 9, rect.center().y() - 9, width, 18)
-    color = QColor(_DARK if isDarkTheme() else _LIGHT)
+    theme = current_theme()
+    color = QColor(theme.color(colors.ERROR_ACCENT))
     fill = QColor(color)
-    fill.setAlpha(40 if isDarkTheme() else 24)
+    fill.setAlpha(theme.choose(24, 40))
     painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(fill)
     painter.drawRoundedRect(badge, 9, 9)
@@ -255,14 +244,9 @@ class GlobalSettingsButton(QAbstractButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         setFont(self, 14)
         self.retranslate()
-        qconfig.themeChanged.connect(self._on_theme_changed)
-        self.destroyed.connect(self._disconnect_theme)
+        bind_theme(self)
 
-    def _disconnect_theme(self) -> None:
-        with contextlib.suppress(RuntimeError, TypeError):
-            qconfig.themeChanged.disconnect(self._on_theme_changed)
-
-    def _on_theme_changed(self, *_args: object) -> None:
+    def _apply_theme(self, _theme: ThemeContext) -> None:
         self.update()
 
     def retranslate(self) -> None:

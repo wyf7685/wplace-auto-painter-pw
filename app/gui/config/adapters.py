@@ -1,4 +1,3 @@
-import contextlib
 from copy import deepcopy
 from typing import ClassVar, LiteralString, cast, override
 
@@ -16,15 +15,15 @@ from qfluentwidgets import (
     PushButton,
     SubtitleLabel,
     TextEdit,
-    isDarkTheme,
-    qconfig,
 )
 
 from app.i18n import lang, tr
 from app.schemas.fields import FieldKind, FieldPath, RawValue
 
+from .. import colors
 from ..dialogs import configure_dialog_footer
 from ..retranslation import retranslate_all
+from ..theme import ThemeContext, bind_theme, set_label_color
 from .feedback import ErrorCheckBox, ErrorLabel
 from .fields import FieldSpec
 from .help_hint import HelpFieldLabel
@@ -285,6 +284,31 @@ class PurchaseAdapter(FieldAdapter):
         self.publish({"type": choice, "target_max": self.target.text(), "retain_droplets": self.retain.text()})
 
 
+class _ColorsReplaceBanner(QFrame):
+    def __init__(self, text: str, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setObjectName("colorsReplaceBanner")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setSpacing(10)
+        icon = IconWidget(InfoBarIcon.WARNING, self)
+        icon.setFixedSize(16, 16)
+        self.label = BodyLabel(text, self)
+        set_label_color(self.label, colors.BANNERS["warning"].fg)
+        self.label.setWordWrap(True)
+        layout.addWidget(icon, alignment=Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(self.label, 1)
+        bind_theme(self)
+
+    def _apply_theme(self, theme: ThemeContext) -> None:
+        palette = colors.BANNERS["warning"]
+        bg = theme.color(palette.bg)
+        border = theme.color(palette.border)
+        self.setStyleSheet(
+            f"QFrame#colorsReplaceBanner {{ background: {bg}; border: 1px solid {border}; border-radius: 8px; }}"
+        )
+
+
 class ColorsAdapter(FieldAdapter):
     kind = FieldKind.COLORS
 
@@ -309,19 +333,12 @@ class ColorsAdapter(FieldAdapter):
         self.control = self.action_button
         self.setFocusProxy(self.action_button)
 
-        qconfig.themeChanged.connect(self._apply_summary_style)
-        self.destroyed.connect(self._disconnect_theme)
-        self._apply_summary_style()
+        bind_theme(self)
         self.retranslate()
 
-    def _disconnect_theme(self) -> None:
-        with contextlib.suppress(RuntimeError, TypeError):
-            qconfig.themeChanged.disconnect(self._apply_summary_style)
-
-    def _apply_summary_style(self, *_args: object) -> None:
-        dark = isDarkTheme()
-        bg = "rgba(255, 255, 255, 0.045)" if dark else "rgba(0, 0, 0, 0.024)"
-        border = "rgba(255, 255, 255, 0.09)" if dark else "rgba(0, 0, 0, 0.08)"
+    def _apply_theme(self, theme: ThemeContext) -> None:
+        bg = theme.color(colors.SURFACE_SUBTLE)
+        border = theme.color(colors.BORDER_SUBTLE)
         self._summary_box.setStyleSheet(
             f"QFrame#colorsSummaryBox {{ background: {bg}; border: 1px solid {border}; border-radius: 6px; }}"
         )
@@ -356,24 +373,7 @@ class ColorsAdapter(FieldAdapter):
         layout.setSpacing(12)
         layout.addWidget(SubtitleLabel(tr(self.spec.label_key), dialog.widget))
         if not isinstance(original, list) or any(item not in self.spec.choices for item in original):
-            banner = QFrame(dialog.widget)
-            banner.setObjectName("colorsReplaceBanner")
-            dark = isDarkTheme()
-            bg = "rgba(245, 158, 11, 0.12)" if dark else "rgba(245, 158, 11, 0.08)"
-            border = "rgba(251, 191, 36, 0.28)" if dark else "rgba(217, 119, 6, 0.25)"
-            banner.setStyleSheet(
-                f"QFrame#colorsReplaceBanner {{ background: {bg}; border: 1px solid {border}; border-radius: 6px; }}"
-            )
-            banner_layout = QHBoxLayout(banner)
-            banner_layout.setContentsMargins(12, 8, 12, 8)
-            banner_layout.setSpacing(10)
-            icon = IconWidget(InfoBarIcon.WARNING, banner)
-            icon.setFixedSize(16, 16)
-            warning = BodyLabel(tr("config.colors.replace_invalid"), banner)
-            warning.setWordWrap(True)
-            banner_layout.addWidget(icon, alignment=Qt.AlignmentFlag.AlignVCenter)
-            banner_layout.addWidget(warning, 1)
-            layout.addWidget(banner)
+            layout.addWidget(_ColorsReplaceBanner(tr("config.colors.replace_invalid"), dialog.widget))
         layout.addWidget(editor)
         dialog.viewLayout.addLayout(layout)
         dialog.yesButton.setText(tr("area_editor.ok"))

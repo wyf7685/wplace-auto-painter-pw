@@ -44,6 +44,8 @@ uv run poe release package --bundle-dir dist/wplace-auto-painter --platform wind
 
 - 从 `app.i18n` 导入 `tr` 和 `tr_lazy`。立即展示的文案用 `tr()`；跨语言切换保留或由后台任务传递的可翻译消息用 `tr_lazy()` 创建 `LocalizedText`，展示时调用 `.resolve()`。嵌套字段名也用 `tr_lazy()`；数字和已脱敏的外部错误详情按原值传入。
 - 全局配置提交成功或有效重载后同步语言。常驻组件在 `retranslate()` 中按当前状态重新设置文案，不重载草稿、不重新校验、不重置进度。测试通过 `lang.set_language()` 切换并恢复原语言；配置测试可用 `isolated_lang`。
+- 需要响应主题变化的组件遵循 `app.gui.theme.ThemeAware` 结构化协议（只读 `destroyed` 信号和 `_apply_theme(self, theme: ThemeContext, /) -> None`），无需显式继承。相关状态和子控件初始化后调用一次 `bind_theme(self)`，由绑定层立即应用主题、在 Fluent 样式刷新完成后更新并在销毁时解绑。组件不自行订阅主题信号；仅需重绘时参数命名为 `_theme` 并调用 `self.update()`。
+- 共享语义色集中在 `app/gui/colors.py`，通过模块命名空间引用。当前主题用 `theme.color(colors.TEXT_MUTED)` 解析，组件局部值用 `theme.choose(light, dark)`，双主题标签用 `set_label_color(label, colors.TEXT_MUTED)`。
 - 共享模型不依赖 GUI。用 `Annotated` 声明编辑语义，`model_proxy()` 与 `model_field()` 注册模型字段。`_template_source` 是非持久化选择器；`template.file_id` 由导入器维护。
 - 基础类型推导 `FieldKind`，显式声明优先；重复声明或无法推导时报字段路径。覆盖率、类型、路径与选项对齐由 `tests/config/test_field_metadata.py` 验证。字段文案用 `config.fields.<path>.<label|help|placeholder>`，用户路径以 `users` 开头，省略下标。
 - `ConfigEditSession` 按稳定用户 key 保留原始草稿。切换用户、判脏不解析输入；`draft_default` 仅用于新用户，区分未指定与 `None`。错误按模型路径定位，重命名或删除不清除无关问题。

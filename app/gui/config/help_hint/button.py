@@ -1,10 +1,9 @@
-import contextlib
 from math import ceil
 from typing import ClassVar, LiteralString, override
 
 from PySide6.QtCore import QObject
 from PySide6.QtWidgets import QAbstractButton
-from qfluentwidgets import BodyLabel, TeachingTip, isDarkTheme, qconfig, themeColor
+from qfluentwidgets import BodyLabel, TeachingTip, isDarkTheme, themeColor
 lazy from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer
 lazy from PySide6.QtGui import (
     QColor,
@@ -22,6 +21,7 @@ lazy from shiboken6 import isValid
 
 lazy from app.i18n import tr
 
+from ...theme import ThemeContext, bind_theme
 from .tip import HelpTip, HelpTipView
 
 HOVER_OPEN_DELAY_MS = 200
@@ -82,8 +82,7 @@ class HelpHintButton(QAbstractButton):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.retranslate()
         self.clicked.connect(self._on_clicked)
-        qconfig.themeChanged.connect(self._on_theme_changed)
-        self.destroyed.connect(self._disconnect_theme)
+        bind_theme(self)
         self.destroyed.connect(self._release_tip)
         if label is not None:
             label.installEventFilter(self)
@@ -93,11 +92,7 @@ class HelpHintButton(QAbstractButton):
         self.setAccessibleDescription(tr(self.help_key))
         self._sync_label_metrics()
 
-    def _disconnect_theme(self) -> None:
-        with contextlib.suppress(RuntimeError, TypeError):
-            qconfig.themeChanged.disconnect(self._on_theme_changed)
-
-    def _on_theme_changed(self, *_args: object) -> None:
+    def _apply_theme(self, _theme: ThemeContext) -> None:
         self.update()
 
     def _sync_label_metrics(self) -> None:

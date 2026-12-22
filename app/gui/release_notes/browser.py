@@ -1,4 +1,3 @@
-import contextlib
 from dataclasses import dataclass
 from typing import override
 
@@ -21,11 +20,15 @@ lazy from PySide6.QtGui import (
     QTextLine,
 )
 lazy from PySide6.QtWidgets import QWidget
-lazy from qfluentwidgets import isDarkTheme, qconfig, themeColor
+lazy from qfluentwidgets import isDarkTheme, themeColor
 
 lazy from app.i18n import LocalizedText
 
+from .. import colors
+lazy from ..theme import ThemeContext, bind_theme, current_theme
 lazy from .parsing import AlertKind, preprocess_release_markdown
+
+_BODY_COLOR = colors.ColorPair("#24292f", "#e6edf3")
 
 
 def is_safe_https_url(url: str | QUrl) -> bool:
@@ -55,6 +58,7 @@ def _quote_bar_color(kind: AlertKind | None, *, dark: bool) -> QColor:
 class _DocumentPalette:
     heading: QColor
     body: QColor
+    placeholder: QColor
     quote: QColor
     inline_code: QColor
     code_block_bg: QColor
@@ -64,18 +68,19 @@ class _DocumentPalette:
 
     @classmethod
     def current(cls) -> _DocumentPalette:
-        dark = isDarkTheme()
+        theme = current_theme()
         fixed_font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         fixed_font.setPointSizeF(9.6)
         fixed_font.setFixedPitch(True)
         return cls(
-            heading=QColor("#f0f6fc" if dark else "#1f2328"),
-            body=QColor("#e6edf3" if dark else "#24292f"),
-            quote=QColor("#c9d1d9" if dark else "#4b5563"),
-            inline_code=QColor("#e6edf3" if dark else "#1f2328"),
-            code_block_bg=QColor("#181c22" if dark else "#eaeef2"),
-            code_block_fg=QColor("#e6edf3" if dark else "#1f2328"),
-            link=QColor("#4493f8" if dark else "#0969da"),
+            heading=QColor(theme.choose("#1f2328", "#f0f6fc")),
+            body=QColor(theme.color(_BODY_COLOR)),
+            placeholder=QColor(theme.color(colors.TEXT_MUTED)),
+            quote=QColor(theme.choose("#4b5563", "#c9d1d9")),
+            inline_code=QColor(theme.choose("#1f2328", "#e6edf3")),
+            code_block_bg=QColor(theme.choose("#eaeef2", "#181c22")),
+            code_block_fg=QColor(theme.choose("#1f2328", "#e6edf3")),
+            link=QColor(theme.choose("#085ec4", "#6cb6ff")),
             fixed_font=fixed_font,
         )
 
@@ -292,9 +297,7 @@ class StyledMarkdownBrowser(TextBrowser):
         self.setOpenLinks(False)
         self.setOpenExternalLinks(False)
         self.anchorClicked.connect(open_safe_https_url)
-        self._apply_surface_style()
-        qconfig.themeChanged.connect(self._refresh_theme)
-        self.destroyed.connect(self._disconnect_theme)
+        bind_theme(self)
 
     @override
     def setSource(self, name: QUrl | str, /, type: QTextDocument.ResourceType | int = 0) -> None:
@@ -306,19 +309,15 @@ class StyledMarkdownBrowser(TextBrowser):
         # Block local file and UNC/SMB resource fetches triggered by embedded images or HTML.
         return None
 
-    def _disconnect_theme(self) -> None:
-        with contextlib.suppress(RuntimeError, TypeError):
-            qconfig.themeChanged.disconnect(self._refresh_theme)
-
-    def _apply_surface_style(self) -> None:
-        bg = "rgba(255, 255, 255, 0.035)" if isDarkTheme() else "rgba(0, 0, 0, 0.024)"
-        self.setStyleSheet(f"TextBrowser {{ background-color: {bg}; border: none; border-radius: 8px; padding: 2px; }}")
+    def _apply_theme(self, theme: ThemeContext) -> None:
+        bg = theme.color(colors.SURFACE_SUBTLE)
+        fg = theme.color(_BODY_COLOR)
+        self.setStyleSheet(
+            f"TextBrowser {{ background-color: {bg}; color: {fg}; border: none; border-radius: 8px; padding: 2px; }}"
+        )
         self.viewport().setStyleSheet("background: transparent;")
-
-    def _refresh_theme(self, *_args: object) -> None:
-        self._apply_surface_style()
         if self._raw_markdown or self._empty_placeholder:
-            self._render()
+            self._rerender_preserving_view()
 
     def clear_markdown(self) -> None:
         self._raw_markdown = ""
@@ -335,6 +334,9 @@ class StyledMarkdownBrowser(TextBrowser):
         if not self._alert_groups and (self._raw_markdown or self._empty_placeholder is None):
             return
 
+        self._rerender_preserving_view()
+
+    def _rerender_preserving_view(self) -> None:
         # Localized alert prefixes can change length. Anchor the remaining text to the block end.
         document = self.document()
         cursor = self.textCursor()
@@ -366,6 +368,14 @@ class StyledMarkdownBrowser(TextBrowser):
         if not self._raw_markdown:
             self._alert_groups = {}
             self.setPlainText(self._empty_placeholder.resolve() if self._empty_placeholder is not None else "")
+            if self._empty_placeholder is not None:
+                palette = _DocumentPalette.current()
+                cursor = QTextCursor(self.document())
+                cursor.select(QTextCursor.SelectionType.Document)
+                fmt = QTextCharFormat()
+                fmt.setForeground(palette.placeholder)
+                cursor.mergeCharFormat(fmt)
+            self.viewport().update()
             return
         processed, self._alert_groups = preprocess_release_markdown(self._raw_markdown)
         self.setMarkdown(processed)
@@ -420,7 +430,7 @@ class StyledMarkdownBrowser(TextBrowser):
         if not plan.pills and not plan.quote_bars:
             return
         pill_bg = QColor(255, 255, 255, 24) if dark else QColor(175, 184, 193, 56)
-        link_pill_bg = QColor(56, 139, 253, 36) if dark else QColor(9, 105, 218, 22)
+        link_pill_bg = QColor(56, 139, 253, 32) if dark else QColor(9, 105, 218, 18)
 
         painter = QPainter(self.viewport())
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)

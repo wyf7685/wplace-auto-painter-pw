@@ -1,8 +1,7 @@
-import contextlib
-from typing import LiteralString
+from typing import Literal, LiteralString
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QWidget
 from qfluentwidgets import (
     CaptionLabel,
@@ -10,18 +9,20 @@ from qfluentwidgets import (
     PushButton,
     SubtitleLabel,
     TransparentPushButton,
-    isDarkTheme,
-    qconfig,
 )
 
 from app.i18n import tr
 
-_STATUS_PILL_STYLES: dict[str, tuple[tuple[str, str], tuple[str, str]]] = {
-    # status_group: ((light_fg, light_bg), (dark_fg, dark_bg))
-    "saved": (("#4b5563", "rgba(0, 0, 0, 0.045)"), ("#d1d5db", "rgba(255, 255, 255, 0.065)")),
-    "modified": (("#92400e", "rgba(245, 158, 11, 0.14)"), ("#fde68a", "rgba(245, 158, 11, 0.18)")),
-    "saving": (("#075985", "rgba(14, 165, 233, 0.14)"), ("#bae6fd", "rgba(14, 165, 233, 0.18)")),
-    "invalid": (("#912018", "rgba(232, 90, 100, 0.13)"), ("#fecdd3", "rgba(232, 90, 100, 0.18)")),
+from ... import colors
+from ...theme import ThemeContext, bind_theme, current_theme, set_label_color
+
+type StatusGroup = Literal["saved", "modified", "saving", "invalid"]
+
+_STATUS_PILL_TONES: dict[StatusGroup, colors.SemanticTone] = {
+    "saved": "neutral",
+    "modified": "warning",
+    "saving": "info",
+    "invalid": "error",
 }
 
 
@@ -33,7 +34,7 @@ class EditorHeader(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._status_group = "saved"
+        self._status_group: StatusGroup = "saved"
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(2, 0, 2, 0)
@@ -76,9 +77,7 @@ class EditorHeader(QWidget):
         layout.addWidget(self.save_users_button, alignment=Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.reload_users_button, alignment=Qt.AlignmentFlag.AlignVCenter)
 
-        qconfig.themeChanged.connect(self._apply_theme)
-        self.destroyed.connect(self._disconnect_theme)
-        self._apply_theme()
+        bind_theme(self)
 
     def retranslate(self) -> None:
         self.title_label.setText(tr("config.title"))
@@ -87,29 +86,25 @@ class EditorHeader(QWidget):
         self.save_users_button.setText(tr("config.save.users"))
         self.reload_users_button.setText(tr("config.reload.users"))
 
-    def _disconnect_theme(self) -> None:
-        with contextlib.suppress(RuntimeError, TypeError):
-            qconfig.themeChanged.disconnect(self._apply_theme)
-
-    def _apply_theme(self, *_args: object) -> None:
-        divider_color = "rgba(255, 255, 255, 0.12)" if isDarkTheme() else "rgba(0, 0, 0, 0.10)"
+    def _apply_theme(self, theme: ThemeContext) -> None:
+        divider_color = theme.color(colors.DIVIDER)
         self._header_divider.setStyleSheet(
             f"QFrame#configHeaderDivider {{ background-color: {divider_color}; border: none; }}"
         )
-        self._apply_status_pill_style()
+        self._apply_status_pill_style(theme)
 
-    def _apply_status_pill_style(self) -> None:
-        light_pair, dark_pair = _STATUS_PILL_STYLES.get(self._status_group, _STATUS_PILL_STYLES["saved"])
-        bg = dark_pair[1] if isDarkTheme() else light_pair[1]
+    def _apply_status_pill_style(self, theme: ThemeContext) -> None:
+        palette = colors.PILLS[_STATUS_PILL_TONES[self._status_group]]
+        bg = theme.color(palette.bg)
         self._status_pill.setStyleSheet(
             f"QFrame#configStatusPill {{ background-color: {bg}; border-radius: 10px; border: none; }}"
         )
-        self.status_label.setTextColor(QColor(light_pair[0]), QColor(dark_pair[0]))
+        set_label_color(self.status_label, palette.fg)
 
-    def set_status(self, status: LiteralString, group: str) -> None:
+    def set_status(self, status: LiteralString, group: StatusGroup) -> None:
         self._status_group = group
         self.status_label.setText(tr("config.status." + status))
-        self._apply_status_pill_style()
+        self._apply_status_pill_style(current_theme())
 
     def set_actions_enabled(self, *, saving: bool, global_locked: bool, users_locked: bool) -> None:
         self.save_global_button.setEnabled(not saving and not global_locked)

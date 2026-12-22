@@ -1,4 +1,3 @@
-import contextlib
 from collections.abc import Callable
 from typing import override
 
@@ -14,40 +13,27 @@ lazy from qfluentwidgets import (
     PrimaryPushButton,
     PushButton,
     TransparentPushButton,
-    isDarkTheme,
-    qconfig,
 )
 
 lazy from app.i18n import tr
 lazy from app.log import logger
 
+lazy from .. import colors
 lazy from ..runtime import RuntimeState, can_stop, runtime_active
+lazy from ..theme import ThemeContext, bind_theme, current_theme, set_label_color
 
-_STATE_PALETTES: dict[str, tuple[tuple[str, str, str], tuple[str, str, str]]] = {
-    # state: ((light_dot, light_fg, light_bg), (dark_dot, dark_fg, dark_bg))
-    "running": (
-        ("#059669", "#065f46", "rgba(16, 185, 129, 0.13)"),
-        ("#34d399", "#a7f3d0", "rgba(16, 185, 129, 0.18)"),
-    ),
-    "stopping": (
-        ("#d97706", "#92400e", "rgba(245, 158, 11, 0.14)"),
-        ("#fbbf24", "#fde68a", "rgba(245, 158, 11, 0.18)"),
-    ),
-    "error": (
-        ("#b42318", "#912018", "rgba(232, 90, 100, 0.13)"),
-        ("#ff99a4", "#fecdd3", "rgba(232, 90, 100, 0.18)"),
-    ),
-    "stopped": (
-        ("#6b7280", "#4b5563", "rgba(0, 0, 0, 0.045)"),
-        ("#9ca3af", "#d1d5db", "rgba(255, 255, 255, 0.065)"),
-    ),
+_STATE_TONES: dict[RuntimeState, colors.SemanticTone] = {
+    "running": "success",
+    "stopping": "warning",
+    "error": "error",
+    "stopped": "neutral",
 }
 
 
 class _StatusDot(QWidget):
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
-        self._color = QColor("#6b7280")
+        self._color = QColor(colors.PILLS["neutral"].dot.light)
         self.setFixedSize(8, 8)
 
     def set_color(self, color: str) -> None:
@@ -132,9 +118,7 @@ class ToolRowWidget(SimpleCardWidget):
         layout.addWidget(self.exit_btn)
 
         self.state_changed.connect(self.set_runtime_state)
-        qconfig.themeChanged.connect(self._apply_theme)
-        self.destroyed.connect(self._disconnect_theme)
-        self._apply_theme()
+        bind_theme(self)
 
     def retranslate(self) -> None:
         self.start_btn.setText(tr("main.action.start"))
@@ -147,26 +131,24 @@ class ToolRowWidget(SimpleCardWidget):
         state = self._runtime_state
         self.status_label.setText(tr("main.status", state=tr(f"runtime.state.{state}", state=state)))
 
-    def _disconnect_theme(self) -> None:
-        with contextlib.suppress(RuntimeError, TypeError):
-            qconfig.themeChanged.disconnect(self._apply_theme)
-
-    def _apply_theme(self, *_args: object) -> None:
-        dark = isDarkTheme()
-        light_palette, dark_palette = _STATE_PALETTES.get(self._runtime_state, _STATE_PALETTES["stopped"])
-        dot, _, bg = dark_palette if dark else light_palette
-        divider_color = "rgba(255, 255, 255, 0.12)" if dark else "rgba(0, 0, 0, 0.10)"
+    def _apply_theme(self, theme: ThemeContext) -> None:
+        divider_color = theme.color(colors.DIVIDER)
         for divider in (self._left_divider, self._right_divider):
             divider.setStyleSheet(f"QFrame#toolRowDivider {{ background-color: {divider_color}; border: none; }}")
+        self._apply_status_style(theme)
+
+    def _apply_status_style(self, theme: ThemeContext) -> None:
+        palette = colors.PILLS[_STATE_TONES.get(self._runtime_state, "neutral")]
+        bg = theme.color(palette.bg)
         self._status_pill.setStyleSheet(
             f"QFrame#runtimeStatusPill {{ background-color: {bg}; border-radius: 11px; border: none; }}"
         )
-        self.status_label.setTextColor(QColor(light_palette[1]), QColor(dark_palette[1]))
-        self._status_dot.set_color(dot)
+        set_label_color(self.status_label, palette.fg)
+        self._status_dot.set_color(theme.color(palette.dot))
 
     def set_runtime_state(self, state: RuntimeState) -> None:
         self._runtime_state = state
         self.start_btn.setEnabled(not runtime_active(state))
         self.stop_btn.setEnabled(can_stop(state))
         self._refresh_status_text()
-        self._apply_theme()
+        self._apply_status_style(current_theme())

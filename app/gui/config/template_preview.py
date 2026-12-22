@@ -1,16 +1,18 @@
-import contextlib
 from pathlib import Path
 from typing import LiteralString, override
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal, Slot
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QWidget
-from qfluentwidgets import BodyLabel, FluentIcon, TransparentPushButton, isDarkTheme, qconfig
+from qfluentwidgets import BodyLabel, FluentIcon, TransparentPushButton
 lazy import anyio
 lazy from bot7685_ext.wplace import template_dimensions, template_thumbnail_rgba
 
 from app.i18n import LocalizedText, tr, tr_lazy
 lazy from app.template_store import read_image
+
+from .. import colors
+from ..theme import ThemeContext, bind_theme
 
 type Area = tuple[int, int, int, int]
 
@@ -97,19 +99,12 @@ class TemplatePreview(QWidget):
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._load)
 
-        qconfig.themeChanged.connect(self._apply_well_style)
-        self.destroyed.connect(self._disconnect_theme)
-        self._apply_well_style()
+        bind_theme(self)
         self.toggle.setChecked(True)
 
-    def _disconnect_theme(self) -> None:
-        with contextlib.suppress(RuntimeError, TypeError):
-            qconfig.themeChanged.disconnect(self._apply_well_style)
-
-    def _apply_well_style(self, *_args: object) -> None:
-        dark = isDarkTheme()
-        bg = "rgba(255, 255, 255, 0.03)" if dark else "rgba(0, 0, 0, 0.022)"
-        border = "rgba(255, 255, 255, 0.08)" if dark else "rgba(0, 0, 0, 0.07)"
+    def _apply_theme(self, theme: ThemeContext) -> None:
+        bg = theme.color(colors.SURFACE_SUBTLE)
+        border = theme.color(colors.BORDER_SUBTLE)
         self._well.setStyleSheet(
             f"QFrame#templatePreviewWell {{ background: {bg}; border: 1px solid {border}; border-radius: 8px; }}"
         )

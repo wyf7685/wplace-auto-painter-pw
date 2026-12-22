@@ -15,6 +15,9 @@ lazy from qfluentwidgets import (
 
 from app.i18n import tr
 
+lazy from .. import colors
+lazy from ..theme import set_label_color
+
 
 class PreferredColorsEditor(QWidget):
     """Fluent editor for preferred colors based on ALL_COLORS mapping."""
@@ -24,7 +27,7 @@ class PreferredColorsEditor(QWidget):
         self._color_map: dict[ColorName, tuple[int, int, int]] = dict(ALL_COLORS)
 
         self._hint_label = CaptionLabel(tr("preferred.hint"))
-        self._hint_label.setTextColor(QColor("#57606a"), QColor("#9ca3af"))
+        set_label_color(self._hint_label, colors.TEXT_MUTED)
         self._filter_edit = LineEdit()
         self._filter_edit.setClearButtonEnabled(True)
         self._filter_edit.setPlaceholderText(tr("preferred.filter.placeholder"))
