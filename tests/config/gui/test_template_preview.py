@@ -136,7 +136,7 @@ def test_preview_rejects_nonregular_files(
     monkeypatch.setattr(Path, "read_bytes", guarded_read)
     preview = editor.user_detail_card.preview
     preview.set_source(path, None)
-    wait_until(lambda: preview.image.text() == tr("config.save.template_read_failed"))
+    wait_until(lambda: preview.image.text() == tr("config.template.read_failed"))
     assert not reads
 
 

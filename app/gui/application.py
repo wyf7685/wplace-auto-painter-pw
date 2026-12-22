@@ -82,7 +82,7 @@ class Application:
                 self._ready_file,
             )
             apply_configured_theme()
-            show_info_dialog(None, APP_NAME, tr("controller.already_running"), ok_text=tr("area_editor.ok"))
+            show_info_dialog(None, APP_NAME, tr("controller.already_running"), ok_text=tr("common.ok"))
             return 0
         try:
             with log_archiving():

@@ -397,7 +397,7 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
             lang.set_language("en_US" if previous != "en_US" else "zh_CN")
             dialog.retranslate()
             assert dialog.notes_browser.toPlainText() == tr(
-                "update.error.content", detail=tr("update.error.migration_pending")
+                "update.release_notes.load_failed", detail=tr("update.error.migration_pending")
             )
         finally:
             lang.set_language(previous)

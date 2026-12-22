@@ -216,7 +216,7 @@ class AboutPage(SmoothScrollArea):
         self.repository_card.setTitle(tr("about.repository"))
         self.repository_card.setContent(tr("about.repository.description"))
         self.repository_card.linkButton.setText(open_text)
-        self.releases_card.setTitle(tr("about.releases"))
+        self.releases_card.setTitle(tr("update.releases"))
         self.releases_card.setContent(tr("about.releases.description"))
         self.releases_card.linkButton.setText(open_text)
         self.license_card.setTitle(tr("about.license"))

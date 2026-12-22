@@ -75,8 +75,8 @@ class AreaEditorDialog(MessageBoxBase):
         self.viewLayout.addLayout(tools)
         self.viewLayout.addWidget(self._canvas, 1)
 
-        self.yesButton.setText(tr("area_editor.ok"))
-        self.cancelButton.setText(tr("area_editor.cancel"))
+        self.yesButton.setText(tr("common.ok"))
+        self.cancelButton.setText(tr("common.cancel"))
         configure_dialog_footer(self)
 
         if image_path and Path(image_path).is_file():

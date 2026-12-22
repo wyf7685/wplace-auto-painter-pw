@@ -421,7 +421,7 @@ def test_exit_prompt_cancel_save_failure_and_discard(
         assert dialog.save_button.isDefault()
         assert dialog.save_button.text() == tr("config.unsaved.save")
         assert dialog.discard_button.text() == tr("config.unsaved.discard")
-        assert dialog.cancel_button.text() == tr("config.unsaved.cancel")
+        assert dialog.cancel_button.text() == tr("common.cancel")
         QTest.keyClick(dialog, Qt.Key.Key_Escape)
         app.processEvents()
         assert QApplication.activeModalWidget() is None

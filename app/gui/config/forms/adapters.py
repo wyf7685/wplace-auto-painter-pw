@@ -348,8 +348,8 @@ class ColorsAdapter(FieldAdapter):
             layout.addWidget(banner)
         layout.addWidget(editor)
         dialog.viewLayout.addLayout(layout)
-        dialog.yesButton.setText(tr("area_editor.ok"))
-        dialog.cancelButton.setText(tr("area_editor.cancel"))
+        dialog.yesButton.setText(tr("common.ok"))
+        dialog.cancelButton.setText(tr("common.cancel"))
         configure_dialog_footer(dialog)
         if dialog.exec() == int(dialog.DialogCode.Accepted):
             value = cast("RawValue", editor.colors())

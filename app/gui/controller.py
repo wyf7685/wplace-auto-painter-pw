@@ -226,7 +226,7 @@ class Controller:
             self.window,
             save_text=tr("config.unsaved.save"),
             discard_text=tr("config.unsaved.discard"),
-            cancel_text=tr("config.unsaved.cancel"),
+            cancel_text=tr("common.cancel"),
             on_result=callback,
         )
         dialog.open()

@@ -34,7 +34,7 @@ def test_about_card_text_and_layout_on_start_and_language_change(
             for card, title, content in (
                 (page.commit_card, tr("about.commit"), commit_hash or tr("about.commit.unknown")),
                 (page.repository_card, tr("about.repository"), tr("about.repository.description")),
-                (page.releases_card, tr("about.releases"), tr("about.releases.description")),
+                (page.releases_card, tr("update.releases"), tr("about.releases.description")),
                 (page.license_card, tr("about.license"), tr("about.license.description")),
                 (page.update_card, tr("update.title"), tr("update.state.idle")),
             ):
@@ -174,7 +174,7 @@ def test_retranslate_installed_notes_distinguishes_status_from_release_content()
         dialog.set_installed_status(detail)
         lang.set_language("zh_CN")
         dialog.retranslate()
-        assert dialog.notes_browser.toPlainText() == tr("update.error.content", detail=detail)
+        assert dialog.notes_browser.toPlainText() == tr("update.release_notes.load_failed", detail=detail)
         dialog.set_content(UpdateSnapshot("current", "1.2.3", loading), installed_mode=True, on_update=None)
         lang.set_language("lzh")
         dialog.retranslate()

@@ -79,10 +79,10 @@ def _read_template_image(path: Path, user_key: str) -> tuple[bytes, tuple[int, i
         data = read_image(path)
     except OSError as exc:
         logger.opt(exception=exc).error("Failed to read template image; user_key={!r}, path={!s}", user_key, path)
-        return ValidationIssue(user_key, ("_template_source",), tr_lazy("config.save.template_read_failed"))
+        return ValidationIssue(user_key, ("_template_source",), tr_lazy("config.template.read_failed"))
     size = image_dimensions(data)
     if size is None:
-        return ValidationIssue(user_key, ("_template_source",), tr_lazy("config.save.template_invalid"))
+        return ValidationIssue(user_key, ("_template_source",), tr_lazy("config.template.invalid"))
     return data, size
 
 

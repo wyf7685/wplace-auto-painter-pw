@@ -262,12 +262,12 @@ class ReleaseNotesDialog(MessageBoxBase):
         placeholder = (
             tr_lazy("update.release_notes.loading", version=self._snapshot.version)
             if error is None
-            else tr_lazy("update.error.content", detail=error)
+            else tr_lazy("update.release_notes.load_failed", detail=error)
         )
         self.notes_browser.set_markdown("", empty_placeholder=placeholder)
 
     def _translate_controls(self) -> None:
-        self.open_release_button.setText(tr("about.releases"))
+        self.open_release_button.setText(tr("update.releases"))
         self.do_not_remind_checkbox.setText(tr("update.release_notes.do_not_remind"))
 
     def retranslate(self) -> None:

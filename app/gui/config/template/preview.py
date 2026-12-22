@@ -49,9 +49,9 @@ class _LoadPreview(QRunnable):
         try:
             image = anyio.run(_thumbnail, read_image(self.path), self.area)
         except OSError:
-            self.signals.ready.emit(self.generation, None, "config.save.template_read_failed")
+            self.signals.ready.emit(self.generation, None, "config.template.read_failed")
         except Exception:
-            self.signals.ready.emit(self.generation, None, "config.save.template_invalid")
+            self.signals.ready.emit(self.generation, None, "config.template.invalid")
         else:
             self.signals.ready.emit(self.generation, image, "config.template_preview.outside")
 
