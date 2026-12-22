@@ -11,11 +11,10 @@ from app.i18n import tr, tr_lazy
 from app.schemas.fields import FieldPath, RawValue
 from app.schemas.template import TemplateConfig, validate_area_box
 
-from .area_editor_dialog import AreaEditorDialog
-from .fields import USER_FIELD_GROUPS, FieldGroup
+from ..fields import USER_FIELD_GROUPS, FieldGroup
+from ..template import Area, AreaEditorDialog, TemplatePreview
+from ..validation import area_error_message
 from .form import ConfigForm
-from .template_preview import Area, TemplatePreview
-from .validation import area_error_message
 
 
 class UserDetailCard(ConfigForm):

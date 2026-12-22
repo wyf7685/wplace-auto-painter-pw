@@ -1,3 +1,4 @@
+from .codecs import PurchaseValueError
 from .registry import (
     GLOBAL_FIELD_BY_PATH,
     GLOBAL_FIELD_GROUPS,
@@ -16,6 +17,7 @@ __all__ = [
     "USER_FIELD_GROUPS",
     "FieldGroup",
     "FieldSpec",
+    "PurchaseValueError",
     "default_globals",
     "default_user_fields",
 ]

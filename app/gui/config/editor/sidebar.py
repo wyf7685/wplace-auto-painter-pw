@@ -15,8 +15,8 @@ from qfluentwidgets import (
 from app.i18n import tr
 
 from ...theme import ThemeContext, bind_theme, colors, set_label_color
-from ..feedback import GlobalSettingsButton, UserErrorDelegate
 from ..session import UserDraft
+from .navigation import GlobalSettingsButton, UserErrorDelegate
 
 
 class NavigationSidebar(SimpleCardWidget):

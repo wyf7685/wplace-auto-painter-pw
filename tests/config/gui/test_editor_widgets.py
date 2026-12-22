@@ -8,11 +8,11 @@ from PySide6.QtGui import QFocusEvent, QFont, QPainter
 from PySide6.QtWidgets import QApplication
 from qfluentwidgets import BodyLabel, ComboBox, LineEdit, MessageBoxBase, Theme, qconfig, setTheme
 
-import app.gui.config.feedback as feedback_module
+import app.gui.config.editor.navigation as navigation_module
 from app.const import assets
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, FieldGroup
-from app.gui.config.form import ConfigForm
+from app.gui.config.forms import ConfigForm
 from app.gui.config.help_hint import HelpHintButton
 from app.i18n import Lang, tr
 from app.schemas.fields import FieldPath, RawValue
@@ -143,13 +143,13 @@ def test_long_user_identifier_keeps_error_badge_in_viewport(
     )
     app.processEvents()
     painted: list[tuple[int, int]] = []
-    paint_count = feedback_module._paint_count
+    paint_count = navigation_module._paint_count
 
     def record(painter: QPainter, rect: QRect, count: int) -> None:
         painted.append((rect.right(), count))
         paint_count(painter, rect, count)
 
-    monkeypatch.setattr(feedback_module, "_paint_count", record)
+    monkeypatch.setattr(navigation_module, "_paint_count", record)
     editor.users_list.grab()
     assert painted
     assert all(count == 1 and right <= editor.users_list.viewport().rect().right() for right, count in painted)

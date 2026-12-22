@@ -8,9 +8,9 @@ from PySide6.QtGui import QFocusEvent, QImage
 from PySide6.QtWidgets import QApplication
 from qfluentwidgets import BodyLabel, InfoBar, LineEdit
 
-from app.gui.config.adapters import PurchaseAdapter
 from app.gui.config.editor import ConfigEditorWidget
-from app.gui.config.feedback import ErrorCheckBox
+from app.gui.config.forms.adapters import PurchaseAdapter
+from app.gui.config.forms.feedback import ErrorCheckBox
 from app.i18n import Lang, tr
 from app.schemas.fields import FieldPath
 from tests.config.gui.helpers import fill_valid_user, save_users, wait_preview_image

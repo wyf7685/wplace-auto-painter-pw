@@ -8,8 +8,8 @@ from PySide6.QtWidgets import QApplication
 from qfluentwidgets import BodyLabel, ComboBox, LineEdit
 
 from app.config import UsersConfig
-from app.gui.config.adapters import PurchaseAdapter
 from app.gui.config.editor import ConfigEditorWidget
+from app.gui.config.forms.adapters import PurchaseAdapter
 from app.gui.widgets import ConfirmDialog
 from app.i18n import tr
 from app.schemas.fields import FieldPath

@@ -10,7 +10,7 @@ import pytest
 from PySide6.QtCore import QThreadPool
 from PySide6.QtWidgets import QApplication
 
-import app.gui.config.template_preview as template_preview_module
+import app.gui.config.template.preview as template_preview_module
 from app.config import UsersConfig
 from app.gui.config.editor import ConfigEditorWidget
 

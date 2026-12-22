@@ -11,8 +11,7 @@ from app.i18n import LocalizedText, tr_lazy
 from app.schemas.errors import ValidationErrorCode
 from app.schemas.fields import FieldKind, FieldPath, RawValue
 
-from .fields import GLOBAL_FIELD_BY_PATH, USER_FIELD_BY_PATH, FieldSpec
-from .fields.codecs import PurchaseValueError
+from .fields import GLOBAL_FIELD_BY_PATH, USER_FIELD_BY_PATH, FieldSpec, PurchaseValueError
 from .session import ConfigEditSession, SaveSnapshot, UserDraft
 
 
