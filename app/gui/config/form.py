@@ -53,7 +53,7 @@ class ConfigForm(QWidget):
             layout = QVBoxLayout(card)
             layout.setContentsMargins(18, 14, 18, 16)
             layout.setSpacing(10)
-            title = StrongBodyLabel(tr(f"config.group.{group.value}"))
+            title = StrongBodyLabel(card)
             self._group_titles[group] = title
             layout.addWidget(title)
             divider = QFrame(card)
@@ -99,6 +99,7 @@ class ConfigForm(QWidget):
                         self._errors[(*spec.path, child)] = child_error
                     self._control_paths[adapter.target] = (*spec.path, "target_max")
                     self._control_paths[adapter.retain] = (*spec.path, "retain_droplets")
+        self._translate_group_titles()
         for control in self._control_paths:
             control.installEventFilter(self)
         groups_layout.addStretch()
@@ -118,9 +119,12 @@ class ConfigForm(QWidget):
         for divider in self._dividers:
             divider.setStyleSheet(f"QFrame#configGroupDivider {{ background-color: {line}; border: none; }}")
 
-    def retranslate(self) -> None:
+    def _translate_group_titles(self) -> None:
         for group, title in self._group_titles.items():
             title.setText(tr(f"config.group.{group.value}"))
+
+    def retranslate(self) -> None:
+        self._translate_group_titles()
         for label in self._field_labels:
             label.retranslate()
         for adapter in self.adapters.values():

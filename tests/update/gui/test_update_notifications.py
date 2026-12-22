@@ -89,7 +89,7 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(
     monkeypatch.setattr(controller.tray, "showMessage", lambda _title, text, *_args: tray_messages.append(text))
     try:
         controller.start()
-        controller.window.config_editor.finish_pending_save()
+        controller.window.config_editor.finish_pending_operations()
         app.processEvents()
 
         # Hidden-to-tray update discovery defers the in-window InfoBar until restored (MAA GrowlHelper pattern).
@@ -179,7 +179,7 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(
     try:
         controller2.start()
         controller2.window.hide()
-        controller2.window.config_editor.finish_pending_save()
+        controller2.window.config_editor.finish_pending_operations()
         app.processEvents()
         assert state.cached_release_notes.pending_first_boot
         assert controller2.window.release_notes.current is None
@@ -228,7 +228,7 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
     )
     try:
         controller.start()
-        controller.window.config_editor.finish_pending_save()
+        controller.window.config_editor.finish_pending_operations()
         notes_job = updater._notes
         assert notes_job is not None
         window = controller.window
@@ -379,7 +379,7 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
     )
     try:
         controller.start()
-        controller.window.config_editor.finish_pending_save()
+        controller.window.config_editor.finish_pending_operations()
         app.processEvents()
 
         # 1) Failed manual fetch replaces loading state in open dialog.
@@ -421,6 +421,41 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
         updater._notes._finish(("## Notes\n\n- Fixed", "https://example.com/releases/tag/v0.3.1"))
         app.processEvents()
         assert controller.window.release_notes.current is None or controller.window.release_notes.current.is_closing
+    finally:
+        controller.close()
+        app.processEvents()
+
+
+def test_available_update_viewed_in_open_dialog_is_not_announced_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    app = QApplication.instance() or QApplication([])
+    _patch_controller_env(monkeypatch, tmp_path, version="0.3.1", check_update=False)
+    updater = GuiUpdateController()
+    controller = Controller(
+        gui_state=GUIState(),
+        icon=QIcon(),
+        bridge=LogBridge(),
+        runtime=TaskRuntime(),
+        updater=updater,
+        scheduler=AutoUpdateScheduler(updater),
+        tray_available=False,
+        on_exit=lambda _: None,
+    )
+    try:
+        controller.start()
+        controller.window.config_editor.finish_pending_operations()
+        app.processEvents()
+        snapshot = UpdateSnapshot("available", "0.4.0", "Upgrade")
+        dialog = controller.window.show_release_notes_dialog(snapshot)
+        updater.state_changed.emit(snapshot)
+        _wait_dialog_finished(dialog)
+        assert controller.window.can_show_notification
+        assert controller.updates.notifications.banner is None
+        updater.state_changed.emit(snapshot)
+        assert controller.updates.notifications.banner is None
+        updater.state_changed.emit(UpdateSnapshot("available", "0.4.1", "New release"))
+        assert controller.updates.notifications.banner is not None
     finally:
         controller.close()
         app.processEvents()

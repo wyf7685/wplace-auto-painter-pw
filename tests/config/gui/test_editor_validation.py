@@ -38,7 +38,7 @@ def test_proxy_focus_out_and_save_share_feedback(config_editor: tuple[QApplicati
     assert editor.status_label.text() == tr("config.status.modified_invalid")
     before = editor.issues
     editor.request_save(scope="global", show_message=False)
-    editor.finish_pending_save()
+    editor.finish_pending_operations()
     assert editor.issues == before
     control.setText("localhost:99999")
     assert not control.isError()
@@ -154,7 +154,7 @@ def test_editor_retranslates_existing_feedback_without_reloading(
     form.field_blurred.emit(path)
     editor.global_file.write_text("{", encoding="utf-8")
     editor.reload_from_disk("global")
-    editor.finish_pending_save()
+    editor.finish_pending_operations()
     isolated_lang.set_language("en_US" if isolated_lang.get_language() != "en_US" else "zh_CN")
     editor.retranslate()
     assert form.value(path) == "1,2,"
@@ -171,7 +171,7 @@ def test_boolean_repair_clears_control_warning(
     app, editor = config_editor
     editor.global_file.write_text('{"check_update":0}', encoding="utf-8")
     editor.reload_from_disk("global")
-    editor.finish_pending_save()
+    editor.finish_pending_operations()
     editor.select_globals()
     app.processEvents()
     control = editor.global_form.adapters[("check_update",)].control

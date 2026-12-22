@@ -16,9 +16,8 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
 import app.gui.config.editor.widget as editor_module
 import app.gui.runtime as runtime_module
 from app.gui.config.area_editor_dialog import AreaEditorDialog
-from app.gui.main_window import MainWindow
 from app.gui.runtime import TaskRuntime
-from app.gui.tray_icon import AppTrayIcon
+from app.gui.shell import AppTrayIcon, MainWindow
 
 
 @pytest.fixture
@@ -101,7 +100,7 @@ def test_empty_image_preview_opens_file_picker_from_config_editor(
 
     editor = editor_module.ConfigEditorWidget()
     editor.show()
-    editor.finish_pending_save()
+    editor.finish_pending_operations()
     editor.add_user_btn.click()
     qt_app.processEvents()
 
@@ -160,7 +159,7 @@ def test_main_window_loads_saved_geometry_only_once(
 
         assert load_count == 1
     finally:
-        window.config_editor.finish_pending_save()
+        window.config_editor.finish_pending_operations()
         window.allow_exit()
         window.close()
         window.deleteLater()

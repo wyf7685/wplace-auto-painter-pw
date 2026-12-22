@@ -24,7 +24,7 @@ def config_editor(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[t
     editor = ConfigEditorWidget(
         global_file=tmp_path / "global.json", users_file=tmp_path / "users.json", templates_dir=tmp_path / "templates"
     )
-    editor.finish_pending_save()
+    editor.finish_pending_operations()
     editor.add_user_btn.click()
     editor.session.accept_saved_users(editor.session.snapshot())
     editor.resize(960, 650)
@@ -33,7 +33,7 @@ def config_editor(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[t
     try:
         yield app, editor
     finally:
-        editor.finish_pending_save()
+        editor.finish_pending_operations()
         editor.user_detail_card.preview.set_source(None, None)
         assert QThreadPool.globalInstance().waitForDone(5000)
         editor.close()

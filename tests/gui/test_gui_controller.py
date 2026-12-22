@@ -21,9 +21,9 @@ from app.gui.controller import Controller
 from app.gui.dialogs import ConfirmDialog, UnsavedChangesDialog
 from app.gui.logging import LogBridge, LogEntry
 from app.gui.runtime import TaskRuntime
+from app.gui.shell import ToolRowWidget
 from app.gui.state import GUIState
 from app.gui.theme import apply_configured_theme
-from app.gui.tool_row import ToolRowWidget
 from app.gui.update.controller import GuiUpdateController
 from app.gui.update.scheduler import AutoUpdateScheduler
 from app.i18n import lang, tr
@@ -92,7 +92,7 @@ def controller(
     previous_language = lang.get_language()
     try:
         controller.start()
-        controller.window.config_editor.finish_pending_save()
+        controller.window.config_editor.finish_pending_operations()
         controller.window.config_editor.add_user_btn.click()
         app.processEvents()
         yield controller
@@ -145,6 +145,65 @@ def _configure(editor: ConfigEditorWidget, tmp_path: Path) -> None:
     editor.user_detail_card.set_value(("_template_source",), str(source))
 
 
+@pytest.mark.parametrize("terminal", ["stopped", "error"])
+def test_cancel_reload_after_runtime_ends_restores_actions(controller: Controller, terminal: str) -> None:
+    editor = controller.window.config_editor
+    editor.select_globals()
+    controller.runtime.state_changed.emit("running")
+    editor.global_form.set_value(("check_update",), False)
+
+    def stop_and_cancel() -> None:
+        dialog = QApplication.activeModalWidget()
+        assert isinstance(dialog, ConfirmDialog)
+        controller.runtime.state_changed.emit(terminal)
+        dialog.no_button.click()
+
+    QTimer.singleShot(0, stop_and_cancel)
+    editor.reload_global_button.click()
+    assert not editor.is_busy
+    assert editor.global_form.value(("check_update",)) is False
+    assert editor.session.has_global_changes()
+    assert editor.status_label.text() == tr("config.status.modified")
+    assert editor.save_global_button.isEnabled()
+    assert editor.reload_global_button.isEnabled()
+    assert editor.save_users_button.isEnabled()
+    assert editor.reload_users_button.isEnabled()
+
+
+def test_reload_confirmation_blocks_tray_actions(controller: Controller, exits: list[str]) -> None:
+    editor = controller.window.config_editor
+    editor.global_form.set_value(("check_update",), False)
+    results: list[SaveResult] = []
+
+    def interrupt() -> None:
+        dialog = QApplication.activeModalWidget()
+        assert isinstance(dialog, ConfirmDialog)
+        controller.actions.start()
+        controller.actions.exit("tray")
+        editor.request_save(results.append, show_message=False)
+        dialog.no_button.click()
+
+    QTimer.singleShot(0, interrupt)
+    editor.reload_from_disk("global")
+    assert not editor.is_busy
+    assert not exits
+    assert [result.error for result in results] == [tr("config.save.busy")]
+    assert editor.session.has_global_changes()
+
+
+def test_shutdown_drains_save_without_starting(
+    controller: Controller, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    editor = controller.window.config_editor
+    _configure(editor, tmp_path)
+    starts: list[bool] = []
+    monkeypatch.setattr(controller.runtime, "start", lambda: starts.append(True) or True)
+    controller.actions.start()
+    editor.shutdown()
+    assert UsersConfig.load().users[0].identifier == "user-1"
+    assert not starts
+
+
 def test_only_saved_preferences_change_auto_checks(
     controller: Controller, updater: LocalUpdater, tmp_path: Path, app: QApplication
 ) -> None:
@@ -194,7 +253,7 @@ def test_language_changes_only_for_committed_globals(controller: Controller, tmp
     editor.global_form.set_value(("proxy",), "")
     editor.request_save(scope="global", show_message=False)
     editor.session.set_value(None, ("language",), "lzh")
-    editor.finish_pending_save()
+    editor.finish_pending_operations()
     assert GlobalConfig.load().language == lang.get_language() == "en_US"
     assert editor.session.has_global_changes()
     assert editor.global_form.value(("language",)) == "lzh"
@@ -254,16 +313,34 @@ def test_live_language_preserves_active_window_and_invalid_draft(controller: Con
         assert window._about_content is None
 
 
+@pytest.mark.parametrize("reload", [True, False])
+def test_language_change_avoids_rebuilding_users_in_old_language(controller: Controller, reload: bool) -> None:
+    editor = controller.window.config_editor
+    resets: list[str] = []
+    editor.users_list.model().modelReset.connect(lambda: resets.append(lang.get_language()))
+    if reload:
+        editor.global_file.write_text('{"language":"en_US"}', encoding="utf-8")
+        editor.reload_from_disk("global")
+    else:
+        editor.global_form.set_value(("language",), "en_US")
+        editor.request_save(scope="global", show_message=False)
+    editor.finish_pending_operations()
+    assert lang.get_language() == "en_US"
+    assert len(resets) <= 1
+    assert "zh_CN" not in resets
+    assert editor.users_list.currentRow() == 0
+
+
 def test_language_follows_valid_global_reload(controller: Controller) -> None:
     editor = controller.window.config_editor
     editor.global_file.write_text('{"language":"en_US"}', encoding="utf-8")
     editor.reload_from_disk("global")
-    editor.finish_pending_save()
+    editor.finish_pending_operations()
     assert lang.get_language() == "en_US"
     assert editor.title_label.text() == tr("config.title")
     editor.global_file.write_text("{", encoding="utf-8")
     editor.reload_from_disk("global")
-    editor.finish_pending_save()
+    editor.finish_pending_operations()
     assert lang.get_language() == "en_US"
     assert editor.error_summary.text() == tr("config.load.read_failed", path=editor.global_file)
 
@@ -372,7 +449,7 @@ def test_start_with_saved_https_proxy(controller: Controller, tmp_path: Path, ap
     assert _save_result(editor, lambda: editor.request_save(show_message=False, scope="users")).success
     editor.global_file.write_text('{"proxy":"https://127.0.0.1:10809"}', encoding="utf-8")
     editor.reload_from_disk("global")
-    editor.finish_pending_save()
+    editor.finish_pending_operations()
     assert not editor.has_unsaved_changes()
     assert editor.status_label.text() == tr("config.status.saved_invalid")
     assert editor.error_summary.text() == tr("config.errors.count", count=1)
@@ -447,7 +524,7 @@ def test_runtime_account_lock_preserves_drafts(controller: Controller, tmp_path:
     card = editor.user_detail_card
     controller.runtime.state_changed.emit("running")
     editor.reload_users_button.click()
-    editor.finish_pending_save()
+    editor.finish_pending_operations()
     editor.select_globals()
     editor.select_user(editor.session.users[0].key)
     assert not editor.add_user_btn.isEnabled()
@@ -488,14 +565,14 @@ def test_stop_with_save_result_in_flight(controller: Controller, tmp_path: Path)
     controller.runtime.state_changed.emit("running")
     editor.user_detail_card.set_value(("template", "alias"), "next-run")
     editor.save_users_button.click()
-    worker = editor._thread
+    worker = editor._operations._worker
     assert worker is not None
     assert worker.wait(5000)
     user = UsersConfig.load().users[0]
     updated = WplaceCredentials.model_validate({"token": "after-save"})
     assert UsersConfig.update_credentials(user.identifier, updated, expected=user.credentials)
     controller.runtime.state_changed.emit("stopped")
-    editor.finish_pending_save()
+    editor.finish_pending_operations()
     assert editor.user_detail_card.value(("credentials", "token")) == "after-save"
     assert not editor.has_unsaved_changes()
 

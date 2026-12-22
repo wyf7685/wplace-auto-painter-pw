@@ -11,7 +11,7 @@ type Action = Literal["start", "save", "exit", "update"]
 
 class Editor(Protocol):
     @property
-    def is_saving(self) -> bool: ...
+    def is_busy(self) -> bool: ...
     def has_unsaved_changes(self) -> bool: ...
     def request_save(
         self, callback: Callable[[SaveResult], None], *, show_message: bool, scope: SaveIntent
@@ -68,7 +68,7 @@ class ConfigurationActions:
         self._request("update")
 
     def _request(self, action: Action, source: str = "") -> None:
-        if self._pending is not None or self._editor.is_saving:
+        if self._pending is not None or self._editor.is_busy:
             if action == "exit":
                 logger.info("GUI exit blocked by configuration operation; source={}", source)
             self._ui.show_busy()

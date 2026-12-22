@@ -116,7 +116,7 @@ image = QImage(2, 2, QImage.Format.Format_ARGB32)
 image.fill(0)
 assert image.save(str(source))
 editor = editor_module.ConfigEditorWidget()
-editor.finish_pending_save()
+editor.finish_pending_operations()
 editor.add_user_btn.click()
 card = editor.user_detail_card
 card.set_value(("credentials", "token"), "private-test-token")
@@ -127,7 +127,7 @@ editor.global_form.set_value(("proxy",), "http://private-test-user:private-test-
 editor.global_form.set_value(("browser",), "invalid-browser")
 results = []
 editor.request_save(results.append, show_message=False)
-editor.finish_pending_save()
+editor.finish_pending_operations()
 result = results[0]
 assert not result.success
 assert not constants.GLOBAL_CONFIG_FILE.exists()

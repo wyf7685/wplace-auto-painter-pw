@@ -6,7 +6,7 @@ lazy from qfluentwidgets import Action, FluentIcon, SystemTrayMenu
 lazy from app.i18n import tr
 lazy from app.log import logger
 
-lazy from .runtime import RuntimeState, can_stop, runtime_active
+lazy from ..runtime import RuntimeState, can_stop, runtime_active
 
 
 class AppTrayIcon(QSystemTrayIcon):

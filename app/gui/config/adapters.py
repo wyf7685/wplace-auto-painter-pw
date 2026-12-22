@@ -37,14 +37,20 @@ def display_text(value: RawValue) -> str:
     return "" if value is None else str(value)
 
 
-def _populate_combo(combo: ComboBox, spec: FieldSpec, current: str) -> list[str]:
+def _choice_text(spec: FieldSpec, index: int, value: str) -> str:
+    labels = spec.choice_labels
+    return tr(labels[index]) if index < len(labels) else tr("config.value.unknown", value=value)
+
+
+def _populate_combo(combo: ComboBox, spec: FieldSpec, current: str | None = None) -> list[str]:
     combo.clear()
     choices: list[str] = list(spec.choices)
-    combo.addItems([tr(key) for key in spec.choice_labels])
-    if current not in choices:
+    if current is not None and current not in choices:
         choices.append(current)
-        combo.addItem(tr("config.value.unknown", value=current))
-    combo.setCurrentIndex(choices.index(current))
+    for index, value in enumerate(choices):
+        combo.addItem(_choice_text(spec, index, value))
+    if current is not None:
+        combo.setCurrentIndex(choices.index(current))
     return choices
 
 
@@ -120,10 +126,8 @@ class FieldAdapter(QWidget):
             key = self.spec.placeholder_key
             control.setPlaceholderText(tr(key) if lang.has_translation(key) else "")
         elif isinstance(control, ComboBox):
-            labels = self.spec.choice_labels
             for index, value in enumerate(self._choice_values):
-                text = tr(labels[index]) if index < len(labels) else tr("config.value.unknown", value=value)
-                control.setItemText(index, text)
+                control.setItemText(index, _choice_text(self.spec, index, value))
         elif isinstance(control, CheckBox):
             self._refresh_boolean_warning(control)
         if self.action_button is not None:
@@ -221,8 +225,7 @@ class PurchaseAdapter(FieldAdapter):
             layout.addRow(label, control)
             self.child_errors[name] = ErrorLabel()
             layout.setWidget(layout.rowCount(), QFormLayout.ItemRole.FieldRole, self.child_errors[name])
-        self._choice_values: list[str] = list(spec.choices)
-        self.mode.addItems([tr(key) for key in spec.choice_labels])
+        self._choice_values = _populate_combo(self.mode, spec)
         self.mode.currentIndexChanged.connect(self._purchase_changed)
         self.target.textChanged.connect(self._purchase_changed)
         self.retain.textChanged.connect(self._purchase_changed)
@@ -296,7 +299,7 @@ class ColorsAdapter(FieldAdapter):
         self.summary.setWordWrap(True)
         box_layout.addWidget(self.summary, 1)
 
-        self.action_button = PushButton(FluentIcon.PALETTE, tr("config.colors.edit"))
+        self.action_button = PushButton(FluentIcon.PALETTE, "")
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
@@ -309,6 +312,7 @@ class ColorsAdapter(FieldAdapter):
         qconfig.themeChanged.connect(self._apply_summary_style)
         self.destroyed.connect(self._disconnect_theme)
         self._apply_summary_style()
+        self.retranslate()
 
     def _disconnect_theme(self) -> None:
         with contextlib.suppress(RuntimeError, TypeError):

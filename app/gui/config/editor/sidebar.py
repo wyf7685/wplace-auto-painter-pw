@@ -47,7 +47,7 @@ class NavigationSidebar(SimpleCardWidget):
         self._nav_divider.setFixedHeight(1)
         layout.addWidget(self._nav_divider)
 
-        self.users_section_label = CaptionLabel(tr("config.users.title"), self)
+        self.users_section_label = CaptionLabel(self)
         self.users_section_label.setContentsMargins(6, 2, 6, 0)
         self.users_section_label.setTextColor(QColor("#6b7280"), QColor("#9ca3af"))
         section_font = self.users_section_label.font()
@@ -62,8 +62,9 @@ class NavigationSidebar(SimpleCardWidget):
         self.users_list.currentRowChanged.connect(self._on_row_changed)
         layout.addWidget(self.users_list, 1)
 
-        self.add_user_btn = PrimaryPushButton(FluentIcon.ADD, tr("config.user.add"), self)
-        self.remove_user_btn = PushButton(FluentIcon.DELETE, tr("config.user.remove"), self)
+        self.add_user_btn = PrimaryPushButton(FluentIcon.ADD, "", self)
+        self.remove_user_btn = PushButton(FluentIcon.DELETE, "", self)
+        self._translate_controls()
         self.add_user_btn.clicked.connect(self.add_user_requested)
         self.remove_user_btn.clicked.connect(self.remove_user_requested)
         layout.addWidget(self.add_user_btn)
@@ -75,6 +76,9 @@ class NavigationSidebar(SimpleCardWidget):
 
     def retranslate(self) -> None:
         self.global_button.retranslate()
+        self._translate_controls()
+
+    def _translate_controls(self) -> None:
         self.users_section_label.setText(tr("config.users.title"))
         self.add_user_btn.setText(tr("config.user.add"))
         self.remove_user_btn.setText(tr("config.user.remove"))

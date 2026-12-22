@@ -8,8 +8,6 @@ lazy from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 lazy from qfluentwidgets import (
     DotInfoBadge,
     FluentIcon,
-    InfoBar,
-    InfoBarPosition,
     NavigationDisplayMode,
     NavigationItemPosition,
 )
@@ -18,16 +16,16 @@ lazy from qfluentwidgets.components.navigation.navigation_widget import Navigati
 lazy from app.const import APP_NAME
 lazy from app.i18n import tr
 
-from ._frameless import FluentWindow
+from .._frameless import FluentWindow
+lazy from ..config import ConfigEditorWidget
+lazy from ..logging import AnsiLogViewer, LogEntry
+lazy from ..release_notes import ReleaseNotesDialog, ReleaseNotesHost
+lazy from ..retranslation import retranslate_all
+lazy from ..runtime import RuntimeState, runtime_active
+lazy from ..state import MainWindowState
+lazy from ..update import UpdateSnapshot
 lazy from .about_page import AboutPage
-lazy from .config import ConfigEditorWidget
-lazy from .logging import AnsiLogViewer, LogEntry
-lazy from .release_notes import ReleaseNotesDialog, ReleaseNotesHost
-lazy from .retranslation import retranslate_all
-lazy from .runtime import RuntimeState, runtime_active
-lazy from .state import MainWindowState
 lazy from .tool_row import ToolRowWidget
-lazy from .update import UpdateSnapshot
 
 
 class MainWindow(FluentWindow):
@@ -69,9 +67,7 @@ class MainWindow(FluentWindow):
         self._update_state = UpdateSnapshot("idle")
         self._update_progress: tuple[int, int] | None = None
         self._dismissed_version: str | None = None
-        self._notified_version = ""
 
-        self.setWindowTitle(tr("main.window_title", app_name=APP_NAME))
         self.setWindowIcon(icon)
         self.resize(1160, 760)
         self.navigationInterface.setReturnButtonVisible(False)
@@ -84,15 +80,16 @@ class MainWindow(FluentWindow):
         self.about_page = QWidget(self)
         self.about_page.setObjectName("AboutPage")
 
+        # Only non-empty initial text installs NavigationToolTipFilter; setToolTip() alone cannot add it later.
         self._navigation_items: dict[LiteralString, NavigationTreeWidget] = {
-            key: self.addSubInterface(page, icon, tr(key), position=position)
+            key: self.addSubInterface(page, icon, " ", position=position)
             for key, page, icon, position in (
                 ("main.nav.config", self.config_page, FluentIcon.SETTING, NavigationItemPosition.TOP),
                 ("main.nav.logs", self.logs_page, FluentIcon.DOCUMENT, NavigationItemPosition.TOP),
                 ("main.nav.about", self.about_page, FluentIcon.INFO, NavigationItemPosition.BOTTOM),
             )
         }
-        self._adjust_nav_expand_width()
+        self._translate_navigation()
 
         self._update_badge: DotInfoBadge = DotInfoBadge.error(
             parent=self._navigation_items["main.nav.about"].itemWidget
@@ -126,13 +123,16 @@ class MainWindow(FluentWindow):
         else:
             panel.resize(width, panel.height())
 
-    def retranslate(self) -> None:
+    def _translate_navigation(self) -> None:
         self.setWindowTitle(tr("main.window_title", app_name=APP_NAME))
         for key, item in self._navigation_items.items():
             text = tr(key)
             item.setText(text)
             item.setToolTip(text)
         self._adjust_nav_expand_width()
+
+    def retranslate(self) -> None:
+        self._translate_navigation()
         retranslate_all(
             *self._tool_rows,
             self.config_editor,
@@ -217,6 +217,10 @@ class MainWindow(FluentWindow):
     def has_open_installed_notes_dialog(self) -> bool:
         return self.release_notes.installed_visible
 
+    @property
+    def has_open_available_notes_dialog(self) -> bool:
+        return self.release_notes.available_visible
+
     def set_current_release_notes_available(self, available: bool) -> None:
         self._has_current_release_notes = available
         if self._about_content is not None:
@@ -231,21 +235,6 @@ class MainWindow(FluentWindow):
             dismissed_version=self._dismissed_version,
             progress=self._update_progress,
         )
-
-    def _maybe_show_fallback_update_bar(self, version: str, latest_version: str) -> None:
-        target = latest_version or version
-        dismissed = bool(version) and self._dismissed_version == version
-        if target == self._notified_version or dismissed:
-            return
-        self._notified_version = target
-        if self._on_show_release_notes is None and self.isVisible() and not self.isMinimized():
-            InfoBar.info(
-                tr("update.title"),
-                tr("update.state.available", version=target),
-                position=InfoBarPosition.TOP,
-                duration=3000,
-                parent=self,
-            )
 
     def set_dismissed_version(self, version: str | None) -> None:
         self._dismissed_version = version
@@ -263,13 +252,8 @@ class MainWindow(FluentWindow):
             self._about_content.set_update_state(snapshot)
         self.release_notes.set_update_state(snapshot)
 
-        if state == "available":
-            self._maybe_show_fallback_update_bar(snapshot.version, snapshot.latest_version)
+        if state != "checking":
             self._sync_update_badge()
-        elif state in {"downloading", "ready"}:
-            self._sync_update_badge()
-        elif state != "checking":
-            self._update_badge.hide()
 
     @Slot(int, int)
     def set_update_progress(self, downloaded: int, total: int) -> None:

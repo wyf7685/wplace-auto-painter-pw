@@ -79,7 +79,7 @@ class ReleaseNotesDialog(MessageBoxBase):
         self.title_label = SubtitleLabel("", self.widget)
         header_layout.addWidget(self.title_label, stretch=1, alignment=Qt.AlignmentFlag.AlignVCenter)
 
-        self.open_release_button = PushButton(FluentIcon.LINK, tr("about.releases"), self.widget)
+        self.open_release_button = PushButton(FluentIcon.LINK, "", self.widget)
         self.open_release_button.clicked.connect(self._open_release_url)
         header_layout.addWidget(self.open_release_button, alignment=Qt.AlignmentFlag.AlignVCenter)
         self.viewLayout.addLayout(header_layout)
@@ -112,7 +112,8 @@ class ReleaseNotesDialog(MessageBoxBase):
         self.progress_bar.hide()
         self.viewLayout.addWidget(self.progress_bar)
 
-        self.do_not_remind_checkbox = CheckBox(tr("update.release_notes.do_not_remind"), self.buttonGroup)
+        self.do_not_remind_checkbox = CheckBox("", self.buttonGroup)
+        self._translate_controls()
         self.do_not_remind_checkbox.toggled.connect(self._on_do_not_remind_toggled)
         self.status_label = CaptionLabel("", self.buttonGroup)
         self._configure_footer_layout()
@@ -219,13 +220,17 @@ class ReleaseNotesDialog(MessageBoxBase):
         self.section_tabs.items.clear()
         self.section_tabs._currentRouteKey = None  # noqa: SLF001
 
+    @staticmethod
+    def _section_title(section: ReleaseSection) -> str:
+        return section.title or tr("update.release_notes.all_sections")
+
     def _rebuild_sections(self, release_notes: str) -> None:
         self._sections = parse_release_sections(release_notes)
         self._clear_section_tabs()
         for idx, section in enumerate(self._sections):
             self.section_tabs.addItem(
                 routeKey=f"section-{idx}",
-                text=section.title or tr("update.release_notes.all_sections"),
+                text=self._section_title(section),
                 onClick=lambda _checked=False, row=idx: self.select_section(row),
             )
 
@@ -295,13 +300,16 @@ class ReleaseNotesDialog(MessageBoxBase):
         )
         self.notes_browser.set_markdown("", empty_placeholder=placeholder)
 
-    def retranslate(self) -> None:
+    def _translate_controls(self) -> None:
         self.open_release_button.setText(tr("about.releases"))
         self.do_not_remind_checkbox.setText(tr("update.release_notes.do_not_remind"))
+
+    def retranslate(self) -> None:
+        self._translate_controls()
         self._sync_title()
         for idx, section in enumerate(self._sections):
-            if section.title is None:
-                self.section_tabs.items[f"section-{idx}"].setText(tr("update.release_notes.all_sections"))
+            if not section.title:
+                self.section_tabs.items[f"section-{idx}"].setText(self._section_title(section))
         self.notes_browser.retranslate()
         self._sync_state_controls()
 
