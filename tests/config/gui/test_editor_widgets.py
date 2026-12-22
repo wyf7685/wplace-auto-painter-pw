@@ -57,8 +57,9 @@ def test_optional_field_text_uses_fallback_or_stays_absent(
         tables["en_US"].pop(key)
         if not fallback:
             tables["zh_CN"].pop(key)
-    monkeypatch.setattr(Lang, "_translations", tables)
-    isolated_lang.set_language("en_US")
+    with monkeypatch.context() as patch:
+        patch.setattr(isolated_lang, "_translations", tables)
+        isolated_lang.set_language("en_US")
     form = ConfigForm({FieldGroup.NETWORK: (spec,)}, editor)
     try:
         control = cast("LineEdit", form.adapters[spec.path].control)

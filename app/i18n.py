@@ -13,7 +13,7 @@ update strings already passed to widgets.
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import ClassVar, Final, Literal, LiteralString, get_args, override
+from typing import Final, Literal, LiteralString, get_args, override
 
 lazy from app.const import assets
 
@@ -26,7 +26,7 @@ _SUPPORTED_LANGUAGES: Final[tuple[LanguageCode, ...]] = get_args(LanguageCode.__
 
 
 def _load_language(language: LanguageCode) -> Translations:
-    locale_file = assets.locales / f"{language}.json"
+    locale_file = assets.locales.joinpath(f"{language}.json")
     if not locale_file.is_file():
         return {}
     try:
@@ -38,26 +38,29 @@ def _load_language(language: LanguageCode) -> Translations:
     return {key: value for key, value in loaded.items() if isinstance(key, str) and isinstance(value, str)}
 
 
+class StackedTranslations:
+    def __init__(self, *translations: Translations) -> None:
+        self._translations = tuple({id(translation): translation for translation in translations}.values())
+
+    def __getitem__(self, key: LiteralString) -> str:
+        for translation in self._translations:
+            if key in translation:
+                return translation[key]
+        return key
+
+    def __contains__(self, key: object) -> bool:
+        return any(key in translation for translation in self._translations)
+
+
 class Lang:
-    _translations: ClassVar[dict[LanguageCode, Translations]] = {}
-    _current_language: LanguageCode = _DEFAULT_LANGUAGE
+    def __init__(self) -> None:
+        self._translations: dict[LanguageCode, Translations] = {}
+        self._current_language: LanguageCode = _DEFAULT_LANGUAGE
+        self._current_translations = StackedTranslations()
 
-    @classmethod
-    def _ensure_loaded(cls, language: LanguageCode) -> None:
-        if language not in cls._translations:
-            cls._translations[language] = _load_language(language)
-
-    @classmethod
-    def _get_translations(cls, language: LanguageCode) -> Translations:
-        cls._ensure_loaded(language)
-        return cls._translations.get(language, {})
-
-    def _ensure_key(self, key: str) -> str:
-        return (
-            self._get_translations(self._current_language).get(key)
-            or self._get_translations(_DEFAULT_LANGUAGE).get(key)
-            or key
-        )
+    def _ensure_loaded(self, language: LanguageCode) -> None:
+        if language not in self._translations:
+            self._translations[language] = _load_language(language)
 
     @property
     def supported_languages(self) -> tuple[LanguageCode, ...]:
@@ -69,22 +72,24 @@ class Lang:
     def set_language(self, language: str | None) -> LanguageCode:
         target = language if language in self.supported_languages else _DEFAULT_LANGUAGE
         self._ensure_loaded(target)
+        if target != _DEFAULT_LANGUAGE:
+            self._ensure_loaded(_DEFAULT_LANGUAGE)
         self._current_language = target
+        self._current_translations = StackedTranslations(
+            self._translations[target], self._translations[_DEFAULT_LANGUAGE]
+        )
         return self._current_language
 
     def has_translation(self, key: LiteralString) -> bool:
-        """Use the same language fallback as translate(), without returning the key."""
-        return bool(
-            self._get_translations(self._current_language).get(key)
-            or self._get_translations(_DEFAULT_LANGUAGE).get(key)
-        )
+        """Whether the key exists in the current language or the default language."""
+        return key in self._current_translations
 
     def translate(self, key: LiteralString, **kwargs: object) -> str:
         """Return a string in the current language, falling back to zh_CN and then the key.
 
         Missing arguments or formatting errors leave the template unformatted.
         """
-        text = self._ensure_key(key)
+        text = self._current_translations[key]
         if not kwargs:
             return text
         try:

@@ -1,11 +1,13 @@
 import json
+from pathlib import Path
 from string import Formatter
+from typing import LiteralString
 
 import pytest
 
 from app.const import assets
 from app.gui.config.fields import GLOBAL_FIELD_BY_PATH
-from app.i18n import Lang, lang, tr_lazy
+from app.i18n import Lang, lang
 from app.schemas.errors import ValidationErrorCode
 
 
@@ -20,29 +22,85 @@ def _placeholders(template: str) -> set[str]:
     return {field_name for _, field_name, _, _ in Formatter().parse(template) if field_name is not None}
 
 
-def test_lazy_translation_tracks_its_own_language_and_keeps_stable_identity() -> None:
+@pytest.fixture
+def local_lang(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Lang:
+    locales = {
+        "zh_CN": {
+            "label": "Default",
+            "message": "Default: {field}",
+            "fallback": "Fallback",
+            "empty": "Default value",
+            "empty_fallback": "",
+        },
+        "en_US": {"label": "English", "message": "English: {field}", "empty": ""},
+        "lzh": {"label": "Classic"},
+    }
+    for code, translations in locales.items():
+        (tmp_path / f"{code}.json").write_text(json.dumps(translations), encoding="utf-8")
+    monkeypatch.setattr(assets, "locales", tmp_path)
     local = Lang()
-    local.set_language("zh_CN")
-    label = local.lazy_translate("config.fields.browser.label")
-    message = local.lazy_translate("config.validation.unknown_choice", field=label)
-    original = message.resolve()
-    assert original == local.translate("config.validation.unknown_choice", field=local.translate(label.key))
-    messages = {message: original}
-
-    local.set_language("en_US")
-    expected = local.translate("config.validation.unknown_choice", field=local.translate(label.key))
-    assert original != expected
-    assert str(message) == message.resolve() == expected
-    assert messages[local.lazy_translate(message.key, field=local.lazy_translate(label.key))] == original
+    local.set_language(None)
+    return local
 
 
-def test_nested_lazy_text_retains_independent_language() -> None:
-    local = Lang()
-    local.set_language("en_US" if lang.get_language() != "en_US" else "zh_CN")
-    label = local.lazy_translate("config.fields.browser.label")
-    message = tr_lazy("config.validation.unknown_choice", field=label)
-    assert str(label) != lang.translate(label.key)
-    assert f"{message}" == lang.translate(message.key, field=local.translate(label.key))
+def test_lazy_translation_tracks_its_own_language_and_keeps_stable_identity(local_lang: Lang) -> None:
+    label = local_lang.lazy_translate("label")
+    message = local_lang.lazy_translate("message", field=label)
+    assert message.resolve() == "Default: Default"
+    messages = {message: message.resolve()}
+
+    local_lang.set_language("en_US")
+    assert str(message) == message.resolve() == "English: English"
+    equivalent = local_lang.lazy_translate("message", field=local_lang.lazy_translate("label"))
+    assert messages[equivalent] == "Default: Default"
+
+
+def test_nested_lazy_text_retains_independent_language(local_lang: Lang) -> None:
+    inner = Lang()
+    inner.set_language("en_US")
+    message = local_lang.lazy_translate("message", field=inner.lazy_translate("label"))
+    assert str(message) == "Default: English"
+    inner.set_language("lzh")
+    assert str(message) == "Default: Classic"
+    local_lang.set_language("en_US")
+    assert str(message) == "English: Classic"
+
+
+@pytest.mark.parametrize(
+    ("key", "expected"),
+    [
+        ("label", "English"),
+        ("empty", ""),
+        ("fallback", "Fallback"),
+        ("empty_fallback", ""),
+        ("unknown", None),
+    ],
+)
+def test_optional_translation_uses_the_same_fallback_as_visible_text(
+    local_lang: Lang, key: LiteralString, expected: str | None
+) -> None:
+    local_lang.set_language("en_US")
+    assert local_lang.has_translation(key) is (expected is not None)
+    assert local_lang.translate(key) == (expected if expected is not None else key)
+
+
+@pytest.mark.parametrize("content", [None, "{", "[]"])
+def test_unavailable_locale_uses_default_language(local_lang: Lang, tmp_path: Path, content: str | None) -> None:
+    path = tmp_path / "en_US.json"
+    if content is None:
+        path.unlink()
+    else:
+        path.write_text(content, encoding="utf-8")
+    local_lang.set_language("en_US")
+    assert local_lang.translate("label") == "Default"
+
+
+def test_locale_ignores_only_non_string_values(local_lang: Lang, tmp_path: Path) -> None:
+    translations = {"label": "English", "fallback": 42}
+    (tmp_path / "en_US.json").write_text(json.dumps(translations), encoding="utf-8")
+    local_lang.set_language("en_US")
+    assert local_lang.translate("label") == "English"
+    assert local_lang.translate("fallback") == "Fallback"
 
 
 def test_supported_languages_match_config_choices_and_locale_files() -> None:
@@ -78,30 +136,3 @@ def test_validation_errors_have_complete_messages(language: str) -> None:
         assert error.type == code.value
         assert str(error).strip(), code
         assert "{" not in str(error), code
-
-
-@pytest.mark.parametrize(
-    ("english", "chinese", "expected"),
-    [
-        ("English", "Fallback", "English"),
-        ("", "Fallback", "Fallback"),
-        (None, "Fallback", "Fallback"),
-        (None, None, None),
-    ],
-)
-def test_optional_translation_uses_the_same_fallback_as_visible_text(
-    monkeypatch: pytest.MonkeyPatch, english: str | None, chinese: str | None, expected: str | None
-) -> None:
-    key = "config.fields.proxy.help"
-    monkeypatch.setattr(lang, "_current_language", "en_US")
-    monkeypatch.setattr(
-        Lang,
-        "_translations",
-        {
-            "en_US": {key: english} if english is not None else {},
-            "zh_CN": {key: chinese} if chinese is not None else {},
-        },
-    )
-
-    assert lang.has_translation(key) is (expected is not None)
-    assert lang.translate(key) == (expected if expected is not None else key)
