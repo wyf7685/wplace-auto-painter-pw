@@ -16,7 +16,7 @@ from app.gui.config.adapters import PurchaseAdapter
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.persistence import SaveRequest, SaveResult
 from app.gui.config.session import SaveSnapshot
-from app.gui.dialogs import ConfirmDialog
+from app.gui.widgets import ConfirmDialog
 from app.i18n import tr
 from app.schemas import PurchaseMaxChargeConfig
 from tests.config.gui.helpers import fill_valid_user, make_test_image, reload_users, save_users, wait_until

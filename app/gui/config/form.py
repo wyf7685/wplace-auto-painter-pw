@@ -8,8 +8,7 @@ from qfluentwidgets import SimpleCardWidget, SmoothScrollArea, StrongBodyLabel
 from app.i18n import tr
 from app.schemas.fields import FieldKind, FieldPath, RawValue
 
-from .. import colors
-from ..theme import ThemeContext, bind_theme
+from ..theme import ThemeContext, bind_theme, colors
 from .adapters import LABEL_COLUMN_WIDTH, FieldAdapter, PurchaseAdapter
 from .feedback import ErrorLabel, set_control_error
 from .fields import FieldGroup, FieldSpec

@@ -137,7 +137,7 @@ def test_release_notes_dialog_sections_progress_and_dismissal() -> None:
         assert not dialog.section_tabs.isHidden()
         assert dialog.section_count == 3
         assert not dialog._bridge_banner.isHidden()
-        assert "0.4.0" in dialog._bridge_text_label.text()
+        assert "0.4.0" in dialog._bridge_banner.label.text()
 
         dialog.select_section(2)
         assert "优化性能" in dialog.notes_browser.toPlainText()
@@ -158,7 +158,7 @@ def test_release_notes_dialog_sections_progress_and_dismissal() -> None:
         dialog.set_update_progress(40, 100)
         assert not dialog.progress_bar.isHidden()
         assert dialog.progress_bar.value() == 40
-        assert "40%" in dialog._bridge_text_label.text()
+        assert "40%" in dialog._bridge_banner.label.text()
 
         dialog.set_update_state(UpdateSnapshot("ready", "0.3.0", notes, "0.4.0"))
         assert dialog.progress_bar.isHidden()

@@ -11,9 +11,8 @@ from app.const import GLOBAL_CONFIG_FILE, TEMPLATES_DIR, USERS_CONFIG_FILE
 from app.i18n import lang, tr
 from app.schemas.fields import FieldPath, RawValue
 
-from ...dialogs import ConfirmDialog
-from ...retranslation import retranslate_all
 from ...theme import ThemeContext, bind_theme
+from ...widgets import ConfirmDialog, retranslate_all
 from ..feedback import ErrorBanner, RuntimeLockBanner
 from ..fields import GLOBAL_FIELD_GROUPS
 from ..form import ConfigForm
@@ -84,7 +83,7 @@ class ConfigEditorWidget(QWidget):
         root.addWidget(self._runtime_banner)
 
         self._banner = ErrorBanner()
-        self.error_summary = self._banner.summary
+        self.error_summary = self._banner.label
         self.error_button = self._banner.button
         self.error_button.clicked.connect(self._focus_next_issue)
         root.addWidget(self._banner)

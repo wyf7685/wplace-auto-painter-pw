@@ -1,8 +1,8 @@
 import pytest
 from PySide6.QtNetwork import QNetworkProxy
 
-import app.gui.proxy as proxy_module
-from app.gui.proxy import network_proxy
+import app.gui.update.proxy as proxy_module
+from app.gui.update.proxy import network_proxy
 
 _URL = "https://api.example.org/releases"
 

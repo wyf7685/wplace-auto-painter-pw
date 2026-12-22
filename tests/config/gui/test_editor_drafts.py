@@ -10,7 +10,7 @@ from qfluentwidgets import BodyLabel, ComboBox, LineEdit
 from app.config import UsersConfig
 from app.gui.config.adapters import PurchaseAdapter
 from app.gui.config.editor import ConfigEditorWidget
-from app.gui.dialogs import ConfirmDialog
+from app.gui.widgets import ConfirmDialog
 from app.i18n import tr
 from app.schemas.fields import FieldPath
 from tests.config.gui.helpers import fill_valid_user, reload_users, save_users

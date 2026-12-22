@@ -11,10 +11,9 @@ from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QApplication, QWidget
 from qfluentwidgets import BodyLabel, Theme, qconfig, setTheme
 
-from app.gui import colors
 from app.gui.config.feedback import ErrorBanner
 from app.gui.release_notes.browser import StyledMarkdownBrowser
-from app.gui.theme import ThemeContext, bind_theme, set_label_color
+from app.gui.theme import ThemeContext, bind_theme, colors, set_label_color
 from app.i18n import tr_lazy
 
 

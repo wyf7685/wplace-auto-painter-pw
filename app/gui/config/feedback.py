@@ -4,8 +4,6 @@ from PySide6.QtCore import QEvent, QModelIndex, QPersistentModelIndex, QRect, QR
 from PySide6.QtGui import QColor, QEnterEvent, QFont, QFontMetrics, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import (
     QAbstractButton,
-    QFrame,
-    QHBoxLayout,
     QStyle,
     QStyleOptionButton,
     QStyleOptionViewItem,
@@ -16,8 +14,6 @@ from qfluentwidgets import (
     CheckBox,
     ComboBox,
     FluentIcon,
-    IconWidget,
-    InfoBarIcon,
     LineEdit,
     PushButton,
     TextEdit,
@@ -30,8 +26,8 @@ from qfluentwidgets.components.widgets.list_view import ListItemDelegate
 
 from app.i18n import tr
 
-from .. import colors
-from ..theme import ThemeContext, bind_theme, current_theme, set_label_color
+from ..theme import ThemeContext, bind_theme, colors, current_theme, set_label_color
+from ..widgets import NoticeBanner
 
 _MAX_LAYOUT_WIDTH = 16_777_215
 
@@ -95,62 +91,22 @@ class ErrorCheckBox(CheckBox):
             painter.drawRoundedRect(QRectF(rect).adjusted(inset, inset, -inset, -inset), 4.0, 4.0)
 
 
-class ErrorBanner(QFrame):
+class ErrorBanner(NoticeBanner):
     def __init__(self) -> None:
-        super().__init__()
-        self.setObjectName("configErrorBanner")
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(12, 7, 8, 7)
-        layout.setSpacing(10)
-        icon = IconWidget(InfoBarIcon.ERROR, self)
-        icon.setFixedSize(16, 16)
-        self.summary = BodyLabel()
-        set_label_color(self.summary, colors.BANNERS["error"].fg)
-        self.summary.setWordWrap(True)
-        self.summary.setTextFormat(Qt.TextFormat.PlainText)
-        self.button = PushButton()
-        layout.addWidget(icon, alignment=Qt.AlignmentFlag.AlignVCenter)
-        layout.addWidget(self.summary, 1)
-        layout.addWidget(self.button, alignment=Qt.AlignmentFlag.AlignVCenter)
-        bind_theme(self)
+        super().__init__("error")
+        self.row.setContentsMargins(12, 7, 8, 7)
+        self.button = PushButton(self)
+        self.row.addWidget(self.button, alignment=Qt.AlignmentFlag.AlignVCenter)
         self.hide()
 
-    def _apply_theme(self, theme: ThemeContext) -> None:
-        palette = colors.BANNERS["error"]
-        bg = theme.color(palette.bg)
-        border = theme.color(palette.border)
-        self.setStyleSheet(
-            f"QFrame#configErrorBanner {{ background: {bg}; border: 1px solid {border}; border-radius: 8px; }}"
-        )
 
-
-class RuntimeLockBanner(QFrame):
+class RuntimeLockBanner(NoticeBanner):
     """Subtle notice bar shown while active painting locks account mutations."""
 
     def __init__(self) -> None:
-        super().__init__()
-        self.setObjectName("configRuntimeBanner")
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(12, 8, 12, 8)
-        layout.setSpacing(10)
-        icon = IconWidget(InfoBarIcon.WARNING, self)
-        icon.setFixedSize(16, 16)
-        self.label = BodyLabel(self)
+        super().__init__("warning")
         self.retranslate()
-        set_label_color(self.label, colors.BANNERS["warning"].fg)
-        self.label.setWordWrap(True)
-        layout.addWidget(icon, alignment=Qt.AlignmentFlag.AlignVCenter)
-        layout.addWidget(self.label, 1)
-        bind_theme(self)
         self.hide()
-
-    def _apply_theme(self, theme: ThemeContext) -> None:
-        palette = colors.BANNERS["warning"]
-        bg = theme.color(palette.bg)
-        border = theme.color(palette.border)
-        self.setStyleSheet(
-            f"QFrame#configRuntimeBanner {{ background: {bg}; border: 1px solid {border}; border-radius: 8px; }}"
-        )
 
     def retranslate(self) -> None:
         self.label.setText(tr("config.runtime.account_locked"))

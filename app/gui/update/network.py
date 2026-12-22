@@ -9,7 +9,7 @@ from app.const import UPDATER_NAME
 lazy from app.config import GlobalConfig
 lazy from app.update import API_VERSION, MAX_METADATA_BYTES, ReleaseWorkflow, UpdateError, validate_url
 
-lazy from ..proxy import network_proxy
+lazy from .proxy import network_proxy
 
 DOWNLOAD_BUFFER_SIZE = 1024 * 1024
 

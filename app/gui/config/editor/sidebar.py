@@ -1,6 +1,6 @@
 from collections.abc import Mapping, Sequence
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QFrame, QListWidgetItem, QVBoxLayout, QWidget
 from qfluentwidgets import (
@@ -14,8 +14,7 @@ from qfluentwidgets import (
 
 from app.i18n import tr
 
-from ... import colors
-from ...theme import ThemeContext, bind_theme, set_label_color
+from ...theme import ThemeContext, bind_theme, colors, set_label_color
 from ..feedback import GlobalSettingsButton, UserErrorDelegate
 from ..session import UserDraft
 
@@ -95,8 +94,7 @@ class NavigationSidebar(SimpleCardWidget):
         error_counts: Mapping[str | None, int],
     ) -> None:
         self._user_keys = tuple(user.key for user in users)
-        self.users_list.blockSignals(True)
-        try:
+        with QSignalBlocker(self.users_list):
             self.users_list.clear()
             self.global_button.set_error_count(error_counts.get(None, 0))
             self.global_button.set_selected(selected_key is None)
@@ -116,8 +114,6 @@ class NavigationSidebar(SimpleCardWidget):
                         break
             else:
                 self.users_list.setCurrentRow(-1)
-        finally:
-            self.users_list.blockSignals(False)
 
     def set_global_error_count(self, count: int) -> None:
         self.global_button.set_error_count(count)

@@ -13,14 +13,13 @@ lazy from app.log import logger
 
 lazy from .config import SaveResult
 lazy from .configuration_actions import ConfigurationActions, Confirmation
-lazy from .dialogs import UnsavedChangesDialog
 lazy from .logging import LogBridge
-lazy from .retranslation import retranslate_all
 lazy from .runtime import RuntimeState, TaskRuntime
 lazy from .shell import AppTrayIcon, MainWindow
 lazy from .state import GUIState
 lazy from .theme import apply_configured_theme
 lazy from .update import AutoUpdateScheduler, GuiUpdateController, UpdateCoordinator
+lazy from .widgets import UnsavedChangesDialog, retranslate_all
 
 
 class Controller:

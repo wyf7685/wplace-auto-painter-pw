@@ -1,5 +1,5 @@
 from copy import deepcopy
-from typing import ClassVar, LiteralString, cast, override
+from typing import ClassVar, LiteralString, cast, final, override
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFormLayout, QFrame, QHBoxLayout, QVBoxLayout, QWidget
@@ -8,8 +8,6 @@ from qfluentwidgets import (
     CheckBox,
     ComboBox,
     FluentIcon,
-    IconWidget,
-    InfoBarIcon,
     LineEdit,
     MessageBoxBase,
     PushButton,
@@ -20,10 +18,8 @@ from qfluentwidgets import (
 from app.i18n import lang, tr
 from app.schemas.fields import FieldKind, FieldPath, RawValue
 
-from .. import colors
-from ..dialogs import configure_dialog_footer
-from ..retranslation import retranslate_all
-from ..theme import ThemeContext, bind_theme, set_label_color
+from ..theme import ThemeContext, bind_theme, colors
+from ..widgets import NoticeBanner, configure_dialog_footer, retranslate_all
 from .feedback import ErrorCheckBox, ErrorLabel
 from .fields import FieldSpec
 from .help_hint import HelpFieldLabel
@@ -142,21 +138,26 @@ class FieldAdapter(QWidget):
     def focus_target(self, path: FieldPath) -> QWidget:  # noqa: ARG002
         return self.control
 
+    @final
     def set_value(self, value: RawValue) -> None:
+        previous = self._loading
         self._loading = True
         try:
             self._raw = deepcopy(value)
-            if isinstance(self.control, CheckBox):
-                self.control.setChecked(value is True)
-                self._refresh_boolean_warning(self.control)
-            elif isinstance(self.control, ComboBox):
-                self._choice_values = _populate_combo(self.control, self.spec, display_text(value))
-            elif isinstance(self.control, TextEdit):
-                self.control.setPlainText(display_text(value))
-            elif isinstance(self.control, LineEdit):
-                self.control.setText(display_text(value))
+            self._apply_value(self._raw)
         finally:
-            self._loading = False
+            self._loading = previous
+
+    def _apply_value(self, value: RawValue, /) -> None:
+        if isinstance(self.control, CheckBox):
+            self.control.setChecked(value is True)
+            self._refresh_boolean_warning(self.control)
+        elif isinstance(self.control, ComboBox):
+            self._choice_values = _populate_combo(self.control, self.spec, display_text(value))
+        elif isinstance(self.control, TextEdit):
+            self.control.setPlainText(display_text(value))
+        elif isinstance(self.control, LineEdit):
+            self.control.setText(display_text(value))
 
     def publish(self, value: RawValue) -> None:
         if not self._loading:
@@ -256,18 +257,13 @@ class PurchaseAdapter(FieldAdapter):
         return self.mode
 
     @override
-    def set_value(self, value: RawValue) -> None:
-        self._loading = True
-        try:
-            self._raw = deepcopy(value)
-            data = value if isinstance(value, dict) else {}
-            choice = display_text(data.get("type", "none"))
-            self._choice_values = _populate_combo(self.mode, self.spec, choice)
-            self.target.setText(display_text(data.get("target_max", "")))
-            self.retain.setText(display_text(data.get("retain_droplets", "0")))
-            self._sync_visibility(choice)
-        finally:
-            self._loading = False
+    def _apply_value(self, value: RawValue, /) -> None:
+        data = value if isinstance(value, dict) else {}
+        choice = display_text(data.get("type", "none"))
+        self._choice_values = _populate_combo(self.mode, self.spec, choice)
+        self.target.setText(display_text(data.get("target_max", "")))
+        self.retain.setText(display_text(data.get("retain_droplets", "0")))
+        self._sync_visibility(choice)
 
     def _sync_visibility(self, choice: str) -> None:
         for widget in (self.target_label, self.target):
@@ -282,31 +278,6 @@ class PurchaseAdapter(FieldAdapter):
         choice = self._choice_values[index]
         self._sync_visibility(choice)
         self.publish({"type": choice, "target_max": self.target.text(), "retain_droplets": self.retain.text()})
-
-
-class _ColorsReplaceBanner(QFrame):
-    def __init__(self, text: str, parent: QWidget) -> None:
-        super().__init__(parent)
-        self.setObjectName("colorsReplaceBanner")
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(12, 8, 12, 8)
-        layout.setSpacing(10)
-        icon = IconWidget(InfoBarIcon.WARNING, self)
-        icon.setFixedSize(16, 16)
-        self.label = BodyLabel(text, self)
-        set_label_color(self.label, colors.BANNERS["warning"].fg)
-        self.label.setWordWrap(True)
-        layout.addWidget(icon, alignment=Qt.AlignmentFlag.AlignVCenter)
-        layout.addWidget(self.label, 1)
-        bind_theme(self)
-
-    def _apply_theme(self, theme: ThemeContext) -> None:
-        palette = colors.BANNERS["warning"]
-        bg = theme.color(palette.bg)
-        border = theme.color(palette.border)
-        self.setStyleSheet(
-            f"QFrame#colorsReplaceBanner {{ background: {bg}; border: 1px solid {border}; border-radius: 8px; }}"
-        )
 
 
 class ColorsAdapter(FieldAdapter):
@@ -344,8 +315,7 @@ class ColorsAdapter(FieldAdapter):
         )
 
     @override
-    def set_value(self, value: RawValue) -> None:
-        self._raw = deepcopy(value)
+    def _apply_value(self, _value: RawValue, /) -> None:
         self._refresh_summary()
 
     @override
@@ -373,7 +343,9 @@ class ColorsAdapter(FieldAdapter):
         layout.setSpacing(12)
         layout.addWidget(SubtitleLabel(tr(self.spec.label_key), dialog.widget))
         if not isinstance(original, list) or any(item not in self.spec.choices for item in original):
-            layout.addWidget(_ColorsReplaceBanner(tr("config.colors.replace_invalid"), dialog.widget))
+            banner = NoticeBanner("warning", dialog.widget)
+            banner.label.setText(tr("config.colors.replace_invalid"))
+            layout.addWidget(banner)
         layout.addWidget(editor)
         dialog.viewLayout.addLayout(layout)
         dialog.yesButton.setText(tr("area_editor.ok"))

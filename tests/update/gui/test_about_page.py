@@ -122,7 +122,7 @@ def test_retranslate_keeps_download_and_selected_release_section() -> None:
         dialog.retranslate()
         expected = tr("update.intermediate.downloading", version="1.2.3", latest="2.0.0", percent=75)
         assert page.description_label.text() == tr("about.description")
-        assert page.update_card.contentLabel.text() == dialog._bridge_text_label.text() == expected
+        assert page.update_card.contentLabel.text() == dialog._bridge_banner.label.text() == expected
         assert page.update_progress_bar.value() == dialog.progress_bar.value() == 75
         assert dialog.status_label.text() == tr("update.state.downloading", version="1.2.3", percent=75)
         assert not dialog.yesButton.isEnabled()
