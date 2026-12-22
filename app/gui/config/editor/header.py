@@ -1,4 +1,4 @@
-from typing import Literal, LiteralString
+from typing import Literal
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QWidget
@@ -14,6 +14,7 @@ from app.i18n import tr
 from ...theme import ThemeContext, bind_theme, colors
 from ...widgets import StatusPill
 
+type EditorStatus = Literal["saved", "modified", "saving", "saved_invalid", "modified_invalid"]
 type StatusGroup = Literal["saved", "modified", "saving", "invalid"]
 
 _STATUS_PILL_TONES: dict[StatusGroup, colors.SemanticTone] = {
@@ -81,8 +82,8 @@ class EditorHeader(QWidget):
             f"QFrame#configHeaderDivider {{ background-color: {divider_color}; border: none; }}"
         )
 
-    def set_status(self, status: LiteralString, group: StatusGroup) -> None:
-        self.status_label.setText(tr("config.status." + status))
+    def set_status(self, status: EditorStatus, group: StatusGroup) -> None:
+        self.status_label.setText(tr(f"config.status.{status}"))
         self._status_pill.set_tone(_STATUS_PILL_TONES[group])
 
     def set_actions_enabled(self, *, saving: bool, global_locked: bool, users_locked: bool) -> None:

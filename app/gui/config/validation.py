@@ -104,8 +104,9 @@ def _model_message(spec: FieldSpec, path: FieldPath, error_type: str) -> Localiz
         return tr_lazy("config.validation.positive_integer", field=tr_lazy(spec.label_key))
     if spec.kind == FieldKind.PURCHASE and len(path) > len(spec.path):
         label = tr_lazy(spec.text_key("label", path[-1]))
-        key = "nonnegative_integer" if error_type == "greater_than_equal" else "integer_required"
-        return tr_lazy("config.validation." + key, field=label)
+        if error_type == "greater_than_equal":
+            return tr_lazy("config.validation.nonnegative_integer", field=label)
+        return tr_lazy("config.validation.integer_required", field=label)
     return tr_lazy("config.validation.invalid_value", detail=tr_lazy(spec.label_key))
 
 

@@ -322,7 +322,7 @@ class ConfigEditorWidget(QWidget):
         base_status = "saving" if working else "modified" if self.has_unsaved_changes() else "saved"
         field_count = self._issue_tracker.field_error_count()
         if field_count and not working:
-            status = base_status + "_invalid"
+            status = "modified_invalid" if base_status == "modified" else "saved_invalid"
             status_group = "invalid"
         else:
             status = base_status

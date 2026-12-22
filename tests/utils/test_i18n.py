@@ -1,14 +1,20 @@
 import json
 from pathlib import Path
 from string import Formatter
-from typing import LiteralString
+from typing import LiteralString, get_args
 
 import pytest
 
 from app.const import assets
-from app.gui.config.fields import GLOBAL_FIELD_BY_PATH
+from app.gui.config.editor.header import EditorStatus
+from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, USER_FIELD_BY_PATH, FieldGroup
+from app.gui.config.persistence import SECTIONS
+from app.gui.release_notes.parsing import AlertKind
+from app.gui.runtime import RuntimeState
+from app.gui.update import ACTIONABLE_UPDATE_STATES, UPDATE_BUTTON_ACTION_MAP, UpdateState
 from app.i18n import Lang, lang
 from app.schemas.errors import ValidationErrorCode
+from app.schemas.fields import FieldKind
 
 
 def _load_locale(language: str) -> dict[str, str]:
@@ -120,9 +126,54 @@ def test_supported_languages_match_config_choices_and_locale_files() -> None:
             assert _placeholders(value) == _placeholders(base_value), (language, key)
 
 
-@pytest.mark.parametrize("language", lang.supported_languages)
-def test_validation_errors_have_complete_messages(language: str) -> None:
-    translations = _load_locale(language)
+@pytest.fixture(params=lang.supported_languages)
+def translations(request: pytest.FixtureRequest) -> dict[str, str]:
+    return _load_locale(request.param)
+
+
+def test_config_fields_have_complete_messages(translations: dict[str, str]) -> None:
+    for group in FieldGroup:
+        assert f"config.group.{group.value}" in translations
+    for spec in (*GLOBAL_FIELD_BY_PATH.values(), *USER_FIELD_BY_PATH.values()):
+        assert spec.label_key in translations
+        if spec.kind in {FieldKind.ENUM, FieldKind.PURCHASE}:
+            for key in spec.choice_labels:
+                assert key in translations
+
+    purchase = USER_FIELD_BY_PATH[("auto_purchase",)]
+    for name in ("target_max", "retain_droplets"):
+        assert purchase.text_key("label", name) in translations
+
+
+def test_config_editor_has_complete_messages(translations: dict[str, str]) -> None:
+    for status in get_args(EditorStatus.__value__):
+        assert f"config.status.{status}" in translations
+    for section in SECTIONS:
+        assert f"config.reload.{section}" in translations
+        assert f"config.reload.confirm.{section}" in translations
+
+
+def test_runtime_states_have_complete_messages(translations: dict[str, str]) -> None:
+    for state in get_args(RuntimeState.__value__):
+        assert translations[f"runtime.state.{state}"].format(state=state).strip()
+
+
+def test_update_has_complete_messages(translations: dict[str, str]) -> None:
+    states = get_args(UpdateState.__value__)
+    assert set(UPDATE_BUTTON_ACTION_MAP) == set(states)
+    for state in states:
+        template = translations[f"update.state.{state}"]
+        assert template.format(version="1.0", latest="2.0", percent=50).strip()
+        action = UPDATE_BUTTON_ACTION_MAP[state]
+        assert translations[f"update.action.{action}"].format(version="1.0").strip()
+    for state in ACTIONABLE_UPDATE_STATES:
+        template = translations[f"update.intermediate.{state}"]
+        assert template.format(version="1.0", latest="2.0", percent=50).strip()
+    for kind in get_args(AlertKind.__value__):
+        assert f"update.alert.{kind}" in translations
+
+
+def test_validation_errors_have_complete_messages(translations: dict[str, str]) -> None:
     for code in ValidationErrorCode:
         key = f"config.validation.{code.value}"
         template = translations[key]
