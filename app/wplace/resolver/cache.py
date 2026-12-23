@@ -90,7 +90,7 @@ async def save_chunk_etags(etag_file: Path, etags: dict[str, str]) -> None:
     try:
         reject_link(etag_file.parent)
         reject_link(etag_file)
-        await anyio.to_thread.run_sync(write_document, etag_file, etags)
+        await anyio.to_thread.run_sync(write_document, etag_file, dict(sorted(etags.items())))
     except Exception:
         logger.opt(exception=True).warning(
             "Failed to save JS chunk ETag cache; cache_file={!s}; keeping the download outcome unchanged",

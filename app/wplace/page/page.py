@@ -4,12 +4,13 @@ import json
 import math
 import random
 import re
+import time
 from collections.abc import AsyncGenerator, Sequence
 from typing import Self
 lazy import asyncio
 
 lazy import anyio
-lazy from playwright.async_api import ConsoleMessage, ElementHandle, Page, Response
+lazy from playwright.async_api import ConsoleMessage, ElementHandle, Error, Page, Request, Response
 
 lazy from app.browser import pw_timeout_error
 lazy from app.const import assets
@@ -40,6 +41,14 @@ CANVAS_ZOOM = 15
 CANVAS_PX_PER_PIXEL = 8.192
 
 
+def _captcha_provider(url: str) -> str | None:
+    if url.startswith("https://challenges.cloudflare.com/"):
+        return "Turnstile"
+    if re.match(r"https://(?:[a-z0-9-]+\.)*hcaptcha\.com/", url):
+        return "hCaptcha"
+    return None
+
+
 class WplacePage:
     page: Page
 
@@ -48,7 +57,9 @@ class WplacePage:
         self._console_prefix = f"{channel_id} "
         self._bridge_id = f"bridge-{channel_id}"
         self.has_captcha = False
-        self.captcha_resolved = anyio.Event()
+        self.challenge_finished = anyio.Event()
+        self._challenge_started: float | None = None
+        self._unknown_challenge_errors: dict[str, int] = {}
         self._paint_response_tasks: set[asyncio.Task[None]] = set()
         self._paint_error: Exception | None = None
         # Set only after the injected script completes the whole batch.
@@ -68,6 +79,8 @@ class WplacePage:
         async with context.new_page() as page:
             page.on("console", self._on_console_log)
             page.on("response", self._on_response)
+            page.on("requestfailed", self._on_request_failed)
+            page.on("pageerror", self._on_page_error)
             await page.add_init_script(assets.paint_btn(script_data.encode()))
             del script_data
             await page.goto("https://wplace.live/", timeout=60_000, wait_until="domcontentloaded")
@@ -82,11 +95,56 @@ class WplacePage:
                 yield self
             finally:
                 await self.wait_for_paint_responses()
+                self._finish_challenge("page closed")
                 del self.page
+
+    def _start_challenge(self, response: Response, kind: str) -> None:
+        if self._challenge_started is None:
+            self._challenge_started = time.monotonic()
+        self.has_captcha = True
+        ray = response.headers.get("cf-ray", "")
+        if not re.fullmatch(r"[0-9a-fA-F]{16}(?:-[A-Z]{3})?", ray):
+            ray = "unknown"
+        self.log.warning(f"Paint challenge: {kind}, HTTP {response.status}, cf-ray={ray}")
+
+    def _finish_challenge(self, outcome: str) -> None:
+        if self._unknown_challenge_errors:
+            counts = ", ".join(f"{source}={count}" for source, count in self._unknown_challenge_errors.items())
+            self.log.warning(f"Paint challenge code=unknown: {counts}")
+            self._unknown_challenge_errors.clear()
+        if self._challenge_started is not None:
+            elapsed = time.monotonic() - self._challenge_started
+            self._challenge_started = None
+            self.log.debug(f"Paint challenge ended: {outcome}, elapsed={elapsed:.2f}s")
+        self.challenge_finished.set()
+
+    def _on_request_failed(self, request: Request) -> None:
+        if provider := _captcha_provider(request.url):
+            reason = request.failure or ""
+            if not re.fullmatch(r"net::ERR_[A-Z_]{1,60}", reason):
+                reason = "unknown"
+            self.log.warning(f"{provider} resource failed: {reason}")
+
+    def _on_page_error(self, error: Error) -> None:
+        if self._challenge_started is not None:
+            self._log_challenge_error("pageerror", error.message)
+
+    def _log_challenge_error(self, source: str, text: str) -> None:
+        # Browser messages may contain credentials, challenge tokens or full URLs.
+        match = re.search(r"\berror(?: code)?[: ]+([0-9]{6})\b", text, re.IGNORECASE)
+        if match:
+            self.log.warning(f"Paint challenge {source}: code={match[1]}")
+        else:
+            counts = self._unknown_challenge_errors
+            counts[source] = counts.get(source, 0) + 1
 
     def _on_console_log(self, msg: ConsoleMessage) -> None:
         text = msg.text
         if not text.startswith(self._console_prefix):
+            if msg.type in {"warning", "error"}:
+                provider = _captcha_provider(msg.location.get("url", ""))
+                if provider or self._challenge_started is not None:
+                    self._log_challenge_error(f"{provider or 'page'} console {msg.type}", text)
             return
 
         topic, _, message = text.removeprefix(self._console_prefix).partition(" ")
@@ -98,17 +156,18 @@ class WplacePage:
                 self.log.success(f"Paint submit <g>success</>, charges recovered: <g>{escape_tag(message)}</>")
                 self._submit_succeeded = True
                 self.has_captcha = False
-                self.captcha_resolved.set()
+                self._finish_challenge("submit succeeded")
             case "submit-error":
+                if self.has_captcha and message != "Error: Challenge verification not completed":
+                    message = "Submission failed during challenge"
                 self.log.error(f"Paint submit <r>error</>: <r>{escape_tag(message)}</>")
                 if self._paint_error is None:
                     self._record_paint_error(PaintRequestFailed(message))
-                if self.has_captcha:
-                    self.log.warning("Challenge flow ended without a successful paint response")
-                self.captcha_resolved.set()
 
     def _on_response(self, response: Response) -> None:
         if response.url != PAINT_REQUEST_URL or response.request.method != "POST":
+            if response.status >= 400 and (provider := _captcha_provider(response.url)):
+                self.log.warning(f"{provider} resource failed: HTTP {response.status}")
             return
 
         task = asyncio.create_task(self._read_paint_response(response))
@@ -167,16 +226,16 @@ class WplacePage:
             return
 
         if headers.get("cf-mitigated", "").lower() == "challenge" or (isinstance(data, str) and "html" in data.lower()):
-            self.log.warning("Received a Cloudflare challenge during paint submit")
-            self.has_captcha = True
+            kind = "Cloudflare" if headers.get("cf-mitigated", "").lower() == "challenge" else "suspected (HTML)"
+            self._start_challenge(response, kind)
             return
 
         payload: dict[str, object] = data if isinstance(data, dict) else {}
         code = payload.get("error")
         if code == "challenge-required":
             tier = payload.get("tier")
-            self.log.warning(f"Captcha challenge detected during paint submit, tier={tier!r}")
-            self.has_captcha = True
+            level = tier if type(tier) is int and 1 <= tier <= 4 else "unknown"
+            self._start_challenge(response, f"WPlace tier={level}")
             return
         if code == "verification-required":
             self.log.warning("Additional fingerprint verification required during paint submit")
@@ -204,8 +263,7 @@ class WplacePage:
 
     def _record_paint_error(self, error: Exception) -> None:
         self._paint_error = error
-        if not self.captcha_resolved.is_set():
-            self.captcha_resolved.set()
+        self._finish_challenge("submit failed")
 
     async def wait_for_paint_responses(self) -> None:
         while self._paint_response_tasks:

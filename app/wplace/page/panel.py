@@ -89,15 +89,15 @@ class PaintPanel:
             return
 
         await self.check_captcha()
-        self.log.debug("Waiting for submit to complete after captcha resolution...")
+        self.log.debug("Checking submit result after challenge flow ended...")
         detached = await self._await_bridge_detached(
             selector,
             timeout_ms=5_000,
-            timeout_warning="Submit bridge still present after captcha resolution",
+            timeout_warning="Submit bridge still present after challenge flow ended",
         )
         self.wplace_page.ensure_submit_succeeded()
         if detached:
-            self.log.info("Submit completed after captcha resolution")
+            self.log.info("Submit completed after challenge")
 
     async def check_captcha(self) -> None:
         if not self.wplace_page.has_captcha:
@@ -109,5 +109,5 @@ class PaintPanel:
             tr("notification.captcha.body"),
             duration=toast.Duration.Long,
         )
-        self.log.info("Waiting for captcha to be resolved...")
-        await self.wplace_page.captcha_resolved.wait()
+        self.log.info("Waiting for challenge flow to finish...")
+        await self.wplace_page.challenge_finished.wait()
