@@ -8,7 +8,7 @@ on:
       - app/wplace/resolver/**
       - scripts/check_resolver.py
       - scripts/browser/**
-      - scripts/build-browser-scripts.mjs
+      - scripts/build-browser-scripts.mts
       - app/wplace/script_data.py
       - app/const.py
       - package.json

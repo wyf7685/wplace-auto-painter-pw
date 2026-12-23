@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { evaluate } from "./helpers.mjs";
+import { evaluate } from "./helpers.mts";
 
 const verify = evaluate("module_verify");
 const modulePath = "data:text/javascript," + encodeURIComponent(`
@@ -8,8 +8,7 @@ const modulePath = "data:text/javascript," + encodeURIComponent(`
   export function worker() { throw new Error("unexpected call"); }
   export const season = 0, negative = -1, fractional = 1.5, text = "2";
 `);
-/** @param {string} exportName */
-const ref = (exportName) => ({ modulePath, exportName });
+const ref = (exportName: string) => ({ modulePath, exportName });
 const modules = { painter: ref("painter"), worker: ref("worker"), season: ref("season") };
 
 test("verification accepts season zero without invoking site functions", async () => {
@@ -27,7 +26,13 @@ test("verification distinguishes import, export and type failures", async () => 
   });
 });
 
-for (const [role, name] of [["painter", "worker"], ["worker", "painter"], ["season", "fractional"], ["season", "text"]]) {
+const invalidExports: [keyof typeof modules, string][] = [
+  ["painter", "worker"],
+  ["worker", "painter"],
+  ["season", "fractional"],
+  ["season", "text"],
+];
+for (const [role, name] of invalidExports) {
   test(`verification rejects ${name} as ${role}`, async () => {
     const { failures } = await verify({ ...modules, [role]: ref(name) });
     assert.equal(failures.length, 1);

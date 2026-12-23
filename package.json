@@ -2,8 +2,8 @@
   "name": "wplace-auto-painter-pw",
   "private": true,
   "scripts": {
-    "build": "node scripts/build-browser-scripts.mjs",
-    "test": "node --test tests/browser/scripts/*.test.mjs",
+    "build": "node scripts/build-browser-scripts.mts",
+    "test": "node --test tests/browser/scripts/*.test.mts",
     "typecheck": "tsc"
   },
   "devDependencies": {

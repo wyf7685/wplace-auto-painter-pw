@@ -1,14 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { evaluate } from "./helpers.mjs";
+import { evaluate } from "./helpers.mts";
 
 const url = "https://api.example.test/purchase";
 const product = { id: 70, amount: 3 };
 
 test("purchase requests credentials without forcing a content type and returns challenge details", async () => {
   const purchase = evaluate("purchase", {
-    /** @param {string} target @param {RequestInit} options */
-    fetch: async (target, options) => {
+    fetch: async (target: string, options: RequestInit) => {
       assert.equal(target, url);
       assert.equal(options.method, "POST");
       assert.equal(options.credentials, "include");
@@ -27,8 +26,7 @@ test("purchase propagates request timeouts", async () => {
   const error = new DOMException("expired", "TimeoutError");
   const purchase = evaluate("purchase", {
     AbortSignal: { timeout: () => AbortSignal.abort(error) },
-    /** @param {string} _ @param {RequestInit} options */
-    fetch: async (_, { signal }) => {
+    fetch: async (_: string, { signal }: RequestInit) => {
       assert.ok(signal);
       signal.throwIfAborted();
     },

@@ -6,7 +6,7 @@ id = "check-browser-scripts"
 name = "Check browser scripts"
 entry = "uv run poe verify-browser-scripts"
 language = "system"
-files = '^(scripts/browser/(.*\.ts|spec\.json)|scripts/build-browser-scripts\.mjs|tests/browser/scripts/.*\.mjs|package(-lock)?\.json|tsconfig\.json)$'
+files = '^(scripts/browser/(.*\.ts|spec\.json)|scripts/build-browser-scripts\.mts|tests/browser/scripts/.*\.mts|package(-lock)?\.json|tsconfig\.json)$'
 pass_filenames = false
 
 [[repos.hooks]]

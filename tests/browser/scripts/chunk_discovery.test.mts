@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { evaluate } from "./helpers.mjs";
+import { evaluate } from "./helpers.mts";
 
 const location = new URL("https://app.example.test/");
 const root = new URL("/_app/immutable/", location);
 const first = new URL("nodes/a.js", root).href;
 
-/** @param {(url: URL) => Response | Promise<Response>} fetch */
-function discover(fetch) {
+function discover(fetch: (url: URL) => Response | Promise<Response>) {
   const document = {
     querySelectorAll: () => [
       { href: first },
@@ -20,8 +19,7 @@ function discover(fetch) {
 }
 
 test("discovery filters invalid links and visits each cyclic dependency once", async () => {
-  /** @type {string[]} */
-  const visited = [];
+  const visited: string[] = [];
   const result = await discover(async (url) => {
     const path = url.href.slice(root.href.length);
     if (visited.includes(path)) throw new Error("Repeated fetch");

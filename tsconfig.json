@@ -2,11 +2,11 @@
   "compilerOptions": {
     "target": "ES2022",
     "module": "ESNext",
-    "allowJs": true,
-    "checkJs": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
     "types": ["node"],
     "strict": true,
     "noEmit": true
   },
-  "include": ["scripts/browser/*.ts", "scripts/*.mjs", "tests/browser/scripts/*.mjs"]
+  "include": ["scripts/browser/*.ts", "scripts/*.mts", "tests/browser/scripts/*.mts"]
 }

@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { script } from "./helpers.mjs";
+import { script } from "./helpers.mts";
 
 function storage() {
-  /** @type {Map<string, string>} */
-  const values = new Map();
+  const values = new Map<string, string>();
   return { values, setItem: values.set.bind(values) };
 }
 
@@ -27,12 +26,10 @@ test("only the main frame initializes location and both patch markers", () => {
   const source = script("paint_btn").replace("{{script_data}}", btoa(JSON.stringify(data)));
   const init = new Function("window", "document", "localStorage", "console", source);
   const local = storage();
-  /** @type {string[]} */
-  const messages = [];
+  const messages: string[] = [];
   const output = { log: messages.push.bind(messages) };
   const document = new EventTarget();
-  const main = {};
-  main.top = main;
+  const main = { get top() { return this; } };
   init({ top: main }, document, local, output);
   assert.equal(local.values.size, 0);
   init(main, document, local, output);

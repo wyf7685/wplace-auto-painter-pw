@@ -1,0 +1,21 @@
+import { readFileSync } from "node:fs";
+
+type Entries = {
+  chunk_discovery: typeof import("../../../scripts/browser/chunk_discovery").default;
+  module_verify: typeof import("../../../scripts/browser/module_verify").default;
+  purchase: typeof import("../../../scripts/browser/purchase").default;
+};
+
+export function script(name: keyof Entries | "page_init" | "paint_btn") {
+  const url = new URL(`../../../app/assets/js/${name}.js`, import.meta.url);
+  return readFileSync(url, "utf8");
+}
+
+// Supply browser globals per invocation without mutating the Node environment.
+export function evaluate<K extends keyof Entries>(
+  name: K,
+  globals: Record<string, unknown> = {},
+): Entries[K] {
+  const load = new Function(...Object.keys(globals), `return (${script(name)});`);
+  return load(...Object.values(globals));
+}

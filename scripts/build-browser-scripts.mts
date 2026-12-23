@@ -1,13 +1,12 @@
 import { mkdir, readdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { build } from "esbuild";
+import { build, type BuildOptions, type OutputFile } from "esbuild";
 
 const source = join(import.meta.dirname, "browser");
 const outdir = join(import.meta.dirname, "../app/assets/js");
-/** @type {unknown} */
-const spec = JSON.parse(await readFile(join(source, "spec.json"), "utf8"));
-/** @type {Record<string, Pick<import("esbuild").BuildOptions, "globalName" | "banner" | "footer">>} */
-const modes = {
+const spec: unknown = JSON.parse(await readFile(join(source, "spec.json"), "utf8"));
+type ModeOptions = Pick<BuildOptions, "globalName" | "banner" | "footer">;
+const modes: Record<string, ModeOptions> = {
   init: {},
   // Playwright evaluates a callable expression, not a self-executing script.
   evaluate: {
@@ -20,9 +19,8 @@ const modes = {
 if (!spec || typeof spec !== "object" || Array.isArray(spec)) {
   throw new Error("Browser spec must be an object");
 }
-/** @type {Map<string, string[]>} */
-const groups = new Map();
-const expected = new Set();
+const groups = new Map<string, string[]>();
+const expected = new Set<string>();
 for (const [mode, names] of Object.entries(spec)) {
   if (!Object.hasOwn(modes, mode) || !Array.isArray(names)) {
     throw new Error(`Invalid browser script group: ${mode}`);
@@ -41,8 +39,7 @@ for (const [mode, names] of Object.entries(spec)) {
 if (!expected.size) throw new Error("Browser spec has no entries");
 
 // Compile every group before replacing any previously usable output.
-/** @type {import("esbuild").OutputFile[]} */
-const outputs = [];
+const outputs: OutputFile[] = [];
 for (const [mode, names] of groups) {
   if (!names.length) continue;
   const result = await build({
