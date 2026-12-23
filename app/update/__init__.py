@@ -1,11 +1,5 @@
-lazy from .model import (
-    MigrationPendingError,
-    PreparedUpdate,
-    UpdateError,
-    UpdateInfo,
-    UpdatePathError,
-    UpdateProtocolError,
-)
+lazy from .errors import IncrementalError, IncrementalErrorCode, UpdateError, UpdateErrorCode
+lazy from .model import PreparedUpdate, UpdateInfo
 lazy from .release import (
     API_VERSION,
     MAX_METADATA_BYTES,
@@ -19,13 +13,13 @@ lazy from .service import UpdateService
 __all__ = [
     "API_VERSION",
     "MAX_METADATA_BYTES",
-    "MigrationPendingError",
+    "IncrementalError",
+    "IncrementalErrorCode",
     "PreparedUpdate",
     "ReleaseWorkflow",
     "UpdateError",
+    "UpdateErrorCode",
     "UpdateInfo",
-    "UpdatePathError",
-    "UpdateProtocolError",
     "UpdateService",
     "check_release",
     "release_notes",

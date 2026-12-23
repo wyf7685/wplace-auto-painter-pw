@@ -10,7 +10,14 @@ from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequ
 
 from app.const import UPDATER_NAME
 lazy from app.config import GlobalConfig
-lazy from app.update import API_VERSION, MAX_METADATA_BYTES, ReleaseWorkflow, UpdateError, validate_url
+lazy from app.update import (
+    API_VERSION,
+    MAX_METADATA_BYTES,
+    IncrementalErrorCode,
+    ReleaseWorkflow,
+    UpdateErrorCode,
+    validate_url,
+)
 
 lazy from .proxy import network_proxy
 
@@ -62,7 +69,7 @@ class _Transfer(QObject):
     def _get(self, url: str) -> None:
         target = QUrl(validate_url(url))
         if not target.isValid():
-            raise UpdateError("Invalid update URL")
+            raise UpdateErrorCode.INVALID_URL.error()
         validate_url(target.toString())
         self.manager.setProxy(network_proxy(url, self._proxy))
         request = QNetworkRequest(target)
@@ -82,6 +89,9 @@ class _Transfer(QObject):
 
     def _validate_response(self, reply: QNetworkReply) -> None:
         del reply
+
+    def _unexpected_status(self, status: int) -> Exception:
+        return UpdateErrorCode.HTTP_STATUS.error(status=status)
 
     def _release(self) -> None:
         reply, self.reply = self.reply, None
@@ -103,19 +113,23 @@ class _Transfer(QObject):
             status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
             error = reply.error()
             if error != QNetworkReply.NetworkError.NoError:
-                detail = error.name if status is None else f"{error.name} (HTTP {status})"
-                raise UpdateError(f"Update request failed: {detail}")
+                if status is not None and not (200 <= int(status) < 300):
+                    raise UpdateErrorCode.HTTP_STATUS.error(status=int(status))
+                raise UpdateErrorCode.NETWORK_FAILED.error()
             if status in _REDIRECT_STATUSES:
                 location = reply.attribute(QNetworkRequest.Attribute.RedirectionTargetAttribute)
                 if not isinstance(location, QUrl) or location.isEmpty() or self._redirects >= 10:
-                    raise UpdateError("Invalid or excessive update redirect")
+                    raise UpdateErrorCode.INVALID_URL.error()
                 url = reply.url().resolved(location).toString()
                 self._redirects += 1
                 self._release()
                 self._get(url)
                 return
-            if status != self.expected_status:
-                raise UpdateError(f"Unexpected update HTTP status: {status}")
+            if status is None:
+                raise UpdateErrorCode.NETWORK_FAILED.error()
+            code = int(status)
+            if code != self.expected_status:
+                raise self._unexpected_status(code)
             if not self._validated:
                 self._validate_response(reply)
                 self._validated = True
@@ -152,7 +166,7 @@ class Metadata(_Transfer):
     def _consume(self, reply: QNetworkReply) -> None:
         while reply.bytesAvailable():
             if len(self._data) + reply.bytesAvailable() > MAX_METADATA_BYTES:
-                raise UpdateError("Update metadata response exceeded maximum allowed size")
+                raise UpdateErrorCode.INVALID_MANIFEST.error()
             # PySide exposes QByteArray's buffer protocol only in the native binding.
             self._data.extend(memoryview(cast("Buffer", reply.readAll())))
         if not reply.isFinished():
@@ -219,7 +233,7 @@ class Download(_Transfer):
             self._waiting = False
             size = reply.read(self._buffer, len(self._buffer))
             if size <= 0:
-                raise UpdateError("Failed to read available update data")
+                raise UpdateErrorCode.NETWORK_FAILED.error()
             self._sizes.put(size)
         elif reply.isFinished():
             self._closed = True
@@ -270,7 +284,7 @@ class RangeDownload(_Transfer):
     def chunks(self, url: str, offset: int, length: int, total: int) -> Iterator[memoryview]:
         """Stream one exact byte range, borrowing each chunk until the worker requests the next read."""
         if offset < 0 or length <= 0 or total <= 0 or offset + length > total:
-            raise UpdateError("Invalid update range request")
+            raise IncrementalErrorCode.RANGE_INVALID.error()
         request = _RangeRequest(url, offset, length, total, SimpleQueue())
         with self._lock:
             if self._closed:
@@ -309,7 +323,7 @@ class RangeDownload(_Transfer):
             previous = self._request
             self._release()
             if previous is not None:
-                previous.queue.put(UpdateError("Update range request was superseded"))
+                previous.queue.put(IncrementalErrorCode.RANGE_INVALID.error())
             self._redirects = 0
             self._request = request
             self._waiting = True
@@ -332,7 +346,7 @@ class RangeDownload(_Transfer):
     def _prepare_request(self, request: QNetworkRequest) -> None:
         active = self._request
         if active is None:
-            raise UpdateError("Update range request is unavailable")
+            raise IncrementalErrorCode.RANGE_INVALID.error()
         end = active.offset + active.length - 1
         request.setRawHeader(b"Range", f"bytes={active.offset}-{end}".encode("ascii"))
 
@@ -340,17 +354,17 @@ class RangeDownload(_Transfer):
     def _validate_response(self, reply: QNetworkReply) -> None:
         active = self._request
         if active is None:
-            raise UpdateError("Update range request is unavailable")
+            raise IncrementalErrorCode.RANGE_INVALID.error()
         parsed = _parse_content_range(bytes(reply.rawHeader("Content-Range").data()))
         if parsed != (active.offset, active.offset + active.length - 1, active.total):
-            raise UpdateError("Update Content-Range does not match the requested range")
+            raise IncrementalErrorCode.RANGE_INVALID.error()
         content_length = bytes(reply.rawHeader("Content-Length").data())
         try:
             declared = int(content_length.decode("ascii").strip())
         except UnicodeDecodeError, ValueError:
-            raise UpdateError("Update range Content-Length is invalid") from None
+            raise IncrementalErrorCode.RANGE_INVALID.error() from None
         if declared != active.length:
-            raise UpdateError("Update range Content-Length does not match the requested length")
+            raise IncrementalErrorCode.RANGE_INVALID.error()
 
     @override
     def _consume(self, reply: QNetworkReply) -> None:
@@ -363,20 +377,26 @@ class RangeDownload(_Transfer):
             remaining = request.length - request.received
             available = reply.bytesAvailable()
             if remaining <= 0 or available > remaining:
-                raise UpdateError("Update range response exceeded the requested length")
+                raise IncrementalErrorCode.RANGE_INVALID.error()
             self._waiting = False
             size = reply.read(self._buffer, min(len(self._buffer), remaining))
             if size <= 0:
-                raise UpdateError("Failed to read available update data")
+                raise IncrementalErrorCode.RANGE_INVALID.error()
             request.received += size
             request.queue.put(size)
         elif reply.isFinished():
             if request.received != request.length:
-                raise UpdateError("Update range response ended before the requested length")
+                raise IncrementalErrorCode.RANGE_INVALID.error()
             self._waiting = False
             self._request = None
             self._release()
             request.queue.put(None)
+
+    @override
+    def _unexpected_status(self, status: int) -> Exception:
+        if status == 200:
+            return IncrementalErrorCode.RANGE_UNSUPPORTED.error()
+        return super()._unexpected_status(status)
 
     @override
     def _fail(self, error: Exception) -> None:

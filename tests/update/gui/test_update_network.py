@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QApplication
 
 from app.config import GlobalConfig
 from app.gui.update import network
-from app.update.model import UpdateError
+from app.update import IncrementalError, IncrementalErrorCode, UpdateError, UpdateErrorCode
 from app.update.release import validate_url
 
 _PAYLOAD = bytes(range(251)) * 521 + b"tail"
@@ -196,19 +196,24 @@ def server(
 
 
 @pytest.mark.parametrize(
-    ("path", "error"),
+    ("path", "code", "context"),
     [
-        ("redirect", None),
-        ("blocked", "Invalid or untrusted update URL"),
-        ("loop", "Invalid or excessive update redirect"),
-        ("missing", "404"),
-        ("oversized", "exceeded maximum allowed size"),
-        ("truncated", "RemoteHostClosedError (HTTP 200)"),
-        ("reply-206", "Unexpected update HTTP status: 206"),
+        ("redirect", None, None),
+        ("blocked", UpdateErrorCode.INVALID_URL, {}),
+        ("loop", UpdateErrorCode.INVALID_URL, {}),
+        ("missing", UpdateErrorCode.HTTP_STATUS, {"status": 404}),
+        ("oversized", UpdateErrorCode.INVALID_MANIFEST, {}),
+        ("truncated", UpdateErrorCode.NETWORK_FAILED, {}),
+        ("reply-206", UpdateErrorCode.HTTP_STATUS, {"status": 206}),
     ],
 )
 def test_metadata(
-    server: str, request_paths: list[str], monkeypatch: pytest.MonkeyPatch, path: str, error: str | None
+    server: str,
+    request_paths: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    code: UpdateErrorCode | None,
+    context: dict[str, int] | None,
 ) -> None:
     app = QApplication.instance() or QApplication([])
     manager = network.create_manager(app)
@@ -238,11 +243,12 @@ def test_metadata(
     timer.stop()
     manager.deleteLater()
     assert len(results) == 1
-    if error is None:
+    if code is None:
         assert results == [b"payloadpayload"]
     else:
         assert isinstance(results[0], UpdateError)
-        assert error in str(results[0])
+        assert results[0].code is code
+        assert results[0].context == context
     if path == "blocked":
         assert request_paths == ["/blocked"]
     elif path == "loop":
@@ -383,24 +389,25 @@ def test_range_download_matches_content_range_and_preserves_range_across_redirec
 
 
 @pytest.mark.parametrize(
-    ("path", "error"),
+    ("path", "code"),
     [
-        ("/range-200?signature=private-token", "Unexpected update HTTP status: 200"),
-        ("/range-bad-start", "Content-Range"),
-        ("/range-bad-total", "Content-Range"),
-        ("/range-bad-length", "Content-Length"),
-        ("/range-missing-length", "Content-Length"),
+        ("/range-200?signature=private-token", IncrementalErrorCode.RANGE_UNSUPPORTED),
+        ("/range-bad-start", IncrementalErrorCode.RANGE_INVALID),
+        ("/range-bad-total", IncrementalErrorCode.RANGE_INVALID),
+        ("/range-bad-length", IncrementalErrorCode.RANGE_INVALID),
+        ("/range-missing-length", IncrementalErrorCode.RANGE_INVALID),
     ],
 )
-def test_range_download_rejects_wrong_status_or_identity(server: str, path: str, error: str) -> None:
+def test_range_download_rejects_wrong_status_or_identity(server: str, path: str, code: IncrementalErrorCode) -> None:
     app = QApplication.instance() or QApplication([])
     manager = network.create_manager(app)
     job = network.RangeDownload(manager)
     try:
         data, failure, _, _ = _collect_range(job, f"{server}{path}", 10, 100, len(_PAYLOAD))
         assert data == b""
-        assert isinstance(failure, UpdateError)
-        assert error in str(failure)
+        assert isinstance(failure, IncrementalError)
+        assert not isinstance(failure, UpdateError)
+        assert failure.code is code
         assert "private-token" not in str(failure)
         assert "signature" not in str(failure)
     finally:
@@ -408,16 +415,8 @@ def test_range_download_rejects_wrong_status_or_identity(server: str, path: str,
         manager.deleteLater()
 
 
-@pytest.mark.parametrize(
-    ("path", "error"),
-    [
-        ("/range-blocked?signature=private-token", "Invalid or untrusted update URL"),
-        ("/range-loop", "Invalid or excessive update redirect"),
-    ],
-)
-def test_range_download_rejects_untrusted_or_looping_redirect(
-    server: str, request_paths: list[str], path: str, error: str
-) -> None:
+@pytest.mark.parametrize("path", ["/range-blocked?signature=private-token", "/range-loop"])
+def test_range_download_rejects_untrusted_or_looping_redirect(server: str, request_paths: list[str], path: str) -> None:
     app = QApplication.instance() or QApplication([])
     manager = network.create_manager(app)
     job = network.RangeDownload(manager)
@@ -425,7 +424,8 @@ def test_range_download_rejects_untrusted_or_looping_redirect(
         data, failure, _, _ = _collect_range(job, f"{server}{path}", 0, 50, len(_PAYLOAD))
         assert data == b""
         assert isinstance(failure, UpdateError)
-        assert error in str(failure)
+        assert failure.code is UpdateErrorCode.INVALID_URL
+        assert failure.context == {}
         assert "private-token" not in str(failure)
         if path == "/range-loop":
             assert request_paths == ["/range-loop"] * 11
@@ -470,7 +470,8 @@ def test_range_download_partial_failure_after_chunks(server: str, partial_gate: 
     assert bytes(data) == _PAYLOAD[offset : offset + 5]
     assert len(errors) == 1
     assert isinstance(errors[0], UpdateError)
-    assert "Update request failed" in str(errors[0])
+    assert errors[0].code is UpdateErrorCode.NETWORK_FAILED
+    assert errors[0].context == {}
 
 
 def test_range_download_retry_after_failure_and_no_signed_url_leak(server: str) -> None:
@@ -480,7 +481,8 @@ def test_range_download_retry_after_failure_and_no_signed_url_leak(server: str) 
     try:
         data, failure, _, _ = _collect_range(job, f"{server}/range-200?signature=secret-token", 0, 50, len(_PAYLOAD))
         assert data == b""
-        assert isinstance(failure, UpdateError)
+        assert isinstance(failure, IncrementalError)
+        assert failure.code is IncrementalErrorCode.RANGE_UNSUPPORTED
         assert "secret-token" not in str(failure)
         assert "signature" not in str(failure)
         data, failure, _, _ = _collect_range(job, f"{server}/ranged", 10, 50, len(_PAYLOAD))
@@ -500,8 +502,9 @@ def test_range_download_rejects_invalid_request(offset: int, length: int, total:
     manager = network.create_manager(app)
     job = network.RangeDownload(manager)
     try:
-        with pytest.raises(UpdateError, match="Invalid update range request"):
+        with pytest.raises(IncrementalError) as raised:
             list(job.chunks("https://example.com/data", offset, length, total))
+        assert raised.value.code is IncrementalErrorCode.RANGE_INVALID
     finally:
         job.cancel()
         manager.deleteLater()
@@ -577,4 +580,5 @@ def test_full_download_rejects_206(server: str) -> None:
     assert received == bytearray()
     assert len(errors) == 1
     assert isinstance(errors[0], UpdateError)
-    assert "Unexpected update HTTP status: 206" in str(errors[0])
+    assert errors[0].code is UpdateErrorCode.HTTP_STATUS
+    assert errors[0].context == {"status": 206}

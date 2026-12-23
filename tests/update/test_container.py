@@ -1,11 +1,13 @@
 import gzip
 import hashlib
+import json
 
 import pytest
 
 from app.update import container
 from app.update.container import FileEntry, PlatformIndex, Segment, UpdateDataIndex, decode_index, encode_index
-from app.update.model import DigestSpec, UpdateDataSpec, UpdateError, UpdateManifest
+from app.update.errors import IncrementalError, IncrementalErrorCode
+from app.update.model import DigestSpec, UpdateDataSpec, UpdateManifest
 
 COMMIT = "a" * 40
 DIGEST = "b" * 64
@@ -84,12 +86,15 @@ def test_index_only_release_is_bound_to_exact_release_and_asset_size() -> None:
     header = encode_index(index)
     manifest = _manifest(header)
     assert decode_index(header, manifest) == index
-    with pytest.raises(UpdateError, match="checksum"):
+    with pytest.raises(IncrementalError) as checksum:
         decode_index(bytes([header[0] ^ 1]) + header[1:], manifest)
-    with pytest.raises(UpdateError, match="length"):
+    assert checksum.value.code is IncrementalErrorCode.INDEX_CHECKSUM_MISMATCH
+    with pytest.raises(IncrementalError) as length:
         decode_index(header, _manifest(header, 1))
-    with pytest.raises(UpdateError, match="match release"):
+    assert length.value.code is IncrementalErrorCode.INDEX_LENGTH_MISMATCH
+    with pytest.raises(IncrementalError) as release:
         decode_index(header, manifest.model_copy(update={"commit": "c" * 40}))
+    assert release.value.code is IncrementalErrorCode.INDEX_RELEASE_MISMATCH
 
 
 @pytest.mark.parametrize("case", ["truncated", "trailing", "overflow", "corrupt"])
@@ -103,5 +108,31 @@ def test_reject_invalid_gzip_stream_even_with_matching_digest(monkeypatch: pytes
         compressed += gzip.compress(b"")
     else:
         compressed = b"invalid"
-    with pytest.raises(UpdateError, match="Invalid update index"):
+    with pytest.raises(IncrementalError) as error:
         decode_index(compressed, _manifest(compressed))
+    assert error.value.code is IncrementalErrorCode.INDEX_INVALID
+
+
+def test_invalid_index_json_does_not_leak_untrusted_input() -> None:
+    marker = "untrusted-index-content"
+    raw = json.dumps(
+        {
+            "format": 1,
+            "version": "0.4.1",
+            "commit": COMMIT,
+            "platforms": {
+                "linux-x86_64": {
+                    "files": [{"path": f"../{marker}", "size": 0, "sha256": DIGEST}],
+                    "segments": [],
+                    "baselines": [],
+                }
+            },
+        }
+    ).encode()
+    compressed = gzip.compress(raw)
+    with pytest.raises(IncrementalError) as error:
+        decode_index(compressed, _manifest(compressed))
+    assert error.value.code is IncrementalErrorCode.INDEX_INVALID
+    assert marker not in str(error.value)
+    assert error.value.__cause__ is None
+    assert error.value.__context__ is None

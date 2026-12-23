@@ -8,7 +8,7 @@ lazy from qfluentwidgets import FluentIcon, InfoBar, InfoBarPosition, PushButton
 lazy from app.i18n import tr
 
 lazy from ..release_notes import extract_release_summary
-lazy from .model import UpdateSnapshot, is_intermediate
+lazy from .model import UpdateErrorDetail, UpdateSnapshot, is_intermediate
 
 
 class NotificationView(Protocol):
@@ -34,6 +34,8 @@ class UpdateNotifications:
         self._requeued_version: str | None = None
         self._pending_version: str | None = None
         self._notified_version: str | None = None
+        self._error_detail: UpdateErrorDetail | None = None
+        self._error_bar: InfoBar | None = None
         self.banner: InfoBar | None = None
         self.view_button: PushButton | None = None
 
@@ -44,6 +46,7 @@ class UpdateNotifications:
     def close(self) -> None:
         self._pending_version = None
         self._close_banner()
+        self._close_error()
 
     def mark_viewed(self, version: str) -> None:
         self._notified_version = version
@@ -124,8 +127,9 @@ class UpdateNotifications:
 
         bar.closedSignal.connect(clear_ref)
 
-    def show_error(self, detail: str) -> None:
-        InfoBar.error(
+    def show_error(self, detail: UpdateErrorDetail) -> None:
+        self._error_detail = detail
+        bar = InfoBar.error(
             tr("update.error.title"),
             tr("update.error.content", detail=detail),
             orient=Qt.Orientation.Horizontal,
@@ -133,3 +137,22 @@ class UpdateNotifications:
             duration=10000,
             parent=self._view.window(),
         )
+        self._error_bar = bar
+        bar.closedSignal.connect(lambda: self._clear_error(bar))
+
+    def _clear_error(self, bar: InfoBar) -> None:
+        if self._error_bar is bar:
+            self._error_bar = None
+            self._error_detail = None
+
+    def _close_error(self) -> None:
+        bar, self._error_bar, self._error_detail = self._error_bar, None, None
+        if bar is not None:
+            bar.close()
+
+    def retranslate(self) -> None:
+        bar = self._error_bar
+        detail = self._error_detail
+        if bar is not None and detail is not None:
+            bar.titleLabel.setText(tr("update.error.title"))
+            bar.contentLabel.setText(tr("update.error.content", detail=detail))

@@ -28,6 +28,7 @@ from app.gui.shell import AboutPage
 from app.gui.update.controller import GuiUpdateController
 from app.gui.update.model import DownloadProgress, UpdateSnapshot
 from app.i18n import lang, tr
+from app.update import UpdateError
 from app.update.container import PlatformIndex, UpdateDataIndex
 from app.update.model import (
     DigestSpec,
@@ -35,7 +36,6 @@ from app.update.model import (
     PreparedUpdate,
     ReleaseAssetSpec,
     UpdateDataSpec,
-    UpdateError,
     UpdateInfo,
     UpdateManifest,
     current_platform_key,
@@ -414,7 +414,7 @@ def test_failed_partial_range_falls_back_to_idle_full_download(
     monkeypatch.setattr(UpdateService, "prepare", prepare)
     updater = GuiUpdateController()
     events: list[DownloadProgress] = []
-    errors: list[str] = []
+    errors: list[object] = []
     updater.progress_changed.connect(events.append)
     updater.error_occurred.connect(errors.append)
     try:
@@ -476,7 +476,7 @@ def test_controller_retries_failed_range_with_fresh_transfer_and_redacted_error(
     monkeypatch.setattr(UpdateService, "prepare", prepare)
     updater = GuiUpdateController()
     events: list[DownloadProgress] = []
-    errors: list[str] = []
+    errors: list[object] = []
     updater.progress_changed.connect(events.append)
     updater.error_occurred.connect(errors.append)
     try:
@@ -485,9 +485,10 @@ def test_controller_retries_failed_range_with_fresh_transfer_and_redacted_error(
         _finish_download(updater)
         assert updater.state == "error"
         assert len(errors) == 1
-        assert "Unexpected update HTTP status: 200" in errors[0]
-        assert "secret-token" not in errors[0]
-        assert "signature" not in errors[0]
+        message = str(errors[0])
+        assert message == tr("update.error.unexpected")
+        assert "secret-token" not in message
+        assert "signature" not in message
         updater._info = retried.info
         updater.download()
         _finish_download(updater)
@@ -550,7 +551,7 @@ def test_abandoned_partial_range_releases_reply_and_full_fallback_succeeds(
 
     monkeypatch.setattr(UpdateService, "prepare", prepare)
     updater = GuiUpdateController()
-    errors: list[str] = []
+    errors: list[object] = []
     updater.error_occurred.connect(errors.append)
     try:
         updater._info = info
@@ -605,7 +606,7 @@ def test_closing_during_running_range_stops_without_fallback(
 
     monkeypatch.setattr(UpdateService, "prepare", prepare)
     updater = GuiUpdateController()
-    errors: list[str] = []
+    errors: list[object] = []
     updater.error_occurred.connect(errors.append)
     try:
         updater._info = info

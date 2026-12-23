@@ -22,7 +22,8 @@ from app.gui.update.model import DownloadProgress, UpdateSnapshot
 from app.gui.update.network import Metadata
 from app.gui.update.scheduler import AutoUpdateScheduler
 from app.i18n import lang, tr
-from app.update.model import MigrationPendingError, ReleaseAssetSpec, UpdateInfo, UpdateManifest
+from app.update import UpdateErrorCode
+from app.update.model import ReleaseAssetSpec, UpdateInfo, UpdateManifest
 
 
 def _wait_dialog_finished(dialog: ReleaseNotesDialog) -> None:
@@ -390,11 +391,13 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
         assert updater._notes is not None
         updater._notes._fail(RuntimeError("network offline"))
         app.processEvents()
-        assert "network offline" in dialog.notes_browser.toPlainText()
+        failed = tr("update.release_notes.load_failed", detail=tr("update.error.unexpected"))
+        assert dialog.notes_browser.toPlainText() == failed
+        assert "network offline" not in failed
 
         previous = lang.get_language()
         try:
-            updater._finish_notes("0.3.1", MigrationPendingError("internal migration detail"))
+            updater._finish_notes("0.3.1", UpdateErrorCode.MIGRATION_PENDING.error())
             lang.set_language("en_US" if previous != "en_US" else "zh_CN")
             dialog.retranslate()
             assert dialog.notes_browser.toPlainText() == tr(
@@ -499,5 +502,41 @@ def test_failed_dialog_open_keeps_first_boot_pending(monkeypatch: pytest.MonkeyP
         assert saved.count("1.0.0") == 1
         assert not state.cached_release_notes.pending_first_boot
     finally:
+        controller.close()
+        app.processEvents()
+
+
+def test_update_error_notification_localizes_and_retranslates(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    _patch_controller_env(monkeypatch, tmp_path, version="0.3.1", check_update=False)
+    updater = GuiUpdateController()
+    controller = Controller(
+        gui_state=GUIState(),
+        icon=QIcon(),
+        bridge=LogBridge(),
+        runtime=TaskRuntime(),
+        updater=updater,
+        scheduler=AutoUpdateScheduler(updater),
+        tray_available=False,
+        on_exit=lambda _src: None,
+    )
+    previous = lang.get_language()
+    try:
+        controller.start()
+        controller.window.config_editor.finish_pending_operations()
+        app.processEvents()
+        lang.set_language("zh_CN")
+        updater.error_occurred.emit(update_module._error_detail(UpdateErrorCode.HTTP_STATUS.error(status=503)))
+        app.processEvents()
+        bar = controller.updates.notifications._error_bar
+        assert bar is not None
+        assert bar.titleLabel.text() == tr("update.error.title")
+        assert bar.contentLabel.text() == tr("update.error.content", detail=tr("update.error.http_status", status=503))
+        controller._sync_language("en_US")
+        assert lang.get_language() == "en_US"
+        assert bar.titleLabel.text() == tr("update.error.title")
+        assert bar.contentLabel.text() == tr("update.error.content", detail=tr("update.error.http_status", status=503))
+    finally:
+        lang.set_language(previous)
         controller.close()
         app.processEvents()

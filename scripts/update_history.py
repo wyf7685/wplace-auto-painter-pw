@@ -11,7 +11,8 @@ from urllib.parse import quote
 
 from app.const import APP_NAME, REPOSITORY_NAME, REPOSITORY_OWNER
 from app.update.container import UpdateDataIndex, decode_index
-from app.update.model import UpdateDataSpec, UpdateError, UpdateManifest
+from app.update.errors import UpdateError
+from app.update.model import UpdateDataSpec, UpdateManifest
 from app.update.release import validate_url
 
 RANGE_TIMEOUT_SECONDS = 60

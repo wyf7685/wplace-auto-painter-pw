@@ -13,13 +13,14 @@ import pytest
 
 import app.update.service as service
 from app.const import APP_NAME
+from app.log import logger
 from app.update.container import Baseline, FileEntry, PlatformIndex, Segment, UpdateDataIndex, encode_index
+from app.update.errors import IncrementalErrorCode, UpdateError, UpdateErrorCode
 from app.update.model import (
     DigestSpec,
     PackageManifest,
     ReleaseAssetSpec,
     UpdateDataSpec,
-    UpdateError,
     UpdateInfo,
     UpdateManifest,
     current_platform_key,
@@ -506,7 +507,7 @@ def test_prepare_incremental_falls_back_for_unsupported_or_bad_index(
     else:
         range_server = FakeRange(
             scenario,
-            error=lambda _url, offset, _length, _total: UpdateError("range failed") if offset == 0 else None,
+            error=lambda _url, offset, _length, _total: UpdateErrorCode.NETWORK_FAILED.error() if offset == 0 else None,
         )
     chunks = LazyChunks(scenario.full_archive)
     events: list[tuple[int, int]] = []
@@ -775,8 +776,10 @@ def test_prepare_incremental_does_not_fallback_on_disk_check(tmp_path: Path, mon
         lambda _path: type("Usage", (), {"free": scenario.target_size - 1})(),
     )
 
-    with pytest.raises(UpdateError, match="Not enough free space"):
+    with pytest.raises(UpdateError) as error:
         UpdateService().prepare(scenario.info, chunks, lambda *_: None, fetch_range=range_server)
+    assert error.value.code is UpdateErrorCode.INSUFFICIENT_SPACE
+    assert error.value.context == {"required": scenario.target_size, "available": scenario.target_size - 1}
 
     assert not chunks.iterated
     assert len(range_server.calls) == 1
@@ -801,8 +804,10 @@ def test_prepare_incremental_does_not_fallback_on_staging_write_oserror(
 
     with monkeypatch.context() as context:
         context.setattr(Path, "open", failing_open)
-        with pytest.raises(OSError, match="No space left"):
+        with pytest.raises(UpdateError) as error:
             UpdateService().prepare(scenario.info, chunks, lambda *_: None, fetch_range=range_server)
+        assert error.value.code is UpdateErrorCode.STAGING_FAILED
+        assert isinstance(error.value.__cause__, OSError)
 
     assert calls == 1
     assert not chunks.iterated
@@ -902,15 +907,57 @@ def test_prepare_full_falls_back_only_once_when_full_download_fails(
         scenario,
         transform=lambda offset, _length, data: bytes([data[0] ^ 1]) + data[1:] if offset == 0 else data,
     )
-    chunks = LazyChunks(scenario.full_archive, error=UpdateError("full download failed"))
+    chunks = LazyChunks(scenario.full_archive, error=UpdateErrorCode.HTTP_STATUS.error(status=503))
 
-    with pytest.raises(UpdateError, match="full download failed"):
+    with pytest.raises(UpdateError) as error:
         UpdateService().prepare(scenario.info, chunks, lambda *_: None, fetch_range=range_server)
+    assert error.value.code is UpdateErrorCode.HTTP_STATUS
+    assert error.value.context == {"status": 503}
 
     assert chunks.iterated
     assert chunks.calls == 1
     assert len(range_server.calls) == 1
     assert _update_roots(scenario) == []
+
+
+@pytest.mark.parametrize(
+    ("failure", "code", "level"),
+    [
+        (IncrementalErrorCode.BASELINE_UNAVAILABLE.error(), IncrementalErrorCode.BASELINE_UNAVAILABLE, "DEBUG"),
+        (IncrementalErrorCode.RANGE_UNSUPPORTED.error(), IncrementalErrorCode.RANGE_UNSUPPORTED, "INFO"),
+        (
+            OSError("https://user:password@github.com/file?signature=private-value"),
+            IncrementalErrorCode.RANGE_FAILED,
+            "WARNING",
+        ),
+    ],
+)
+def test_fallback_logs_safe_reason_without_interrupting_download(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception, code: IncrementalErrorCode, level: str
+) -> None:
+    scenario = _configure(tmp_path, monkeypatch)
+    chunks = LazyChunks(scenario.full_archive)
+    messages: list[str] = []
+    sink = logger.add(
+        messages.append,
+        level="DEBUG",
+        filter=lambda record: record["extra"].get("fallback") == "full",
+        format="{level}:{extra[code]}:{message}",
+        diagnose=False,
+        backtrace=False,
+    )
+    try:
+        prepared = UpdateService().prepare(
+            scenario.info, chunks, lambda *_: None, fetch_range=FakeRange(scenario, error=lambda *_: failure)
+        )
+    finally:
+        logger.remove(sink)
+    assert prepared.archive_path is not None
+    assert chunks.calls == 1
+    assert len(messages) == 1
+    assert messages[0].startswith(f"{level}:{code.value}:")
+    assert "private-value" not in messages[0]
+    assert "password" not in messages[0]
 
 
 def test_prepare_direct_full_cancellation_from_chunks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

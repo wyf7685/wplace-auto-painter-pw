@@ -7,14 +7,11 @@ from pathlib import Path
 lazy import zlib
 
 from .container import FileEntry, PlatformIndex, Segment, UpdateDataIndex
-from .model import PackageManifest, UpdateError
+from .errors import IncrementalErrorCode
+from .model import PackageManifest
 
 CHUNK_SIZE = 1024 * 1024
 type CancelCheck = Callable[[], bool]
-
-
-class IncrementalError(UpdateError):
-    """The delta cannot be used; the same release's full asset may still be valid."""
 
 
 @dataclass(frozen=True)
@@ -43,7 +40,7 @@ def check_cancelled(cancelled: CancelCheck | None) -> None:
 def validate_managed_entries(files: list[FileEntry], package_manifest: PackageManifest) -> None:
     roots = {entry.path.partition("/")[0] for entry in files}
     if roots != set(package_manifest.managed_entries):
-        raise IncrementalError("Staged files do not match the target package's managed entries")
+        raise IncrementalErrorCode.PACKAGE_MISMATCH.error()
 
 
 def select_plan(index: UpdateDataIndex, platform_key: str, version: str, commit: str) -> IncrementalPlan:
@@ -52,7 +49,7 @@ def select_plan(index: UpdateDataIndex, platform_key: str, version: str, commit:
         for base in platform.baselines:
             if base.version == version and base.commit == commit:
                 return IncrementalPlan(platform, platform.segments[: base.segment_count])
-    raise IncrementalError("No update baseline matches the local build")
+    raise IncrementalErrorCode.BASELINE_UNAVAILABLE.error()
 
 
 def _is_link(info: os.stat_result) -> bool:
@@ -68,21 +65,32 @@ def _local_chunks(root: Path, entry: FileEntry) -> Iterator[memoryview]:
         for part in entry.path.split("/"):
             info = source.lstat()
             if _is_link(info) or not stat.S_ISDIR(info.st_mode):
-                raise IncrementalError("Unsafe local update directory")
+                raise IncrementalErrorCode.SOURCE_UNSAFE.error()
             source /= part
         info = source.lstat()
-        if _is_link(info) or not stat.S_ISREG(info.st_mode) or info.st_size != entry.size:
-            raise IncrementalError("Local update source is not a matching regular file")
+        if _is_link(info) or not stat.S_ISREG(info.st_mode):
+            raise IncrementalErrorCode.SOURCE_UNSAFE.error()
+        if info.st_size != entry.size:
+            raise IncrementalErrorCode.SOURCE_CHANGED.error()
         with source.open("rb") as stream:
             while block := stream.read(CHUNK_SIZE):
                 yield memoryview(block)
     except InterruptedError:
         raise
-    except OSError as exc:
-        raise IncrementalError("Cannot read local update source") from exc
+    except FileNotFoundError:
+        raise IncrementalErrorCode.SOURCE_MISSING.error() from None
+    except OSError:
+        raise IncrementalErrorCode.SOURCE_UNREADABLE.error() from None
 
 
-def _stage_file(root: Path, entry: FileEntry, chunks: Iterable[memoryview], cancelled: CancelCheck | None) -> None:
+def _stage_file(
+    root: Path,
+    entry: FileEntry,
+    chunks: Iterable[memoryview],
+    cancelled: CancelCheck | None,
+    *,
+    mismatch: IncrementalErrorCode,
+) -> None:
     check_cancelled(cancelled)
     # FileEntry validates every component and PlatformIndex rejects conflicting paths.
     target = root / entry.path
@@ -94,11 +102,11 @@ def _stage_file(root: Path, entry: FileEntry, chunks: Iterable[memoryview], canc
             check_cancelled(cancelled)
             written += len(chunk)
             if written > entry.size:
-                raise IncrementalError("Update file exceeds declared size")
+                raise mismatch.error()
             digest.update(chunk)
             output.write(chunk)
     if written != entry.size or digest.hexdigest() != entry.sha256:
-        raise IncrementalError(f"Update file size or checksum mismatch: {entry.path}")
+        raise mismatch.error()
     if entry.mode and os.name != "nt":
         target.chmod(entry.mode)
 
@@ -115,8 +123,8 @@ class _Chunks:
             if not self._rest:
                 try:
                     self._rest = next(self._chunks)
-                except StopIteration as exc:
-                    raise IncrementalError("Truncated update data") from exc
+                except StopIteration:
+                    raise IncrementalErrorCode.SEGMENT_INVALID.error() from None
             count = min(remaining, len(self._rest))
             yield self._rest[:count]
             self._rest = self._rest[count:]
@@ -125,7 +133,7 @@ class _Chunks:
     def finish(self) -> None:
         # Resume the producer after its final yield so it checks the gzip trailer and digest.
         if self._rest or next(self._chunks, None) is not None:
-            raise IncrementalError("Unexpected bytes after update data")
+            raise IncrementalErrorCode.SEGMENT_INVALID.error()
 
 
 def _inflate(
@@ -140,16 +148,16 @@ def _inflate(
             check_cancelled(cancelled)
             try:
                 output = decoder.decompress(pending, min(CHUNK_SIZE, remaining + 1))
-            except zlib.error as exc:
-                raise IncrementalError("Invalid compressed update segment") from exc
+            except zlib.error:
+                raise IncrementalErrorCode.SEGMENT_INVALID.error() from None
             if decoder.unused_data or len(output) > remaining:
-                raise IncrementalError("Update segment exceeds declared boundaries")
+                raise IncrementalErrorCode.SEGMENT_INVALID.error()
             if output:
                 remaining -= len(output)
                 yield memoryview(output)
             pending = decoder.unconsumed_tail
     if remaining or not decoder.eof or digest.hexdigest() != segment.sha256:
-        raise IncrementalError("Update segment length or checksum mismatch")
+        raise IncrementalErrorCode.SEGMENT_INVALID.error()
 
 
 def apply_plan(
@@ -164,7 +172,13 @@ def apply_plan(
     downloaded = {i for segment in plan.segments for i in segment.files}
     for i, entry in enumerate(files):
         if i not in downloaded:
-            _stage_file(payload_dir, entry, _local_chunks(local_root, entry), cancelled)
+            _stage_file(
+                payload_dir,
+                entry,
+                _local_chunks(local_root, entry),
+                cancelled,
+                mismatch=IncrementalErrorCode.SOURCE_CHANGED,
+            )
 
     # Each file is produced exactly once in a new, private staging tree. No data is
     # activated until every segment, file and the package manifest has been verified.
@@ -173,7 +187,13 @@ def apply_plan(
         total = sum(files[i].size for i in segment.files)
         decoded = _Chunks(_inflate(compressed, segment, total, cancelled))
         for i in segment.files:
-            _stage_file(payload_dir, files[i], decoded.take(files[i].size), cancelled)
+            _stage_file(
+                payload_dir,
+                files[i],
+                decoded.take(files[i].size),
+                cancelled,
+                mismatch=IncrementalErrorCode.FILE_CHECKSUM_MISMATCH,
+            )
         decoded.finish()
     compressed.finish()
     check_cancelled(cancelled)

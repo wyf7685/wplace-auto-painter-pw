@@ -9,7 +9,8 @@ from pydantic import BaseModel, Field, ValidationError, field_validator, model_v
 
 from app.const import APP_NAME
 
-from .model import MAX_INDEX_SIZE, STABLE_VERSION, DigestSpec, UpdateError, UpdateManifest, is_safe_filename_segment
+from .errors import IncrementalErrorCode
+from .model import MAX_INDEX_SIZE, STABLE_VERSION, DigestSpec, UpdateManifest, is_safe_filename_segment
 
 MAX_INDEX_UNPACKED = 16 * 1024 * 1024
 MAX_TARGET_SIZE = 2 * 1024 * 1024 * 1024
@@ -103,31 +104,34 @@ class UpdateDataIndex(BaseModel):
 def encode_index(index: UpdateDataIndex) -> bytes:
     raw = index.model_dump_json().encode()
     if len(raw) > MAX_INDEX_UNPACKED:
-        raise UpdateError("Uncompressed update index exceeds limit")
+        raise IncrementalErrorCode.INDEX_INVALID.error()
     data = gzip.compress(raw, compresslevel=6, mtime=0)
     if len(data) > MAX_INDEX_SIZE:
-        raise UpdateError("Compressed update index exceeds limit")
+        raise IncrementalErrorCode.INDEX_INVALID.error()
     return data
 
 
 def decode_index(data: bytes, manifest: UpdateManifest) -> UpdateDataIndex:
     spec = manifest.update_data
     if spec is None or not spec.supported:
-        raise UpdateError("Unsupported update data")
+        raise IncrementalErrorCode.INDEX_INVALID.error()
     if len(data) != spec.index.size or hashlib.sha256(data).hexdigest() != spec.index.sha256:
-        raise UpdateError("Update index size or checksum mismatch")
+        raise IncrementalErrorCode.INDEX_CHECKSUM_MISMATCH.error()
 
+    index: UpdateDataIndex | None = None
     try:
         decoder = zlib.decompressobj(wbits=31)
         raw = decoder.decompress(data, MAX_INDEX_UNPACKED + 1)
-        if len(raw) > MAX_INDEX_UNPACKED or not decoder.eof or decoder.unused_data:
-            raise UpdateError("Invalid update index stream")
-        index = UpdateDataIndex.model_validate_json(raw, strict=True)
-    except (zlib.error, ValidationError) as exc:
-        raise UpdateError("Invalid update index") from exc
+        if len(raw) <= MAX_INDEX_UNPACKED and decoder.eof and not decoder.unused_data:
+            index = UpdateDataIndex.model_validate_json(raw, strict=True)
+    except zlib.error, ValidationError:
+        # Never chain the validation error: it embeds untrusted index input.
+        index = None
+    if index is None:
+        raise IncrementalErrorCode.INDEX_INVALID.error()
     if index.version != manifest.version or index.commit != manifest.commit:
-        raise UpdateError("Update index does not match release")
+        raise IncrementalErrorCode.INDEX_RELEASE_MISMATCH.error()
     payload_size = sum(s.size for p in index.platforms.values() for s in p.segments)
     if len(data) + payload_size != spec.size:
-        raise UpdateError("Update data length mismatch")
+        raise IncrementalErrorCode.INDEX_LENGTH_MISMATCH.error()
     return index

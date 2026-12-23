@@ -16,14 +16,8 @@ import app.update.service as service
 from app.const import REPOSITORY_API_URL
 from app.proxy import proxy_url
 from app.update.compatibility import select_update_target, validate_target
-from app.update.model import (
-    MigrationPendingError,
-    PackageManifest,
-    UpdateError,
-    UpdateManifest,
-    UpdatePathError,
-    UpdateProtocolError,
-)
+from app.update.errors import UpdateError, UpdateErrorCode
+from app.update.model import PackageManifest, UpdateManifest
 from app.update.release import MAX_METADATA_BYTES, check_release, release_notes, validate_url
 from app.update.service import UpdateService, _copy_bounded, _extract_archive
 from app.update_helper import UpdatePlan, apply_update, wait_for_process_exit
@@ -124,13 +118,15 @@ def test_archive_extraction_rejects_ntfs_stream_member(tmp_path: Path) -> None:
     archive = tmp_path / "ads.zip"
     with zipfile.ZipFile(archive, "w") as file:
         file.writestr("wplace-auto-painter/file.txt:hidden", b"payload")
-    with pytest.raises(UpdateError, match="invalid separator"):
+    with pytest.raises(UpdateError) as error:
         _extract_archive(archive, tmp_path / "out", archive.stat().st_size)
+    assert error.value.code is UpdateErrorCode.ARCHIVE_INVALID
 
 
 def test_copy_bounded_rejects_stream_beyond_byte_budget() -> None:
-    with pytest.raises(UpdateError, match="expands beyond the allowed size"):
+    with pytest.raises(UpdateError) as error:
         _copy_bounded(io.BytesIO(b"A" * 4096), io.BytesIO(), written=0, maximum=512)
+    assert error.value.code is UpdateErrorCode.ARCHIVE_INVALID
 
 
 def test_helper_success_replaces_managed_entries_and_preserves_data() -> None:
@@ -227,8 +223,9 @@ def test_release_notes_accepts_version_or_tag(version: str) -> None:
 
 @pytest.mark.parametrize("version", ["", " ", ".", ".."])
 def test_release_notes_rejects_invalid_tag(version: str) -> None:
-    with pytest.raises(UpdateError, match="Invalid release tag"):
+    with pytest.raises(UpdateError) as error:
         next(release_notes(version))
+    assert error.value.code is UpdateErrorCode.INVALID_MANIFEST
 
 
 @pytest.mark.parametrize("installed", ["1.0.0", "1.1.0"])
@@ -254,15 +251,19 @@ def test_check_release_selects_newer_platform_asset(installed: str) -> None:
 @pytest.mark.parametrize(
     ("release", "error"),
     [
-        (_release_json("1.1.0", host="untrusted.test"), "untrusted"),
-        (_release_json("1.1.0", manifest_size=MAX_METADATA_BYTES + 1), "exceeds"),
+        (_release_json("1.1.0", host="untrusted.test"), UpdateErrorCode.INVALID_URL),
+        (_release_json("1.1.0", manifest_size=MAX_METADATA_BYTES + 1), UpdateErrorCode.INVALID_MANIFEST),
+        (b'{"assets":"https://github.com/a?signature=private-value"}', UpdateErrorCode.INVALID_MANIFEST),
     ],
 )
-def test_check_release_rejects_unsafe_manifest_before_download(release: bytes, error: str) -> None:
+def test_check_release_rejects_unsafe_manifest_before_download(release: bytes, error: UpdateErrorCode) -> None:
     workflow = check_release(BuildInfo("1.0.0", "v1.0.0", None, 2))
     next(workflow)
-    with pytest.raises(UpdateError, match=error):
+    with pytest.raises(UpdateError) as caught:
         workflow.send(release)
+    assert caught.value.code is error
+    assert not caught.value.context
+    assert "private-value" not in str(caught.value)
 
 
 def _manifest(version: str, minimum: str, *bridges: tuple[str, str], protocol: int = 2) -> UpdateManifest:
@@ -288,8 +289,9 @@ def test_update_chain_selects_highest_reachable_release() -> None:
         assert target.version == expected
     assert select_update_target(Version("0.6.2"), latest) is None
     assert select_update_target(Version("0.7.0"), latest) is None
-    with pytest.raises(UpdatePathError):
+    with pytest.raises(UpdateError) as error:
         select_update_target(Version("0.1.0"), latest)
+    assert error.value.code is UpdateErrorCode.NO_UPGRADE_PATH
 
 
 @pytest.mark.parametrize("case", ["valid", "untrusted", "size", "future", "malformed", "missing", "no-commit"])
@@ -345,8 +347,9 @@ def test_check_release_resolves_and_rechecks_bridge(mismatch: bool) -> None:
     assert workflow.send(latest.model_dump_json().encode()) == f"{REPOSITORY_API_URL}/releases/tags/v0.5.3"
     assert workflow.send(_release_json("0.5.3")) == "https://github.com/0.5.3.json"
     if mismatch:
-        with pytest.raises(UpdateError, match="upgrade index"):
+        with pytest.raises(UpdateError) as error:
             workflow.send(bridge.model_dump_json().encode())
+        assert error.value.code is UpdateErrorCode.INVALID_MANIFEST
         return
     with (
         patch("app.update.release.current_platform_key", return_value="linux-x86_64"),
@@ -362,10 +365,12 @@ def test_check_release_resolves_and_rechecks_bridge(mismatch: bool) -> None:
 def test_install_blocks_protocol_and_migration_before_helper(monkeypatch: pytest.MonkeyPatch) -> None:
     local = BuildInfo("0.3.0", "v0.3.0", None, 2)
     latest = _manifest("0.4.0", "0.3.0")
-    with pytest.raises(UpdateProtocolError):
+    with pytest.raises(UpdateError) as error:
         validate_target(BuildInfo("0.3.0", "v0.3.0", None, 1), latest)
-    with pytest.raises(UpdatePathError):
+    assert error.value.code is UpdateErrorCode.PROTOCOL_UNSUPPORTED
+    with pytest.raises(UpdateError) as error:
         validate_target(BuildInfo("0.2.7", "v0.2.7", None, 2), latest)
+    assert error.value.code is UpdateErrorCode.NO_UPGRADE_PATH
     monkeypatch.setattr(service, "IS_FROZEN", True)
     monkeypatch.setattr(service, "get_build_info", lambda: local)
     monkeypatch.setattr(service, "migration_complete", lambda: False)
@@ -373,11 +378,13 @@ def test_install_blocks_protocol_and_migration_before_helper(monkeypatch: pytest
     updater = UpdateService()
     prepared = MagicMock()
     prepared.info.manifest = latest
-    with pytest.raises(MigrationPendingError):
+    with pytest.raises(UpdateError) as error:
         updater.launch_helper(prepared)
+    assert error.value.code is UpdateErrorCode.MIGRATION_PENDING
     prepared.info.manifest = _manifest("0.3.8", "0.2.0", protocol=1)
-    with pytest.raises(UpdateError, match="helper is missing"):
+    with pytest.raises(UpdateError) as error:
         updater.launch_helper(prepared)
+    assert error.value.code is UpdateErrorCode.HELPER_MISSING
 
 
 def test_cleanup_preserves_unowned_and_incomplete_updates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -417,6 +424,7 @@ def test_helper_rejects_case_variant_of_unmanaged_file(tmp_path: Path) -> None:
     ],
 )
 def test_release_download_rejects_untrusted_urls(url: str) -> None:
-    with pytest.raises(UpdateError, match="untrusted") as error:
+    with pytest.raises(UpdateError) as error:
         validate_url(url)
+    assert error.value.code is UpdateErrorCode.INVALID_URL
     assert url not in str(error.value)

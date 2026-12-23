@@ -20,11 +20,11 @@ from app.update.container import (
     UpdateDataIndex,
     decode_index,
 )
+from app.update.errors import IncrementalErrorCode, UpdateError, UpdateErrorCode
 from app.update.model import (
     UPDATE_DATA_NAME,
     DigestSpec,
     UpdateDataSpec,
-    UpdateError,
     UpdateManifest,
 )
 from scripts import release, update_history
@@ -598,7 +598,7 @@ def test_baseline_scanner_marks_only_previous_actual_release(tmp_path: Path, mon
     assert [baseline.previous for baseline in baselines] == [True, False]
 
 
-@pytest.mark.parametrize("failure", ["unsupported", "metadata", "metadata_error", "digest", "index"])
+@pytest.mark.parametrize("failure", ["unsupported", "metadata", "metadata_error", "update_error", "digest", "index"])
 def test_missing_previous_index_is_not_transferred(
     monkeypatch: pytest.MonkeyPatch,
     failure: str,
@@ -669,8 +669,10 @@ def test_missing_previous_index_is_not_transferred(
         return release_data, manifests[tag]
 
     def fake_fetch(tag: str, manifest: UpdateManifest) -> UpdateDataIndex:
+        if tag == "v0.3.4" and failure == "update_error":
+            raise UpdateErrorCode.INVALID_URL.error()
         if tag == "v0.3.4" and failure == "index":
-            raise UpdateError("Update index size or checksum mismatch")
+            raise IncrementalErrorCode.INDEX_CHECKSUM_MISMATCH.error()
         return older_index.model_copy(update={"version": manifest.version, "commit": manifest.commit})
 
     monkeypatch.setattr(release, "run_git", fake_run_git)
@@ -849,8 +851,12 @@ def test_fetch_index_range_rejects_invalid_responses(
 
 def test_trusted_redirect_handler_rejects_untrusted_host() -> None:
     handler = update_history._TrustedRedirectHandler()
-    with pytest.raises(UpdateError, match="untrusted"):
-        handler.redirect_request(None, None, 302, "Found", {}, "https://untrusted.test/signed?token=secret")
+    untrusted_url = "https://untrusted.test/signed?token=secret"
+    with pytest.raises(UpdateError) as error:
+        handler.redirect_request(None, None, 302, "Found", {}, untrusted_url)
+    assert error.value.code is UpdateErrorCode.INVALID_URL
+    assert error.value.context == {}
+    assert untrusted_url not in str(error.value)
 
 
 def test_fetch_index_range_rejects_untrusted_host_without_logging_url(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -859,8 +865,10 @@ def test_fetch_index_range_rejects_untrusted_host_without_logging_url(monkeypatc
 
     monkeypatch.setattr(update_history.urllib.request, "build_opener", fail)
     untrusted_url = "https://untrusted.test/signed?token=secret-token"
-    with pytest.raises(UpdateError, match="untrusted") as error:
+    with pytest.raises(UpdateError) as error:
         update_history.fetch_index_range(untrusted_url, 0, 4, 10)
+    assert error.value.code is UpdateErrorCode.INVALID_URL
+    assert error.value.context == {}
     assert untrusted_url not in str(error.value)
     assert "secret-token" not in str(error.value)
 
@@ -892,6 +900,9 @@ def test_update_data_download_url_rejects_untrusted_asset_url(monkeypatch: pytes
             ],
         },
     )
-    with pytest.raises(UpdateError, match="untrusted") as error:
+    with pytest.raises(UpdateError) as error:
         update_history.update_data_download_url("v0.3.4", spec, release.run_gh)
+    assert error.value.code is UpdateErrorCode.INVALID_URL
+    assert error.value.context == {}
     assert untrusted_url not in str(error.value)
+    assert "secret-token" not in str(error.value)

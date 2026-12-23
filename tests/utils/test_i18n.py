@@ -15,6 +15,7 @@ from app.gui.update import ACTIONABLE_UPDATE_STATES, UPDATE_BUTTON_ACTION_MAP, U
 from app.i18n import Lang, lang
 from app.schemas.errors import ValidationErrorCode
 from app.schemas.fields import FieldKind
+from app.update import UpdateErrorCode
 
 
 def _load_locale(language: str) -> dict[str, str]:
@@ -171,6 +172,17 @@ def test_update_has_complete_messages(translations: dict[str, str]) -> None:
         assert template.format(version="1.0", latest="2.0", percent=50).strip()
     for kind in get_args(AlertKind.__value__):
         assert f"update.alert.{kind}" in translations
+    for code in UpdateErrorCode:
+        template = translations[f"update.error.{code.value}"]
+        expected = (
+            {"status"}
+            if code is UpdateErrorCode.HTTP_STATUS
+            else {"required", "available"}
+            if code is UpdateErrorCode.INSUFFICIENT_SPACE
+            else set()
+        )
+        assert _placeholders(template) == expected, code
+        assert template.format(status=503, required="2.00 GiB", available="1.00 GiB").strip(), code
 
 
 def test_validation_errors_have_complete_messages(translations: dict[str, str]) -> None:

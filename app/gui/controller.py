@@ -89,6 +89,7 @@ class Controller:
         if language != lang.get_language():
             lang.set_language(language)
             retranslate_all(self.window, self.tray)
+            self.updates.retranslate()
 
     def start(self) -> None:
         apply_configured_theme()

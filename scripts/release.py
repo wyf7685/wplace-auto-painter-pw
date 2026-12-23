@@ -21,12 +21,12 @@ from packaging.version import Version
 from pydantic import Field, ValidationError, model_validator
 
 from app.update.container import UpdateDataIndex
+from app.update.errors import IncrementalError, UpdateError
 from app.update.model import (
     STABLE_VERSION,
     UPDATE_DATA_NAME,
     ReleaseAssetSpec,
     ReleaseCompatibility,
-    UpdateError,
     UpdateManifest,
 )
 from app.version import UPDATER_PROTOCOL
@@ -44,7 +44,15 @@ UPLOAD_ATTEMPTS = 3
 UPLOAD_TIMEOUT_SECONDS = 120
 UPLOAD_RETRY_DELAY_SECONDS = 10
 MAX_BASELINE_RELEASES = 10
-OPTIONAL_HISTORY_ERRORS = (UpdateError, RuntimeError, TypeError, ValueError, OSError, subprocess.SubprocessError)
+OPTIONAL_HISTORY_ERRORS = (
+    UpdateError,
+    IncrementalError,
+    RuntimeError,
+    TypeError,
+    ValueError,
+    OSError,
+    subprocess.SubprocessError,
+)
 
 
 @dataclass(frozen=True)

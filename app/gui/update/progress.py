@@ -16,7 +16,7 @@ _PHASE_KEYS: dict[DownloadPhase, LiteralString] = {
 }
 
 
-def _format_bytes(value: float) -> str:
+def format_bytes(value: float) -> str:
     if value < 1024:
         return f"{value:.0f} B"
     if value < 1024**2:
@@ -65,9 +65,9 @@ class DownloadDetails(QWidget):
         if progress is None:
             self.hide()
             return
-        self.size_label.setText(f"{_format_bytes(progress.downloaded)} / {_format_bytes(progress.total)}")
+        self.size_label.setText(f"{format_bytes(progress.downloaded)} / {format_bytes(progress.total)}")
         speed = progress.bytes_per_second
         self.speed_label.setVisible(not self.verifying)
-        self.speed_label.setText("--" if speed is None else f"{_format_bytes(speed)}/s")
+        self.speed_label.setText("--" if speed is None else f"{format_bytes(speed)}/s")
         self._sync_phase_label()
         self.show()
