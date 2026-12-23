@@ -35,7 +35,7 @@ async def _post_purchase(
         "product": {"id": _PRODUCT_IDS[purchase_type], "amount": amount},
     }
     try:
-        async with context.new_background_page() as (_, page):
+        async with context.new_page(close_others=False) as page:
             await page.goto(WPLACE_APP_URL, timeout=60_000, wait_until="domcontentloaded")
             result = await page.evaluate(_PURCHASE_SCRIPT, payload)
     except Exception as exc:

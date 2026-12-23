@@ -58,9 +58,9 @@ class WplaceCredentials(BaseModel):
             return value.get_secret_value()
         return str(value)
 
-    def to_pw_cookies(self) -> list[SetCookieParam]:
+    def to_pw_cookies(self, *, include_clearance: bool = True) -> list[SetCookieParam]:
         cookies: list[SetCookieParam] = [_construct_pw_cookie("j", self.token.get_secret_value())]
-        if self.cf_clearance:
+        if include_clearance and self.cf_clearance:
             cookies.append(_construct_pw_cookie("cf_clearance", self.cf_clearance.get_secret_value()))
         return cookies
 

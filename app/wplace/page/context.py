@@ -2,9 +2,10 @@ import contextlib
 import functools
 import hashlib
 import json
+import time
 from collections.abc import AsyncGenerator
 from pathlib import Path
-from typing import Self
+from typing import TYPE_CHECKING, Self
 
 lazy import anyio
 lazy import anyio.to_thread
@@ -17,23 +18,27 @@ lazy from app.const import APP_NAME_HUMAN_READABLE, USER_CONTEXT_DIR, assets
 lazy from app.exception import FetchFailed, TokenExpired
 lazy from app.i18n import tr
 lazy from app.log import escape_tag, logger_wrapper
-lazy from app.schemas import UserConfig, WplaceCredentials, WplaceUserInfo
+lazy from app.schemas import UserConfig, WplaceUserInfo
 lazy from app.utils import toast
 
 lazy from ..script_data import ScriptData
 lazy from .page import WplacePage
 
+if TYPE_CHECKING:
+    from playwright._impl._api_structures import Cookie
 
-@contextlib.asynccontextmanager
-async def _headless_context(user_data_dir: Path, credentials: WplaceCredentials) -> AsyncGenerator[BrowserContext]:
-    async with get_persistent_context(
-        user_data_dir=user_data_dir,
-        viewport={"width": 1920, "height": 1080},
-        headless=True,
-    ) as context:
-        await context.add_init_script(assets.page_init())
-        await context.add_cookies(credentials.to_pw_cookies())
-        yield context
+_USER_INFO_URL = "https://backend.wplace.live/me"
+
+
+def _clearance_scope(cookie: Cookie) -> str:
+    # Only expose known scopes for /me, never arbitrary paths or the partition key.
+    domain = cookie.get("domain")
+    if domain not in {".wplace.live", "wplace.live", ".backend.wplace.live", "backend.wplace.live"}:
+        domain = "other"
+    path = cookie.get("path")
+    if path not in {"/", "/me"}:
+        path = "other"
+    return f"domain={domain}, path={path}, partitioned={bool(cookie.get('partitionKey'))}"
 
 
 class UserContext:
@@ -43,6 +48,7 @@ class UserContext:
         self._context: BrowserContext | None = None
         self._stack = contextlib.AsyncExitStack()
         self._context_lock = anyio.Lock()
+        self._clearance_digest: bytes | None = None
 
     @property
     def user_data_dir(self) -> Path:
@@ -73,6 +79,50 @@ class UserContext:
         if not clicked:
             self.log.info("Toast timed out or dismissed, proceeding to open browser.")
 
+    def _check_clearance(self, cookies: list[Cookie], *, before_setup: bool = False) -> Cookie | None:
+        stage = "before setup" if before_setup else "after /me"
+        configured = self.user.credentials.cf_clearance
+        now = time.time()
+        for cookie in cookies:
+            if cookie.get("name") != "cf_clearance":
+                continue
+            expires = cookie.get("expires", -1)
+            if not cookie.get("value"):
+                reason = "empty value"
+            elif cookie.get("path") != "/":
+                reason = "non-root path"
+            elif expires != -1 and expires <= now:
+                reason = "expired"
+            else:
+                selected = cookie
+                lifetime = "session" if expires == -1 else f"expires_in={int(expires - now)}s"
+                match = configured is not None and cookie["value"] == configured.get_secret_value()
+                details = (
+                    f"browser={lifetime}, configured={bool(configured)}, matches={match}, {_clearance_scope(cookie)}"
+                )
+                break
+            self.log.debug(f"cf_clearance {stage}: ignored={reason}, {_clearance_scope(cookie)}")
+        else:
+            selected = None
+            details = f"browser=missing, configured={bool(configured)}"
+
+        # Compare browser observations independently of config refreshes, without retaining the cookie value.
+        digest = hashlib.sha256(selected["value"].encode()).digest() if selected else None
+        if before_setup:
+            source = "profile" if selected else "config" if configured else "none"
+            observation = f"setup_source={source}"
+        elif digest == self._clearance_digest:
+            observation = "value_change=unchanged"
+        elif digest is None:
+            observation = "value_change=removed"
+        elif self._clearance_digest is None:
+            observation = "value_change=appeared"
+        else:
+            observation = "value_change=changed"
+        self._clearance_digest = digest
+        self.log.debug(f"cf_clearance {stage}: {details}, {observation}")
+        return selected
+
     async def get_context(self) -> BrowserContext:
         async with self._context_lock:
             if self._context is not None:
@@ -86,8 +136,10 @@ class UserContext:
             )
             context = await self._stack.enter_async_context(cm)
             await context.add_init_script(assets.page_init())
-            await context.add_cookies(self.user.credentials.to_pw_cookies())
-            self.log.success("Browser context created")
+            # Replacing a profile cookie with a configured value would discard its lifetime and attributes.
+            clearance = self._check_clearance(await context.cookies(_USER_INFO_URL), before_setup=True)
+            await context.add_cookies(self.user.credentials.to_pw_cookies(include_clearance=clearance is None))
+            self.log.success("Headed browser context created")
             self._context = context
 
         return self._context
@@ -108,56 +160,14 @@ class UserContext:
             yield page
         finally:
             with anyio.CancelScope(shield=True):
-                if close_others:
+                if close_others or len(context.pages) == 1:
                     # Keep one page alive so closing the last tab does not destroy the persistent context.
                     with contextlib.suppress(Exception):
                         await context.new_page()
                 with contextlib.suppress(Exception):
                     await page.close()
 
-    @contextlib.asynccontextmanager
-    async def new_background_page(self) -> AsyncGenerator[tuple[BrowserContext, Page]]:
-        """Use the active browser context, or a temporary headless persistent context."""
-        credentials = self.user.credentials
-        async with (
-            _headless_context(self.user_data_dir, credentials)
-            if self._context is None
-            else contextlib.nullcontext(self._context) as context,
-            await context.new_page() as page,
-        ):
-            yield context, page
-
-    async def fetch_user_info(self) -> WplaceUserInfo:
-        credentials = self.user.credentials
-
-        async with self.new_background_page() as (context, page):
-            resp = await page.goto("https://backend.wplace.live/me", wait_until="networkidle")
-            if not resp:
-                raise FetchFailed("Failed to fetch user info")
-            text = await resp.text()
-            cookies = await context.cookies()
-
-        expected = credentials
-        credentials = expected.model_copy()
-        update = False
-        for ck in cookies:
-            domain = ck.get("domain", "").lower()
-            if domain != "wplace.live" and not domain.endswith(".wplace.live"):
-                continue
-            match ck:
-                case {"name": "j", "value": str(ck_val)} if ck_val != credentials.token.get_secret_value():
-                    credentials.token = SecretStr(ck_val)
-                    update = True
-                case {"name": "cf_clearance", "value": str(ck_val)} if (
-                    credentials.cf_clearance is None or ck_val != credentials.cf_clearance.get_secret_value()
-                ):
-                    credentials.cf_clearance = SecretStr(ck_val)
-                    update = True
-
-        if update and UsersConfig.update_credentials(self.user.identifier, credentials, expected=expected):
-            self.user.credentials = credentials
-            self.log.info("Updated credentials from fetched cookies")
-
+    def _parse_user_info(self, text: str) -> WplaceUserInfo:
         try:
             data = json.loads(text)
         except json.JSONDecodeError as exc:
@@ -179,6 +189,53 @@ class UserContext:
         except ValueError as exc:
             self.log.warning("Failed to parse user info")
             raise FetchFailed("Failed to parse user info") from exc
+
+    async def fetch_user_info(self) -> WplaceUserInfo:
+        expected = self.user.credentials
+        async with self.new_page(close_others=False) as page:
+            resp = await page.goto(_USER_INFO_URL, wait_until="networkidle")
+            if not resp:
+                raise FetchFailed("Failed to fetch user info")
+            text = await resp.text()
+            cookies = await page.context.cookies(_USER_INFO_URL)
+
+        clearance = self._check_clearance(cookies)
+        try:
+            user_info = self._parse_user_info(text)
+        except FetchFailed, TokenExpired:
+            self.log.debug("cf_clearance writeback skipped: invalid /me response")
+            raise
+
+        updates: dict[str, SecretStr] = {}
+        for ck in cookies:
+            if ck.get("name") == "j" and (value := ck.get("value")) and value != expected.token.get_secret_value():
+                updates["token"] = SecretStr(value)
+        # The configuration can only represent a shared, unpartitioned site cookie.
+        if clearance is None:
+            self.log.debug("cf_clearance writeback skipped: no eligible cookie")
+        elif clearance.get("domain") != ".wplace.live":
+            self.log.debug("cf_clearance writeback skipped: domain is not .wplace.live")
+        elif clearance.get("partitionKey"):
+            self.log.debug("cf_clearance writeback skipped: partitioned cookie")
+        elif expected.cf_clearance and clearance["value"] == expected.cf_clearance.get_secret_value():
+            self.log.debug("cf_clearance writeback skipped: matches configuration")
+        else:
+            updates["cf_clearance"] = SecretStr(clearance["value"])
+        if updates:
+            credentials = expected.model_copy(update=updates)
+            try:
+                saved = UsersConfig.update_credentials(self.user.identifier, credentials, expected=expected)
+            except OSError:
+                if "cf_clearance" in updates:
+                    self.log.warning("cf_clearance writeback failed: storage error")
+                raise
+            if saved:
+                self.user.credentials = credentials
+                self.log.info("Updated credentials from fetched cookies")
+            if "cf_clearance" in updates:
+                outcome = "saved" if saved else "skipped: user removed or credentials changed"
+                self.log.debug(f"cf_clearance writeback {outcome}")
+        return user_info
 
     def open_user_page(self, script_data: ScriptData) -> contextlib.AbstractAsyncContextManager[WplacePage]:
         return WplacePage.create(self, script_data)

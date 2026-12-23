@@ -1,7 +1,7 @@
 import asyncio
 import contextlib
 from types import SimpleNamespace
-from typing import Any, Literal, cast
+from typing import Literal, cast
 lazy from collections.abc import AsyncGenerator
 
 import pytest
@@ -32,8 +32,9 @@ class FakeUserContext:
         self.page = page
 
     @contextlib.asynccontextmanager
-    async def new_background_page(self) -> AsyncGenerator[tuple[Any, FakePage]]:
-        yield object(), self.page
+    async def new_page(self, *, close_others: bool = True) -> AsyncGenerator[FakePage]:
+        assert not close_others
+        yield self.page
 
 
 def run_post_purchase(
