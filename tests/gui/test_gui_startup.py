@@ -25,13 +25,20 @@ def test_startup_ready_handshake_and_shutdown(tmp_path: Path, ready_writable: bo
         timeout=30,
         check=False,
     )
-    assert result.returncode == (0 if ready_writable else 1), result.stdout + result.stderr
+    output = result.stdout + result.stderr
+    assert result.returncode == (0 if ready_writable else 1), output
+    if not ready_writable:
+        assert "source=update_readiness_failure" in output, output
     data = tmp_path / "data"
-    assert not (data / f".{APP_NAME}.lock").exists()
-    assert not (data / "config.json").exists()
-    assert (data / "gui_state.json").is_file()
+    assert not (data / f".{APP_NAME}.lock").exists(), output
+    assert not (data / "config.json").exists(), output
+    assert (data / "gui_state.json").is_file(), output
+    check = tmp_path / "check"
     if ready_writable:
-        assert (update / "ready").read_text(encoding="utf-8") == "ready\n"
-        assert (tmp_path / "check").read_text(encoding="utf-8") == "False"
+        ready = update / "ready"
+        assert ready.is_file(), output
+        assert ready.read_text(encoding="utf-8") == "ready\n", output
+        assert check.is_file(), output
+        assert check.read_text(encoding="utf-8") == "False", output
     else:
-        assert not (tmp_path / "check").exists()
+        assert not check.exists(), output

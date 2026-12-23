@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,39 @@ def test_legacy_geometry_and_pending_notes_survive_session_boundary(tmp_path: Pa
     assert restored.cached_release_notes is not None
     assert restored.cached_release_notes.pending_first_boot
     assert restored.cached_release_notes.release_notes == "Upgrade"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows file sharing semantics")
+@pytest.mark.parametrize("persistent", [False, True])
+def test_state_replace_with_concurrent_reader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, persistent: bool
+) -> None:
+    store = GUIStateStore(tmp_path / "gui_state.json")
+    state = store.load()
+    state.last_seen_version = "1.0"
+    store.save(state)
+    state.last_seen_version = "2.0"
+    replace = Path.replace
+    blocked = False
+
+    def replace_with_reader(source: Path, target: Path) -> Path:
+        nonlocal blocked
+        if blocked and not persistent:
+            return replace(source, target)
+        blocked = True
+        with source.open("rb"):
+            return replace(source, target)
+
+    monkeypatch.setattr(Path, "replace", replace_with_reader)
+    if persistent:
+        with pytest.raises(PermissionError) as error:
+            store.save(state)
+        assert getattr(error.value, "winerror", None) == 32
+        assert store.load().last_seen_version == "1.0"
+    else:
+        store.save(state)
+        assert store.load().last_seen_version == "2.0"
+    assert not list(tmp_path.glob(".gui_state.json.*.tmp"))
 
 
 def test_failed_replace_preserves_previous_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

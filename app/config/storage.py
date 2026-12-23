@@ -3,6 +3,7 @@
 import contextlib
 import json
 import os
+import time
 from pathlib import Path
 from typing import Any
 lazy import tempfile
@@ -36,11 +37,25 @@ def write_temp_bytes(directory: Path, *, prefix: str, suffix: str, data: bytes, 
     return temporary
 
 
+def _replace_document(temporary: Path, target: Path) -> None:
+    # Windows readers can briefly deny rename even after we close the flushed file.
+    for delay in (0.01, 0.02, 0.04, 0.08):
+        try:
+            temporary.replace(target)
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) != 32:  # ERROR_SHARING_VIOLATION
+                raise
+            time.sleep(delay)
+        else:
+            return
+    temporary.replace(target)
+
+
 def write_document(target: Path, document: dict[str, Any]) -> None:
     payload = json.dumps(document, indent=2, ensure_ascii=False).encode("utf-8")
     temporary = write_temp_bytes(target.parent, prefix=f".{target.name}.", suffix=".tmp", data=payload, fsync=True)
     try:
-        temporary.replace(target)
+        _replace_document(temporary, target)
     except Exception:
         with contextlib.suppress(OSError):
             temporary.unlink(missing_ok=True)
