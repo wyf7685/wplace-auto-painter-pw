@@ -7,10 +7,12 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import anyio
+import loguru
 import pytest
 
 import app.wplace.paint as paint_module
 from app.exception import PaintFinished, PaintRequestFailed, ResolveTemporarilyUnavailable, RetryableError, TokenExpired
+from app.log import logger, user_logger
 from app.wplace.page import WplacePage
 from app.wplace.paint_input.common import Pixel
 from app.wplace.paint_input.space_drag_retrace import plan_space_drag_strokes
@@ -93,9 +95,15 @@ def test_setup_paint_reports_failure_without_stopping_other_users(monkeypatch: p
 
             async def run(self) -> None:
                 if self.user.identifier == "failed-user":
+                    await healthy_started.wait()
+                    logger.info("Resolving template")
+                    user_logger("healthy-user").info("Page event")
                     raise TokenExpired("expired")
                 healthy_started.set()
-                await keep_healthy_running.wait()
+                try:
+                    await keep_healthy_running.wait()
+                finally:
+                    logger.info("Closing browser")
 
         monkeypatch.setattr(paint_module, "Painter", PainterStub)
 
@@ -114,8 +122,30 @@ def test_setup_paint_reports_failure_without_stopping_other_users(monkeypatch: p
             assert reported_users == ["failed-user"]
             assert setup_results == []
             task_group.cancel_scope.cancel()
+        logger.info("Scheduler stopped")
 
-    anyio.run(exercise)
+    messages: list[loguru.Message] = []
+    sink = logger.add(messages.append, diagnose=False)
+    try:
+        anyio.run(exercise)
+    finally:
+        logger.remove(sink)
+
+    records = [message.record for message in messages]
+    assert sorted(r["extra"]["user_id"] for r in records if r["message"] == "Starting paint loop") == [
+        "failed-user",
+        "healthy-user",
+    ]
+    assert [(r["message"], r["extra"].get("user_id")) for r in records if r["message"] != "Starting paint loop"] == [
+        ("Resolving template", "failed-user"),
+        ("Page event", "healthy-user"),
+        ("Paint loop failed", "failed-user"),
+        ("Closing browser", "healthy-user"),
+        ("Scheduler stopped", None),
+    ]
+    [failure] = [r for r in records if r["message"] == "Paint loop failed"]
+    assert failure["exception"] is not None
+    assert failure["exception"].type is TokenExpired
 
 
 @pytest.mark.parametrize(
