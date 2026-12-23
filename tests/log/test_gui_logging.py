@@ -109,7 +109,8 @@ constants.USERS_CONFIG_FILE = root / "users.json"
 constants.TEMPLATES_DIR = root / "templates"
 import app.gui.controller as controller_module
 import app.gui.config.editor as editor_module
-from app.log import logger
+from app.log import logger, setup_logging
+setup_logging(constants.LOGS_DIR)
 app = QApplication([])
 source = root / "source.png"
 image = QImage(2, 2, QImage.Format.Format_ARGB32)
@@ -245,6 +246,7 @@ import app.log.setup as log_module
 from app.log import logger
 from app.gui.logging import AnsiLogViewer, LogBridge
 log_module.get_log_level = lambda: 50
+log_module.setup_logging(constants.LOGS_DIR)
 app = QApplication([])
 bridge = LogBridge()
 viewer = AnsiLogViewer(latest_sequence=bridge.latest_sequence)
@@ -289,6 +291,7 @@ import app.log.setup as log_module
 from app.log import logger
 from app.gui.logging import AnsiLogViewer, LogBridge
 log_module.get_log_level = lambda: 50
+log_module.setup_logging(constants.LOGS_DIR)
 app = QApplication([])
 bridge = LogBridge()
 viewer = AnsiLogViewer(latest_sequence=bridge.latest_sequence)
@@ -340,6 +343,7 @@ import app.log.setup as log_module
 from app.log import logger
 from app.gui.logging import AnsiLogViewer, LogBridge
 log_module.get_log_level = lambda: 50
+log_module.setup_logging(constants.LOGS_DIR)
 app = QApplication([])
 bridge = LogBridge()
 viewer = AnsiLogViewer(latest_sequence=bridge.latest_sequence)

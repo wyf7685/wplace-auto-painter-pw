@@ -9,10 +9,10 @@ lazy import multiprocessing
 lazy import anyio
 
 lazy from app.config import GlobalConfig, export_config_schema, load_runtime_config, migrate_legacy_config
-lazy from app.const import APP_NAME, IS_FROZEN, ensure_runtime_directories
+lazy from app.const import APP_NAME, IS_FROZEN, LOGS_DIR, ensure_runtime_directories
 lazy from app.gui import run_gui
 lazy from app.i18n import lang
-lazy from app.log import log_archiving
+lazy from app.log import log_archiving, setup_logging
 lazy from app.version import get_version_display
 lazy from app.wplace import run_painter
 
@@ -44,8 +44,10 @@ def main(startup_marks: list[tuple[str, float]] | None = None) -> None:
         return
 
     ensure_runtime_directories()
-    migrate_legacy_config()
     startup_marks.append(("runtime_directories", perf_counter()))
+    setup_logging(LOGS_DIR)
+    startup_marks.append(("logging", perf_counter()))
+    migrate_legacy_config()
 
     export_config_schema()
     startup_marks.append(("config_schema", perf_counter()))

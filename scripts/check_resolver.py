@@ -92,6 +92,7 @@ def main() -> int:
 
     from app import const
     from app.browser.const import PLAYWRIGHT_BROWSERS_PATH
+    from app.log import setup_logging
 
     # Initialize the shared browser path before isolating all mutable probe data.
     # These overrides belong to this CLI process and must precede application imports.
@@ -103,6 +104,7 @@ def main() -> int:
         const.GLOBAL_SCHEMA_FILE = Path(temporary) / ".global.schema.json"
         const.USERS_SCHEMA_FILE = Path(temporary) / ".users.schema.json"
         os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(PLAYWRIGHT_BROWSERS_PATH.resolve())
+        setup_logging(const.LOGS_DIR)
         return anyio.run(check, output_dir)
 
 

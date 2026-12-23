@@ -2,13 +2,13 @@ import functools
 import re
 import sys
 from collections.abc import Callable
+from pathlib import Path
 
 import loguru
 
-from app.const import LOGS_DIR
 lazy from app.config import GlobalConfig
 
-from .archive import on_log_rotation
+lazy from .archive import on_log_rotation
 
 logger: loguru.Logger = loguru.logger
 
@@ -40,10 +40,6 @@ def log_prefix_width(record_name: str, level: str, logger_name: str = "") -> int
     return len(prefix) + (len(logger_name) + len(" | ") if logger_name else 0)
 
 
-LOGS_DIR.mkdir(parents=True, exist_ok=True)
-logger.remove()
-
-
 @functools.cache
 def get_log_level() -> int:
     return logger.level(GlobalConfig.load().log_level).no
@@ -59,23 +55,26 @@ def log_level_filter() -> Callable[[loguru.Record], bool]:
     return filter_func
 
 
-if sys.stdout:
-    stdout_id = logger.add(
-        sys.stdout,
+def setup_logging(logs_dir: Path) -> None:
+    """Replace process sinks once at startup, before attaching any GUI sinks."""
+    logger.remove()
+    if sys.stdout:
+        logger.add(
+            sys.stdout,
+            level="DEBUG",
+            diagnose=False,
+            enqueue=True,
+            format=log_format,
+            filter=log_level_filter(),
+        )
+
+    logger.add(
+        str(logs_dir / "{time:YYYY-MM-DD}.log"),
+        rotation="00:00",
+        retention=on_log_rotation,
         level="DEBUG",
         diagnose=False,
         enqueue=True,
         format=log_format,
-        filter=log_level_filter(),
+        encoding="utf-8",
     )
-
-file_id = logger.add(
-    str(LOGS_DIR / "{time:YYYY-MM-DD}.log"),
-    rotation="00:00",
-    retention=on_log_rotation,
-    level="DEBUG",
-    diagnose=False,
-    enqueue=True,
-    format=log_format,
-    encoding="utf-8",
-)

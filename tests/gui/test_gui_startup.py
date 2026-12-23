@@ -27,6 +27,8 @@ def test_startup_ready_handshake_and_shutdown(tmp_path: Path, ready_writable: bo
     )
     output = result.stdout + result.stderr
     assert result.returncode == (0 if ready_writable else 1), output
+    logs = "".join(path.read_text("utf-8") for path in (tmp_path / "logs").glob("*.log"))
+    assert "GUI exited;" in logs, output
     if not ready_writable:
         assert "source=update_readiness_failure" in output, output
     data = tmp_path / "data"

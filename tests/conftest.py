@@ -1,9 +1,9 @@
 import pytest
 
 from app.i18n import lang
-from app.log.setup import file_id, logger
+from app.log import logger
 
-logger.remove(file_id)
+logger.remove()
 
 
 @pytest.fixture(scope="session", autouse=True)

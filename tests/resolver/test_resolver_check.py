@@ -128,12 +128,13 @@ def test_resolver_check_isolates_accounts_and_preserves_diagnostics(
         assert report["cause"] == "upstream disconnected"
         assert "nodes/blocked.js (HTTP 429)" in report["error"]
         assert report["errors"][1] == {"error_type": "ValueError", "error": "bad chunk"}
+    log_content = "".join(path.read_text("utf-8") for path in run_dir.joinpath("logs").glob("*.log"))
+    assert "Resolver diagnostics:" in log_content
     if error_type is None:
         assert report["patch_version"] == "1.10.0"
         assert report["modules"] == [[name, f"https://wplace.live/{name}.js"] for name in ("p", "w", "s")]
     else:
         assert report["error_type"] == error_type
         assert "modules" not in report
-        log_content = "".join(path.read_text("utf-8") for path in run_dir.joinpath("logs").glob("*.log"))
         assert "Traceback" in log_content
         assert report["error"] in log_content

@@ -1,6 +1,5 @@
 import sys
 from pathlib import Path
-from time import perf_counter
 from typing import override
 
 import pytest
@@ -20,9 +19,9 @@ def main() -> None:
     const.USERS_CONFIG_FILE = const.DATA_DIR / "users.json"
     const.GLOBAL_SCHEMA_FILE = const.DATA_DIR / ".global.schema.json"
     const.USERS_SCHEMA_FILE = const.DATA_DIR / ".users.schema.json"
-    const.ensure_runtime_directories()
 
-    from app.gui import application, run_gui
+    from app.__main__ import main as app_main
+    from app.gui import application
     from app.gui.update.controller import GuiUpdateController
 
     class ProbeUpdater(GuiUpdateController):
@@ -43,7 +42,8 @@ def main() -> None:
     patch.setattr(application, "GuiUpdateController", ProbeUpdater)
     patch.setattr(QSystemTrayIcon, "isSystemTrayAvailable", staticmethod(lambda: False))
     patch.setattr(ProbeUpdater, "cleanup_old_helpers", staticmethod(lambda: None))
-    run_gui(root / "update" / "ready", [("entry", perf_counter())])
+    sys.argv.extend(["--update-ready-file", str(root / "update" / "ready")])
+    app_main()
 
 
 if __name__ == "__main__":
