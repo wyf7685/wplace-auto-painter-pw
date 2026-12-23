@@ -118,19 +118,22 @@ class LineEditAdapter(FieldAdapter):
     def __init__(self, spec: FieldSpec, parent: QWidget | None = None) -> None:
         super().__init__(spec, parent)
         self.line_edit = LineEdit()
-        self.line_edit.setPlaceholderText(_placeholder(spec.placeholder_key))
+        self._translate_placeholder()
         self.line_edit.textChanged.connect(self.publish)
         self._row = self._install_control(self.line_edit)
 
-    def _add_action(self, icon: FluentIcon, text: str) -> PushButton:
-        button = PushButton(icon, text)
+    def _add_action(self, icon: FluentIcon) -> PushButton:
+        button = PushButton(icon, "")
         button.clicked.connect(self.action_requested)
         self._row.addWidget(button)
         return button
 
+    def _translate_placeholder(self) -> None:
+        self.line_edit.setPlaceholderText(_placeholder(self.spec.placeholder_key))
+
     @override
     def retranslate(self) -> None:
-        self.line_edit.setPlaceholderText(_placeholder(self.spec.placeholder_key))
+        self._translate_placeholder()
 
     @override
     def _apply_value(self, value: RawValue, /) -> None:
@@ -142,8 +145,9 @@ class SourceAdapter(LineEditAdapter):
     def __init__(self, spec: FieldSpec, parent: QWidget | None = None) -> None:
         super().__init__(spec, parent)
         self.line_edit.setReadOnly(True)
-        self.action_button = self._add_action(FluentIcon.FOLDER, tr("config.template_source.browse"))
-        self.clear_button = PushButton(tr("config.template_source.clear"))
+        self.action_button = self._add_action(FluentIcon.FOLDER)
+        self.clear_button = PushButton()
+        self._translate_buttons()
         self.clear_button.setEnabled(False)
         self.line_edit.textChanged.connect(lambda text: self.clear_button.setEnabled(bool(text)))
         self.clear_button.clicked.connect(self.line_edit.clear)
@@ -152,6 +156,9 @@ class SourceAdapter(LineEditAdapter):
     @override
     def retranslate(self) -> None:
         super().retranslate()
+        self._translate_buttons()
+
+    def _translate_buttons(self) -> None:
         self.action_button.setText(tr("config.template_source.browse"))
         self.clear_button.setText(tr("config.template_source.clear"))
 
@@ -160,11 +167,15 @@ class AreaAdapter(LineEditAdapter):
     @override
     def __init__(self, spec: FieldSpec, parent: QWidget | None = None) -> None:
         super().__init__(spec, parent)
-        self.action_button = self._add_action(FluentIcon.EDIT, tr("config.selected_area.edit"))
+        self.action_button = self._add_action(FluentIcon.EDIT)
+        self._translate_button()
 
     @override
     def retranslate(self) -> None:
         super().retranslate()
+        self._translate_button()
+
+    def _translate_button(self) -> None:
         self.action_button.setText(tr("config.selected_area.edit"))
 
 
@@ -198,14 +209,16 @@ class BoolAdapter(FieldAdapter):
         self.checkbox = ErrorCheckBox()
         self.checkbox.toggled.connect(self._boolean_changed)
         self._install_control(self.checkbox)
-        self.retranslate()
+        self._bound = False
 
     @override
     def retranslate(self) -> None:
-        self.checkbox.setText("" if isinstance(self._raw, bool) else tr("config.value.invalid"))
+        invalid = self._bound and not isinstance(self._raw, bool)
+        self.checkbox.setText(tr("config.value.invalid") if invalid else "")
 
     @override
     def _apply_value(self, value: RawValue, /) -> None:
+        self._bound = True
         self.checkbox.setChecked(value is True)
         self.retranslate()
 

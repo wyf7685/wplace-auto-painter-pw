@@ -11,32 +11,81 @@ from qfluentwidgets import BodyLabel, CheckBox, ComboBox, LineEdit, MessageBoxBa
 import app.gui.config.editor.navigation as navigation_module
 from app.const import assets
 from app.gui.config.editor import ConfigEditorWidget
-from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, FieldGroup
+from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, USER_FIELD_BY_PATH, FieldGroup
 from app.gui.config.forms import ConfigForm
-from app.gui.config.forms.adapters import ColorsAdapter, FieldAdapter
+from app.gui.config.forms.adapters import AreaAdapter, ColorsAdapter, FieldAdapter, SourceAdapter
 from app.gui.config.help_hint import HelpHintButton
 from app.i18n import Lang, tr
 from app.schemas.fields import FieldKind, FieldPath, RawValue
 
 
-def test_invalid_boolean_survives_reload_until_toggled(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
+def test_all_field_kinds_preserve_drafts_on_bind_and_retranslation(
+    config_editor: tuple[QApplication, ConfigEditorWidget],
+) -> None:
     _, editor = config_editor
-    adapter = FieldAdapter.of(replace(GLOBAL_FIELD_BY_PATH[("proxy",)], kind=FieldKind.BOOL), editor)
+    specs = {spec.kind: spec for spec in (*GLOBAL_FIELD_BY_PATH.values(), *USER_FIELD_BY_PATH.values())}
+    for kind in FieldKind:
+        spec = specs[kind]
+        adapter = FieldAdapter.of(spec, editor)
+        changes: list[RawValue] = []
+        adapter.changed.connect(changes.append)
+        adapter.set_value(spec.default)
+        adapter.retranslate()
+        assert adapter.value() == spec.default, kind
+        assert changes == [], kind
+
+
+def test_template_buttons_follow_language(
+    config_editor: tuple[QApplication, ConfigEditorWidget], isolated_lang: Lang
+) -> None:
+    _, editor = config_editor
+    source = editor.user_detail_card.adapters[("_template_source",)]
+    area = editor.user_detail_card.adapters[("selected_area",)]
+    assert isinstance(source, SourceAdapter)
+    assert isinstance(area, AreaAdapter)
+
+    def check_labels() -> None:
+        assert source.action_button.text() == tr("config.template_source.browse")
+        assert source.clear_button.text() == tr("config.template_source.clear")
+        assert area.action_button.text() == tr("config.selected_area.edit")
+
+    check_labels()
+    isolated_lang.set_language("en_US" if isolated_lang.get_language() != "en_US" else "zh_CN")
+    editor.retranslate()
+    check_labels()
+
+
+@pytest.mark.parametrize("invalid", [None, "invalid"])
+def test_invalid_boolean_survives_reload_until_toggled(
+    config_editor: tuple[QApplication, ConfigEditorWidget], isolated_lang: Lang, invalid: RawValue
+) -> None:
+    _, editor = config_editor
+    adapter = FieldAdapter.of(GLOBAL_FIELD_BY_PATH[("check_update",)], editor)
     checkbox = adapter.control
     assert isinstance(checkbox, CheckBox)
     changes: list[RawValue] = []
     adapter.changed.connect(changes.append)
+    assert checkbox.text() == ""
+    adapter.retranslate()
+    assert checkbox.text() == ""
     adapter.set_value(True)
-    adapter.set_value("invalid")
+    adapter.set_value(invalid)
+    assert checkbox.text() == tr("config.value.invalid")
+    isolated_lang.set_language("en_US" if isolated_lang.get_language() != "en_US" else "zh_CN")
     adapter.retranslate()
     assert not checkbox.isChecked()
     assert checkbox.text() == tr("config.value.invalid")
-    assert adapter.value() == "invalid"
+    assert adapter.value() == invalid
     assert changes == []
 
     checkbox.click()
     assert checkbox.text() == ""
     assert adapter.value() is True
+    assert changes == [True]
+    adapter.set_value(invalid)
+    adapter.set_value(False)
+    assert checkbox.text() == ""
+    assert adapter.value() is False
     assert changes == [True]
 
 
