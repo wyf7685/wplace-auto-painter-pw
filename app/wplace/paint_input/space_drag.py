@@ -1,12 +1,8 @@
 from collections.abc import Iterable
-from typing import TYPE_CHECKING
 
 from .common import SPACE_DRAG_MAX_RADIUS, Pixel, paint_strokes
 lazy from ..page import WplacePage
 lazy from ..page.panel import PaintPanel
-
-if TYPE_CHECKING:
-    import loguru
 
 
 def plan_space_drag_strokes(pixels: Iterable[Pixel], max_radius: int = SPACE_DRAG_MAX_RADIUS) -> list[list[Pixel]]:
@@ -31,5 +27,5 @@ def plan_space_drag_strokes(pixels: Iterable[Pixel], max_radius: int = SPACE_DRA
     return strokes
 
 
-async def paint_pixels(pixels: list[Pixel], page: WplacePage, paint: PaintPanel, log: loguru.Logger) -> None:
-    await paint_strokes(plan_space_drag_strokes(pixels), pixels[0], page, paint, log)
+async def paint_pixels(pixels: list[Pixel], page: WplacePage, paint: PaintPanel) -> None:
+    await paint_strokes(plan_space_drag_strokes(pixels), pixels[0], page, paint)
