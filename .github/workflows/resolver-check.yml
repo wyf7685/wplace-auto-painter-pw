@@ -7,6 +7,14 @@ on:
     paths:
       - app/wplace/resolver/**
       - scripts/check_resolver.py
+      - scripts/browser/**
+      - scripts/build-browser-scripts.mts
+      - app/wplace/script_data.py
+      - app/const.py
+      - package.json
+      - package-lock.json
+      - tsconfig.json
+      - pyproject.toml
       - .github/workflows/resolver-check.yml
   schedule:
     - cron: "17 2 * * *"
@@ -35,14 +43,20 @@ jobs:
           python-version: "3.15"
           enable-cache: true
 
+      - name: Setup node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+
       - name: Install dependencies
-        run: uv sync --frozen
+        run: uv sync --frozen && npm ci
 
       - name: Install Chromium
         run: uv run --frozen python -m playwright install --with-deps chromium
 
       - name: Check resolver
-        run: uv run --frozen python scripts/check_resolver.py
+        run: uv run --frozen poe check-resolver
 
       - name: Upload failure diagnostics
         if: failure()

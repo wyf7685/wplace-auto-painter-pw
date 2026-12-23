@@ -2,11 +2,11 @@
 repo = "local"
 
 [[repos.hooks]]
-id = "build-paint-script"
-name = "Build paint script"
-entry = "uv run poe build-paint-script"
+id = "check-browser-scripts"
+name = "Check browser scripts"
+entry = "uv run poe verify-browser-scripts"
 language = "system"
-files = '^(scripts/.*\.ts|app/assets/js/paint_btn\.js|package(-lock)?\.json|tsconfig\.json)$'
+files = '^(scripts/browser/(.*\.ts|spec\.json)|scripts/build-browser-scripts\.mts|tests/browser/scripts/.*\.mts|package(-lock)?\.json|tsconfig\.json)$'
 pass_filenames = false
 
 [[repos.hooks]]

@@ -13,14 +13,14 @@ Python 3.15，入口 `main.py` → `app/__main__.py`。PySide6 GUI 在 `app/gui/
 uv sync
 npm ci
 uv run prek install
-uv run main.py
+uv run poe dev
 uv run poe check
 uv run poe build
 uv run poe release package --bundle-dir dist/wplace-auto-painter --platform windows-x86_64 --output-dir release
 ```
 
 - 单独检查用 `uv run poe lint` 或 `uv run poe test`；串行调试用 `uv run python -m pytest -q tests`。避免无关重构与全库格式化。
-- `uv run python scripts/check_resolver.py` 匿名探活，不绘制或购买，报告写入 `data/resolver-check/run-*`。
+- `uv run poe check-resolver` 匿名探活，不绘制或购买，报告写入 `data/resolver-check/run-*`。
 
 ## 代码约定
 
@@ -65,7 +65,8 @@ uv run poe release package --bundle-dir dist/wplace-auto-painter --platform wind
 - 原子认领颜色，冲突跳过，`finally` 释放。保留选区回退；绘制或购买成功后清除用户信息缓存。受阻时禁止忙等。
 - 异常组取最晚的单调 `RetryableError.retry_at`，先关闭上下文再等待。可恢复错误不计失败；`PaintFinished` 优先于重试，其他 `ShouldQuit` 继续传播。
 - `paint_input_mode` 同步 GUI、分发、翻译与测试。回溯只重复移动，计费与提交只算原始目标。购买在浏览器上下文内发起，不显式设置 `Content-Type`。
-- 保持 `app/wplace/script_data.py`、`scripts/paint_btn.ts`、`app/wplace/resolver/browser.py` 接口校验与 `WplacePage` 消息一致。页面等待绘制入口，面板打开后等待提交桥；每个 payload 只提交一次，以 `submit-success` 判定批次完成。修改脚本后运行 `uv run poe build-paint-script`，同步提交 `app/assets/js/paint_btn.js`。`uv run poe check` 包含脚本类型检查和编译。
+- 保持 `app/wplace/script_data.py`、`scripts/browser/paint_btn.ts`、`app/wplace/resolver/browser.py` 接口校验与 `WplacePage` 消息一致。页面等待绘制入口，面板打开后等待提交桥；每个 payload 只提交一次，以 `submit-success` 判定批次完成。
+- 浏览器脚本在 `scripts/browser/`，入口变更同步 `spec.json`（`init` 或 `evaluate`）。`app/assets/js/` 为生成目录，不手改、不提交。JS 命令由 npm 管理，Poe 编排；`uv run poe verify-browser-scripts` 检查类型、编译并离线测试。直接运行 Python 前用 `uv run poe build-browser-scripts` 生成脚本。
 
 ## Resolver 与缓存
 

@@ -6,6 +6,7 @@ from typing import Any, cast
 import anyio
 import pytest
 
+from app.const import assets
 from app.exception import ResolveFailed, ResolveTemporarilyUnavailable, flatten_exception_group
 from app.wplace.resolver import browser, parse, service
 from app.wplace.resolver.cache import Chunks
@@ -243,7 +244,7 @@ def test_verify_modules_passes_camel_case_payload_and_accepts_empty_failures() -
     modules = _sample_modules()
     anyio.run(browser.verify_modules, cast("Any", SimpleNamespace(evaluate=evaluate)), modules)
 
-    assert calls == [(browser.MODULE_VERIFY_SCRIPT, modules.model_dump(by_alias=True))]
+    assert calls == [(assets.module_verify(), modules.model_dump(by_alias=True))]
 
 
 @pytest.mark.parametrize(
@@ -340,7 +341,7 @@ def test_resolve_js_reuses_discovery_page_for_verification_and_caches(
     anyio.run(run)
 
     assert browser_opens == 1
-    assert scripts_run == [browser.CHUNK_DISCOVERY_SCRIPT, browser.MODULE_VERIFY_SCRIPT]
+    assert scripts_run == [assets.chunk_discovery(), assets.module_verify()]
     assert page in closed
 
 

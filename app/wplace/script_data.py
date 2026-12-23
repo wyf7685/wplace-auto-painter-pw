@@ -36,7 +36,7 @@ class ScriptLocation(_ScriptModel):
 
 
 class ScriptData(_ScriptModel):
-    """Wire format shared with scripts/paint_btn.ts."""
+    """Wire format shared with scripts/browser/paint_btn.ts."""
 
     channel_id: str = Field(default_factory=lambda: uuid.uuid4().hex[:8])
     paint_args: list[PaintArg]

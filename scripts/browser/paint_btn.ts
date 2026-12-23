@@ -1,21 +1,4 @@
-interface PaintPixel {
-  tile: [number, number];
-  colorIdx: number;
-  pixel: [number, number];
-  season: number;
-}
-interface Painter {
-  paint: (pixels: PaintPixel[]) => Promise<{ chargesRecovered?: number }>;
-}
-interface WorkerPaintFunction {
-  (pixels: PaintPixel[]): Promise<unknown>;
-}
-
-interface ModuleReference<T> {
-  exportName: string;
-  modulePath: string;
-  readonly __type?: T;
-}
+import type { ModuleReference, ScriptModules } from "./contracts";
 
 type PaintArg = [
   tile: [number, number],
@@ -29,11 +12,7 @@ interface ScriptData {
   channelId: string;
   paintArgs: PaintArg[];
   location: { lat: number; lng: number; zoom: number };
-  modules: {
-    painter: ModuleReference<Painter>;
-    worker: ModuleReference<WorkerPaintFunction>;
-    season: ModuleReference<number>;
-  };
+  modules: ScriptModules;
   patchVersion: string;
 }
 

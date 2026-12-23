@@ -39,22 +39,67 @@ required_updater_protocol = 1
 package = false
 
 [tool.poe.tasks]
+# Development
+dev.deps = ["build-browser-scripts"]
+dev.cmd = "python main.py"
+
+check-resolver.deps = ["build-browser-scripts"]
+check-resolver.cmd = "python scripts/check_resolver.py"
+
+# Browser scripts
+check-browser-scripts.control.expr = "sys.platform"
+check-browser-scripts.switch = [
+  { case = "win32", cmd = "npm.cmd run typecheck" },
+  { cmd = "npm run typecheck" },
+]
+
+build-browser-scripts.control.expr = "sys.platform"
+build-browser-scripts.switch = [
+  { case = "win32", cmd = "npm.cmd run build" },
+  { cmd = "npm run build" },
+]
+
+test-browser-scripts.deps = ["build-browser-scripts"]
+test-browser-scripts.control.expr = "sys.platform"
+test-browser-scripts.switch = [
+  { case = "win32", cmd = "npm.cmd run test" },
+  { cmd = "npm run test" },
+]
+
+verify-browser-scripts.sequence = [
+  "check-browser-scripts",
+  "test-browser-scripts",
+]
+
+# Lint and tests
 ruff-check.cmd = "ruff check ."
 ruff-format.cmd = "ruff format --check ."
 ty-check.cmd = "ty check --python-platform all ."
-check-paint-script.control.expr = "sys.platform"
-check-paint-script.switch = [{ case = "win32", cmd = "npm.cmd run typecheck" }, { cmd = "npm run typecheck" }]
-lint.parallel = ["ruff-check", "ruff-format", "ty-check", "check-paint-script"]
+
+lint.parallel = [
+  "ruff-check",
+  "ruff-format",
+  "ty-check",
+  "check-browser-scripts",
+]
 lint.ignore_fail = "return_non_zero"
-build-paint-script.control.expr = "sys.platform"
-build-paint-script.switch = [{ case = "win32", cmd = "npm.cmd run build" }, { cmd = "npm run build" }]
+
+test.deps = ["test-browser-scripts"]
 test.cmd = "python -m pytest -q -n auto tests"
-check.sequence = ["lint", "build-paint-script", "test"]
+
+check.sequence = ["lint", "test"]
+
+# Packaging and release
 build-updater.cmd = "pyinstaller --clean --noconfirm build.spec"
 build-updater.env = { BUILD_TARGET = "updater" }
+
+build-app.deps = ["build-browser-scripts"]
 build-app.cmd = "pyinstaller --clean --noconfirm build.spec"
 build-app.env = { BUILD_TARGET = "app" }
+
+build-all.deps = ["build-browser-scripts"]
 build-all.cmd = "pyinstaller --clean --noconfirm build.spec"
 build-all.env = { BUILD_TARGET = "all" }
+
 build.sequence = ["check", "build-all"]
 release.cmd = "python scripts/release.py"
