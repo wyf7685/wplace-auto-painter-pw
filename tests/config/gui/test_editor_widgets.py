@@ -6,16 +6,90 @@ import pytest
 from PySide6.QtCore import QEvent, QRect, Qt, QTimer
 from PySide6.QtGui import QFocusEvent, QFont, QPainter
 from PySide6.QtWidgets import QApplication
-from qfluentwidgets import BodyLabel, ComboBox, LineEdit, MessageBoxBase, Theme, qconfig, setTheme
+from qfluentwidgets import BodyLabel, CheckBox, ComboBox, LineEdit, MessageBoxBase, TextEdit, Theme, qconfig, setTheme
 
 import app.gui.config.editor.navigation as navigation_module
 from app.const import assets
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, FieldGroup
 from app.gui.config.forms import ConfigForm
+from app.gui.config.forms.adapters import ColorsAdapter, FieldAdapter
 from app.gui.config.help_hint import HelpHintButton
 from app.i18n import Lang, tr
-from app.schemas.fields import FieldPath, RawValue
+from app.schemas.fields import FieldKind, FieldPath, RawValue
+
+
+def test_invalid_boolean_survives_reload_until_toggled(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
+    _, editor = config_editor
+    adapter = FieldAdapter.of(replace(GLOBAL_FIELD_BY_PATH[("proxy",)], kind=FieldKind.BOOL), editor)
+    checkbox = adapter.control
+    assert isinstance(checkbox, CheckBox)
+    changes: list[RawValue] = []
+    adapter.changed.connect(changes.append)
+    adapter.set_value(True)
+    adapter.set_value("invalid")
+    adapter.retranslate()
+    assert not checkbox.isChecked()
+    assert checkbox.text() == tr("config.value.invalid")
+    assert adapter.value() == "invalid"
+    assert changes == []
+
+    checkbox.click()
+    assert checkbox.text() == ""
+    assert adapter.value() is True
+    assert changes == [True]
+
+
+def test_unknown_choice_survives_retranslation_until_selected(
+    config_editor: tuple[QApplication, ConfigEditorWidget], isolated_lang: Lang
+) -> None:
+    _, editor = config_editor
+    spec = next(spec for spec in GLOBAL_FIELD_BY_PATH.values() if spec.kind == FieldKind.ENUM)
+    adapter = FieldAdapter.of(spec, editor)
+    combo = adapter.control
+    assert isinstance(combo, ComboBox)
+    changes: list[RawValue] = []
+    adapter.changed.connect(changes.append)
+    adapter.set_value(spec.choices[0])
+    adapter.set_value("future")
+    isolated_lang.set_language("en_US" if isolated_lang.get_language() != "en_US" else "zh_CN")
+    adapter.retranslate()
+    assert combo.text() == tr("config.value.unknown", value="future")
+    assert adapter.value() == "future"
+    assert changes == []
+
+    combo.setCurrentIndex(0)
+    assert combo.text() == tr(spec.choice_labels[0])
+    assert adapter.value() == spec.choices[0]
+    assert changes == [spec.choices[0]]
+
+
+@pytest.mark.parametrize("kind", [FieldKind.INT, FieldKind.MULTILINE])
+def test_text_controls_keep_non_text_drafts_until_edited(
+    config_editor: tuple[QApplication, ConfigEditorWidget], kind: FieldKind
+) -> None:
+    _, editor = config_editor
+    adapter = FieldAdapter.of(replace(GLOBAL_FIELD_BY_PATH[("proxy",)], kind=kind), editor)
+    changes: list[RawValue] = []
+    adapter.changed.connect(changes.append)
+    adapter.set_value(42)
+    adapter.retranslate()
+    assert adapter.value() == 42
+    assert changes == []
+
+    control = adapter.control
+    if kind == FieldKind.MULTILINE:
+        assert isinstance(control, TextEdit)
+        assert control.toPlainText() == "42"
+        edited = "first\nsecond"
+        control.setPlainText(edited)
+    else:
+        assert isinstance(control, LineEdit)
+        assert control.text() == "42"
+        edited = "0042"
+        control.setText(edited)
+    assert adapter.value() == edited
+    assert changes == [edited]
 
 
 @pytest.mark.parametrize("accept", [False, True])
@@ -26,8 +100,8 @@ def test_color_replacement_warns_before_discarding_unknown_entries(
     form = editor.user_detail_card
     path: FieldPath = ("preferred_colors",)
     form.set_value(path, ["unknown-color"])
-    button = form.adapters[path].action_button
-    assert button is not None
+    adapter = form.adapters[path]
+    assert isinstance(adapter, ColorsAdapter)
     warnings: list[str] = []
 
     def respond() -> None:
@@ -36,7 +110,7 @@ def test_color_replacement_warns_before_discarding_unknown_entries(
         (dialog.yesButton if accept else dialog.cancelButton).click()
 
     QTimer.singleShot(0, respond)
-    button.click()
+    adapter.action_button.click()
     assert tr("config.colors.replace_invalid") in warnings
     assert form.value(path) == ([] if accept else ["unknown-color"])
 

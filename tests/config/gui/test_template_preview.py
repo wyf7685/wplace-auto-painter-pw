@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QApplication, QFileDialog
 from qfluentwidgets import LineEdit
 
 from app.gui.config.editor import ConfigEditorWidget
+from app.gui.config.forms.adapters import SourceAdapter
 from app.i18n import tr
 from tests.config.gui.helpers import (
     fill_valid_user,
@@ -31,14 +32,14 @@ def test_browse_template_source_fills_only_empty_alias(
     make_test_image(path)
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_args, **_kwargs: (str(path), ""))
     form = editor.user_detail_card
-    source = form.adapters[("_template_source",)].control
+    adapter = form.adapters[("_template_source",)]
+    assert isinstance(adapter, SourceAdapter)
+    source = adapter.control
     assert isinstance(source, LineEdit)
     assert source.isReadOnly()
     QTest.keyClicks(source, "manual.png")
     assert not source.text()
-    button = form.adapters[("_template_source",)].action_button
-    assert button is not None
-    button.click()
+    adapter.action_button.click()
     assert form.value(("_template_source",)) == str(path)
     assert ("template", "file_id") not in form.adapters
     assert not editor.session.users[0].fields[("template", "file_id")]
@@ -90,7 +91,9 @@ def test_template_preview_tracks_crop_alias_saved_image_and_user(
     blue = QImage(20, 800, QImage.Format.Format_ARGB32)
     blue.fill(Qt.GlobalColor.blue)
     assert blue.save(str(replacement))
-    clear = form.adapters[("_template_source",)].clear_button
+    adapter = form.adapters[("_template_source",)]
+    assert isinstance(adapter, SourceAdapter)
+    clear = adapter.clear_button
     assert not clear.isEnabled()
     form.set_value(("_template_source",), str(replacement))
     assert wait_preview_image(preview).pixelColor(0, 0).name() == "#0000ff"

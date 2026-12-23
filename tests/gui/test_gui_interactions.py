@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
 
 import app.gui.config.editor.widget as editor_module
 import app.gui.runtime as runtime_module
+from app.gui.config.forms.adapters import AreaAdapter
 from app.gui.config.template import Area, AreaEditorDialog
 from app.gui.config.template.image_selection_canvas import ImageSelectionCanvas
 from app.gui.runtime import TaskRuntime
@@ -165,9 +166,9 @@ def test_empty_image_preview_opens_file_picker_from_config_editor(
 
     monkeypatch.setattr(AreaEditorDialog, "exec", choose_image)
     try:
-        button = editor.user_detail_card.adapters[("selected_area",)].action_button
-        assert button is not None
-        button.click()
+        adapter = editor.user_detail_card.adapters[("selected_area",)]
+        assert isinstance(adapter, AreaAdapter)
+        adapter.action_button.click()
 
         assert editor.user_detail_card.value(("_template_source",)) == str(selected_image)
         assert ("template", "file_id") not in editor.user_detail_card.adapters

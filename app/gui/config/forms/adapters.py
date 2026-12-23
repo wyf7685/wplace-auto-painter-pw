@@ -1,11 +1,10 @@
 from copy import deepcopy
-from typing import ClassVar, LiteralString, cast, final, override
+from typing import LiteralString, cast, final, override
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFormLayout, QFrame, QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (
     BodyLabel,
-    CheckBox,
     ComboBox,
     FluentIcon,
     LineEdit,
@@ -49,88 +48,44 @@ def _populate_combo(combo: ComboBox, spec: FieldSpec, current: str | None = None
     return choices
 
 
+def _retranslate_combo(combo: ComboBox, spec: FieldSpec, choices: list[str]) -> None:
+    for index, value in enumerate(choices):
+        combo.setItemText(index, _choice_text(spec, index, value))
+
+
+def _placeholder(key: LiteralString) -> str:
+    return tr(key) if lang.has_translation(key) else ""
+
+
 class FieldAdapter(QWidget):
     """Keep the exact raw value until the user actually edits the control."""
 
-    _adapter_registry: ClassVar[dict[FieldKind, type[FieldAdapter]]] = {}
-    kind: ClassVar[FieldKind | None] = None
-
-    @override
-    def __init_subclass__(cls, **kwargs: object) -> None:
-        super().__init_subclass__(**kwargs)
-        if cls.kind is not None:
-            cls._adapter_registry[cls.kind] = cls
-
-    @classmethod
-    def of(cls, spec: FieldSpec, parent: QWidget | None = None) -> FieldAdapter:
-        return cls._adapter_registry.get(spec.kind, FieldAdapter)(spec, parent)
-
     changed = Signal(object)
     action_requested = Signal()
+    control: QWidget
 
-    def _init_base(self, spec: FieldSpec, parent: QWidget | None, *, default_raw: RawValue = None) -> None:
-        QWidget.__init__(self, parent)
-        self.spec = spec
-        self._raw: RawValue = default_raw
-        self._loading = False
-        self._choice_values: list[str] = []
-        self.action_button: PushButton | None = None
+    @staticmethod
+    def of(spec: FieldSpec, parent: QWidget | None = None) -> FieldAdapter:
+        return _ADAPTERS[spec.kind](spec, parent)
 
     def __init__(self, spec: FieldSpec, parent: QWidget | None = None) -> None:
-        self._init_base(spec, parent)
+        super().__init__(parent)
+        self.spec = spec
+        self._raw: RawValue = None
+        self._loading = False
+
+    def _install_control(self, control: QWidget) -> QHBoxLayout:
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
-        self.control: QWidget
-        if spec.kind == FieldKind.BOOL:
-            control = ErrorCheckBox()
-            control.toggled.connect(self._boolean_changed)
-        elif spec.kind == FieldKind.ENUM:
-            control = ComboBox()
-            control.currentIndexChanged.connect(self._choice_changed)
-        elif spec.kind == FieldKind.MULTILINE:
-            control = TextEdit()
-            control.setFixedHeight(72)
-            control.textChanged.connect(self._text_changed)
-        else:
-            control = LineEdit()
-            if spec.kind == FieldKind.SOURCE:
-                control.setReadOnly(True)
-            control.textChanged.connect(self._text_changed)
         self.control = control
-        self.control.setObjectName("configField." + ".".join(spec.path))
+        control.setObjectName("configField." + ".".join(self.spec.path))
         layout.addWidget(control, 1)
-        if spec.kind in {FieldKind.SOURCE, FieldKind.AREA}:
-            is_source = spec.kind == FieldKind.SOURCE
-            icon = FluentIcon.FOLDER if is_source else FluentIcon.EDIT
-            self.action_button = PushButton(icon, "")
-            self.action_button.clicked.connect(self.action_requested)
-            layout.addWidget(self.action_button)
-        if spec.kind == FieldKind.SOURCE and isinstance(control, LineEdit):
-            self.clear_button = PushButton()
-            self.clear_button.setEnabled(False)
-            control.textChanged.connect(lambda text: self.clear_button.setEnabled(bool(text)))
-            self.clear_button.clicked.connect(control.clear)
-            layout.addWidget(self.clear_button)
         self.setFocusProxy(control)
-        self.retranslate()
+        return layout
 
     def retranslate(self) -> None:
-        control = self.control
-        if isinstance(control, LineEdit | TextEdit):
-            key = self.spec.placeholder_key
-            control.setPlaceholderText(tr(key) if lang.has_translation(key) else "")
-        elif isinstance(control, ComboBox):
-            for index, value in enumerate(self._choice_values):
-                control.setItemText(index, _choice_text(self.spec, index, value))
-        elif isinstance(control, CheckBox):
-            self._refresh_boolean_warning(control)
-        if self.action_button is not None:
-            if self.spec.kind == FieldKind.SOURCE:
-                self.action_button.setText(tr("config.template_source.browse"))
-                self.clear_button.setText(tr("config.template_source.clear"))
-            else:
-                self.action_button.setText(tr("config.selected_area.edit"))
+        raise NotImplementedError
 
     def value(self) -> RawValue:
         return deepcopy(self._raw)
@@ -149,48 +104,145 @@ class FieldAdapter(QWidget):
             self._loading = previous
 
     def _apply_value(self, value: RawValue, /) -> None:
-        if isinstance(self.control, CheckBox):
-            self.control.setChecked(value is True)
-            self._refresh_boolean_warning(self.control)
-        elif isinstance(self.control, ComboBox):
-            self._choice_values = _populate_combo(self.control, self.spec, display_text(value))
-        elif isinstance(self.control, TextEdit):
-            self.control.setPlainText(display_text(value))
-        elif isinstance(self.control, LineEdit):
-            self.control.setText(display_text(value))
+        raise NotImplementedError
 
+    @final
     def publish(self, value: RawValue) -> None:
         if not self._loading:
             self._raw = deepcopy(value)
             self.changed.emit(self.value())
 
-    def _refresh_boolean_warning(self, control: CheckBox) -> None:
-        control.setText("" if isinstance(self._raw, bool) else tr("config.value.invalid"))
+
+class LineEditAdapter(FieldAdapter):
+    @override
+    def __init__(self, spec: FieldSpec, parent: QWidget | None = None) -> None:
+        super().__init__(spec, parent)
+        self.line_edit = LineEdit()
+        self.line_edit.setPlaceholderText(_placeholder(spec.placeholder_key))
+        self.line_edit.textChanged.connect(self.publish)
+        self._row = self._install_control(self.line_edit)
+
+    def _add_action(self, icon: FluentIcon, text: str) -> PushButton:
+        button = PushButton(icon, text)
+        button.clicked.connect(self.action_requested)
+        self._row.addWidget(button)
+        return button
+
+    @override
+    def retranslate(self) -> None:
+        self.line_edit.setPlaceholderText(_placeholder(self.spec.placeholder_key))
+
+    @override
+    def _apply_value(self, value: RawValue, /) -> None:
+        self.line_edit.setText(display_text(value))
+
+
+class SourceAdapter(LineEditAdapter):
+    @override
+    def __init__(self, spec: FieldSpec, parent: QWidget | None = None) -> None:
+        super().__init__(spec, parent)
+        self.line_edit.setReadOnly(True)
+        self.action_button = self._add_action(FluentIcon.FOLDER, tr("config.template_source.browse"))
+        self.clear_button = PushButton(tr("config.template_source.clear"))
+        self.clear_button.setEnabled(False)
+        self.line_edit.textChanged.connect(lambda text: self.clear_button.setEnabled(bool(text)))
+        self.clear_button.clicked.connect(self.line_edit.clear)
+        self._row.addWidget(self.clear_button)
+
+    @override
+    def retranslate(self) -> None:
+        super().retranslate()
+        self.action_button.setText(tr("config.template_source.browse"))
+        self.clear_button.setText(tr("config.template_source.clear"))
+
+
+class AreaAdapter(LineEditAdapter):
+    @override
+    def __init__(self, spec: FieldSpec, parent: QWidget | None = None) -> None:
+        super().__init__(spec, parent)
+        self.action_button = self._add_action(FluentIcon.EDIT, tr("config.selected_area.edit"))
+
+    @override
+    def retranslate(self) -> None:
+        super().retranslate()
+        self.action_button.setText(tr("config.selected_area.edit"))
+
+
+class MultilineAdapter(FieldAdapter):
+    @override
+    def __init__(self, spec: FieldSpec, parent: QWidget | None = None) -> None:
+        super().__init__(spec, parent)
+        self.text_edit = TextEdit()
+        self.text_edit.setFixedHeight(72)
+        self.text_edit.textChanged.connect(self._text_changed)
+        self._install_control(self.text_edit)
+        self.retranslate()
+
+    @override
+    def retranslate(self) -> None:
+        self.text_edit.setPlaceholderText(_placeholder(self.spec.placeholder_key))
+
+    @override
+    def _apply_value(self, value: RawValue, /) -> None:
+        self.text_edit.setPlainText(display_text(value))
+
+    def _text_changed(self) -> None:
+        if not self._loading:
+            self.publish(self.text_edit.toPlainText())
+
+
+class BoolAdapter(FieldAdapter):
+    @override
+    def __init__(self, spec: FieldSpec, parent: QWidget | None = None) -> None:
+        super().__init__(spec, parent)
+        self.checkbox = ErrorCheckBox()
+        self.checkbox.toggled.connect(self._boolean_changed)
+        self._install_control(self.checkbox)
+        self.retranslate()
+
+    @override
+    def retranslate(self) -> None:
+        self.checkbox.setText("" if isinstance(self._raw, bool) else tr("config.value.invalid"))
+
+    @override
+    def _apply_value(self, value: RawValue, /) -> None:
+        self.checkbox.setChecked(value is True)
+        self.retranslate()
 
     def _boolean_changed(self, value: bool) -> None:
-        if not self._loading and isinstance(self.control, CheckBox):
-            self.control.setText("")
-        self.publish(value)
+        if not self._loading:
+            self.checkbox.setText("")
+            self.publish(value)
+
+
+class EnumAdapter(FieldAdapter):
+    @override
+    def __init__(self, spec: FieldSpec, parent: QWidget | None = None) -> None:
+        super().__init__(spec, parent)
+        self._choice_values: list[str] = []
+        self.combo = ComboBox()
+        self.combo.currentIndexChanged.connect(self._choice_changed)
+        self._install_control(self.combo)
+
+    @override
+    def retranslate(self) -> None:
+        _retranslate_combo(self.combo, self.spec, self._choice_values)
+
+    @override
+    def _apply_value(self, value: RawValue, /) -> None:
+        self._choice_values = _populate_combo(self.combo, self.spec, display_text(value))
 
     def _choice_changed(self, index: int) -> None:
         if 0 <= index < len(self._choice_values):
             self.publish(self._choice_values[index])
 
-    def _text_changed(self) -> None:
-        if isinstance(self.control, TextEdit):
-            self.publish(self.control.toPlainText())
-        elif isinstance(self.control, LineEdit):
-            self.publish(self.control.text())
-
 
 class PurchaseAdapter(FieldAdapter):
     """A single field owns purchase mode and its retained branch inputs."""
 
-    kind = FieldKind.PURCHASE
-
     @override
     def __init__(self, spec: FieldSpec, parent: QWidget | None = None) -> None:
-        self._init_base(spec, parent)
+        super().__init__(spec, parent)
         self.mode = ComboBox()
         self.target = LineEdit()
         self.retain = LineEdit()
@@ -235,12 +287,11 @@ class PurchaseAdapter(FieldAdapter):
 
     def _translate_placeholders(self) -> None:
         for name, control in (("target_max", self.target), ("retain_droplets", self.retain)):
-            key = self.spec.text_key("placeholder", name)
-            control.setPlaceholderText(tr(key) if lang.has_translation(key) else "")
+            control.setPlaceholderText(_placeholder(self.spec.text_key("placeholder", name)))
 
     @override
     def retranslate(self) -> None:
-        super().retranslate()
+        _retranslate_combo(self.mode, self.spec, self._choice_values)
         retranslate_all(
             self.mode_label,
             self.target_label,
@@ -281,11 +332,10 @@ class PurchaseAdapter(FieldAdapter):
 
 
 class ColorsAdapter(FieldAdapter):
-    kind = FieldKind.COLORS
-
     @override
     def __init__(self, spec: FieldSpec, parent: QWidget | None = None) -> None:
-        self._init_base(spec, parent, default_raw=[])
+        super().__init__(spec, parent)
+        self._raw = []
         self._summary_box = QFrame(self)
         self._summary_box.setObjectName("colorsSummaryBox")
         box_layout = QHBoxLayout(self._summary_box)
@@ -320,7 +370,7 @@ class ColorsAdapter(FieldAdapter):
 
     @override
     def retranslate(self) -> None:
-        cast("PushButton", self.action_button).setText(tr("config.colors.edit"))
+        self.action_button.setText(tr("config.colors.edit"))
         self._refresh_summary()
 
     def _refresh_summary(self) -> None:
@@ -356,3 +406,18 @@ class ColorsAdapter(FieldAdapter):
             self.set_value(value)
             self.changed.emit(self.value())
         dialog.deleteLater()
+
+
+_ADAPTERS: dict[FieldKind, type[FieldAdapter]] = {
+    FieldKind.TEXT: LineEditAdapter,
+    FieldKind.INT: LineEditAdapter,
+    FieldKind.OPTIONAL_INT: LineEditAdapter,
+    FieldKind.COORDS: LineEditAdapter,
+    FieldKind.SOURCE: SourceAdapter,
+    FieldKind.AREA: AreaAdapter,
+    FieldKind.MULTILINE: MultilineAdapter,
+    FieldKind.BOOL: BoolAdapter,
+    FieldKind.ENUM: EnumAdapter,
+    FieldKind.PURCHASE: PurchaseAdapter,
+    FieldKind.COLORS: ColorsAdapter,
+}
