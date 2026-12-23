@@ -17,7 +17,7 @@ lazy from app.config import UsersConfig
 lazy from app.const import APP_NAME_HUMAN_READABLE, USER_CONTEXT_DIR, assets
 lazy from app.exception import FetchFailed, TokenExpired
 lazy from app.i18n import tr
-lazy from app.log import escape_tag, logger_wrapper
+lazy from app.log import escape_tag, user_logger
 lazy from app.schemas import UserConfig, WplaceUserInfo
 lazy from app.utils import toast
 
@@ -44,7 +44,7 @@ def _clearance_scope(cookie: Cookie) -> str:
 class UserContext:
     def __init__(self, user: UserConfig) -> None:
         self.user = user
-        self.log = logger_wrapper(self.user.identifier)
+        self.log = user_logger(user.identifier)
         self._context: BrowserContext | None = None
         self._stack = contextlib.AsyncExitStack()
         self._context_lock = anyio.Lock()

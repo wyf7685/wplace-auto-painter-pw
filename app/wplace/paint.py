@@ -19,7 +19,7 @@ lazy from app.exception import (
     TokenExpired,
     flatten_exception_group,
 )
-lazy from app.log import logger_wrapper
+lazy from app.log import user_logger
 lazy from app.schemas import TemplateConfig, UserConfig, WplacePixelCoords, WplaceUserInfo
 lazy from app.utils import Highlight, draw_ansi
 
@@ -52,7 +52,7 @@ def _construct_script_data(base: WplacePixelCoords, pixels: list[Pixel], resolve
 class Painter:
     def __init__(self, user: UserConfig) -> None:
         self.user = user
-        self.log = logger_wrapper(self.user.identifier)
+        self.log = user_logger(user.identifier)
         self._context: UserContext | None = None
         # Only the first cycle of each context has an additional batch limit; see `run`.
         self._paint_charge_limit = float("inf")
@@ -167,7 +167,7 @@ class Painter:
         await draw_ansi(
             template.read_bytes(),
             write_line=self.log.info,
-            prefix_length=log_prefix_width(__name__, "INFO", self.user.identifier),
+            prefix_length=log_prefix_width(draw_ansi.__module__, "INFO", self.user.identifier),
             template_crop=template.crop_area,
         )
 

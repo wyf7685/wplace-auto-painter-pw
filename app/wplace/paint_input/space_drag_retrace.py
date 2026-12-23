@@ -1,13 +1,15 @@
 from collections import deque
 from collections.abc import Iterable
+from typing import TYPE_CHECKING
 
 import anyio.to_thread
-
-lazy from app.log import LoggerWrapper
 
 from .common import SPACE_DRAG_MAX_RADIUS, Pixel, paint_strokes
 lazy from ..page import WplacePage
 lazy from ..page.panel import PaintPanel
+
+if TYPE_CHECKING:
+    import loguru
 
 _SPACE_DRAG_NEIGHBORS = tuple((dx, dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if dx or dy)
 
@@ -80,6 +82,6 @@ def plan_space_drag_strokes(pixels: Iterable[Pixel], max_radius: int = SPACE_DRA
     return strokes
 
 
-async def paint_pixels(pixels: list[Pixel], page: WplacePage, paint: PaintPanel, log: LoggerWrapper) -> None:
+async def paint_pixels(pixels: list[Pixel], page: WplacePage, paint: PaintPanel, log: loguru.Logger) -> None:
     strokes = await anyio.to_thread.run_sync(plan_space_drag_strokes, pixels)
     await paint_strokes(strokes, pixels[0], page, paint, log)

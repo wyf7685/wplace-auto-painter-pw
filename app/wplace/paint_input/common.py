@@ -1,14 +1,15 @@
 import random
 from collections.abc import Iterable
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import anyio
 from bot7685_ext.wplace.consts import COLORS_NAME
 
-lazy from app.log import LoggerWrapper
-
 lazy from ..page import WplacePage
 lazy from ..page.panel import PaintPanel
+
+if TYPE_CHECKING:
+    import loguru
 
 SPACE_DRAG_MAX_RADIUS = 20
 
@@ -19,7 +20,7 @@ class Pixel(NamedTuple):
     color: int
 
 
-async def switch_color(paint: PaintPanel, previous: int, current: int, log: LoggerWrapper) -> None:
+async def switch_color(paint: PaintPanel, previous: int, current: int, log: loguru.Logger) -> None:
     if previous == current:
         return
     await anyio.sleep(random.uniform(0.5, 1.5))
@@ -31,7 +32,7 @@ async def switch_color(paint: PaintPanel, previous: int, current: int, log: Logg
     await anyio.sleep(random.uniform(0.5, 1.5))
 
 
-async def take_short_break(log: LoggerWrapper) -> None:
+async def take_short_break(log: loguru.Logger) -> None:
     if random.random() < 0.02:
         idle_secs = random.uniform(0.5, 2.0)
         log.debug(f"Taking a short break for <y>{idle_secs:.2f}</> seconds...")
@@ -43,7 +44,7 @@ async def paint_strokes(
     anchor: Pixel,
     page: WplacePage,
     paint: PaintPanel,
-    log: LoggerWrapper,
+    log: loguru.Logger,
 ) -> None:
     previous_color = anchor.color
     for stroke in strokes:
