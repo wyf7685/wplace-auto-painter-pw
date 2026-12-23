@@ -9,7 +9,7 @@ lazy import httpx2
 lazy from bot7685_ext.wplace import ColorEntry, group_adjacent
 lazy from bot7685_ext.wplace.consts import ColorName
 
-from app.log import escape_tag, log_prefix_width, logger
+from app.log import logger
 lazy from app.config import UsersConfig
 lazy from app.exception import (
     PaintFinished,
@@ -19,9 +19,8 @@ lazy from app.exception import (
     TokenExpired,
     flatten_exception_group,
 )
-lazy from app.log import logger_wrapper
 lazy from app.schemas import TemplateConfig, UserConfig, WplacePixelCoords, WplaceUserInfo
-lazy from app.utils import Highlight, draw_ansi
+lazy from app.utils import Highlight
 
 lazy from .credentials import is_token_expired
 lazy from .page import CANVAS_ZOOM, UserContext
@@ -52,7 +51,6 @@ def _construct_script_data(base: WplacePixelCoords, pixels: list[Pixel], resolve
 class Painter:
     def __init__(self, user: UserConfig) -> None:
         self.user = user
-        self.log = logger_wrapper(self.user.identifier)
         self._context: UserContext | None = None
         # Only the first cycle of each context has an additional batch limit; see `run`.
         self._paint_charge_limit = float("inf")
@@ -68,20 +66,20 @@ class Painter:
         if self._user_info_cache is not None:
             user_info, fetched_at = self._user_info_cache
             if datetime.now() - fetched_at < timedelta(seconds=30):
-                self.log.debug(f"Using cached user info: {Highlight.apply(user_info)}")
+                logger.debug(f"Using cached user info: {Highlight.apply(user_info)}")
                 return user_info
 
         user_info = await self.context.fetch_user_info()
         fetched_at = datetime.now()
         self._user_info_cache = (user_info, fetched_at)
-        self.log.debug(f"Fetched user info: {Highlight.apply(user_info)}")
+        logger.debug(f"Fetched user info: {Highlight.apply(user_info)}")
 
-        self.log.info(f"Current droplets: 💧 <y>{user_info.droplets}</>")
+        logger.info(f"Current droplets: 💧 <y>{user_info.droplets}</>")
         charges = user_info.charges
         remaining_secs = charges.remaining_secs()
         recover_time = (fetched_at + timedelta(seconds=remaining_secs)).strftime("%Y-%m-%d %H:%M:%S")
-        self.log.info(f"Current charge: 🎨 <y>{charges.count:.2f}</>/<y>{charges.max}</> ")
-        self.log.info(f"Remaining: ⏱️ <y>{remaining_secs:.2f}</>s, recovers at <g>{recover_time}</>")
+        logger.info(f"Current charge: 🎨 <y>{charges.count:.2f}</>/<y>{charges.max}</> ")
+        logger.info(f"Remaining: ⏱️ <y>{remaining_secs:.2f}</>s, recovers at <g>{recover_time}</>")
         return user_info
 
     @contextlib.asynccontextmanager
@@ -97,9 +95,9 @@ class Painter:
             async with COLORS_CLAIMER_LOCK:
                 for name in names:
                     if name in CLAIMED_COLORS:
-                        self.log.debug(f"Color claimed by another painter, skipping: <g>{name}</>")
+                        logger.debug(f"Color claimed by another painter, skipping: <g>{name}</>")
                         continue
-                    self.log.debug(f"Claimed color: <g>{name}</>")
+                    logger.debug(f"Claimed color: <g>{name}</>")
                     claimed.add(name)
                 CLAIMED_COLORS.update(claimed)
             yield frozenset(claimed)
@@ -119,7 +117,7 @@ class Painter:
             total = 0
             for entry in sorted(diff, key=sort_key, reverse=True):
                 if entry.count > 0 and entry.name in user_info.own_colors and entry.name not in CLAIMED_COLORS:
-                    self.log.info(f"Select color: <g>{entry.name}</> with <y>{entry.count}</> pixels to paint.")
+                    logger.info(f"Select color: <g>{entry.name}</> with <y>{entry.count}</> pixels to paint.")
                     entries.append(entry)
                     total += entry.count
                 if total >= user_info.charges.count * 0.9 or total >= self._paint_charge_limit:
@@ -127,53 +125,45 @@ class Painter:
             return entries or None
 
         if self.user.selected_area is not None:
-            self.log.info(f"Using selected area for painting: <g>{self.user.selected_area}</>")
+            logger.info(f"Using selected area for painting: <g>{self.user.selected_area}</>")
             cropped = self.user.template.crop(self.user.selected_area)
             if entries := await select(cropped):
                 return cropped, entries
-            self.log.warning("No available colors to paint in the selected area, falling back to full template.")
+            logger.warning("No available colors to paint in the selected area, falling back to full template.")
 
         if entries := await select(self.user.template):
             return self.user.template, entries
 
-        self.log.warning("No available colors to paint the template.")
+        logger.warning("No available colors to paint the template.")
         return None
 
     async def prepare_pixels(self, entries: list[ColorEntry], charges: int) -> list[Pixel] | None:
-        self.log.info("Grouping pixels...")
+        logger.info("Grouping pixels...")
         groups = await group_adjacent([(x, y, e.id) for e in entries for x, y in e.pixels])
-        self.log.info(f"Found <y>{len(groups)}</> groups of adjacent pixels to paint.")
+        logger.info(f"Found <y>{len(groups)}</> groups of adjacent pixels to paint.")
         colors_rank = self.user.preferred_colors_rank()
         pixels = sorted((Pixel(*p) for g in groups for p in g), key=lambda p: colors_rank[p[2]])
         pixels_to_paint = int(min(charges, len(pixels), self._paint_charge_limit))
         if self.user.max_paint_charges is not None:
             pixels_to_paint = min(pixels_to_paint, int(self.user.max_paint_charges * random.uniform(0.95, 1.05)))
         if pixels_to_paint <= 0:
-            self.log.warning("Not enough pixels to paint.")
+            logger.warning("Not enough pixels to paint.")
             return None
-        self.log.info(f"Preparing to paint <y>{pixels_to_paint}</> pixels...")
+        logger.info(f"Preparing to paint <y>{pixels_to_paint}</> pixels...")
         return pixels[:pixels_to_paint]
 
     async def paint_pixels(self, user_info: WplaceUserInfo) -> bool:
         resolved_js = await resolve_js()
-        self.log.info(f"Resolved paint functions: {Highlight.apply(resolved_js)}")
+        logger.info(f"Resolved paint functions: {Highlight.apply(resolved_js)}")
 
         if (selected := await self.select_paint_color(user_info)) is None:
             raise PaintFinished("No colors available to paint")
         template, entries = selected
         base = template.get_coords()[0]
 
-        self.log.info("Template preview:")
-        await draw_ansi(
-            template.read_bytes(),
-            write_line=self.log.info,
-            prefix_length=log_prefix_width(__name__, "INFO", self.user.identifier),
-            template_crop=template.crop_area,
-        )
-
         async with self.claim_painting_color(entry.name for entry in entries) as claimed:
             if not claimed:
-                self.log.warning("All selected colors were claimed by other painters, skipping this cycle.")
+                logger.warning("All selected colors were claimed by other painters, skipping this cycle.")
                 return False
 
             pixels = await self.prepare_pixels(
@@ -185,27 +175,27 @@ class Painter:
 
             async with self.context.open_user_page(_construct_script_data(base, pixels, resolved_js)) as page:
                 delay = random.uniform(3, 7)
-                self.log.info(f"Waiting for <y>{delay:.2f}</> seconds before painting...")
+                logger.info(f"Waiting for <y>{delay:.2f}</> seconds before painting...")
                 await anyio.sleep(delay)
 
                 async with page.open_paint_panel() as paint:
                     await anyio.sleep(random.uniform(0.5, 1.5))
                     await paint.select_color(pixels[0].color)
-                    await PAINT_INPUT_HANDLERS[self.user.paint_input_mode](pixels, page, paint, self.log)
+                    await PAINT_INPUT_HANDLERS[self.user.paint_input_mode](pixels, page, paint)
 
                     delay = random.uniform(3, 7)
-                    self.log.info(f"Waiting for <y>{delay:.2f}</> seconds before submitting...")
+                    logger.info(f"Waiting for <y>{delay:.2f}</> seconds before submitting...")
                     await anyio.sleep(delay)
                     await paint.submit()
 
         return True
 
     async def _run_once(self) -> float:
-        self.log.info("Starting painting cycle...")
-        self.log.debug(f"User config: {Highlight.apply(self.user)}")
+        logger.info("Starting painting cycle...")
+        logger.debug(f"User config: {Highlight.apply(self.user)}")
 
         if is_token_expired(self.user.credentials.token.get_secret_value()):
-            self.log.warning("Token expired, stopping paint loop.")
+            logger.warning("Token expired, stopping paint loop.")
             raise TokenExpired("Token expired")
 
         user_info = await self.get_user_info()
@@ -216,20 +206,20 @@ class Painter:
                 self._user_info_cache = None
                 user_info = await self.get_user_info()
             else:
-                self.log.warning("Nothing was painted this cycle.")
+                logger.warning("Nothing was painted this cycle.")
         else:
-            self.log.warning("Not enough charges to paint pixels.")
-            self.log.warning(f"Minimum required charges: <y>{self.user.min_paint_charges}</>")
+            logger.warning("Not enough charges to paint pixels.")
+            logger.warning(f"Minimum required charges: <y>{self.user.min_paint_charges}</>")
 
         if self.user.auto_purchase is not None:
-            self.log.info(f"Checking auto-purchase: {Highlight.apply(self.user.auto_purchase)}")
+            logger.info(f"Checking auto-purchase: {Highlight.apply(self.user.auto_purchase)}")
             if await process_purchase(self.context, user_info):
-                self.log.info("Purchase completed, refetching user info...")
+                logger.info("Purchase completed, refetching user info...")
                 # A successful purchase mutates charges/droplets
                 self._user_info_cache = None
                 user_info = await self.get_user_info()
             else:
-                self.log.info("No purchase made.")
+                logger.info("No purchase made.")
 
         wait_secs = (
             min(
@@ -246,7 +236,7 @@ class Painter:
         # Only loop straight into another cycle when this one actually painted;
         # otherwise we would busy-spin against whatever blocked it.
         if painted and user_info.charges.count >= self.user.min_paint_charges:
-            self.log.info(
+            logger.info(
                 f"Still have enough charges to paint (>=<y>{self.user.min_paint_charges}</>), continuing immediately."
             )
             return 0
@@ -255,21 +245,21 @@ class Painter:
             cropped = self.user.template.crop(self.user.selected_area)
             diff = await calc_template_diff(cropped, include_pixels=False)
             if top := sorted((e for e in diff if e.count), key=lambda e: e.count, reverse=True)[:5]:
-                self.log.info(f"Top {len(top)} colors needed in selected area:")
+                logger.info(f"Top {len(top)} colors needed in selected area:")
                 for idx, entry in enumerate(top, 1):
-                    self.log.info(f" {idx}. <g>{entry.name}</>: <y>{entry.count}</> pixels")
+                    logger.info(f" {idx}. <g>{entry.name}</>: <y>{entry.count}</> pixels")
             else:
-                self.log.warning("Selected area is fully painted, consider changing it.")
+                logger.warning("Selected area is fully painted, consider changing it.")
 
         wakeup_at = datetime.now() + timedelta(seconds=wait_secs)
-        self.log.info(f"Sleeping for <y>{wait_secs / 60:.2f}</> minutes...")
-        self.log.info(f"Next paint cycle at <g>{wakeup_at:%Y-%m-%d %H:%M:%S}</>.")
+        logger.info(f"Sleeping for <y>{wait_secs / 60:.2f}</> minutes...")
+        logger.info(f"Next paint cycle at <g>{wakeup_at:%Y-%m-%d %H:%M:%S}</>.")
         return wait_secs
 
     def _log_retry_error(self, title: str, wait_secs: float, *, hint: str = "") -> float:
-        self.log.exception(title)
+        logger.exception(title)
         prefix = f"{hint} " if hint else ""
-        self.log.warning(f"{prefix}Sleeping for <y>{wait_secs / 60:.2f}</> minutes before retrying...")
+        logger.warning(f"{prefix}Sleeping for <y>{wait_secs / 60:.2f}</> minutes before retrying...")
         return wait_secs
 
     async def _run_once_with_catch(self) -> float | None:
@@ -279,7 +269,7 @@ class Painter:
             wait_secs: float | None = await self._run_once()
         except* PaintFinished as exc_group:
             first_exc = next(flatten_exception_group(exc_group))
-            self.log.warning(f"{type(first_exc).__name__}: {first_exc}; exiting paint loop")
+            logger.warning(f"{type(first_exc).__name__}: {first_exc}; exiting paint loop")
             finished = True
             wait_secs = None
         except* ShouldQuit:
@@ -305,7 +295,7 @@ class Painter:
             remaining = max(1.0, retry_at - time.monotonic())
             if wait_secs < remaining:
                 wait_secs = remaining
-                self.log.warning(f"Keeping retry deadline: waiting <y>{wait_secs / 60:.2f}</> minutes...")
+                logger.warning(f"Keeping retry deadline: waiting <y>{wait_secs / 60:.2f}</> minutes...")
         return wait_secs
 
     async def run(self) -> None:
@@ -348,19 +338,20 @@ async def setup_paint(on_user_failed: Callable[[str], None] | None = None) -> bo
 
     async def run_user(user: UserConfig) -> None:
         nonlocal failed
-        try:
-            await Painter(user).run()
-        except Exception:
-            failed = True
-            logger.exception(f"Paint loop failed for user: <lm>{escape_tag(user.identifier)}</>")
-            if on_user_failed is not None:
-                on_user_failed(user.identifier)
+        with logger.contextualize(user_id=user.identifier):
+            logger.info("Starting paint loop")
+            try:
+                await Painter(user).run()
+            except Exception:
+                failed = True
+                logger.exception("Paint loop failed")
+                if on_user_failed is not None:
+                    on_user_failed(user.identifier)
 
     async with anyio.create_task_group() as tg:
         for index, user in enumerate(UsersConfig.load().users):
             if index:
                 await anyio.sleep(30)
-            logger.info(f"Starting paint loop for user: <lm>{escape_tag(user.identifier)}</>")
             tg.start_soon(run_user, user)
 
     return not failed

@@ -59,7 +59,7 @@ def browser(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     browser.new_page = new_page
     monkeypatch.setattr(context_module, "get_persistent_context", launch)
-    monkeypatch.setattr(context_module, "logger_wrapper", lambda _: browser.log)
+    monkeypatch.setattr(context_module, "user_logger", lambda _: browser.log)
     monkeypatch.setattr(UserContext, "notify_open_browser", AsyncMock())
     monkeypatch.setattr(context_module.UsersConfig, "update_credentials", browser.save)
     return browser
