@@ -41,30 +41,18 @@ Repeated pixels in retracing paths are used only for pointer movement. Charge ac
 
 ## Develop
 
-Before setting up this project, ensure you have the following installed:
-
-- **uv** - A fast Python package installer. See [`astral-sh/uv`](https://github.com/astral-sh/uv)
-- **Python 3.15+** - Download from [python.org](https://www.python.org/downloads/) or using `uv`: `uv python install 3.15`
-
-1. Clone the repository:
+Requires [uv](https://github.com/astral-sh/uv), Python 3.15, Node.js 24 and npm. Packaged releases do not require Node.js.
 
 ```bash
 git clone https://github.com/wyf7685/wplace-auto-painter-pw.git
 cd wplace-auto-painter-pw
-```
-
-2. Install dependencies:
-
-```bash
 uv sync
+npm ci
 uv run prek install
+uv run poe dev
 ```
 
-3. Run the app:
-
-```bash
-uv run main.py
-```
+Add `--no-gui` for headless mode. Run `uv run poe check` for lint and tests. For direct Python or IDE runs, build browser scripts with `uv run poe build-browser-scripts` after checkout or script changes.
 
 ## Local Packaging
 

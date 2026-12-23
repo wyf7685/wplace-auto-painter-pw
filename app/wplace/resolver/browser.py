@@ -9,6 +9,7 @@ lazy from playwright.async_api import Page
 
 from app.exception import ResolveFailed
 lazy from app.browser import get_browser
+lazy from app.const import assets
 lazy from app.log import logger
 
 from .backoff import temporarily_unavailable
@@ -18,65 +19,6 @@ WPLACE_URL = "https://wplace.live/"
 CHUNK_DISCOVERY_TIMEOUT = 30
 MODULE_VERIFY_TIMEOUT = 30
 
-CHUNK_DISCOVERY_SCRIPT = r"""(async () => {
-    const immutablePrefix = "/_app/immutable/";
-    const dependencyPattern = /(?:\.\.\/|\.\/)(?:chunks|nodes|entry)\/[A-Za-z0-9._-]+\.js/g;
-    const scripts = new Set();
-    const pendingNodes = [];
-    const visitedNodes = new Set();
-
-    const normalize = url => {
-        const parsed = new URL(url, location.href);
-        if (parsed.origin !== location.origin || !parsed.pathname.startsWith(immutablePrefix)) {
-            return null;
-        }
-        const path = parsed.pathname.slice(immutablePrefix.length);
-        return /^(?:chunks|nodes|entry)\/[A-Za-z0-9_-][A-Za-z0-9._-]*\.js$/.test(path) ? path : null;
-    };
-
-    const addScript = url => {
-        const path = normalize(url);
-        if (path === null || scripts.has(path)) {
-            return;
-        }
-        scripts.add(path);
-        if (path.startsWith("nodes/") && !visitedNodes.has(path)) {
-            pendingNodes.push(path);
-        }
-    };
-
-    for (const link of document.querySelectorAll('head link[rel="modulepreload"]')) {
-        addScript(link.href);
-    }
-
-    while (pendingNodes.length > 0) {
-        const nodePath = pendingNodes.shift();
-        if (visitedNodes.has(nodePath)) {
-            continue;
-        }
-        visitedNodes.add(nodePath);
-
-        const nodeUrl = new URL(immutablePrefix + nodePath, location.origin);
-        try {
-            const response = await fetch(nodeUrl, {credentials: "same-origin"});
-            if (!response.ok) {
-                return {
-                    chunk_names: [], resource: nodeUrl.href, status: response.status,
-                    retry_after: response.headers.get("Retry-After")
-                };
-            }
-            const source = await response.text();
-            for (const match of source.matchAll(dependencyPattern)) {
-                addScript(new URL(match[0], nodeUrl).href);
-            }
-        } catch {
-            return {chunk_names: [], resource: nodeUrl.href};
-        }
-    }
-
-    return {chunk_names: [...scripts]};
-})()"""
-
 
 class _ChunkDiscoveryResult(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
@@ -85,55 +27,6 @@ class _ChunkDiscoveryResult(BaseModel):
     resource: str | None = None
     status: int | None = None
     retry_after: str | None = None
-
-
-# Sync with scripts/paint_btn.ts
-MODULE_VERIFY_SCRIPT = r"""async (modules) => {
-    const failures = [];
-    const load = async (role, ref) => {
-        let ns;
-        try {
-            ns = await import(ref.modulePath);
-        } catch (error) {
-            failures.push({role, kind: "import", module_path: ref.modulePath, detail: String(error)});
-            return {ok: false};
-        }
-        if (!(ref.exportName in ns)) {
-            failures.push({role, kind: "export", module_path: ref.modulePath, detail: ref.exportName});
-            return {ok: false};
-        }
-        return {ok: true, value: ns[ref.exportName]};
-    };
-    const [painter, worker, season] = await Promise.all([
-        load("painter", modules.painter),
-        load("worker", modules.worker),
-        load("season", modules.season),
-    ]);
-    if (painter.ok && typeof painter.value?.paint !== "function") {
-        const detail =
-            typeof painter.value === "object" && painter.value !== null
-                ? `paint=${typeof painter.value.paint}`
-                : typeof painter.value;
-        failures.push({role: "painter", kind: "type", module_path: modules.painter.modulePath, detail});
-    }
-    if (worker.ok && typeof worker.value !== "function") {
-        failures.push({
-            role: "worker",
-            kind: "type",
-            module_path: modules.worker.modulePath,
-            detail: typeof worker.value,
-        });
-    }
-    if (season.ok && !(Number.isInteger(season.value) && season.value >= 0)) {
-        failures.push({
-            role: "season",
-            kind: "type",
-            module_path: modules.season.modulePath,
-            detail: String(season.value),
-        });
-    }
-    return {failures};
-}"""
 
 
 class _ModuleVerifyFailure(BaseModel):
@@ -197,7 +90,7 @@ async def resolver_page() -> AsyncGenerator[Page]:
 async def discover_chunk_names(page: Page) -> set[str]:
     logger.debug("Discovering JS chunks from the browser dependency graph...")
     with page_errors(), anyio.fail_after(CHUNK_DISCOVERY_TIMEOUT):
-        result = _ChunkDiscoveryResult.model_validate(await page.evaluate(CHUNK_DISCOVERY_SCRIPT))
+        result = _ChunkDiscoveryResult.model_validate(await page.evaluate(assets.chunk_discovery()))
     if result.resource is not None:
         raise temporarily_unavailable(result.resource, status=result.status, retry_after=result.retry_after)
     if not result.chunk_names:
@@ -212,7 +105,7 @@ async def verify_modules(page: Page, modules: ScriptModules) -> None:
     """Import resolved modules in the discovery page and check the paint_btn.ts contract."""
     logger.debug("Verifying resolved JS module contracts in browser...")
     with page_errors(), anyio.fail_after(MODULE_VERIFY_TIMEOUT):
-        raw = await page.evaluate(MODULE_VERIFY_SCRIPT, modules.model_dump(by_alias=True))
+        raw = await page.evaluate(assets.module_verify(), modules.model_dump(by_alias=True))
     result = _ModuleVerifyResult.model_validate(raw)
     if not result.failures:
         logger.debug("Verified resolved JS module contracts in browser")

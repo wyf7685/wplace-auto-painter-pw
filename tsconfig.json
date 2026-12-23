@@ -2,8 +2,11 @@
   "compilerOptions": {
     "target": "ES2022",
     "module": "ESNext",
+    "allowJs": true,
+    "checkJs": true,
+    "types": ["node"],
     "strict": true,
     "noEmit": true
   },
-  "include": ["scripts/*.ts"]
+  "include": ["scripts/browser/*.ts", "scripts/*.mjs", "tests/browser/scripts/*.mjs"]
 }

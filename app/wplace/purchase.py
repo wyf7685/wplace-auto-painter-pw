@@ -1,5 +1,6 @@
 from typing import Literal, assert_never
 
+lazy from app.const import assets
 lazy from app.exception import FetchFailed, TokenExpired
 lazy from app.schemas import PurchaseChargeConfig, PurchaseMaxChargeConfig, WplaceUserInfo
 
@@ -8,21 +9,6 @@ lazy from .page import UserContext
 WPLACE_APP_URL = "https://wplace.live/"
 WPLACE_PURCHASE_API_URL = "https://backend.wplace.live/purchase"
 _PRODUCT_IDS = {"max_charges": 70, "charges": 80}
-_PURCHASE_SCRIPT = """
-async ({url, product}) => {
-  const response = await fetch(url, {
-    method: "POST",
-    credentials: "include",
-    body: JSON.stringify({product}),
-    signal: AbortSignal.timeout(20_000),
-  });
-  return {
-    status: response.status,
-    body: await response.text(),
-    cfMitigated: response.headers.get("cf-mitigated"),
-  };
-}
-"""
 
 
 async def _post_purchase(
@@ -37,7 +23,7 @@ async def _post_purchase(
     try:
         async with context.new_page(close_others=False) as page:
             await page.goto(WPLACE_APP_URL, timeout=60_000, wait_until="domcontentloaded")
-            result = await page.evaluate(_PURCHASE_SCRIPT, payload)
+            result = await page.evaluate(assets.purchase(), payload)
     except Exception as exc:
         raise FetchFailed(f"Purchase request failed: {exc!r}") from exc
 

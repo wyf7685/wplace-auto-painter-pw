@@ -52,7 +52,11 @@ class Assets:
     def _read(self, *path: str) -> str:
         fp = ASSETS_DIR.joinpath(*path)
         if not fp.exists():
-            raise FileNotFoundError(f"Asset not found: {fp}")
+            if path[0] == "js" and not IS_FROZEN:
+                raise FileNotFoundError(
+                    f"Browser script not found: {fp}. Run 'npm ci' and 'uv run poe build-browser-scripts'."
+                )
+            raise FileNotFoundError(f"Asset not found: {fp}. Is the installation corrupted?")
 
         mtime = fp.stat().st_mtime_ns
         if (cached := self._cache.get(path)) is not None and cached[0] == mtime:
@@ -61,6 +65,15 @@ class Assets:
         content = fp.read_text("utf-8")
         self._cache[path] = (mtime, content)
         return content
+
+    def chunk_discovery(self) -> str:
+        return self._read("js", "chunk_discovery.js")
+
+    def module_verify(self) -> str:
+        return self._read("js", "module_verify.js")
+
+    def purchase(self) -> str:
+        return self._read("js", "purchase.js")
 
     def page_init(self) -> str:
         return self._read("js", "page_init.js")

@@ -62,11 +62,7 @@ def test_post_purchase_uses_browser_fetch_contract(
         {"timeout": 60_000, "wait_until": "domcontentloaded"},
     )
     assert page.evaluate_call is not None
-    script, payload = page.evaluate_call
-    assert 'method: "POST"' in script
-    assert 'credentials: "include"' in script
-    assert "JSON.stringify({product})" in script
-    assert "Content-Type" not in script
+    _, payload = page.evaluate_call
     assert payload == {
         "url": WPLACE_PURCHASE_API_URL,
         "product": {"id": product_id, "amount": 3},

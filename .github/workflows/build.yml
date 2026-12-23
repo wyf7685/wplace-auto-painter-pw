@@ -47,9 +47,6 @@ jobs:
       - name: Check
         run: uv run poe check
 
-      - name: Verify committed paint script
-        run: git diff --exit-code -- app/assets/js/paint_btn.js
-
   build:
     name: Build ${{ matrix.platform.key }}
     needs: check
@@ -78,8 +75,14 @@ jobs:
           python-version: "3.15"
           enable-cache: true
 
+      - name: Setup node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+
       - name: Install dependencies
-        run: uv sync --frozen
+        run: uv sync --frozen && npm ci
 
       - name: Validate build version
         id: metadata

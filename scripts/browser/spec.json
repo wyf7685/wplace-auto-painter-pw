@@ -1,0 +1,4 @@
+{
+  "init": ["page_init", "paint_btn"],
+  "evaluate": ["chunk_discovery", "module_verify", "purchase"]
+}

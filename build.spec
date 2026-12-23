@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -189,9 +190,32 @@ def build_updater() -> EXE:
     return executable  # noqa: RET504
 
 
+def browser_scripts() -> list[Path]:
+    spec = json.loads((ROOT / "scripts/browser/spec.json").read_text(encoding="utf-8"))
+    if not isinstance(spec, dict) or not all(isinstance(group, list) for group in spec.values()):
+        raise ValueError("Browser spec must map script groups to arrays")
+
+    names = [name for group in spec.values() for name in group]
+    if not names:
+        raise ValueError("Browser spec has no entries")
+    for name in names:
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", name):
+            raise ValueError(f"Invalid browser script name: {name!r}")
+    if len(set(names)) != len(names):
+        raise ValueError("Duplicate browser script in spec")
+
+    scripts = [ASSETS / "js" / f"{name}.js" for name in names]
+    for script in scripts:
+        if not script.is_file() or not script.stat().st_size:
+            raise RuntimeError(f"Missing or empty browser script: {script}. Run 'uv run poe build-browser-scripts'.")
+    return scripts
+
+
 def build_app(updater_file: Path) -> COLLECT:
     if not updater_file.is_file():
         raise RuntimeError(f"Update helper is not available: {updater_file}")
+
+    scripts = browser_scripts()
 
     build_info = write_build_info()
 
@@ -201,7 +225,12 @@ def build_app(updater_file: Path) -> COLLECT:
         pathex=[ROOT],
         binaries=[],
         datas=[
-            (ASSETS, bundle_assets),
+            *(
+                (path, bundle_assets / path.name if path.is_dir() else bundle_assets)
+                for path in ASSETS.iterdir()
+                if path.name != "js"
+            ),
+            *((script, bundle_assets / "js") for script in scripts),
             (BUILD_INFO_FILE, bundle_assets),
             (updater_file, bundle_assets.joinpath("updater")),
         ],

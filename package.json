@@ -2,10 +2,12 @@
   "name": "wplace-auto-painter-pw",
   "private": true,
   "scripts": {
-    "build": "esbuild scripts/paint_btn.ts --bundle --minify --outfile=app/assets/js/paint_btn.js",
+    "build": "node scripts/build-browser-scripts.mjs",
+    "test": "node --test tests/browser/scripts/*.test.mjs",
     "typecheck": "tsc"
   },
   "devDependencies": {
+    "@types/node": "24.19.5",
     "esbuild": "0.28.2",
     "typescript": "7.0.2"
   }
