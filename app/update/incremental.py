@@ -1,17 +1,17 @@
 import hashlib
 import os
 import stat
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 lazy import zlib
 
+from .cancellation import checkpoint
 from .container import FileEntry, PlatformIndex, Segment, UpdateDataIndex
 from .errors import IncrementalErrorCode
 from .model import PackageManifest
 
 CHUNK_SIZE = 1024 * 1024
-type CancelCheck = Callable[[], bool]
 
 
 @dataclass(frozen=True)
@@ -30,11 +30,6 @@ class IncrementalPlan:
     @property
     def target_size(self) -> int:
         return sum(entry.size for entry in self.platform.files)
-
-
-def check_cancelled(cancelled: CancelCheck | None) -> None:
-    if cancelled is not None and cancelled():
-        raise InterruptedError("Update cancelled")
 
 
 def validate_managed_entries(files: list[FileEntry], package_manifest: PackageManifest) -> None:
@@ -75,8 +70,6 @@ def _local_chunks(root: Path, entry: FileEntry) -> Iterator[memoryview]:
         with source.open("rb") as stream:
             while block := stream.read(CHUNK_SIZE):
                 yield memoryview(block)
-    except InterruptedError:
-        raise
     except FileNotFoundError:
         raise IncrementalErrorCode.SOURCE_MISSING.error() from None
     except OSError:
@@ -87,11 +80,10 @@ def _stage_file(
     root: Path,
     entry: FileEntry,
     chunks: Iterable[memoryview],
-    cancelled: CancelCheck | None,
     *,
     mismatch: IncrementalErrorCode,
 ) -> None:
-    check_cancelled(cancelled)
+    checkpoint()
     # FileEntry validates every component and PlatformIndex rejects conflicting paths.
     target = root / entry.path
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -99,7 +91,7 @@ def _stage_file(
     written = 0
     with target.open("xb") as output:
         for chunk in chunks:
-            check_cancelled(cancelled)
+            checkpoint()
             written += len(chunk)
             if written > entry.size:
                 raise mismatch.error()
@@ -136,16 +128,14 @@ class _Chunks:
             raise IncrementalErrorCode.SEGMENT_INVALID.error()
 
 
-def _inflate(
-    compressed: _Chunks, segment: Segment, remaining: int, cancelled: CancelCheck | None
-) -> Iterator[memoryview]:
+def _inflate(compressed: _Chunks, segment: Segment, remaining: int) -> Iterator[memoryview]:
     digest = hashlib.sha256()
     decoder = zlib.decompressobj(wbits=31)
     for block in compressed.take(segment.size):
         digest.update(block)
         pending: bytes | memoryview = block
         while pending:
-            check_cancelled(cancelled)
+            checkpoint()
             try:
                 output = decoder.decompress(pending, min(CHUNK_SIZE, remaining + 1))
             except zlib.error:
@@ -166,7 +156,6 @@ def apply_plan(
     local_root: Path,
     payload_dir: Path,
     payload: Iterable[memoryview],
-    cancelled: CancelCheck | None = None,
 ) -> None:
     files = plan.platform.files
     downloaded = {i for segment in plan.segments for i in segment.files}
@@ -176,7 +165,6 @@ def apply_plan(
                 payload_dir,
                 entry,
                 _local_chunks(local_root, entry),
-                cancelled,
                 mismatch=IncrementalErrorCode.SOURCE_CHANGED,
             )
 
@@ -185,15 +173,14 @@ def apply_plan(
     compressed = _Chunks(payload)
     for segment in plan.segments:
         total = sum(files[i].size for i in segment.files)
-        decoded = _Chunks(_inflate(compressed, segment, total, cancelled))
+        decoded = _Chunks(_inflate(compressed, segment, total))
         for i in segment.files:
             _stage_file(
                 payload_dir,
                 files[i],
                 decoded.take(files[i].size),
-                cancelled,
                 mismatch=IncrementalErrorCode.FILE_CHECKSUM_MISMATCH,
             )
         decoded.finish()
     compressed.finish()
-    check_cancelled(cancelled)
+    checkpoint()

@@ -4,6 +4,7 @@ import io
 import os
 import shutil
 import stat
+import tarfile
 import zipfile
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
@@ -11,9 +12,11 @@ from pathlib import Path
 
 import pytest
 
+import app.update.incremental as incremental
 import app.update.service as service
 from app.const import APP_NAME
 from app.log import logger
+from app.update import UpdateCancelled, cancellation_scope
 from app.update.container import Baseline, FileEntry, PlatformIndex, Segment, UpdateDataIndex, encode_index
 from app.update.errors import IncrementalErrorCode, UpdateError, UpdateErrorCode
 from app.update.model import (
@@ -362,7 +365,6 @@ def test_prepare_incremental_stages_target_and_discards(tmp_path: Path, monkeypa
         chunks,
         _progress(events),
         fetch_range=range_server,
-        cancelled=lambda: False,
     )
 
     assert not chunks.iterated
@@ -827,7 +829,7 @@ def test_prepare_incremental_cancellation_stops_without_fallback(
     if mode == "range-interrupted":
         range_server = FakeRange(
             scenario,
-            error=lambda _url, offset, _length, _total: InterruptedError("Download cancelled") if offset else None,
+            error=lambda _url, offset, _length, _total: UpdateCancelled() if offset else None,
         )
     else:
         range_server = FakeRange(scenario, chunk_size=3)
@@ -842,15 +844,14 @@ def test_prepare_incremental_cancellation_stops_without_fallback(
         if cancelling and downloaded:
             state["cancelled"] = True
         elif mode == "progress-interrupted" and downloaded:
-            raise InterruptedError("Application is closing")
+            raise UpdateCancelled
 
-    with pytest.raises(InterruptedError):
+    with cancellation_scope(lambda: state["cancelled"]), pytest.raises(UpdateCancelled):
         UpdateService().prepare(
             scenario.info,
             chunks,
             progress,
             fetch_range=range_server,
-            cancelled=lambda: state["cancelled"],
         )
 
     assert not chunks.iterated
@@ -865,6 +866,64 @@ def test_prepare_incremental_cancellation_stops_without_fallback(
         assert range_server.closed == 1
     elif mode == "payload-progress":
         assert range_server.closed == 2
+
+
+def test_cancel_wins_over_range_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    scenario = _configure(tmp_path, monkeypatch)
+    chunks = LazyChunks(scenario.full_archive)
+    cancelled = False
+
+    def fail(_url: str, _offset: int, _length: int, _total: int) -> OSError:
+        nonlocal cancelled
+        cancelled = True
+        return OSError("connection closed")
+
+    with cancellation_scope(lambda: cancelled), pytest.raises(UpdateCancelled):
+        UpdateService().prepare(scenario.info, chunks, lambda *_: None, fetch_range=FakeRange(scenario, error=fail))
+    assert not chunks.iterated
+    assert _update_roots(scenario) == []
+
+
+@pytest.mark.parametrize("source", ["local", "gzip", "zip", "tar.gz"])
+def test_cancel_during_staging_removes_partial_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    block_size = 256 * 1024
+    monkeypatch.setattr(incremental, "CHUNK_SIZE", block_size)
+    monkeypatch.setattr(service, "EXTRACT_CHUNK_SIZE", block_size)
+    path = "_internal/keep.txt" if source == "local" else EXECUTABLE
+    content = hashlib.shake_128(b"test archive").digest(3 * block_size)
+    files = _default_target_files() | {path: content}
+    scenario = _configure(tmp_path, monkeypatch, target_files=files, local_files=DEFAULT_LOCAL_FILES | {path: content})
+    info = scenario.info
+    archive = scenario.full_archive
+    if source == "tar.gz":
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as bundle:
+            for name, data in files.items():
+                member = tarfile.TarInfo(f"{APP_NAME}/{name}")
+                member.size = len(data)
+                bundle.addfile(member, io.BytesIO(data))
+        archive = buffer.getvalue()
+        asset = ReleaseAssetSpec(name="pkg.tar.gz", size=len(archive), sha256=_sha256(archive))
+        info = replace(info, asset=asset)
+    incremental_update = source in {"gzip", "local"}
+    if not incremental_update:
+        info = replace(info, update_data_url=None)
+    chunks = LazyChunks(archive, chunk_size=len(archive))
+    ranges = FakeRange(scenario, chunk_size=len(scenario.update_data))
+
+    def partial_output() -> bool:
+        for root in _update_roots(scenario):
+            target = root / "staging" / APP_NAME / path
+            if target.is_file() and 0 < target.stat().st_size < len(content):
+                return True
+        return False
+
+    with cancellation_scope(partial_output), pytest.raises(UpdateCancelled):
+        UpdateService().prepare(info, chunks, lambda *_: None, fetch_range=ranges)
+    assert chunks.iterated != incremental_update
+    assert _update_roots(scenario) == []
 
 
 def test_prepare_full_fallback_cancellation_stops_without_retry(
@@ -884,13 +943,12 @@ def test_prepare_full_fallback_cancellation_stops_without_retry(
         if total == scenario.info.asset.size and downloaded:
             state["cancelled"] = True
 
-    with pytest.raises(InterruptedError):
+    with cancellation_scope(lambda: state["cancelled"]), pytest.raises(UpdateCancelled):
         UpdateService().prepare(
             scenario.info,
             chunks,
             progress,
             fetch_range=range_server,
-            cancelled=lambda: state["cancelled"],
         )
 
     assert chunks.iterated
@@ -965,12 +1023,12 @@ def test_prepare_direct_full_cancellation_from_chunks(tmp_path: Path, monkeypatc
     info = replace(scenario.info, update_data_url=None)
     chunks = LazyChunks(
         scenario.full_archive,
-        error=InterruptedError("Download cancelled"),
+        error=UpdateCancelled(),
         error_after=1,
     )
     range_server = FakeRange(scenario)
 
-    with pytest.raises(InterruptedError):
+    with pytest.raises(UpdateCancelled):
         UpdateService().prepare(info, chunks, lambda *_: None, fetch_range=range_server)
 
     assert chunks.calls == 1

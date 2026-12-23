@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QApplication
 
 from app.config import GlobalConfig
 from app.gui.update import network
-from app.update import IncrementalError, IncrementalErrorCode, UpdateError, UpdateErrorCode
+from app.update import IncrementalError, IncrementalErrorCode, UpdateCancelled, UpdateError, UpdateErrorCode
 from app.update.release import validate_url
 
 _PAYLOAD = bytes(range(251)) * 521 + b"tail"
@@ -274,7 +274,7 @@ def test_stream_download(server: str, monkeypatch: pytest.MonkeyPatch, cancel: b
                 buffers.add(id(chunk.obj))
                 sizes.append(len(chunk))
                 received.extend(chunk)
-        except InterruptedError:
+        except UpdateCancelled:
             cancelled.set()
 
     worker = threading.Thread(target=read)
@@ -307,7 +307,7 @@ def test_cancel_active_download(server: str) -> None:
             for chunk in job.chunks():
                 if chunk == b"a":
                     received.set()
-        except InterruptedError:
+        except UpdateCancelled:
             cancelled.set()
 
     worker = threading.Thread(target=read)
@@ -522,7 +522,7 @@ def test_cancel_active_range_download(server: str) -> None:
             for chunk in job.chunks(f"{server}/range-pending", 0, 50, len(_PAYLOAD)):
                 if chunk:
                     received.set()
-        except InterruptedError:
+        except UpdateCancelled:
             cancelled.set()
 
     worker = threading.Thread(target=read)
@@ -548,7 +548,7 @@ def test_cancel_range_before_iteration_runs_offline() -> None:
     manager = network.create_manager(app)
     job = network.RangeDownload(manager)
     job.cancel()
-    with pytest.raises(InterruptedError):
+    with pytest.raises(UpdateCancelled):
         list(job.chunks("https://example.com/data", 0, 1, 1))
     manager.deleteLater()
 

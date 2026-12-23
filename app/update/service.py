@@ -21,16 +21,11 @@ lazy from app.log import logger
 lazy from app.utils import subprocess_options
 lazy from app.version import UNKNOWN_VERSION, get_build_info
 
+lazy from .cancellation import checkpoint
 lazy from .compatibility import validate_target
 lazy from .container import decode_index
 lazy from .errors import IncrementalError, IncrementalErrorCode, UpdateError, UpdateErrorCode
-lazy from .incremental import (
-    CancelCheck,
-    apply_plan,
-    check_cancelled,
-    select_plan,
-    validate_managed_entries,
-)
+lazy from .incremental import apply_plan, select_plan, validate_managed_entries
 lazy from .model import (
     PackageManifest,
     PreparedUpdate,
@@ -76,6 +71,7 @@ def _validate_unpacked_size(total: int, archive_size: int) -> int:
 
 def _copy_bounded(source: IO[bytes], output: IO[bytes], *, written: int, maximum: int) -> int:
     while chunk := source.read(EXTRACT_CHUNK_SIZE):
+        checkpoint()
         written += len(chunk)
         if written > maximum:
             raise UpdateErrorCode.ARCHIVE_INVALID.error()
@@ -90,6 +86,7 @@ def _extract_zip(archive: Path, destination: Path, archive_size: int) -> None:
         written = 0
         seen_files: set[str] = set()
         for info in infos:
+            checkpoint()
             target = _safe_member_path(destination, info.filename)
             mode = info.external_attr >> 16
             file_type = stat.S_IFMT(mode)
@@ -113,11 +110,15 @@ def _extract_zip(archive: Path, destination: Path, archive_size: int) -> None:
 
 def _extract_tar(archive: Path, destination: Path, archive_size: int) -> None:
     with tarfile.open(archive, "r:gz") as file:
-        members = file.getmembers()
-        maximum = _validate_unpacked_size(sum(member.size for member in members), archive_size)
-        written = 0
+        # Avoid a non-cancellable pass over the entire compressed stream before extraction.
+        maximum = _max_unpacked_bytes(archive_size)
+        declared = written = 0
         seen_files: set[str] = set()
-        for member in members:
+        for member in file:
+            checkpoint()
+            declared += member.size
+            if declared > maximum:
+                raise UpdateErrorCode.ARCHIVE_INVALID.error()
             target = _safe_member_path(destination, member.name)
             if member.isdir():
                 target.mkdir(parents=True, exist_ok=True)
@@ -163,8 +164,6 @@ def _extract_archive(archive: Path, destination: Path, archive_size: int) -> Non
 def load_package_manifest(path: Path) -> PackageManifest:
     try:
         return PackageManifest.model_validate_json(path.read_bytes())
-    except InterruptedError:
-        raise
     except OSError, ValueError:
         raise UpdateErrorCode.PACKAGE_INVALID.error() from None
 
@@ -183,28 +182,23 @@ def _iter_range(
     length: int,
     total: int,
     progress: ProgressCallback,
-    cancelled: CancelCheck | None,
 ) -> Generator[memoryview]:
-    check_cancelled(cancelled)
+    checkpoint()
     if not length:
         return
     progress(0, length)
     received = 0
     try:
         iterator = iter(fetch_range(url, offset, length, total))
-    except InterruptedError:
-        raise
     except (OSError, UpdateError) as exc:
         raise IncrementalErrorCode.RANGE_FAILED.error() from exc
     try:
         while True:
-            check_cancelled(cancelled)
+            checkpoint()
             try:
                 chunk = next(iterator)
             except StopIteration:
                 break
-            except InterruptedError:
-                raise
             except (OSError, UpdateError) as exc:
                 raise IncrementalErrorCode.RANGE_FAILED.error() from exc
             if not chunk:
@@ -213,7 +207,7 @@ def _iter_range(
             if received > length:
                 raise IncrementalErrorCode.RANGE_INVALID.error()
             progress(received, length)
-            check_cancelled(cancelled)
+            checkpoint()
             yield chunk
         if received != length:
             raise IncrementalErrorCode.RANGE_INVALID.error()
@@ -250,19 +244,18 @@ class UpdateService:
         progress: ProgressCallback,
         *,
         fetch_range: RangeFetcher | None = None,
-        cancelled: CancelCheck | None = None,
     ) -> PreparedUpdate:
         if not IS_FROZEN:
             raise UpdateErrorCode.LOCAL_BUILD_UNAVAILABLE.error()
 
-        check_cancelled(cancelled)
+        checkpoint()
         data = info.manifest.update_data
         try:
             if info.update_data_url is not None and fetch_range is not None and data is not None and data.supported:
                 try:
-                    return self._prepare_incremental(info, data, info.update_data_url, progress, fetch_range, cancelled)
+                    return self._prepare_incremental(info, data, info.update_data_url, progress, fetch_range)
                 except IncrementalError as exc:
-                    check_cancelled(cancelled)
+                    checkpoint()
                     _report_fallback(exc, info.manifest.version)
             else:
                 logger.debug(
@@ -270,9 +263,7 @@ class UpdateService:
                     code=IncrementalErrorCode.DATA_UNAVAILABLE.value,
                     target=info.manifest.version,
                 )
-            return self._prepare_full(info, chunks, progress, cancelled)
-        except InterruptedError:
-            raise
+            return self._prepare_full(info, chunks, progress)
         except OSError as exc:
             raise UpdateErrorCode.STAGING_FAILED.error() from exc
 
@@ -283,9 +274,7 @@ class UpdateService:
         url: str,
         progress: ProgressCallback,
         fetch_range: RangeFetcher,
-        cancelled: CancelCheck | None,
     ) -> PreparedUpdate:
-        check_cancelled(cancelled)
         local = get_build_info()
         if (
             local is None
@@ -301,7 +290,7 @@ class UpdateService:
             raise IncrementalErrorCode.DATA_UNAVAILABLE.error() from exc
 
         index_buffer = bytearray()
-        for chunk in _iter_range(fetch_range, url, 0, data.index.size, data.size, progress, cancelled):
+        for chunk in _iter_range(fetch_range, url, 0, data.index.size, data.size, progress):
             index_buffer.extend(chunk)
         index = decode_index(bytes(index_buffer), info.manifest)
         plan = select_plan(index, platform_key, local.version, local.commit)
@@ -311,7 +300,7 @@ class UpdateService:
         staging_root = update_root / "staging"
         payload_dir = staging_root / APP_NAME
         try:
-            check_cancelled(cancelled)
+            checkpoint()
             update_root.mkdir(parents=True)
             staging_root.mkdir()
             payload_dir.mkdir(parents=True)
@@ -322,17 +311,16 @@ class UpdateService:
                 plan.payload_size,
                 data.size,
                 progress,
-                cancelled,
             )
             with contextlib.closing(stream):
-                apply_plan(plan, local_root=INSTALL_DIR, payload_dir=payload_dir, payload=stream, cancelled=cancelled)
+                apply_plan(plan, local_root=INSTALL_DIR, payload_dir=payload_dir, payload=stream)
             try:
                 package_manifest = load_package_manifest(payload_dir / "package-manifest.json")
                 validate_managed_entries(plan.platform.files, package_manifest)
                 self._validate_package(info, payload_dir, package_manifest)
             except UpdateError as exc:
                 raise IncrementalErrorCode.PACKAGE_MISMATCH.error() from exc
-            check_cancelled(cancelled)
+            checkpoint()
             return PreparedUpdate(info, None, payload_dir, package_manifest)
         except BaseException:
             shutil.rmtree(update_root, ignore_errors=True)
@@ -343,9 +331,7 @@ class UpdateService:
         info: UpdateInfo,
         chunks: Iterable[memoryview],
         progress: ProgressCallback,
-        cancelled: CancelCheck | None,
     ) -> PreparedUpdate:
-        check_cancelled(cancelled)
         _check_space(info.asset.size * 5)
 
         update_root = UPDATES_DIR / f"{info.manifest.version}-{uuid.uuid4().hex}"
@@ -354,21 +340,20 @@ class UpdateService:
         digest = hashlib.sha256()
         downloaded = 0
         try:
-            check_cancelled(cancelled)
+            checkpoint()
             update_root.mkdir(parents=True)
             progress(0, info.asset.size)
             partial_path = archive_path.with_suffix(f"{archive_path.suffix}.part")
             with partial_path.open("wb") as output:
                 for chunk in chunks:
-                    check_cancelled(cancelled)
+                    checkpoint()
                     downloaded += len(chunk)
                     if downloaded > info.asset.size:
                         raise UpdateErrorCode.DOWNLOAD_SIZE_MISMATCH.error()
                     output.write(chunk)
                     digest.update(chunk)
                     progress(downloaded, info.asset.size)
-                    check_cancelled(cancelled)
-                check_cancelled(cancelled)
+                    checkpoint()
                 output.flush()
                 os.fsync(output.fileno())
 
@@ -376,16 +361,15 @@ class UpdateService:
                 raise UpdateErrorCode.DOWNLOAD_SIZE_MISMATCH.error()
             if digest.hexdigest() != info.asset.sha256:
                 raise UpdateErrorCode.DOWNLOAD_CHECKSUM_MISMATCH.error()
-            check_cancelled(cancelled)
+            checkpoint()
             partial_path.replace(archive_path)
 
             staging_root.mkdir()
             _extract_archive(archive_path, staging_root, info.asset.size)
-            check_cancelled(cancelled)
             payload_dir = staging_root / APP_NAME
             package_manifest = load_package_manifest(payload_dir / "package-manifest.json")
             self._validate_package(info, payload_dir, package_manifest)
-            check_cancelled(cancelled)
+            checkpoint()
         except BaseException:
             shutil.rmtree(update_root, ignore_errors=True)
             raise
@@ -431,11 +415,11 @@ class UpdateService:
 
         current_package = load_package_manifest(PACKAGE_MANIFEST_FILE)
         self._check_install_writable()
+        # Once handoff starts, the helper must acquire ownership without interruption.
+        checkpoint()
 
         try:
             return self._start_helper(prepared, current_package)
-        except InterruptedError:
-            raise
         except OSError as exc:
             raise UpdateErrorCode.HELPER_FAILED.error() from exc
 
@@ -486,8 +470,6 @@ class UpdateService:
         try:
             with tempfile.NamedTemporaryFile(dir=INSTALL_DIR, prefix=".update-write-test-", delete=True):
                 pass
-        except InterruptedError:
-            raise
         except OSError as exc:
             raise UpdateErrorCode.INSTALL_NOT_WRITABLE.error() from exc
 

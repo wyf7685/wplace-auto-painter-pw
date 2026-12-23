@@ -1,3 +1,4 @@
+lazy from .cancellation import UpdateCancelled, cancellation_scope, checkpoint
 lazy from .errors import IncrementalError, IncrementalErrorCode, UpdateError, UpdateErrorCode
 lazy from .model import PreparedUpdate, UpdateInfo
 lazy from .release import (
@@ -17,11 +18,14 @@ __all__ = [
     "IncrementalErrorCode",
     "PreparedUpdate",
     "ReleaseWorkflow",
+    "UpdateCancelled",
     "UpdateError",
     "UpdateErrorCode",
     "UpdateInfo",
     "UpdateService",
+    "cancellation_scope",
     "check_release",
+    "checkpoint",
     "release_notes",
     "validate_url",
 ]

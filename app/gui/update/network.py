@@ -15,6 +15,7 @@ lazy from app.update import (
     MAX_METADATA_BYTES,
     IncrementalErrorCode,
     ReleaseWorkflow,
+    UpdateCancelled,
     UpdateErrorCode,
     validate_url,
 )
@@ -197,7 +198,7 @@ class Download(_Transfer):
         super().__init__(manager)
         self._url = url
         self._buffer = bytearray(DOWNLOAD_BUFFER_SIZE)
-        self._sizes = SimpleQueue[int | Exception | None]()
+        self._sizes = SimpleQueue[int | Exception | UpdateCancelled | None]()
         self._waiting = False
         self._closed = False
         self._requested.connect(self._request)
@@ -210,7 +211,7 @@ class Download(_Transfer):
                 size = self._sizes.get()
                 if size is None:
                     return
-                if isinstance(size, Exception):
+                if isinstance(size, BaseException):
                     raise size
                 with view[:size] as chunk:
                     yield chunk
@@ -241,7 +242,7 @@ class Download(_Transfer):
             self._sizes.put(None)
 
     @override
-    def _fail(self, error: Exception) -> None:
+    def _fail(self, error: Exception | UpdateCancelled) -> None:
         if not self._closed:
             self._closed = True
             self._release()
@@ -249,7 +250,7 @@ class Download(_Transfer):
 
     @override
     def cancel(self) -> None:
-        self._fail(InterruptedError("Download cancelled"))
+        self._fail(UpdateCancelled())
         super().cancel()
 
 
@@ -259,7 +260,7 @@ class _RangeRequest:
     offset: int
     length: int
     total: int
-    queue: SimpleQueue[int | Exception | None]
+    queue: SimpleQueue[int | Exception | UpdateCancelled | None]
     received: int = 0
 
 
@@ -288,22 +289,22 @@ class RangeDownload(_Transfer):
         request = _RangeRequest(url, offset, length, total, SimpleQueue())
         with self._lock:
             if self._closed:
-                raise InterruptedError("Download cancelled")
+                raise UpdateCancelled
             self._worker_request = request
         completed = False
         with memoryview(self._buffer).toreadonly() as view:
             try:
                 while True:
                     if self._closed:
-                        raise InterruptedError("Download cancelled")
+                        raise UpdateCancelled
                     self._requested.emit(request)
                     item = request.queue.get()
                     if self._closed:
-                        raise InterruptedError("Download cancelled")
+                        raise UpdateCancelled
                     if item is None:
                         completed = True
                         return
-                    if isinstance(item, Exception):
+                    if isinstance(item, BaseException):
                         raise item
                     with view[:item] as chunk:
                         yield chunk
@@ -317,7 +318,7 @@ class RangeDownload(_Transfer):
     @Slot(object)
     def _handle_request(self, request: _RangeRequest) -> None:
         if self._closed:
-            request.queue.put(InterruptedError("Download cancelled"))
+            request.queue.put(UpdateCancelled())
             return
         if request is not self._request:
             previous = self._request
@@ -417,7 +418,7 @@ class RangeDownload(_Transfer):
             worker_request = self._worker_request
         self._release()
         if request is not None:
-            request.queue.put(InterruptedError("Download cancelled"))
+            request.queue.put(UpdateCancelled())
         if worker_request is not None and worker_request is not request:
-            worker_request.queue.put(InterruptedError("Download cancelled"))
+            worker_request.queue.put(UpdateCancelled())
         super().cancel()

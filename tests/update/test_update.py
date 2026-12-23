@@ -2,6 +2,7 @@ import io
 import json
 import sys
 import tempfile
+import threading
 import zipfile
 from dataclasses import replace
 from pathlib import Path
@@ -15,6 +16,7 @@ import app.config.storage as storage
 import app.update.service as service
 from app.const import REPOSITORY_API_URL
 from app.proxy import proxy_url
+from app.update import UpdateCancelled, cancellation_scope, checkpoint
 from app.update.compatibility import select_update_target, validate_target
 from app.update.errors import UpdateError, UpdateErrorCode
 from app.update.model import PackageManifest, UpdateManifest
@@ -362,6 +364,37 @@ def test_check_release_resolves_and_rechecks_bridge(mismatch: bool) -> None:
     assert info.release_notes == "Notes for 0.5.3"
 
 
+def test_nested_cancellation_restores_outer_scope() -> None:
+    outer = threading.Event()
+    with cancellation_scope(outer.is_set):
+        with pytest.raises(UpdateCancelled), cancellation_scope(lambda: True):
+            checkpoint()
+        checkpoint()
+        outer.set()
+        with cancellation_scope(lambda: False), pytest.raises(UpdateCancelled):
+            checkpoint()
+    checkpoint()
+
+
+def test_cancellation_is_local_to_worker() -> None:
+    active = threading.Event()
+    done = threading.Event()
+
+    def worker() -> None:
+        with cancellation_scope(lambda: True):
+            active.set()
+            assert done.wait(5)
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    try:
+        assert active.wait(5)
+        checkpoint()
+    finally:
+        done.set()
+        thread.join()
+
+
 def test_install_blocks_protocol_and_migration_before_helper(monkeypatch: pytest.MonkeyPatch) -> None:
     local = BuildInfo("0.3.0", "v0.3.0", None, 2)
     latest = _manifest("0.4.0", "0.3.0")
@@ -385,6 +418,24 @@ def test_install_blocks_protocol_and_migration_before_helper(monkeypatch: pytest
     with pytest.raises(UpdateError) as error:
         updater.launch_helper(prepared)
     assert error.value.code is UpdateErrorCode.HELPER_MISSING
+
+
+def test_cancel_before_helper_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(service, "IS_FROZEN", True)
+    monkeypatch.setattr(service, "get_build_info", lambda: BuildInfo("0.3.0", "v0.3.0", None, 2))
+    monkeypatch.setattr(service, "assets", MagicMock(update_helper=Path(__file__)))
+    monkeypatch.setattr(service, "INSTALL_DIR", tmp_path)
+    monkeypatch.setattr(service, "load_package_manifest", MagicMock())
+    prepared = MagicMock()
+    prepared.info.manifest = _manifest("0.3.8", "0.2.0", protocol=1)
+    updater = UpdateService()
+    with (
+        patch.object(updater, "_start_helper") as launch,
+        cancellation_scope(lambda: True),
+        pytest.raises(UpdateCancelled),
+    ):
+        updater.launch_helper(prepared)
+    launch.assert_not_called()
 
 
 def test_cleanup_preserves_unowned_and_incomplete_updates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

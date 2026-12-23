@@ -15,11 +15,14 @@ lazy from app.proxy import redact_url_credentials
 lazy from app.update import (
     IncrementalError,
     PreparedUpdate,
+    UpdateCancelled,
     UpdateError,
     UpdateErrorCode,
     UpdateInfo,
     UpdateService,
+    cancellation_scope,
     check_release,
+    checkpoint,
     release_notes,
 )
 lazy from app.version import UNKNOWN_VERSION, BuildInfo, get_build_info, get_version_display
@@ -218,8 +221,6 @@ class GuiUpdateController(QObject):
 
     def _install_worker(self, prepared: PreparedUpdate) -> _Failed | None:
         try:
-            if self._closing.is_set():
-                return _Failed(None)
             self._service.launch_helper(prepared)
             self._owned_update = None
         except Exception as exc:
@@ -250,7 +251,13 @@ class GuiUpdateController(QObject):
             return
 
         def run() -> None:
-            self._operation_finished.emit(target())
+            try:
+                with cancellation_scope(self._closing.is_set):
+                    checkpoint()
+                    result = target()
+            except UpdateCancelled:
+                result = _Failed(None)
+            self._operation_finished.emit(result)
 
         thread = threading.Thread(target=run, name=name, daemon=True)
         self._thread = thread
@@ -320,8 +327,6 @@ class GuiUpdateController(QObject):
         self._set_state("available" if result is not None else "current")
 
     def _report_progress(self, downloaded: int, total: int) -> None:
-        if self._closing.is_set():
-            raise InterruptedError("Application is closing")
         self._bytes_received.emit((downloaded, total))
 
     def _stop_sampling(self) -> None:
@@ -383,22 +388,14 @@ class GuiUpdateController(QObject):
     ) -> PreparedUpdate | _Failed:
         try:
             self._discard_staged()
-            if info.update_data_url is None:
+            if ranges is None:
                 prepared = self._service.prepare(info, transfer.chunks(), self._report_progress)
             else:
-                if ranges is None:
-                    raise UpdateErrorCode.UNEXPECTED.error()
                 prepared = self._service.prepare(
-                    info,
-                    transfer.chunks(),
-                    self._report_progress,
-                    fetch_range=ranges.chunks,
-                    cancelled=self._closing.is_set,
+                    info, transfer.chunks(), self._report_progress, fetch_range=ranges.chunks
                 )
             self._owned_update = prepared
         except Exception as exc:
-            if self._closing.is_set() and isinstance(exc, InterruptedError):
-                return _Failed(None)
             logger.opt(exception=_log_exception(exc)).error(
                 "GUI update download failed; code={}, state={}, target_version={}, release_tag={}, asset_name={!r}, "
                 "expected_size={}, expected_sha256={}, install_dir={!s}, thread={}",

@@ -20,7 +20,7 @@ from app.gui.update.network import Metadata
 from app.gui.update.scheduler import AutoUpdateScheduler
 from app.i18n import LocalizedText, lang, tr
 from app.log import logger
-from app.update import IncrementalErrorCode, UpdateError, UpdateErrorCode
+from app.update import IncrementalErrorCode, UpdateCancelled, UpdateError, UpdateErrorCode, checkpoint
 from app.update.model import (
     PackageManifest,
     PreparedUpdate,
@@ -415,11 +415,13 @@ def test_closing_updater_waits_for_download_and_rejects_new_work() -> None:
     def download() -> update_module._Failed:
         started.set()
         assert updater._closing.wait(5)
+        updater._report_progress(1, 2)
         try:
-            updater._report_progress(1, 2)
-        except InterruptedError:
+            checkpoint()
+        except UpdateCancelled:
             finished.set()
-        return update_module._Failed(None)
+            raise
+        raise AssertionError("Closing must cancel local processing")
 
     updater._start_operation("test-download", "downloading", download)
     assert started.wait(5)
@@ -428,3 +430,26 @@ def test_closing_updater_waits_for_download_and_rejects_new_work() -> None:
     app.processEvents()
     updater._start_operation("unexpected", "checking", download)
     assert updater._thread is None
+
+
+def test_close_during_helper_handoff_preserves_staging(
+    monkeypatch: pytest.MonkeyPatch, prepared: PreparedUpdate
+) -> None:
+    app = QApplication.instance() or QApplication([])
+    updater = GuiUpdateController()
+    updater._prepared = updater._owned_update = prepared
+    updater._state = "ready"
+    started = threading.Event()
+    discarded: list[PreparedUpdate] = []
+
+    def launch(_service: UpdateService, _prepared: PreparedUpdate) -> None:
+        started.set()
+        assert updater._closing.wait(5)
+
+    monkeypatch.setattr(UpdateService, "launch_helper", launch)
+    monkeypatch.setattr(UpdateService, "discard", staticmethod(discarded.append))
+    updater.install()
+    assert started.wait(5)
+    updater.close()
+    app.processEvents()
+    assert not discarded

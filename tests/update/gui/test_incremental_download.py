@@ -28,7 +28,7 @@ from app.gui.shell import AboutPage
 from app.gui.update.controller import GuiUpdateController
 from app.gui.update.model import DownloadProgress, UpdateSnapshot
 from app.i18n import lang, tr
-from app.update import UpdateError
+from app.update import UpdateCancelled, UpdateError, checkpoint
 from app.update.container import PlatformIndex, UpdateDataIndex
 from app.update.model import (
     DigestSpec,
@@ -380,10 +380,8 @@ def test_failed_partial_range_falls_back_to_idle_full_download(
         progress: Callable[[int, int], None],
         *,
         fetch_range: Callable[[str, int, int, int], Iterable[memoryview]] | None = None,
-        cancelled: Callable[[], bool] | None = None,
     ) -> PreparedUpdate:
         assert fetch_range is not None
-        assert cancelled is not None
         assert prepared_info.update_data_url is not None
         progress(0, _INDEX_SIZE)
         index = b"".join(
@@ -396,11 +394,9 @@ def test_failed_partial_range_falls_back_to_idle_full_download(
             for chunk in fetch_range(prepared_info.update_data_url, _INDEX_SIZE, _PAYLOAD_SIZE, len(_DATA)):
                 partial.extend(chunk)
                 consumed.set()
-        except InterruptedError:
-            raise
         except UpdateError:
             assert bytes(partial) == _DATA[_INDEX_SIZE : _INDEX_SIZE + 5]
-            assert not cancelled()
+            checkpoint()
             fallback.set()
             progress(0, prepared_info.asset.size)
             full = bytearray()
@@ -457,13 +453,11 @@ def test_controller_retries_failed_range_with_fresh_transfer_and_redacted_error(
         progress: Callable[[int, int], None],
         *,
         fetch_range: Callable[[str, int, int, int], Iterable[memoryview]] | None = None,
-        cancelled: Callable[[], bool] | None = None,
     ) -> PreparedUpdate:
         nonlocal attempts
         del chunks
         attempts += 1
         assert fetch_range is not None
-        assert cancelled is not None
         assert prepared_info.update_data_url is not None
         progress(0, _INDEX_SIZE)
         index = b"".join(
@@ -523,10 +517,8 @@ def test_abandoned_partial_range_releases_reply_and_full_fallback_succeeds(
         progress: Callable[[int, int], None],
         *,
         fetch_range: Callable[[str, int, int, int], Iterable[memoryview]] | None = None,
-        cancelled: Callable[[], bool] | None = None,
     ) -> PreparedUpdate:
         assert fetch_range is not None
-        assert cancelled is not None
         assert prepared_info.update_data_url is not None
         progress(0, _INDEX_SIZE)
         index = b"".join(
@@ -587,18 +579,17 @@ def test_closing_during_running_range_stops_without_fallback(
         progress: Callable[[int, int], None],
         *,
         fetch_range: Callable[[str, int, int, int], Iterable[memoryview]] | None = None,
-        cancelled: Callable[[], bool] | None = None,
     ) -> PreparedUpdate:
         del chunks
         assert fetch_range is not None
-        assert cancelled is not None
         assert prepared_info.update_data_url is not None
         progress(0, _INDEX_SIZE)
         try:
             for _chunk in fetch_range(prepared_info.update_data_url, 0, _INDEX_SIZE, len(_DATA)):
                 pass
-        except InterruptedError:
-            assert cancelled()
+        except UpdateCancelled:
+            with pytest.raises(UpdateCancelled):
+                checkpoint()
             stopped.set()
             raise
         fallback.set()
