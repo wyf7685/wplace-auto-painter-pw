@@ -14,6 +14,7 @@ from app.gui.logging import LogBridge
 from app.gui.runtime import TaskRuntime
 from app.gui.state import GUIState
 from app.gui.update.controller import GuiUpdateController
+from app.gui.update.model import DownloadProgress
 from app.gui.update.network import Metadata
 from app.gui.update.scheduler import AutoUpdateScheduler
 from app.i18n import lang, tr
@@ -67,6 +68,43 @@ def prepared(tmp_path: Path) -> PreparedUpdate:
     )
     info = UpdateInfo(manifest, asset, "", "", "Bridge notes", "0.5.0")
     return PreparedUpdate(info, tmp_path / asset.name, tmp_path / "payload", package)
+
+
+def test_download_speed_stall_recovery_and_retry(monkeypatch: pytest.MonkeyPatch, prepared: PreparedUpdate) -> None:
+    app = QApplication.instance() or QApplication([])
+    updater = GuiUpdateController()
+    prepared.info.asset.size = 1000
+    updater._info = prepared.info
+    monkeypatch.setattr(updater, "_start_operation", lambda *_args: None)
+    clock = iter((0.0, 0.5, 1.0, 2.5, 3.0, 4.0, 4.25))
+    monkeypatch.setattr(update_module, "monotonic", lambda: next(clock))
+    events: list[DownloadProgress] = []
+    updater.progress_changed.connect(events.append)
+    try:
+        updater.download()
+        assert events == [DownloadProgress(0, 1000)]
+        updater._report_progress(200, 1000)
+        updater._sample_progress()
+        assert events[-1].bytes_per_second == 400
+        updater._sample_progress()
+        assert events[-1].bytes_per_second == 200
+        updater._sample_progress()
+        assert events[-1].bytes_per_second == 0
+        updater._report_progress(600, 1000)
+        updater._sample_progress()
+        assert events[-1].bytes_per_second == 200
+        updater._report_progress(1000, 1000)
+        assert events[-1].verifying
+        assert not updater._progress_timer.isActive()
+        updater._finish_operation(update_module._Failed(None))
+        updater.download()
+        assert events[-1] == DownloadProgress(0, 1000)
+        updater._report_progress(25, 1000)
+        updater._sample_progress()
+        assert events[-1].bytes_per_second == 100
+    finally:
+        updater.close()
+        app.processEvents()
 
 
 def test_incompatible_check_localizes_only_manual_errors(monkeypatch: pytest.MonkeyPatch) -> None:

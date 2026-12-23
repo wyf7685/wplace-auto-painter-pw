@@ -45,5 +45,18 @@ def is_intermediate(version: str, latest_version: str) -> bool:
     return bool(version and latest_version and version != latest_version)
 
 
-def download_percent(downloaded: int, total: int) -> int:
-    return max(0, min(100, round(downloaded * 100 / total))) if total > 0 else 0
+@dataclass(frozen=True, slots=True)
+class DownloadProgress:
+    downloaded: int
+    total: int
+    bytes_per_second: float | None = None
+
+    @property
+    def verifying(self) -> bool:
+        return self.total > 0 and self.downloaded == self.total
+
+    @property
+    def percent(self) -> int:
+        if self.total <= 0:
+            return 0
+        return max(0, min(100, self.downloaded * 100 // self.total))

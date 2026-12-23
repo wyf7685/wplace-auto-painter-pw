@@ -6,7 +6,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 from app.gui.release_notes.dialog import ReleaseNotesDialog
 from app.gui.shell import AboutPage, MainWindow
-from app.gui.update.model import UpdateSnapshot, UpdateState
+from app.gui.update.model import DownloadProgress, UpdateSnapshot, UpdateState
 from app.i18n import lang, tr
 
 
@@ -71,7 +71,13 @@ def test_update_card_state_and_action() -> None:
     page.set_update_state(UpdateSnapshot("downloading", "1.2.3", "## Highlights\n\n- Faster updates"))
     assert not page.update_progress_bar.isHidden()
     assert page.update_progress_bar.value() == 0
-    page.set_update_progress(50, 100)
+    page.set_update_progress(DownloadProgress(50, 100))
+    page.download_details.size_label.ensurePolished()
+    page.update_card.contentLabel.ensurePolished()
+    assert page.download_details.size_label.font().pixelSize() == page.update_card.contentLabel.font().pixelSize()
+    assert page.update_card.vBoxLayout.spacing() == 0
+    assert "#primaryButton:disabled" in page.update_card.styleSheet()
+    assert page.download_details.speed_label.text() == "--"
     assert "50%" in page.update_card.contentLabel.text()
     assert page.update_progress_bar.value() == 50
     assert not page.update_card.button.isEnabled()
@@ -114,8 +120,9 @@ def test_retranslate_keeps_download_and_selected_release_section() -> None:
         downloading = UpdateSnapshot("downloading", "1.2.3", notes, "2.0.0")
         page.set_update_state(downloading)
         dialog.set_update_state(downloading)
-        page.set_update_progress(3, 4)
-        dialog.set_update_progress(3, 4)
+        progress = DownloadProgress(3 * 1024**2, 4 * 1024**2, 512 * 1024)
+        page.set_update_progress(progress)
+        dialog.set_update_progress(progress)
         dialog.notes_browser.setTextCursor(dialog.notes_browser.document().find("Keep this text"))
         lang.set_language("zh_CN")
         page.retranslate()
@@ -124,11 +131,30 @@ def test_retranslate_keeps_download_and_selected_release_section() -> None:
         assert page.description_label.text() == tr("about.description")
         assert page.update_card.contentLabel.text() == dialog._bridge_banner.label.text() == expected
         assert page.update_progress_bar.value() == dialog.progress_bar.value() == 75
+        for details in (page.download_details, dialog.download_details):
+            assert details.size_label.text() == "3.00 MiB / 4.00 MiB"
+            assert details.speed_label.text() == "512.0 KiB/s"
         assert dialog.status_label.text() == tr("update.state.downloading", version="1.2.3", percent=75)
         assert not dialog.yesButton.isEnabled()
         assert dialog.notes_browser.textCursor().selectedText() == "Keep this text"
         assert tr("update.alert.warning") in page.release_notes_browser.toPlainText()
         assert actions == []
+        for view in (page, dialog):
+            view.set_update_progress(DownloadProgress(999, 1000, 0))
+            assert view.download_details.speed_label.text() == "0 B/s"
+        assert page.update_progress_bar.value() == dialog.progress_bar.value() == 99
+        for view in (page, dialog):
+            view.set_update_progress(DownloadProgress(1000, 1000))
+            assert view.download_details.speed_label.isHidden()
+            assert view.download_details.size_label.text() == "1000 B / 1000 B"
+        lang.set_language("en_US")
+        page.retranslate()
+        dialog.retranslate()
+        expected = tr("update.intermediate.verifying", version="1.2.3", latest="2.0.0")
+        assert page.update_card.contentLabel.text() == dialog._bridge_banner.label.text() == expected
+        assert dialog.status_label.text() == tr("update.state.verifying")
+        assert page.update_card.button.text() == dialog.yesButton.text() == tr("update.action.verifying")
+        assert page.update_progress_bar.value() == dialog.progress_bar.value() == 100
     finally:
         lang.set_language(previous)
         page.deleteLater()
@@ -202,7 +228,7 @@ def test_about_page_initializes_with_latest_update_state() -> None:
     )
     try:
         window.set_update_state(UpdateSnapshot("downloading", "1.2.3", "## Changes", "2.0.0"))
-        window.set_update_progress(25, 100)
+        window.set_update_progress(DownloadProgress(25, 100, 2 * 1024**2))
         window.show_main_window()
         app.processEvents()
         navigation_item = window.navigationInterface.widget("AboutPage")
@@ -213,12 +239,15 @@ def test_about_page_initializes_with_latest_update_state() -> None:
         assert page is not None
         assert page.isVisible()
         assert page.update_progress_bar.value() == 25
+        assert page.download_details.speed_label.text() == "2.00 MiB/s"
+        assert page.download_details.isVisible()
         assert "25%" in page.update_card.contentLabel.text()
         assert "1.2.3" in page.update_card.contentLabel.text()
         assert "2.0.0" in page.update_card.contentLabel.text()
 
         window.set_update_state(UpdateSnapshot("ready", "1.2.3", "## Changes"))
-        window.set_update_progress(99, 100)
+        window.set_update_progress(DownloadProgress(99, 100))
+        assert page.download_details.isHidden()
         assert "2.0.0" not in page.update_card.contentLabel.text()
         assert page.update_progress_bar.isHidden()
         assert "Changes" in page.release_notes_browser.toPlainText()
@@ -244,9 +273,9 @@ def test_intermediate_update_keeps_target_notes_and_latest(language: str) -> Non
         for state in states:
             page.set_update_state(UpdateSnapshot(state, "0.3.0", "Bridge notes", "0.4.0"))
             if state == "downloading":
-                page.set_update_progress(1, 0)
+                page.set_update_progress(DownloadProgress(1, 0))
                 assert "0%" in page.update_card.contentLabel.text()
-                page.set_update_progress(101, 100)
+                page.set_update_progress(DownloadProgress(101, 100))
                 assert "100%" in page.update_card.contentLabel.text()
             content = page.update_card.contentLabel.text()
             assert "0.3.0" in content

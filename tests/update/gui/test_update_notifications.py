@@ -18,7 +18,7 @@ from app.gui.release_notes.dialog import ReleaseNotesDialog
 from app.gui.runtime import TaskRuntime
 from app.gui.state import CachedReleaseNotes, GUIState
 from app.gui.update.controller import GuiUpdateController
-from app.gui.update.model import UpdateSnapshot
+from app.gui.update.model import DownloadProgress, UpdateSnapshot
 from app.gui.update.network import Metadata
 from app.gui.update.scheduler import AutoUpdateScheduler
 from app.i18n import lang, tr
@@ -267,7 +267,7 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
             if action == "download":
                 controller.updates.show_release_notes()
                 updater._set_state("downloading")
-                updater.progress_changed.emit(42, 100)
+                updater.progress_changed.emit(DownloadProgress(42, 100, 856))
         notes_job._finish(("## Changes\n\n- Split `data/config.json`", "https://example.com/releases/tag/v0.3.0"))
         app.processEvents()
 
@@ -292,6 +292,7 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
             assert dialog is not None
             assert not dialog.is_installed_mode
             assert dialog.progress_bar.value() == 42
+            assert dialog.download_details.speed_label.text() == "856 B/s"
             return
         if action == "minimize":
             assert dialog is None

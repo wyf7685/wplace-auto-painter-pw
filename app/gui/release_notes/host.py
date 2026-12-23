@@ -2,7 +2,7 @@ from collections.abc import Callable
 
 lazy from PySide6.QtWidgets import QApplication, QWidget
 
-lazy from ..update import UpdateSnapshot
+lazy from ..update import DownloadProgress, UpdateSnapshot
 lazy from .dialog import ReleaseNotesDialog
 
 
@@ -49,9 +49,9 @@ class ReleaseNotesHost:
         if self._current is not None:
             self._current.set_update_state(snapshot)
 
-    def set_update_progress(self, downloaded: int, total: int) -> None:
+    def set_update_progress(self, progress: DownloadProgress) -> None:
         if self._current is not None:
-            self._current.set_update_progress(downloaded, total)
+            self._current.set_update_progress(progress)
 
     def show(
         self,
@@ -59,7 +59,7 @@ class ReleaseNotesHost:
         *,
         installed: bool,
         dismissed_version: str | None,
-        progress: tuple[int, int] | None,
+        progress: DownloadProgress | None,
     ) -> ReleaseNotesDialog:
         callback = None if installed else self._on_update
         dialog = self._current
@@ -69,7 +69,7 @@ class ReleaseNotesHost:
             dialog = ReleaseNotesDialog(self._parent, snapshot, installed_mode=installed, on_update=callback)
         dialog.set_dismissed_version(dismissed_version)
         if not installed and snapshot.state == "downloading" and progress is not None:
-            dialog.set_update_progress(*progress)
+            dialog.set_update_progress(progress)
         if dialog is self._current:
             if self._parent.isVisible():
                 dialog.raise_()

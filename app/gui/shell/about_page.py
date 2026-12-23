@@ -17,6 +17,7 @@ lazy from qfluentwidgets import (
     SettingCardGroup,
     StrongBodyLabel,
     TitleLabel,
+    setCustomStyleSheet,
 )
 
 lazy from app.const import APP_NAME, REPOSITORY_RELEASES_URL, REPOSITORY_URL
@@ -27,8 +28,9 @@ lazy from ..release_notes import StyledMarkdownBrowser
 lazy from ..update import (
     ACTIONABLE_UPDATE_STATES,
     UPDATE_BUTTON_ACTION_MAP,
+    DownloadDetails,
+    DownloadProgress,
     UpdateSnapshot,
-    download_percent,
     is_intermediate,
 )
 
@@ -138,11 +140,36 @@ class AboutPage(SmoothScrollArea):
         repository_card = HyperlinkCard(REPOSITORY_URL, "", FluentIcon.GITHUB, "", two_line_content, group)
         repository_card.linkButton.setIcon(FluentIcon.LINK)
         self.update_card = PrimaryPushSettingCard("", FluentIcon.UPDATE, "", two_line_content, group)
-        self.update_progress_bar = ProgressBar(self.update_card)
+        # SettingCard's QSS omits #primaryButton:disabled; mirror PrimaryPushButton:disabled.
+        setCustomStyleSheet(
+            self.update_card,
+            (
+                "#primaryButton:disabled { color: rgba(255, 255, 255, 0.9); "
+                "background-color: rgb(205, 205, 205); border: 1px solid rgb(205, 205, 205); }"
+            ),
+            (
+                "#primaryButton:disabled { color: rgba(255, 255, 255, 0.43); "
+                "background-color: rgb(52, 52, 52); border: 1px solid rgb(52, 52, 52); }"
+            ),
+        )
+        # Give the progress row the space normally reserved by the card's trailing stretch.
+        row = self.update_card.hBoxLayout
+        row.setStretch(row.indexOf(self.update_card.button) - 1, 0)
+        row.setStretchFactor(self.update_card.vBoxLayout, 1)
+        self._progress_box = QWidget(self.update_card)
+        progress_layout = QVBoxLayout(self._progress_box)
+        progress_layout.setContentsMargins(0, 6, 0, 0)
+        progress_layout.setSpacing(4)
+        self.update_progress_bar = ProgressBar(self._progress_box)
         self.update_progress_bar.setRange(0, 100)
         self.update_progress_bar.setMinimumWidth(240)
         self.update_progress_bar.hide()
-        self.update_card.vBoxLayout.addWidget(self.update_progress_bar)
+        progress_layout.addWidget(self.update_progress_bar)
+        self.download_details = DownloadDetails(self._progress_box, font_size=11)
+        progress_layout.addWidget(self.download_details)
+        self._progress_box.hide()
+        self.update_card.vBoxLayout.addWidget(self._progress_box)
+        self._update_card_height = self.update_card.height()
         self.update_card.clicked.connect(self._on_update)
         releases_card = HyperlinkCard(
             REPOSITORY_RELEASES_URL, "", FluentIcon.CLOUD_DOWNLOAD, "", two_line_content, group
@@ -243,15 +270,17 @@ class AboutPage(SmoothScrollArea):
 
     def _sync_update_text(self) -> None:
         snapshot = self._snapshot
-        button_key = f"update.action.{UPDATE_BUTTON_ACTION_MAP[snapshot.state]}"
+        action = "verifying" if self.download_details.verifying else UPDATE_BUTTON_ACTION_MAP[snapshot.state]
+        button_key = f"update.action.{action}"
         self.update_card.button.setText(tr(button_key, version=snapshot.version))
         self._sync_update_content(self.update_progress_bar.value() if snapshot.state == "downloading" else 0)
 
     def _sync_update_content(self, percent: int) -> None:
         snapshot = self._snapshot
-        key = f"update.state.{snapshot.state}"
+        phase = "verifying" if self.download_details.verifying else snapshot.state
+        key = f"update.state.{phase}"
         if snapshot.state in ACTIONABLE_UPDATE_STATES and is_intermediate(snapshot.version, snapshot.latest_version):
-            key = f"update.intermediate.{snapshot.state}"
+            key = f"update.intermediate.{phase}"
         self.update_card.contentLabel.setText(
             tr(key, version=snapshot.version, latest=snapshot.latest_version, percent=percent)
         )
@@ -259,17 +288,24 @@ class AboutPage(SmoothScrollArea):
     def set_update_state(self, snapshot: UpdateSnapshot) -> None:
         self._snapshot = snapshot
         is_downloading = snapshot.state == "downloading"
+        self._progress_box.setVisible(is_downloading)
         self.update_progress_bar.setVisible(is_downloading)
+        self.download_details.set_progress(None)
+        self.update_card.setFixedHeight(self._update_card_height + (30 if is_downloading else 0))
+        self.application_group.adjustSize()
         if is_downloading:
             self.update_progress_bar.setValue(0)
         self._sync_update_text()
         self.update_card.button.setEnabled(snapshot.state not in {"checking", "downloading", "applying"})
         self._set_release_notes()
 
-    def set_update_progress(self, downloaded: int, total: int) -> None:
+    def set_update_progress(self, progress: DownloadProgress) -> None:
         if self._snapshot.state != "downloading":
             return
-        percent = download_percent(downloaded, total)
-        self._sync_update_content(percent)
-        self.update_progress_bar.show()
+        self.download_details.set_progress(progress)
+        percent = progress.percent
         self.update_progress_bar.setValue(percent)
+        if progress.verifying:
+            self._sync_update_text()
+        else:
+            self._sync_update_content(percent)

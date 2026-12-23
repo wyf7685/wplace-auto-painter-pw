@@ -8,7 +8,7 @@ from app.gui.release_notes.browser import StyledMarkdownBrowser, is_safe_https_u
 from app.gui.release_notes.dialog import ReleaseNotesDialog
 from app.gui.release_notes.parsing import extract_release_summary, parse_release_sections, preprocess_release_markdown
 from app.gui.shell import MainWindow
-from app.gui.update.model import UpdateSnapshot
+from app.gui.update.model import DownloadProgress, UpdateSnapshot
 
 
 def test_release_sections_distinguish_default_and_literal_titles() -> None:
@@ -155,13 +155,19 @@ def test_release_notes_dialog_sections_progress_and_dismissal() -> None:
         dialog.set_update_state(UpdateSnapshot("downloading", "0.3.0"))
         assert dialog.notes_browser.toPlainText() == selected_text
         assert not dialog.yesButton.isEnabled()
-        dialog.set_update_progress(40, 100)
+        dialog.set_update_progress(DownloadProgress(40, 100))
         assert not dialog.progress_bar.isHidden()
         assert dialog.progress_bar.value() == 40
         assert "40%" in dialog._bridge_banner.label.text()
+        dialog.download_details.size_label.ensurePolished()
+        assert dialog.download_details.size_label.font().pixelSize() == 12
+        progress_layout = dialog._progress_box.layout()
+        assert progress_layout is not None
+        assert progress_layout.spacing() < dialog.viewLayout.spacing()
 
         dialog.set_update_state(UpdateSnapshot("ready", "0.3.0", notes, "0.4.0"))
         assert dialog.progress_bar.isHidden()
+        assert dialog.download_details.isHidden()
         assert dialog.yesButton.isEnabled()
         dialog.yesButton.click()
         assert actions == ["triggered", "triggered"]

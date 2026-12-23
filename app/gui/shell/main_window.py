@@ -22,7 +22,7 @@ lazy from ..logging import AnsiLogViewer, LogEntry
 lazy from ..release_notes import ReleaseNotesDialog, ReleaseNotesHost
 lazy from ..runtime import RuntimeState, runtime_active
 lazy from ..state import MainWindowState
-lazy from ..update import UpdateSnapshot
+lazy from ..update import DownloadProgress, UpdateSnapshot
 lazy from ..widgets import retranslate_all
 lazy from .about_page import AboutPage
 lazy from .tool_row import ToolRowWidget
@@ -65,7 +65,7 @@ class MainWindow(FluentWindow):
         self.release_notes = ReleaseNotesHost(self, on_update, self.dismissal_changed.emit, self.shown.emit)
         self._has_current_release_notes = False
         self._update_state = UpdateSnapshot("idle")
-        self._update_progress: tuple[int, int] | None = None
+        self._update_progress: DownloadProgress | None = None
         self._dismissed_version: str | None = None
 
         self.setWindowIcon(icon)
@@ -179,7 +179,7 @@ class MainWindow(FluentWindow):
             content.set_current_release_notes_available(self._has_current_release_notes)
             content.set_update_state(self._update_state)
             if self._update_progress is not None:
-                content.set_update_progress(*self._update_progress)
+                content.set_update_progress(self._update_progress)
         super().switchTo(interface)
         if interface is self.about_page:
             self._update_badge.hide()
@@ -255,14 +255,14 @@ class MainWindow(FluentWindow):
         if state != "checking":
             self._sync_update_badge()
 
-    @Slot(int, int)
-    def set_update_progress(self, downloaded: int, total: int) -> None:
+    @Slot(object)
+    def set_update_progress(self, progress: DownloadProgress) -> None:
         if self._update_state.state != "downloading":
             return
-        self._update_progress = (downloaded, total)
+        self._update_progress = progress
         if self._about_content is not None:
-            self._about_content.set_update_progress(downloaded, total)
-        self.release_notes.set_update_progress(downloaded, total)
+            self._about_content.set_update_progress(progress)
+        self.release_notes.set_update_progress(progress)
 
     def _move_to_screen_center(self) -> None:
         geometry = self.screen().availableGeometry()

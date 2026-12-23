@@ -1,9 +1,11 @@
 import re
 import threading
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
+from time import monotonic
 
-from PySide6.QtCore import QObject, Signal, Slot
+from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
 lazy from app.const import INSTALL_DIR, IS_FROZEN
 lazy from app.i18n import tr, tr_lazy
@@ -21,7 +23,7 @@ lazy from app.update import (
 )
 lazy from app.version import UNKNOWN_VERSION, BuildInfo, get_build_info, get_version_display
 
-lazy from .model import UpdateErrorDetail, UpdateSnapshot, UpdateState
+lazy from .model import DownloadProgress, UpdateErrorDetail, UpdateSnapshot, UpdateState
 lazy from .network import Download, Metadata, create_manager
 
 _SIGNED_URL_QUERY = re.compile(r"(https?://[^\s?]+)\?[^\s]+", re.IGNORECASE)
@@ -71,7 +73,8 @@ class GuiUpdateController(QObject):
     _operation_finished = Signal(object)
     installed_notes_loaded = Signal(str, str, str)
     installed_notes_failed = Signal(str, object)
-    progress_changed = Signal(int, int)
+    _bytes_received = Signal(object)
+    progress_changed = Signal(object)
     error_occurred = Signal(str)
     restart_requested = Signal()
 
@@ -89,6 +92,12 @@ class GuiUpdateController(QObject):
         self._check: Metadata | None = None
         self._notes: Metadata | None = None
         self._download: Download | None = None
+        self._downloaded = 0
+        self._samples: deque[tuple[float, int]] = deque()
+        self._progress_timer = QTimer(self)
+        self._progress_timer.setInterval(500)
+        self._progress_timer.timeout.connect(self._sample_progress)
+        self._bytes_received.connect(self._record_bytes)
         self._operation_finished.connect(self._finish_operation)
 
     @staticmethod
@@ -115,6 +124,7 @@ class GuiUpdateController(QObject):
     def close(self) -> None:
         # The instance lock must outlive every worker that can write to data/updates.
         self._closing.set()
+        self._stop_sampling()
         for transfer in (self._check, self._notes, self._download):
             if transfer is not None:
                 transfer.cancel()
@@ -149,6 +159,11 @@ class GuiUpdateController(QObject):
         transfer = Download(self._manager, info.asset_url)
         self._download = transfer
         self._start_operation("update-download", "downloading", lambda: self._download_worker(info, transfer))
+        if self._download is not None:
+            self._downloaded = 0
+            self._samples.append((monotonic(), 0))
+            self._progress_timer.start()
+            self.progress_changed.emit(DownloadProgress(0, info.asset.size))
 
     def install(self) -> None:
         if self._state != "ready":
@@ -219,6 +234,7 @@ class GuiUpdateController(QObject):
         if self._closing.is_set():
             return
         if self._download is not None:
+            self._stop_sampling()
             self._download.cancel()
             self._download = None
         if isinstance(result, _CheckReady):
@@ -263,10 +279,36 @@ class GuiUpdateController(QObject):
         self._prepared = None
         self._set_state("available" if result is not None else "current")
 
-    def _report_progress(self, downloaded: int, total: int) -> None:
+    def _report_progress(self, downloaded: int, _total: int) -> None:
         if self._closing.is_set():
             raise InterruptedError("Application is closing")
-        self.progress_changed.emit(downloaded, total)
+        self._bytes_received.emit(downloaded)
+
+    def _stop_sampling(self) -> None:
+        self._progress_timer.stop()
+        self._samples.clear()
+
+    @Slot(object)
+    def _record_bytes(self, downloaded: int) -> None:
+        if self._info is None or not self._samples:
+            return
+        self._downloaded = downloaded
+        if downloaded == self._info.asset.size:
+            self._stop_sampling()
+            self.progress_changed.emit(DownloadProgress(downloaded, downloaded))
+
+    @Slot()
+    def _sample_progress(self) -> None:
+        if self._info is None or not self._samples:
+            return
+        now = monotonic()
+        # Keep the sample straddling the window boundary despite timer jitter.
+        while len(self._samples) > 1 and self._samples[1][0] <= now - 2:
+            self._samples.popleft()
+        start, previous = self._samples[0]
+        speed = (self._downloaded - previous) / (now - start)
+        self._samples.append((now, self._downloaded))
+        self.progress_changed.emit(DownloadProgress(self._downloaded, self._info.asset.size, speed))
 
     def _download_worker(self, info: UpdateInfo, transfer: Download) -> PreparedUpdate | _Failed:
         try:
