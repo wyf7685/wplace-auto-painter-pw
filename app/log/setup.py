@@ -24,9 +24,6 @@ _LOG_PREFIX = "<g>{time:HH:mm:ss}</g> [<lvl>{level}</lvl>] <c><u>{name}</u></c> 
 _LOG_FORMAT = _LOG_PREFIX + "{message}\n{exception}"
 _USER_LOG_FORMAT = _LOG_PREFIX + "<lm>{extra[user_id]}</lm> | {message}\n{exception}"
 
-# Strip markup and substitute a fixed-width time for ANSI preview sizing.
-_LOG_PREFIX_TEMPLATE = re.sub(r"\{time:[^}]*\}", "00:00:00", re.sub(r"</?[^<>\s]*>", "", _LOG_PREFIX))
-
 
 def user_logger(identifier: str) -> loguru.Logger:
     return logger.bind(user_id=identifier).opt(colors=True)
@@ -34,12 +31,6 @@ def user_logger(identifier: str) -> loguru.Logger:
 
 def log_format(record: loguru.Record) -> str:
     return _USER_LOG_FORMAT if "user_id" in record["extra"] else _LOG_FORMAT
-
-
-def log_prefix_width(record_name: str, level: str, user_id: str = "") -> int:
-    """Terminal columns consumed by the log prefix, used to size ANSI previews."""
-    prefix = _LOG_PREFIX_TEMPLATE.format(level=level, name=record_name)
-    return len(prefix) + (len(user_id) + len(" | ") if user_id else 0)
 
 
 @functools.cache

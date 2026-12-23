@@ -9,7 +9,7 @@ lazy import httpx2
 lazy from bot7685_ext.wplace import ColorEntry, group_adjacent
 lazy from bot7685_ext.wplace.consts import ColorName
 
-from app.log import log_prefix_width, logger
+from app.log import logger
 lazy from app.config import UsersConfig
 lazy from app.exception import (
     PaintFinished,
@@ -20,7 +20,7 @@ lazy from app.exception import (
     flatten_exception_group,
 )
 lazy from app.schemas import TemplateConfig, UserConfig, WplacePixelCoords, WplaceUserInfo
-lazy from app.utils import Highlight, draw_ansi
+lazy from app.utils import Highlight
 
 lazy from .credentials import is_token_expired
 lazy from .page import CANVAS_ZOOM, UserContext
@@ -160,14 +160,6 @@ class Painter:
             raise PaintFinished("No colors available to paint")
         template, entries = selected
         base = template.get_coords()[0]
-
-        logger.info("Template preview:")
-        await draw_ansi(
-            template.read_bytes(),
-            write_line=logger.info,
-            prefix_length=log_prefix_width(draw_ansi.__module__, "INFO", self.user.identifier),
-            template_crop=template.crop_area,
-        )
 
         async with self.claim_painting_color(entry.name for entry in entries) as claimed:
             if not claimed:

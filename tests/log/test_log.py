@@ -7,7 +7,7 @@ import anyio.lowlevel
 import loguru
 import pytest
 
-from app.log import escape_tag, log_format, log_prefix_width, logger, user_logger
+from app.log import escape_tag, log_format, logger, user_logger
 
 
 @pytest.mark.parametrize("count", range(5))
@@ -39,7 +39,6 @@ def test_user_prefix_preserves_literal_identifier_and_message_colors() -> None:
     assert bound.record["message"] == "Selected Green"
     assert bound.record["extra"]["user_id"] == identifier
     assert bound.endswith(f"[INFO] {__name__} | {identifier} | Selected Green\n")
-    assert bound.index("Selected") == log_prefix_width(__name__, "INFO", identifier)
     assert global_message.endswith(f"[INFO] {__name__} | Ready\n")
     assert "user_id" not in global_message.record["extra"]
     assert f"\x1b[95m{identifier}\x1b[0m" in colored[0]
