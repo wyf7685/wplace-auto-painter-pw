@@ -292,6 +292,43 @@ def test_update_chain_selects_highest_reachable_release() -> None:
         select_update_target(Version("0.1.0"), latest)
 
 
+@pytest.mark.parametrize("case", ["valid", "untrusted", "size", "future", "malformed", "missing", "no-commit"])
+def test_incremental_asset_is_optional_and_bound_to_selected_bridge(case: str) -> None:
+    latest = _manifest("0.6.0", "0.5.0", ("0.5.3", "0.3.0"), protocol=3)
+    bridge = _manifest("0.5.3", "0.3.0").model_dump()
+    url = "https://github.com/0.5.3/update-data.bin"
+    bridge["update_data"] = {
+        "name": "update-data.bin",
+        "format": 2 if case == "future" else 1,
+        "size": 100,
+        "sha256": "c" * 64,
+        "index": {} if case == "malformed" else {"size": 50, "sha256": "d" * 64},
+    }
+    release = json.loads(_release_json("0.5.3"))
+    if case != "missing":
+        release["assets"].append(
+            {
+                "name": "update-data.bin",
+                "size": 101 if case == "size" else 100,
+                "state": "uploaded",
+                "browser_download_url": "https://untrusted.test/data" if case == "untrusted" else url,
+            }
+        )
+    local = BuildInfo("0.3.0", "v0.3.0", None if case == "no-commit" else "b" * 40, 2)
+    workflow = check_release(local)
+    next(workflow)
+    workflow.send(_release_json("0.6.0"))
+    workflow.send(latest.model_dump_json().encode())
+    workflow.send(json.dumps(release).encode())
+    with (
+        patch("app.update.release.current_platform_key", return_value="linux-x86_64"),
+        pytest.raises(StopIteration) as done,
+    ):
+        workflow.send(json.dumps(bridge).encode())
+    assert done.value.value.update_data_url == (url if case == "valid" else None)
+    assert done.value.value.asset_url == "https://github.com/0.5.3.zip"
+
+
 @pytest.mark.parametrize("bridge", [("0.2.9", "0.2.0"), ("0.4.0", "0.2.0"), ("0.3.2", "0.3.0")])
 def test_update_chain_rejects_gaps_cycles_and_non_extending_bridges(bridge: tuple[str, str]) -> None:
     with pytest.raises(ValueError, match="Invalid upgrade chain"):

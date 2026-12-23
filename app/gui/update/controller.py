@@ -23,8 +23,8 @@ lazy from app.update import (
 )
 lazy from app.version import UNKNOWN_VERSION, BuildInfo, get_build_info, get_version_display
 
-lazy from .model import DownloadProgress, UpdateErrorDetail, UpdateSnapshot, UpdateState
-lazy from .network import Download, Metadata, create_manager
+lazy from .model import DownloadPhase, DownloadProgress, UpdateErrorDetail, UpdateSnapshot, UpdateState
+lazy from .network import Download, Metadata, RangeDownload, create_manager
 
 _SIGNED_URL_QUERY = re.compile(r"(https?://[^\s?]+)\?[^\s]+", re.IGNORECASE)
 
@@ -92,7 +92,9 @@ class GuiUpdateController(QObject):
         self._check: Metadata | None = None
         self._notes: Metadata | None = None
         self._download: Download | None = None
+        self._ranges: RangeDownload | None = None
         self._downloaded = 0
+        self._total = 0
         self._samples: deque[tuple[float, int]] = deque()
         self._progress_timer = QTimer(self)
         self._progress_timer.setInterval(500)
@@ -125,10 +127,10 @@ class GuiUpdateController(QObject):
         # The instance lock must outlive every worker that can write to data/updates.
         self._closing.set()
         self._stop_sampling()
-        for transfer in (self._check, self._notes, self._download):
+        for transfer in (self._check, self._notes, self._download, self._ranges):
             if transfer is not None:
                 transfer.cancel()
-        self._check = self._notes = self._download = None
+        self._check = self._notes = self._download = self._ranges = None
         if self._thread is not None:
             self._thread.join()
         self._discard_staged()
@@ -157,13 +159,10 @@ class GuiUpdateController(QObject):
         if self._busy():
             return
         transfer = Download(self._manager, info.asset_url)
+        ranges = RangeDownload(self._manager) if info.update_data_url is not None else None
         self._download = transfer
-        self._start_operation("update-download", "downloading", lambda: self._download_worker(info, transfer))
-        if self._download is not None:
-            self._downloaded = 0
-            self._samples.append((monotonic(), 0))
-            self._progress_timer.start()
-            self.progress_changed.emit(DownloadProgress(0, info.asset.size))
+        self._ranges = ranges
+        self._start_operation("update-download", "downloading", lambda: self._download_worker(info, transfer, ranges))
 
     def install(self) -> None:
         if self._state != "ready":
@@ -233,10 +232,13 @@ class GuiUpdateController(QObject):
         self._thread = None
         if self._closing.is_set():
             return
-        if self._download is not None:
+        if self._download is not None or self._ranges is not None:
             self._stop_sampling()
-            self._download.cancel()
+            for transfer in (self._download, self._ranges):
+                if transfer is not None:
+                    transfer.cancel()
             self._download = None
+            self._ranges = None
         if isinstance(result, _CheckReady):
             self._check = Metadata(self._manager, check_release(result.local))
             self._check.completed.connect(lambda value: self._finish_check(value, result.notify_errors))
@@ -279,41 +281,82 @@ class GuiUpdateController(QObject):
         self._prepared = None
         self._set_state("available" if result is not None else "current")
 
-    def _report_progress(self, downloaded: int, _total: int) -> None:
+    def _report_progress(self, downloaded: int, total: int) -> None:
         if self._closing.is_set():
             raise InterruptedError("Application is closing")
-        self._bytes_received.emit(downloaded)
+        self._bytes_received.emit((downloaded, total))
 
     def _stop_sampling(self) -> None:
         self._progress_timer.stop()
         self._samples.clear()
 
+    def _phase_for(self, total: int) -> DownloadPhase | None:
+        info = self._info
+        if info is None or info.update_data_url is None:
+            return None
+        spec = info.manifest.update_data
+        if spec is not None and spec.supported and total == spec.index.size and total != info.asset.size:
+            return "index"
+        if total == info.asset.size:
+            return "full"
+        return "payload"
+
     @Slot(object)
-    def _record_bytes(self, downloaded: int) -> None:
-        if self._info is None or not self._samples:
+    def _record_bytes(self, payload: tuple[int, int]) -> None:
+        if self._info is None or self._download is None or self._closing.is_set():
+            return
+        downloaded, total = payload
+        if downloaded == 0:
+            self._downloaded = 0
+            self._total = total
+            self._samples.clear()
+            self._samples.append((monotonic(), 0))
+            self._progress_timer.start()
+            self.progress_changed.emit(DownloadProgress(0, total, phase=self._phase_for(total)))
             return
         self._downloaded = downloaded
-        if downloaded == self._info.asset.size:
+        self._total = total
+        if total > 0 and downloaded == total:
             self._stop_sampling()
-            self.progress_changed.emit(DownloadProgress(downloaded, downloaded))
+            self.progress_changed.emit(DownloadProgress(downloaded, total, phase=self._phase_for(total)))
+        elif not self._samples:
+            self._samples.append((monotonic(), 0))
+            self._progress_timer.start()
 
     @Slot()
     def _sample_progress(self) -> None:
-        if self._info is None or not self._samples:
+        if self._info is None or self._download is None or not self._samples or self._closing.is_set():
             return
         now = monotonic()
         # Keep the sample straddling the window boundary despite timer jitter.
         while len(self._samples) > 1 and self._samples[1][0] <= now - 2:
             self._samples.popleft()
         start, previous = self._samples[0]
+        if now <= start:
+            return
         speed = (self._downloaded - previous) / (now - start)
         self._samples.append((now, self._downloaded))
-        self.progress_changed.emit(DownloadProgress(self._downloaded, self._info.asset.size, speed))
+        self.progress_changed.emit(
+            DownloadProgress(self._downloaded, self._total, speed, phase=self._phase_for(self._total))
+        )
 
-    def _download_worker(self, info: UpdateInfo, transfer: Download) -> PreparedUpdate | _Failed:
+    def _download_worker(
+        self, info: UpdateInfo, transfer: Download, ranges: RangeDownload | None
+    ) -> PreparedUpdate | _Failed:
         try:
             self._discard_staged()
-            prepared = self._service.prepare(info, transfer.chunks(), self._report_progress)
+            if info.update_data_url is None:
+                prepared = self._service.prepare(info, transfer.chunks(), self._report_progress)
+            else:
+                if ranges is None:
+                    raise UpdateError("Update range downloader is unavailable")
+                prepared = self._service.prepare(
+                    info,
+                    transfer.chunks(),
+                    self._report_progress,
+                    fetch_range=ranges.chunks,
+                    cancelled=self._closing.is_set,
+                )
             self._owned_update = prepared
         except Exception as exc:
             if self._closing.is_set() and isinstance(exc, InterruptedError):

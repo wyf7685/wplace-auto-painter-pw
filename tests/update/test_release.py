@@ -1,6 +1,9 @@
 import argparse
+import io
 import json
 import subprocess
+import tarfile
+import zipfile
 from collections import defaultdict
 from pathlib import Path
 
@@ -9,11 +12,33 @@ import pytest
 from scripts import release
 
 
+def write_release_archive(path: Path, platform_key: str, marker: str = "release") -> None:
+    executable = f"{release.APP_NAME}.exe" if platform_key.startswith("windows") else release.APP_NAME
+    files = {
+        executable: f"exe-{marker}".encode(),
+        "package-manifest.json": b"{}\n",
+        "_internal/runtime.txt": f"runtime-{marker}".encode(),
+    }
+    if path.suffix == ".zip":
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+            for name, data in files.items():
+                archive.writestr(f"{release.APP_NAME}/{name}", data)
+        return
+    with tarfile.open(path, "w:gz") as archive:
+        for name, data in files.items():
+            info = tarfile.TarInfo(f"{release.APP_NAME}/{name}")
+            info.size = len(data)
+            info.mode = 0o755 if name == executable else 0o644
+            info.mtime = 0
+            archive.addfile(info, io.BytesIO(data))
+
+
 def make_release_assets(root: Path) -> list[release.ReleaseAsset]:
     version = release.read_project_version()
     for platform_key, suffix in release.PLATFORM_SUFFIXES.items():
-        root.joinpath(f"{release.APP_NAME}-v{version}-{platform_key}{suffix}").write_bytes(platform_key.encode())
+        write_release_archive(root / f"{release.APP_NAME}-v{version}-{platform_key}{suffix}", platform_key)
     root.joinpath("update-manifest.json").write_text("{}\n", encoding="utf-8")
+    root.joinpath(release.UPDATE_DATA_NAME).write_bytes(b"update-data\n")
     return release.get_release_assets(root)
 
 
@@ -67,6 +92,7 @@ def test_publish_release_retries_timeout_and_resumes_verified_assets(
 
     assert attempts[windows.path.name] == 2
     assert attempts[manifest.path.name] == 0
+    assert attempts[release.UPDATE_DATA_NAME] == 1
     assert state["published"] is True
 
 
@@ -173,7 +199,7 @@ def test_manifest_uses_highest_published_ancestor_bridges(tmp_path: Path, monkey
 
     def gh(*args: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
         tag = args[2]
-        if tag == "v0.3.11":
+        if tag == "v0.3.11" or tag not in published:
             return subprocess.CompletedProcess(args, 1, "", "release not found")
         manifest = published[tag]
         if args[1] == "download":
@@ -208,6 +234,7 @@ def test_manifest_uses_highest_published_ancestor_bridges(tmp_path: Path, monkey
     project.write_text(latest_source, encoding="utf-8")
     release.build_manifest(latest)
     manifest = json.loads(latest.output.read_text("utf-8"))
+    assert manifest["update_data"]["name"] == release.UPDATE_DATA_NAME
     assert manifest["min_upgrade_version"] == "0.4.0"
     assert manifest["updater_protocol"] == 2
     assert manifest["compatible_releases"] == [

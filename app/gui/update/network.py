@@ -1,4 +1,7 @@
+import re
+import threading
 from collections.abc import Buffer, Iterator
+from dataclasses import dataclass
 from queue import SimpleQueue
 from typing import cast, override
 
@@ -12,6 +15,22 @@ lazy from app.update import API_VERSION, MAX_METADATA_BYTES, ReleaseWorkflow, Up
 lazy from .proxy import network_proxy
 
 DOWNLOAD_BUFFER_SIZE = 1024 * 1024
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_CONTENT_RANGE_RE = re.compile(r"bytes ([0-9]+)-([0-9]+)/([0-9]+)", re.IGNORECASE)
+
+
+def _parse_content_range(value: bytes) -> tuple[int, int, int] | None:
+    try:
+        text = value.decode("ascii").strip()
+    except UnicodeDecodeError:
+        return None
+    match = _CONTENT_RANGE_RE.fullmatch(text)
+    if match is None:
+        return None
+    start, end, total = (int(part) for part in match.groups())
+    if start > end or end >= total:
+        return None
+    return start, end, total
 
 
 def create_manager(parent: QObject) -> QNetworkAccessManager:
@@ -23,12 +42,15 @@ def create_manager(parent: QObject) -> QNetworkAccessManager:
 
 
 class _Transfer(QObject):
+    expected_status = 200
+
     def __init__(self, manager: QNetworkAccessManager) -> None:
         super().__init__(manager)
         self.manager = manager
         self.reply: QNetworkReply | None = None
         self._proxy: str | None = None
         self._redirects = 0
+        self._validated = False
 
     def start(self, url: str) -> None:
         try:
@@ -48,10 +70,18 @@ class _Transfer(QObject):
         request.setRawHeader(b"Accept", b"application/vnd.github+json")
         request.setRawHeader(b"X-GitHub-Api-Version", API_VERSION.encode("ascii"))
         request.setRawHeader(b"Accept-Encoding", b"identity")
+        self._prepare_request(request)
+        self._validated = False
         self.reply = self.manager.get(request)
         self.reply.setReadBufferSize(DOWNLOAD_BUFFER_SIZE)
         self.reply.readyRead.connect(self._pump)
         self.reply.finished.connect(self._pump)
+
+    def _prepare_request(self, request: QNetworkRequest) -> None:
+        del request
+
+    def _validate_response(self, reply: QNetworkReply) -> None:
+        del reply
 
     def _release(self) -> None:
         reply, self.reply = self.reply, None
@@ -75,7 +105,7 @@ class _Transfer(QObject):
             if error != QNetworkReply.NetworkError.NoError:
                 detail = error.name if status is None else f"{error.name} (HTTP {status})"
                 raise UpdateError(f"Update request failed: {detail}")
-            if status in {301, 302, 303, 307, 308}:
+            if status in _REDIRECT_STATUSES:
                 location = reply.attribute(QNetworkRequest.Attribute.RedirectionTargetAttribute)
                 if not isinstance(location, QUrl) or location.isEmpty() or self._redirects >= 10:
                     raise UpdateError("Invalid or excessive update redirect")
@@ -84,8 +114,11 @@ class _Transfer(QObject):
                 self._release()
                 self._get(url)
                 return
-            if status != 200:
+            if status != self.expected_status:
                 raise UpdateError(f"Unexpected update HTTP status: {status}")
+            if not self._validated:
+                self._validate_response(reply)
+                self._validated = True
             self._consume(reply)
         except Exception as exc:
             self._fail(exc)
@@ -203,4 +236,168 @@ class Download(_Transfer):
     @override
     def cancel(self) -> None:
         self._fail(InterruptedError("Download cancelled"))
+        super().cancel()
+
+
+@dataclass(slots=True)
+class _RangeRequest:
+    url: str
+    offset: int
+    length: int
+    total: int
+    queue: SimpleQueue[int | Exception | None]
+    received: int = 0
+
+
+class RangeDownload(_Transfer):
+    expected_status = 206
+    _requested = Signal(object)
+    _abandoned = Signal(object)
+
+    def __init__(self, manager: QNetworkAccessManager) -> None:
+        super().__init__(manager)
+        self._buffer = bytearray(DOWNLOAD_BUFFER_SIZE)
+        self._lock = threading.Lock()
+        # _request owns the Qt reply; _worker_request is set before the worker emits its
+        # request signal so cancellation can always unblock a waiting generator.
+        self._request: _RangeRequest | None = None
+        self._worker_request: _RangeRequest | None = None
+        self._waiting = False
+        self._closed = False
+        self._requested.connect(self._handle_request)
+        self._abandoned.connect(self._abandon_request)
+
+    def chunks(self, url: str, offset: int, length: int, total: int) -> Iterator[memoryview]:
+        """Stream one exact byte range, borrowing each chunk until the worker requests the next read."""
+        if offset < 0 or length <= 0 or total <= 0 or offset + length > total:
+            raise UpdateError("Invalid update range request")
+        request = _RangeRequest(url, offset, length, total, SimpleQueue())
+        with self._lock:
+            if self._closed:
+                raise InterruptedError("Download cancelled")
+            self._worker_request = request
+        completed = False
+        with memoryview(self._buffer).toreadonly() as view:
+            try:
+                while True:
+                    if self._closed:
+                        raise InterruptedError("Download cancelled")
+                    self._requested.emit(request)
+                    item = request.queue.get()
+                    if self._closed:
+                        raise InterruptedError("Download cancelled")
+                    if item is None:
+                        completed = True
+                        return
+                    if isinstance(item, Exception):
+                        raise item
+                    with view[:item] as chunk:
+                        yield chunk
+            finally:
+                with self._lock:
+                    if self._worker_request is request:
+                        self._worker_request = None
+                if not completed and not self._closed:
+                    self._abandoned.emit(request)
+
+    @Slot(object)
+    def _handle_request(self, request: _RangeRequest) -> None:
+        if self._closed:
+            request.queue.put(InterruptedError("Download cancelled"))
+            return
+        if request is not self._request:
+            previous = self._request
+            self._release()
+            if previous is not None:
+                previous.queue.put(UpdateError("Update range request was superseded"))
+            self._redirects = 0
+            self._request = request
+            self._waiting = True
+            self.start(request.url)
+            return
+        if self.reply is None:
+            return
+        self._waiting = True
+        if self.reply.bytesAvailable() or self.reply.isFinished():
+            self._pump()
+
+    @Slot(object)
+    def _abandon_request(self, request: _RangeRequest) -> None:
+        if self._request is request:
+            self._request = None
+            self._waiting = False
+            self._release()
+
+    @override
+    def _prepare_request(self, request: QNetworkRequest) -> None:
+        active = self._request
+        if active is None:
+            raise UpdateError("Update range request is unavailable")
+        end = active.offset + active.length - 1
+        request.setRawHeader(b"Range", f"bytes={active.offset}-{end}".encode("ascii"))
+
+    @override
+    def _validate_response(self, reply: QNetworkReply) -> None:
+        active = self._request
+        if active is None:
+            raise UpdateError("Update range request is unavailable")
+        parsed = _parse_content_range(bytes(reply.rawHeader("Content-Range").data()))
+        if parsed != (active.offset, active.offset + active.length - 1, active.total):
+            raise UpdateError("Update Content-Range does not match the requested range")
+        content_length = bytes(reply.rawHeader("Content-Length").data())
+        try:
+            declared = int(content_length.decode("ascii").strip())
+        except UnicodeDecodeError, ValueError:
+            raise UpdateError("Update range Content-Length is invalid") from None
+        if declared != active.length:
+            raise UpdateError("Update range Content-Length does not match the requested length")
+
+    @override
+    def _consume(self, reply: QNetworkReply) -> None:
+        if not self._waiting:
+            return
+        request = self._request
+        if request is None:
+            return
+        if reply.bytesAvailable():
+            remaining = request.length - request.received
+            available = reply.bytesAvailable()
+            if remaining <= 0 or available > remaining:
+                raise UpdateError("Update range response exceeded the requested length")
+            self._waiting = False
+            size = reply.read(self._buffer, min(len(self._buffer), remaining))
+            if size <= 0:
+                raise UpdateError("Failed to read available update data")
+            request.received += size
+            request.queue.put(size)
+        elif reply.isFinished():
+            if request.received != request.length:
+                raise UpdateError("Update range response ended before the requested length")
+            self._waiting = False
+            self._request = None
+            self._release()
+            request.queue.put(None)
+
+    @override
+    def _fail(self, error: Exception) -> None:
+        request = self._request
+        self._request = None
+        self._waiting = False
+        self._release()
+        if request is not None:
+            request.queue.put(error)
+
+    @override
+    def cancel(self) -> None:
+        self._closed = True
+        request = self._request
+        self._request = None
+        self._waiting = False
+        with self._lock:
+            worker_request = self._worker_request
+        self._release()
+        if request is not None:
+            request.queue.put(InterruptedError("Download cancelled"))
+        if worker_request is not None and worker_request is not request:
+            worker_request.queue.put(InterruptedError("Download cancelled"))
         super().cancel()

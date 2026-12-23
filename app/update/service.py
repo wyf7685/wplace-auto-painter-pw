@@ -1,8 +1,9 @@
+import contextlib
 import hashlib
 import os
 import stat
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Generator, Iterable
 from pathlib import Path, PurePosixPath
 from typing import IO
 lazy import shutil
@@ -19,17 +20,29 @@ lazy from app.utils import subprocess_options
 lazy from app.version import UNKNOWN_VERSION, get_build_info
 
 lazy from .compatibility import validate_target
+lazy from .container import decode_index
+lazy from .incremental import (
+    CancelCheck,
+    IncrementalError,
+    apply_plan,
+    check_cancelled,
+    select_plan,
+    validate_managed_entries,
+)
 lazy from .model import (
     MigrationPendingError,
     PackageManifest,
     PreparedUpdate,
+    UpdateDataSpec,
     UpdateError,
     UpdateInfo,
+    current_platform_key,
     expected_executable_name,
     is_safe_filename_segment,
 )
 
 type ProgressCallback = Callable[[int, int], None]
+type RangeFetcher = Callable[[str, int, int, int], Iterable[memoryview]]
 EXTRACT_CHUNK_SIZE = 1024 * 1024
 MAX_UNPACKED_SIZE = 2 * 1024 * 1024 * 1024
 MAX_EXPANSION_RATIO = 12
@@ -145,11 +158,153 @@ def load_package_manifest(path: Path) -> PackageManifest:
         raise UpdateError(f"Invalid package manifest: {path}") from exc
 
 
+def _iter_range(
+    fetch_range: RangeFetcher,
+    url: str,
+    offset: int,
+    length: int,
+    total: int,
+    progress: ProgressCallback,
+    cancelled: CancelCheck | None,
+) -> Generator[memoryview]:
+    check_cancelled(cancelled)
+    if not length:
+        return
+    progress(0, length)
+    received = 0
+    try:
+        iterator = iter(fetch_range(url, offset, length, total))
+    except InterruptedError:
+        raise
+    except (OSError, UpdateError) as exc:
+        raise IncrementalError("Failed to start update range request") from exc
+    try:
+        while True:
+            check_cancelled(cancelled)
+            try:
+                chunk = next(iterator)
+            except StopIteration:
+                break
+            except InterruptedError:
+                raise
+            except (OSError, UpdateError) as exc:
+                raise IncrementalError("Failed to read update range response") from exc
+            if not chunk:
+                continue
+            received += len(chunk)
+            if received > length:
+                raise IncrementalError("Update range response exceeded requested length")
+            progress(received, length)
+            check_cancelled(cancelled)
+            yield chunk
+        if received != length:
+            raise IncrementalError("Update range response length mismatch")
+    finally:
+        if isinstance(iterator, Generator):
+            iterator.close()
+
+
 class UpdateService:
-    def prepare(self, info: UpdateInfo, chunks: Iterable[memoryview], progress: ProgressCallback) -> PreparedUpdate:
+    def prepare(
+        self,
+        info: UpdateInfo,
+        chunks: Iterable[memoryview],
+        progress: ProgressCallback,
+        *,
+        fetch_range: RangeFetcher | None = None,
+        cancelled: CancelCheck | None = None,
+    ) -> PreparedUpdate:
         if not IS_FROZEN:
             raise UpdateError("Self-update is only available in a packaged application")
 
+        check_cancelled(cancelled)
+        data = info.manifest.update_data
+        if info.update_data_url is not None and fetch_range is not None and data is not None and data.supported:
+            try:
+                return self._prepare_incremental(info, data, progress, fetch_range, cancelled)
+            except IncrementalError:
+                check_cancelled(cancelled)
+        return self._prepare_full(info, chunks, progress, cancelled)
+
+    def _prepare_incremental(
+        self,
+        info: UpdateInfo,
+        data: UpdateDataSpec,
+        progress: ProgressCallback,
+        fetch_range: RangeFetcher,
+        cancelled: CancelCheck | None,
+    ) -> PreparedUpdate:
+        check_cancelled(cancelled)
+        local = get_build_info()
+        if (
+            local is None
+            or local.version == UNKNOWN_VERSION
+            or not local.commit
+            or len(local.commit) != 40
+            or any(char not in "0123456789abcdef" for char in local.commit)
+        ):
+            raise IncrementalError("Local build metadata is unavailable for incremental update")
+        try:
+            platform_key = current_platform_key()
+        except UpdateError as exc:
+            raise IncrementalError("Cannot determine the update platform") from exc
+        url = info.update_data_url
+        if url is None:
+            raise IncrementalError("Update data URL is unavailable")
+
+        index_buffer = bytearray()
+        for chunk in _iter_range(fetch_range, url, 0, data.index.size, data.size, progress, cancelled):
+            index_buffer.extend(chunk)
+        try:
+            index = decode_index(bytes(index_buffer), info.manifest)
+        except UpdateError as exc:
+            raise IncrementalError(str(exc)) from exc
+        plan = select_plan(index, platform_key, local.version, local.commit)
+
+        UPDATES_DIR.mkdir(parents=True, exist_ok=True)
+        required_space = plan.target_size
+        if shutil.disk_usage(UPDATES_DIR).free < required_space:
+            raise UpdateError(f"Not enough free space to stage update; need at least {required_space} bytes")
+
+        update_root = UPDATES_DIR / f"{info.manifest.version}-{uuid.uuid4().hex}"
+        staging_root = update_root / "staging"
+        payload_dir = staging_root / APP_NAME
+        try:
+            check_cancelled(cancelled)
+            update_root.mkdir(parents=True)
+            staging_root.mkdir()
+            payload_dir.mkdir(parents=True)
+            stream = _iter_range(
+                fetch_range,
+                url,
+                data.index.size + plan.payload_offset,
+                plan.payload_size,
+                data.size,
+                progress,
+                cancelled,
+            )
+            with contextlib.closing(stream):
+                apply_plan(plan, local_root=INSTALL_DIR, payload_dir=payload_dir, payload=stream, cancelled=cancelled)
+            try:
+                package_manifest = load_package_manifest(payload_dir / "package-manifest.json")
+                validate_managed_entries(plan.platform.files, package_manifest)
+                self._validate_package(info, payload_dir, package_manifest)
+            except UpdateError as exc:
+                raise IncrementalError(str(exc)) from exc
+            check_cancelled(cancelled)
+            return PreparedUpdate(info, None, payload_dir, package_manifest)
+        except BaseException:
+            shutil.rmtree(update_root, ignore_errors=True)
+            raise
+
+    def _prepare_full(
+        self,
+        info: UpdateInfo,
+        chunks: Iterable[memoryview],
+        progress: ProgressCallback,
+        cancelled: CancelCheck | None,
+    ) -> PreparedUpdate:
+        check_cancelled(cancelled)
         UPDATES_DIR.mkdir(parents=True, exist_ok=True)
         required_space = info.asset.size * 5
         if shutil.disk_usage(UPDATES_DIR).free < required_space:
@@ -158,20 +313,24 @@ class UpdateService:
         update_root = UPDATES_DIR / f"{info.manifest.version}-{uuid.uuid4().hex}"
         archive_path = update_root / info.asset.name
         staging_root = update_root / "staging"
-        update_root.mkdir(parents=True)
-
         digest = hashlib.sha256()
         downloaded = 0
         try:
+            check_cancelled(cancelled)
+            update_root.mkdir(parents=True)
+            progress(0, info.asset.size)
             partial_path = archive_path.with_suffix(f"{archive_path.suffix}.part")
             with partial_path.open("wb") as output:
                 for chunk in chunks:
+                    check_cancelled(cancelled)
                     downloaded += len(chunk)
                     if downloaded > info.asset.size:
                         raise UpdateError("Downloaded update is larger than the release manifest")
                     output.write(chunk)
                     digest.update(chunk)
                     progress(downloaded, info.asset.size)
+                    check_cancelled(cancelled)
+                check_cancelled(cancelled)
                 output.flush()
                 os.fsync(output.fileno())
 
@@ -179,14 +338,17 @@ class UpdateService:
                 raise UpdateError(f"Downloaded update size mismatch: {downloaded} != {info.asset.size}")
             if digest.hexdigest() != info.asset.sha256:
                 raise UpdateError("Downloaded update checksum mismatch")
+            check_cancelled(cancelled)
             partial_path.replace(archive_path)
 
             staging_root.mkdir()
             _extract_archive(archive_path, staging_root, info.asset.size)
+            check_cancelled(cancelled)
             payload_dir = staging_root / APP_NAME
             package_manifest = load_package_manifest(payload_dir / "package-manifest.json")
             self._validate_package(info, payload_dir, package_manifest)
-        except Exception:
+            check_cancelled(cancelled)
+        except BaseException:
             shutil.rmtree(update_root, ignore_errors=True)
             raise
 
@@ -194,8 +356,10 @@ class UpdateService:
 
     @staticmethod
     def discard(prepared: PreparedUpdate) -> None:
-        root = prepared.archive_path.parent
+        root = prepared.payload_dir.parent.parent
         if root.parent != UPDATES_DIR or prepared.payload_dir != root / "staging" / APP_NAME:
+            return
+        if prepared.archive_path is not None and prepared.archive_path.parent != root:
             return
         if (root / "backup").exists() or (root / "update-plan.json").exists():
             return

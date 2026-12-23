@@ -1,4 +1,5 @@
 import os
+import re
 import threading
 import time
 from collections.abc import Buffer, Callable, Generator, Iterator
@@ -18,6 +19,15 @@ from app.update.model import UpdateError
 from app.update.release import validate_url
 
 _PAYLOAD = bytes(range(251)) * 521 + b"tail"
+_RANGE_RE = re.compile(r"bytes=([0-9]+)-([0-9]+)")
+
+
+def _parse_requested_range(header: str | None, total: int) -> tuple[int, int]:
+    match = _RANGE_RE.fullmatch(header or "")
+    assert match is not None, header
+    start, end = (int(part) for part in match.groups())
+    assert 0 <= start <= end < total
+    return start, end
 
 
 def _wait_until(ready: Callable[[], bool], *, timeout_s: float = 2.0) -> None:
@@ -49,30 +59,115 @@ def request_paths() -> list[str]:
 
 
 @pytest.fixture
-def server(monkeypatch: pytest.MonkeyPatch, request_paths: list[str]) -> Iterator[str]:
+def range_headers() -> list[tuple[str, str | None]]:
+    return []
+
+
+@pytest.fixture
+def partial_gate() -> threading.Event:
+    return threading.Event()
+
+
+@pytest.fixture
+def server(
+    monkeypatch: pytest.MonkeyPatch,
+    request_paths: list[str],
+    range_headers: list[tuple[str, str | None]],
+    partial_gate: threading.Event,
+) -> Iterator[str]:
     release = threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             request_paths.append(self.path)
-            if self.path == "/pending":
+            path = self.path.partition("?")[0]
+            range_header = self.headers.get("Range")
+            if range_header is not None:
+                range_headers.append((path, range_header))
+            if path == "/pending":
                 self.send_response(200)
                 self.send_header("Content-Length", "2")
                 self.end_headers()
                 self.wfile.write(b"a")
                 release.wait(timeout=5)
                 return
-            redirects = {"/redirect": "/ok", "/blocked": "/outside", "/loop": "/loop"}
-            if self.path in redirects:
+            redirects = {
+                "/redirect": "/ok",
+                "/blocked": "/outside",
+                "/loop": "/loop",
+                "/range-redirect": "/ranged?signature=redirect-secret",
+                "/range-blocked": "/outside",
+                "/range-loop": "/range-loop",
+            }
+            if path in redirects:
                 self.send_response(302)
-                self.send_header("Location", redirects[self.path])
+                self.send_header("Location", redirects[path])
                 self.send_header("Content-Length", "0")
                 self.send_header("Connection", "close")
                 self.end_headers()
                 return
-            self.send_response(404 if self.path == "/missing" else 200)
-            body = _PAYLOAD if self.path == "/file" else b"payload"
-            self.send_header("Content-Length", "100" if self.path == "/truncated" else str(len(body)))
+            if path == "/range-pending":
+                start, end = _parse_requested_range(range_header, len(_PAYLOAD))
+                length = end - start + 1
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {start}-{end}/{len(_PAYLOAD)}")
+                self.send_header("Content-Length", str(length))
+                self.end_headers()
+                self.wfile.write(b"a")
+                self.wfile.flush()
+                release.wait(timeout=5)
+                return
+            range_routes = {
+                "/ranged",
+                "/range-partial",
+                "/range-bad-start",
+                "/range-bad-total",
+                "/range-bad-length",
+                "/range-missing-length",
+            }
+            if path in range_routes:
+                start, end = _parse_requested_range(range_header, len(_PAYLOAD))
+                body = _PAYLOAD[start : end + 1]
+                content_range = f"bytes {start}-{end}/{len(_PAYLOAD)}"
+                content_length = len(body)
+                if path == "/range-bad-start":
+                    content_range = f"bytes {start + 1}-{end + 1}/{len(_PAYLOAD)}"
+                elif path == "/range-bad-total":
+                    content_range = f"bytes {start}-{end}/{len(_PAYLOAD) + 1}"
+                elif path == "/range-bad-length":
+                    content_length = len(body) + 1
+                self.send_response(206)
+                self.send_header("Content-Range", content_range)
+                if path != "/range-missing-length":
+                    self.send_header("Content-Length", str(content_length))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                if path == "/range-partial":
+                    self.wfile.write(body[: min(5, len(body))])
+                    self.wfile.flush()
+                    partial_gate.wait(timeout=5)
+                    self.close_connection = True
+                    return
+                self.wfile.write(body)
+                return
+            if path == "/range-200":
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(_PAYLOAD)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(_PAYLOAD)
+                return
+            if path == "/reply-206":
+                self.send_response(206)
+                self.send_header("Content-Range", "bytes 0-6/7")
+                self.send_header("Content-Length", "7")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(b"payload")
+                return
+            self.send_response(404 if path == "/missing" else 200)
+            body = _PAYLOAD if path == "/file" else b"payload"
+            self.send_header("Content-Length", "100" if path == "/truncated" else str(len(body)))
             self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(body)
@@ -95,6 +190,7 @@ def server(monkeypatch: pytest.MonkeyPatch, request_paths: list[str]) -> Iterato
             yield base
         finally:
             release.set()
+            partial_gate.set()
             httpd.shutdown()
             thread.join()
 
@@ -108,6 +204,7 @@ def server(monkeypatch: pytest.MonkeyPatch, request_paths: list[str]) -> Iterato
         ("missing", "404"),
         ("oversized", "exceeded maximum allowed size"),
         ("truncated", "RemoteHostClosedError (HTTP 200)"),
+        ("reply-206", "Unexpected update HTTP status: 206"),
     ],
 )
 def test_metadata(
@@ -223,3 +320,261 @@ def test_cancel_active_download(server: str) -> None:
     assert reply.error() == QNetworkReply.NetworkError.OperationCanceledError
     assert not worker.is_alive()
     assert cancelled.is_set()
+
+
+def _collect_range(
+    job: network.RangeDownload, url: str, offset: int, length: int, total: int
+) -> tuple[bytes, Exception | None, set[int], list[int]]:
+    received = bytearray()
+    errors: list[Exception] = []
+    buffers: set[int] = set()
+    sizes: list[int] = []
+
+    def read() -> None:
+        try:
+            for chunk in job.chunks(url, offset, length, total):
+                buffers.add(id(chunk.obj))
+                sizes.append(len(chunk))
+                received.extend(chunk)
+        except Exception as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=read)
+    worker.start()
+    try:
+        _wait_until(lambda: not worker.is_alive())
+    finally:
+        if worker.is_alive():
+            job.cancel()
+    worker.join(timeout=2)
+    assert not worker.is_alive()
+    return bytes(received), errors[0] if errors else None, buffers, sizes
+
+
+@pytest.mark.parametrize("path", ["/ranged?signature=secret", "/range-redirect?signature=secret"])
+def test_range_download_matches_content_range_and_preserves_range_across_redirect(
+    server: str,
+    request_paths: list[str],
+    range_headers: list[tuple[str, str | None]],
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+) -> None:
+    app = QApplication.instance() or QApplication([])
+    manager = network.create_manager(app)
+    monkeypatch.setattr(network, "DOWNLOAD_BUFFER_SIZE", 64)
+    job = network.RangeDownload(manager)
+    offset, length = 37, 1000
+    try:
+        data, error, buffers, sizes = _collect_range(job, f"{server}{path}", offset, length, len(_PAYLOAD))
+        assert error is None
+        assert data == _PAYLOAD[offset : offset + length]
+        assert len(buffers) == 1
+        assert max(sizes) <= 64
+        assert min(sizes) < 64
+        expected_range = f"bytes={offset}-{offset + length - 1}"
+        assert all(header == expected_range for _, header in range_headers)
+        if path == "/range-redirect?signature=secret":
+            assert request_paths == ["/range-redirect?signature=secret", "/ranged?signature=redirect-secret"]
+        else:
+            assert request_paths == [path]
+    finally:
+        job.cancel()
+        manager.deleteLater()
+
+
+@pytest.mark.parametrize(
+    ("path", "error"),
+    [
+        ("/range-200?signature=private-token", "Unexpected update HTTP status: 200"),
+        ("/range-bad-start", "Content-Range"),
+        ("/range-bad-total", "Content-Range"),
+        ("/range-bad-length", "Content-Length"),
+        ("/range-missing-length", "Content-Length"),
+    ],
+)
+def test_range_download_rejects_wrong_status_or_identity(server: str, path: str, error: str) -> None:
+    app = QApplication.instance() or QApplication([])
+    manager = network.create_manager(app)
+    job = network.RangeDownload(manager)
+    try:
+        data, failure, _, _ = _collect_range(job, f"{server}{path}", 10, 100, len(_PAYLOAD))
+        assert data == b""
+        assert isinstance(failure, UpdateError)
+        assert error in str(failure)
+        assert "private-token" not in str(failure)
+        assert "signature" not in str(failure)
+    finally:
+        job.cancel()
+        manager.deleteLater()
+
+
+@pytest.mark.parametrize(
+    ("path", "error"),
+    [
+        ("/range-blocked?signature=private-token", "Invalid or untrusted update URL"),
+        ("/range-loop", "Invalid or excessive update redirect"),
+    ],
+)
+def test_range_download_rejects_untrusted_or_looping_redirect(
+    server: str, request_paths: list[str], path: str, error: str
+) -> None:
+    app = QApplication.instance() or QApplication([])
+    manager = network.create_manager(app)
+    job = network.RangeDownload(manager)
+    try:
+        data, failure, _, _ = _collect_range(job, f"{server}{path}", 0, 50, len(_PAYLOAD))
+        assert data == b""
+        assert isinstance(failure, UpdateError)
+        assert error in str(failure)
+        assert "private-token" not in str(failure)
+        if path == "/range-loop":
+            assert request_paths == ["/range-loop"] * 11
+        else:
+            assert request_paths == [path]
+    finally:
+        job.cancel()
+        manager.deleteLater()
+
+
+def test_range_download_partial_failure_after_chunks(server: str, partial_gate: threading.Event) -> None:
+    app = QApplication.instance() or QApplication([])
+    manager = network.create_manager(app)
+    job = network.RangeDownload(manager)
+    offset, length = 10, 100
+    first = threading.Event()
+    data = bytearray()
+    errors: list[Exception] = []
+
+    def read() -> None:
+        try:
+            for chunk in job.chunks(f"{server}/range-partial", offset, length, len(_PAYLOAD)):
+                data.extend(chunk)
+                first.set()
+        except Exception as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=read)
+    worker.start()
+    try:
+        _wait_until(first.is_set)
+        assert first.is_set()
+        partial_gate.set()
+        _wait_until(lambda: not worker.is_alive())
+    finally:
+        partial_gate.set()
+        if worker.is_alive():
+            job.cancel()
+        worker.join(timeout=2)
+        manager.deleteLater()
+    assert not worker.is_alive()
+    assert bytes(data) == _PAYLOAD[offset : offset + 5]
+    assert len(errors) == 1
+    assert isinstance(errors[0], UpdateError)
+    assert "Update request failed" in str(errors[0])
+
+
+def test_range_download_retry_after_failure_and_no_signed_url_leak(server: str) -> None:
+    app = QApplication.instance() or QApplication([])
+    manager = network.create_manager(app)
+    job = network.RangeDownload(manager)
+    try:
+        data, failure, _, _ = _collect_range(job, f"{server}/range-200?signature=secret-token", 0, 50, len(_PAYLOAD))
+        assert data == b""
+        assert isinstance(failure, UpdateError)
+        assert "secret-token" not in str(failure)
+        assert "signature" not in str(failure)
+        data, failure, _, _ = _collect_range(job, f"{server}/ranged", 10, 50, len(_PAYLOAD))
+        assert failure is None
+        assert data == _PAYLOAD[10:60]
+    finally:
+        job.cancel()
+        manager.deleteLater()
+
+
+@pytest.mark.parametrize(
+    ("offset", "length", "total"),
+    [(-1, 1, 10), (0, 0, 10), (0, 11, 10), (0, 1, 0)],
+)
+def test_range_download_rejects_invalid_request(offset: int, length: int, total: int) -> None:
+    app = QApplication.instance() or QApplication([])
+    manager = network.create_manager(app)
+    job = network.RangeDownload(manager)
+    try:
+        with pytest.raises(UpdateError, match="Invalid update range request"):
+            list(job.chunks("https://example.com/data", offset, length, total))
+    finally:
+        job.cancel()
+        manager.deleteLater()
+
+
+def test_cancel_active_range_download(server: str) -> None:
+    app = QApplication.instance() or QApplication([])
+    manager = network.create_manager(app)
+    job = network.RangeDownload(manager)
+    received = threading.Event()
+    cancelled = threading.Event()
+
+    def read() -> None:
+        try:
+            for chunk in job.chunks(f"{server}/range-pending", 0, 50, len(_PAYLOAD)):
+                if chunk:
+                    received.set()
+        except InterruptedError:
+            cancelled.set()
+
+    worker = threading.Thread(target=read)
+    worker.start()
+    try:
+        _wait_until(received.is_set)
+        assert received.is_set()
+        reply = job.reply
+        assert reply is not None
+        assert not reply.isFinished()
+    finally:
+        job.cancel()
+        worker.join(timeout=2)
+        manager.deleteLater()
+    assert reply.isFinished()
+    assert reply.error() == QNetworkReply.NetworkError.OperationCanceledError
+    assert not worker.is_alive()
+    assert cancelled.is_set()
+
+
+def test_cancel_range_before_iteration_runs_offline() -> None:
+    app = QApplication.instance() or QApplication([])
+    manager = network.create_manager(app)
+    job = network.RangeDownload(manager)
+    job.cancel()
+    with pytest.raises(InterruptedError):
+        list(job.chunks("https://example.com/data", 0, 1, 1))
+    manager.deleteLater()
+
+
+def test_full_download_rejects_206(server: str) -> None:
+    app = QApplication.instance() or QApplication([])
+    manager = network.create_manager(app)
+    job = network.Download(manager, f"{server}/reply-206")
+    received = bytearray()
+    errors: list[Exception] = []
+
+    def read() -> None:
+        try:
+            for chunk in job.chunks():
+                received.extend(chunk)
+        except Exception as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=read)
+    worker.start()
+    try:
+        _wait_until(lambda: not worker.is_alive())
+    finally:
+        if worker.is_alive():
+            job.cancel()
+        worker.join(timeout=2)
+        manager.deleteLater()
+    assert not worker.is_alive()
+    assert received == bytearray()
+    assert len(errors) == 1
+    assert isinstance(errors[0], UpdateError)
+    assert "Unexpected update HTTP status: 206" in str(errors[0])

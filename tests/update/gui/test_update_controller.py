@@ -82,6 +82,8 @@ def test_download_speed_stall_recovery_and_retry(monkeypatch: pytest.MonkeyPatch
     updater.progress_changed.connect(events.append)
     try:
         updater.download()
+        assert events == []
+        updater._report_progress(0, 1000)
         assert events == [DownloadProgress(0, 1000)]
         updater._report_progress(200, 1000)
         updater._sample_progress()
@@ -98,6 +100,8 @@ def test_download_speed_stall_recovery_and_retry(monkeypatch: pytest.MonkeyPatch
         assert not updater._progress_timer.isActive()
         updater._finish_operation(update_module._Failed(None))
         updater.download()
+        assert events[-1] == DownloadProgress(1000, 1000)
+        updater._report_progress(0, 1000)
         assert events[-1] == DownloadProgress(0, 1000)
         updater._report_progress(25, 1000)
         updater._sample_progress()

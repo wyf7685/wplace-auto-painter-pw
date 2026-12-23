@@ -284,6 +284,7 @@ class ReleaseNotesDialog(MessageBoxBase):
     def retranslate(self) -> None:
         self._translate_controls()
         self._sync_title()
+        self.download_details.retranslate()
         for idx, section in enumerate(self._sections):
             if not section.title:
                 self.section_tabs.items[f"section-{idx}"].setText(self._section_title(section))
@@ -368,10 +369,5 @@ class ReleaseNotesDialog(MessageBoxBase):
         if self._installed_mode or self._snapshot.state != "downloading":
             return
         self.download_details.set_progress(progress)
-        percent = progress.percent
-        self.progress_bar.setValue(percent)
-        if progress.verifying:
-            self._sync_state_controls()
-        else:
-            self._sync_bridge_banner(percent)
-            self._sync_download_status(percent)
+        self.progress_bar.setValue(progress.percent)
+        self._sync_state_controls()

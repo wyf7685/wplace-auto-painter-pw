@@ -5,6 +5,8 @@ lazy from app.i18n import LocalizedText
 
 type UpdateErrorDetail = str | LocalizedText
 
+type DownloadPhase = Literal["index", "payload", "full"]
+
 type UpdateState = Literal[
     "idle",
     "unsupported",
@@ -50,6 +52,7 @@ class DownloadProgress:
     downloaded: int
     total: int
     bytes_per_second: float | None = None
+    phase: DownloadPhase | None = None
 
     @property
     def verifying(self) -> bool:

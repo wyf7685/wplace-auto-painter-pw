@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationError, ValidatorFunctionWrapHandler, field_validator, model_validator
 lazy from packaging.version import InvalidVersion, Version
 
 lazy from app.const import APP_NAME
@@ -43,10 +43,17 @@ class MigrationPendingError(UpdateError):
     """The installed release must finish migrating user data before updating."""
 
 
-class ReleaseAssetSpec(BaseModel):
-    name: str = Field(min_length=1)
+UPDATE_DATA_NAME = "update-data.bin"
+MAX_INDEX_SIZE = 4 * 1024 * 1024
+
+
+class DigestSpec(BaseModel):
     size: int = Field(gt=0)
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class ReleaseAssetSpec(DigestSpec):
+    name: str = Field(min_length=1)
 
     @field_validator("name")
     @classmethod
@@ -54,6 +61,15 @@ class ReleaseAssetSpec(BaseModel):
         if not is_safe_filename_segment(name):
             raise ValueError(f"Unsafe release asset name: {name!r}")
         return name
+
+
+class UpdateDataSpec(ReleaseAssetSpec):
+    format: int = Field(ge=1)
+    index: DigestSpec
+
+    @property
+    def supported(self) -> bool:
+        return self.name == UPDATE_DATA_NAME and self.format == 1 and self.index.size <= min(MAX_INDEX_SIZE, self.size)
 
 
 STABLE_VERSION = r"^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$"
@@ -80,6 +96,16 @@ class UpdateManifest(ReleaseCompatibility):
     commit: str = Field(pattern=r"^[0-9a-f]{40}$")
     updater_protocol: int = Field(ge=1)
     assets: dict[str, ReleaseAssetSpec]
+    update_data: UpdateDataSpec | None = None
+
+    @field_validator("update_data", mode="wrap")
+    @classmethod
+    def optional_update_data(cls, value: object, handler: ValidatorFunctionWrapHandler) -> UpdateDataSpec | None:
+        # A malformed or future extension must not invalidate the mandatory upgrade chain.
+        try:
+            return handler(value)
+        except ValidationError:
+            return None
 
     @model_validator(mode="after")
     def validate_version_tag(self) -> UpdateManifest:
@@ -149,12 +175,13 @@ class UpdateInfo:
     release_url: str
     release_notes: str
     latest_version: str
+    update_data_url: str | None = None
 
 
 @dataclass(frozen=True)
 class PreparedUpdate:
     info: UpdateInfo
-    archive_path: Path
+    archive_path: Path | None
     payload_dir: Path
     package_manifest: PackageManifest
 
