@@ -53,11 +53,53 @@ def test_reject_non_executable_linux_helper(tmp_path: Path) -> None:
         release._verify_archived_helper(path)
 
 
+def write_release_archive(path: Path, platform_key: str, marker: str = "release") -> None:
+    executable = f"{release.APP_NAME}.exe" if platform_key.startswith("windows") else release.APP_NAME
+    files = {
+        executable: f"exe-{marker}".encode(),
+        "package-manifest.json": b"{}\n",
+        "_internal/runtime.txt": f"runtime-{marker}".encode(),
+    }
+    if path.suffix == ".zip":
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+            for name, data in files.items():
+                archive.writestr(f"{release.APP_NAME}/{name}", data)
+        return
+    with tarfile.open(path, "w:gz") as archive:
+        for name, data in files.items():
+            info = tarfile.TarInfo(f"{release.APP_NAME}/{name}")
+            info.size = len(data)
+            info.mode = 0o755 if name == executable else 0o644
+            info.mtime = 0
+            archive.addfile(info, io.BytesIO(data))
+
+
 def make_release_assets(root: Path) -> list[release.ReleaseAsset]:
-    version = release.read_project_version()
-    for platform_key, suffix in release.PLATFORM_SUFFIXES.items():
-        root.joinpath(f"{release.APP_NAME}-v{version}-{platform_key}{suffix}").write_bytes(platform_key.encode())
-    root.joinpath("update-manifest.json").write_text("{}\n", encoding="utf-8")
+    declaration = release.read_declaration()
+    version = declaration.version
+    archives = {
+        platform: root / f"{release.APP_NAME}-v{version}-{platform}{suffix}"
+        for platform, suffix in release.PLATFORM_SUFFIXES.items()
+    }
+    for platform, path in archives.items():
+        write_release_archive(path, platform)
+    manifest = release.UpdateManifest(
+        schema_version=1,
+        version=version,
+        tag=f"v{version}",
+        commit="a" * 40,
+        min_upgrade_version=declaration.min_upgrade_version,
+        updater_protocol=declaration.required_updater_protocol,
+        compatible_releases=[],
+        assets={
+            platform: release.ReleaseAssetSpec(
+                name=path.name, size=path.stat().st_size, sha256=release.sha256_file(path)
+            )
+            for platform, path in archives.items()
+        },
+        update_data=release.generate_update_data(version, "a" * 40, archives, output_dir=root),
+    )
+    root.joinpath("update-manifest.json").write_text(manifest.model_dump_json(), encoding="utf-8")
     return release.get_release_assets(root)
 
 
@@ -68,6 +110,17 @@ def remote_asset(asset: release.ReleaseAsset) -> dict[str, object]:
         "digest": asset.digest,
         "state": "uploaded",
     }
+
+
+def test_publish_rejects_changed_container_before_creating_draft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_release_assets(tmp_path)
+    container = tmp_path / release.UPDATE_DATA_NAME
+    container.write_bytes(bytes(container.stat().st_size))
+    monkeypatch.setattr(release, "prepare_draft_release", lambda _: pytest.fail("Unexpected remote modification"))
+    with pytest.raises(ValueError, match="does not match manifest"):
+        release.publish_release(argparse.Namespace(assets_dir=tmp_path, tag=f"v{release.read_project_version()}"))
 
 
 def test_publish_release_retries_timeout_and_resumes_verified_assets(
@@ -111,6 +164,7 @@ def test_publish_release_retries_timeout_and_resumes_verified_assets(
 
     assert attempts[windows.path.name] == 2
     assert attempts[manifest.path.name] == 0
+    assert attempts[release.UPDATE_DATA_NAME] == 1
     assert state["published"] is True
 
 
@@ -255,7 +309,7 @@ def test_manifest_uses_highest_published_ancestor_bridges(tmp_path: Path, monkey
 
     def gh(*args: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
         tag = args[2]
-        if tag == "v0.3.11":
+        if tag == "v0.3.11" or tag not in published:
             return subprocess.CompletedProcess(args, 1, "", "release not found")
         manifest = published[tag]
         if args[1] == "download":
@@ -290,6 +344,7 @@ def test_manifest_uses_highest_published_ancestor_bridges(tmp_path: Path, monkey
     project.write_text(latest_source, encoding="utf-8")
     release.build_manifest(latest)
     manifest = json.loads(latest.output.read_text("utf-8"))
+    assert manifest["update_data"]["name"] == release.UPDATE_DATA_NAME
     assert manifest["min_upgrade_version"] == "0.4.0"
     assert manifest["updater_protocol"] == 2
     assert manifest["compatible_releases"] == [

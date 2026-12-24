@@ -185,7 +185,7 @@ jobs:
           --output release/update-manifest.json
 
       - name: Publish release
-        timeout-minutes: 15
+        timeout-minutes: 30
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
