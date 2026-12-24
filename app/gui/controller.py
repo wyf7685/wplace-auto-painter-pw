@@ -88,7 +88,7 @@ class Controller:
     def _sync_language(self, language: str) -> None:
         if language != lang.get_language():
             lang.set_language(language)
-            retranslate_all(self.window, self.tray)
+            retranslate_all(self.window, self.tray, self.updates)
 
     def start(self) -> None:
         apply_configured_theme()

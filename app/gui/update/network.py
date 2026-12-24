@@ -7,11 +7,19 @@ from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequ
 
 from app.const import UPDATER_NAME
 lazy from app.config import GlobalConfig
-lazy from app.update import API_VERSION, MAX_METADATA_BYTES, ReleaseWorkflow, UpdateError, validate_url
+lazy from app.update import (
+    API_VERSION,
+    MAX_METADATA_BYTES,
+    ReleaseWorkflow,
+    UpdateCancelled,
+    UpdateErrorCode,
+    validate_url,
+)
 
 lazy from .proxy import network_proxy
 
 DOWNLOAD_BUFFER_SIZE = 1024 * 1024
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 
 def create_manager(parent: QObject) -> QNetworkAccessManager:
@@ -40,7 +48,7 @@ class _Transfer(QObject):
     def _get(self, url: str) -> None:
         target = QUrl(validate_url(url))
         if not target.isValid():
-            raise UpdateError("Invalid update URL")
+            raise UpdateErrorCode.INVALID_URL.error()
         validate_url(target.toString())
         self.manager.setProxy(network_proxy(url, self._proxy))
         request = QNetworkRequest(target)
@@ -73,19 +81,23 @@ class _Transfer(QObject):
             status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
             error = reply.error()
             if error != QNetworkReply.NetworkError.NoError:
-                detail = error.name if status is None else f"{error.name} (HTTP {status})"
-                raise UpdateError(f"Update request failed: {detail}")
-            if status in {301, 302, 303, 307, 308}:
+                if status is not None and not (200 <= int(status) < 300):
+                    raise UpdateErrorCode.HTTP_STATUS.error(status=int(status))
+                raise UpdateErrorCode.NETWORK_FAILED.error()
+            if status in _REDIRECT_STATUSES:
                 location = reply.attribute(QNetworkRequest.Attribute.RedirectionTargetAttribute)
                 if not isinstance(location, QUrl) or location.isEmpty() or self._redirects >= 10:
-                    raise UpdateError("Invalid or excessive update redirect")
+                    raise UpdateErrorCode.INVALID_URL.error()
                 url = reply.url().resolved(location).toString()
                 self._redirects += 1
                 self._release()
                 self._get(url)
                 return
-            if status != 200:
-                raise UpdateError(f"Unexpected update HTTP status: {status}")
+            if status is None:
+                raise UpdateErrorCode.NETWORK_FAILED.error()
+            code = int(status)
+            if code != 200:
+                raise UpdateErrorCode.HTTP_STATUS.error(status=code)
             self._consume(reply)
         except Exception as exc:
             self._fail(exc)
@@ -119,7 +131,7 @@ class Metadata(_Transfer):
     def _consume(self, reply: QNetworkReply) -> None:
         while reply.bytesAvailable():
             if len(self._data) + reply.bytesAvailable() > MAX_METADATA_BYTES:
-                raise UpdateError("Update metadata response exceeded maximum allowed size")
+                raise UpdateErrorCode.INVALID_MANIFEST.error()
             # PySide exposes QByteArray's buffer protocol only in the native binding.
             self._data.extend(memoryview(cast("Buffer", reply.readAll())))
         if not reply.isFinished():
@@ -150,7 +162,7 @@ class Download(_Transfer):
         super().__init__(manager)
         self._url = url
         self._buffer = bytearray(DOWNLOAD_BUFFER_SIZE)
-        self._sizes = SimpleQueue[int | Exception | None]()
+        self._sizes = SimpleQueue[int | Exception | UpdateCancelled | None]()
         self._waiting = False
         self._closed = False
         self._requested.connect(self._request)
@@ -163,7 +175,7 @@ class Download(_Transfer):
                 size = self._sizes.get()
                 if size is None:
                     return
-                if isinstance(size, Exception):
+                if isinstance(size, BaseException):
                     raise size
                 with view[:size] as chunk:
                     yield chunk
@@ -186,7 +198,7 @@ class Download(_Transfer):
             self._waiting = False
             size = reply.read(self._buffer, len(self._buffer))
             if size <= 0:
-                raise UpdateError("Failed to read available update data")
+                raise UpdateErrorCode.NETWORK_FAILED.error()
             self._sizes.put(size)
         elif reply.isFinished():
             self._closed = True
@@ -194,7 +206,7 @@ class Download(_Transfer):
             self._sizes.put(None)
 
     @override
-    def _fail(self, error: Exception) -> None:
+    def _fail(self, error: Exception | UpdateCancelled) -> None:
         if not self._closed:
             self._closed = True
             self._release()
@@ -202,5 +214,5 @@ class Download(_Transfer):
 
     @override
     def cancel(self) -> None:
-        self._fail(InterruptedError("Download cancelled"))
+        self._fail(UpdateCancelled())
         super().cancel()

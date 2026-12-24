@@ -1,6 +1,7 @@
 import threading
 from pathlib import Path
 
+import loguru
 import pytest
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
@@ -17,15 +18,21 @@ from app.gui.update.controller import GuiUpdateController
 from app.gui.update.model import DownloadProgress
 from app.gui.update.network import Metadata
 from app.gui.update.scheduler import AutoUpdateScheduler
-from app.i18n import lang, tr
+from app.i18n import LocalizedText, lang, tr
+from app.log import logger
+from app.update import (
+    UpdateCancelled,
+    UpdateError,
+    UpdateErrorCode,
+    checkpoint,
+    safe_update_exception,
+)
 from app.update.model import (
-    MigrationPendingError,
     PackageManifest,
     PreparedUpdate,
     ReleaseAssetSpec,
     UpdateInfo,
     UpdateManifest,
-    UpdatePathError,
 )
 from app.update.service import UpdateService
 from app.version import BuildInfo
@@ -82,6 +89,8 @@ def test_download_speed_stall_recovery_and_retry(monkeypatch: pytest.MonkeyPatch
     updater.progress_changed.connect(events.append)
     try:
         updater.download()
+        assert events == []
+        updater._report_progress(0, 1000)
         assert events == [DownloadProgress(0, 1000)]
         updater._report_progress(200, 1000)
         updater._sample_progress()
@@ -98,6 +107,8 @@ def test_download_speed_stall_recovery_and_retry(monkeypatch: pytest.MonkeyPatch
         assert not updater._progress_timer.isActive()
         updater._finish_operation(update_module._Failed(None))
         updater.download()
+        assert events[-1] == DownloadProgress(1000, 1000)
+        updater._report_progress(0, 1000)
         assert events[-1] == DownloadProgress(0, 1000)
         updater._report_progress(25, 1000)
         updater._sample_progress()
@@ -111,9 +122,9 @@ def test_incompatible_check_localizes_only_manual_errors(monkeypatch: pytest.Mon
     app = QApplication.instance() or QApplication([])
     monkeypatch.setattr(update_module, "IS_FROZEN", True)
     monkeypatch.setattr(update_module, "get_build_info", lambda: BuildInfo("0.3.0", "v0.3.0", None, 2))
-    monkeypatch.setattr(Metadata, "start", lambda job, _url: job._fail(UpdatePathError("internal path detail")))
+    monkeypatch.setattr(Metadata, "start", lambda job, _url: job._fail(UpdateErrorCode.NO_UPGRADE_PATH.error()))
     updater = GuiUpdateController()
-    errors: list[str] = []
+    errors: list[object] = []
     updater.error_occurred.connect(errors.append)
     updater.check(notify_errors=False)
     _finish_worker(updater)
@@ -121,7 +132,7 @@ def test_incompatible_check_localizes_only_manual_errors(monkeypatch: pytest.Mon
     assert not errors
     updater.check(notify_errors=True)
     _finish_worker(updater)
-    assert errors == [tr("update.error.no_path")]
+    assert [str(error) for error in errors] == [tr("update.error.no_upgrade_path")]
     app.processEvents()
 
 
@@ -170,11 +181,11 @@ def test_download_discards_only_unclaimed_staging(
 def test_queued_worker_error_uses_language_at_delivery(monkeypatch: pytest.MonkeyPatch) -> None:
     app = QApplication.instance() or QApplication([])
     updater = GuiUpdateController()
-    errors: list[str] = []
+    errors: list[object] = []
     updater.error_occurred.connect(errors.append)
 
     def fail() -> BuildInfo:
-        raise UpdatePathError("internal path detail")
+        raise UpdateErrorCode.NO_UPGRADE_PATH.error()
 
     monkeypatch.setattr(update_module, "get_build_info", fail)
     previous = lang.get_language()
@@ -188,18 +199,126 @@ def test_queued_worker_error_uses_language_at_delivery(monkeypatch: pytest.Monke
         assert not errors
         lang.set_language("en_US")
         app.processEvents()
-        assert errors == [tr("update.error.no_path")]
+        assert [str(error) for error in errors] == [tr("update.error.no_upgrade_path")]
+        lang.set_language("lzh")
+        assert [str(error) for error in errors] == [tr("update.error.no_upgrade_path")]
     finally:
         lang.set_language(previous)
         updater.close()
 
 
+def test_check_reports_local_build_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(update_module, "IS_FROZEN", True)
+    monkeypatch.setattr(update_module, "get_build_info", lambda: None)
+    updater = GuiUpdateController()
+    errors: list[object] = []
+    updater.error_occurred.connect(errors.append)
+    try:
+        updater.check(notify_errors=True)
+        _finish_worker(updater)
+        assert updater.state == "error"
+        assert [str(error) for error in errors] == [tr("update.error.local_build_unavailable")]
+    finally:
+        updater.close()
+        app.processEvents()
+
+
+@pytest.mark.parametrize("language", lang.supported_languages)
+def test_error_details_localize_all_codes(language: str) -> None:
+    previous = lang.get_language()
+    lang.set_language(language)
+    try:
+        for code in UpdateErrorCode:
+            context: dict[str, int] = {}
+            expected: dict[str, str | int] = {}
+            if code is UpdateErrorCode.HTTP_STATUS:
+                context["status"] = 503
+                expected["status"] = 503
+            elif code is UpdateErrorCode.INSUFFICIENT_SPACE:
+                context.update(required=2 * 1024**3, available=512 * 1024**2)
+                expected.update(required="2.00 GiB", available="512.00 MiB")
+            detail = update_module._error_detail(code.error(**context))
+            assert isinstance(detail, LocalizedText)
+            assert str(detail) == tr(f"update.error.{code.value}", **expected)
+            assert "{" not in str(detail)
+        unexpected = update_module._error_detail(RuntimeError("raw English detail https://example.com/file"))
+        assert isinstance(unexpected, LocalizedText)
+        assert str(unexpected) == tr("update.error.unexpected")
+        assert "raw English detail" not in str(unexpected)
+        assert "example.com" not in str(unexpected)
+    finally:
+        lang.set_language(previous)
+
+
+def test_terminal_update_logs_stable_code_without_raw_details(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(update_module, "IS_FROZEN", True)
+
+    def fail() -> BuildInfo:
+        try:
+            raise RuntimeError("validation input=private-token https://user:secret@example.com/file?signature=private")
+        except RuntimeError as inner:
+            raise UpdateErrorCode.DOWNLOAD_CHECKSUM_MISMATCH.error() from inner
+
+    monkeypatch.setattr(update_module, "get_build_info", fail)
+    updater = GuiUpdateController()
+    messages: list[loguru.Message] = []
+    errors: list[object] = []
+    sink = logger.add(messages.append, level="ERROR", diagnose=False, backtrace=False)
+    updater.error_occurred.connect(errors.append)
+    try:
+        updater.check(notify_errors=True)
+        _finish_worker(updater)
+        assert updater.state == "error"
+    finally:
+        logger.remove(sink)
+        updater.close()
+        app.processEvents()
+    assert [str(error) for error in errors] == [tr("update.error.download_checksum_mismatch")]
+    assert len(messages) == 1
+    record = messages[0].record
+    assert "code=download_checksum_mismatch" in record["message"]
+    exception = record["exception"]
+    assert exception is not None
+    assert exception.traceback is not None
+    rendered = f"{record['message']}\n{exception.traceback}"
+    assert "private-token" not in rendered
+    assert "secret" not in rendered
+    assert "signature" not in rendered
+
+
 def test_update_errors_omit_signed_queries_and_credentials() -> None:
     error = RuntimeError("Failed https://user:secret@example.com/file?signature=private")
-    for message in (str(update_module._error_detail(error)), str(update_module._log_exception(error))):
-        assert "example.com/file" in message
-        assert "private" not in message
-        assert "secret" not in message
+    detail = update_module._error_detail(error)
+    assert str(detail) == tr("update.error.unexpected")
+    assert "secret" not in str(detail)
+    assert "private" not in str(detail)
+    with pytest.raises(RuntimeError) as raised:
+        raise error
+    exc = raised.value
+    logged = safe_update_exception(exc)
+    assert logged.__traceback__ is exc.__traceback__
+    assert exc.__traceback__ is not None
+    assert "RuntimeError" in str(logged)
+    assert "example.com/file" not in str(logged)
+    assert "private" not in str(logged)
+    assert "secret" not in str(logged)
+
+    def raise_chained() -> UpdateError:
+        try:
+            raise error
+        except RuntimeError as inner:
+            raise UpdateErrorCode.NETWORK_FAILED.error() from inner
+
+    with pytest.raises(UpdateError) as chained:
+        raise_chained()
+    logged = safe_update_exception(chained.value)
+    assert logged.__traceback__ is chained.value.__traceback__
+    assert str(logged) == "Update request failed"
+    assert "example.com/file" not in str(logged)
+    assert "private" not in str(logged)
+    assert "secret" not in str(logged)
 
 
 def test_install_blocks_edits_and_exit_until_helper_succeeds(
@@ -224,13 +343,13 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
         if len(attempts) == 1:
             entered.set()
             assert release.wait(timeout=5)
-            raise MigrationPendingError("internal migration detail")
+            raise UpdateErrorCode.MIGRATION_PENDING.error()
         assert notes_cancelled.is_set()
 
     monkeypatch.setattr(UpdateService, "launch_helper", launch)
     updater = GuiUpdateController()
     exits: list[tuple[str, threading.Thread]] = []
-    errors: list[str] = []
+    errors: list[object] = []
     controller = Controller(
         gui_state=GUIState(),
         icon=QIcon(),
@@ -275,7 +394,7 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
                 assert len(attempts) == 1
                 release.set()
                 _finish_worker(updater)
-                assert errors == [tr("update.error.migration_pending")]
+                assert [str(error) for error in errors] == [tr("update.error.migration_pending")]
                 assert not exits
                 assert editor.isEnabled()
                 assert page.update_card.button.isEnabled()
@@ -298,11 +417,13 @@ def test_closing_updater_waits_for_download_and_rejects_new_work() -> None:
     def download() -> update_module._Failed:
         started.set()
         assert updater._closing.wait(5)
+        updater._report_progress(1, 2)
         try:
-            updater._report_progress(1, 2)
-        except InterruptedError:
+            checkpoint()
+        except UpdateCancelled:
             finished.set()
-        return update_module._Failed(None)
+            raise
+        raise AssertionError("Closing must cancel local processing")
 
     updater._start_operation("test-download", "downloading", download)
     assert started.wait(5)
@@ -311,3 +432,26 @@ def test_closing_updater_waits_for_download_and_rejects_new_work() -> None:
     app.processEvents()
     updater._start_operation("unexpected", "checking", download)
     assert updater._thread is None
+
+
+def test_close_during_helper_handoff_preserves_staging(
+    monkeypatch: pytest.MonkeyPatch, prepared: PreparedUpdate
+) -> None:
+    app = QApplication.instance() or QApplication([])
+    updater = GuiUpdateController()
+    updater._prepared = updater._owned_update = prepared
+    updater._state = "ready"
+    started = threading.Event()
+    discarded: list[PreparedUpdate] = []
+
+    def launch(_service: UpdateService, _prepared: PreparedUpdate) -> None:
+        started.set()
+        assert updater._closing.wait(5)
+
+    monkeypatch.setattr(UpdateService, "launch_helper", launch)
+    monkeypatch.setattr(UpdateService, "discard", staticmethod(discarded.append))
+    updater.install()
+    assert started.wait(5)
+    updater.close()
+    app.processEvents()
+    assert not discarded

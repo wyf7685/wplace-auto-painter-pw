@@ -1,57 +1,61 @@
-import re
 import threading
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from time import monotonic
+from typing import LiteralString
 
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
-lazy from app.const import INSTALL_DIR, IS_FROZEN
-lazy from app.i18n import tr, tr_lazy
+lazy from app.const import IS_FROZEN
+lazy from app.i18n import LocalizedText, tr_lazy
 lazy from app.log import logger
-lazy from app.proxy import redact_url_credentials
 lazy from app.update import (
-    MigrationPendingError,
     PreparedUpdate,
+    UpdateCancelled,
     UpdateError,
+    UpdateErrorCode,
     UpdateInfo,
-    UpdatePathError,
     UpdateService,
+    cancellation_scope,
     check_release,
+    checkpoint,
     release_notes,
+    safe_update_exception,
 )
 lazy from app.version import UNKNOWN_VERSION, BuildInfo, get_build_info, get_version_display
 
 lazy from .model import DownloadProgress, UpdateErrorDetail, UpdateSnapshot, UpdateState
 lazy from .network import Download, Metadata, create_manager
-
-_SIGNED_URL_QUERY = re.compile(r"(https?://[^\s?]+)\?[^\s]+", re.IGNORECASE)
-
-
-def _safe_message(message: str) -> str:
-    return _SIGNED_URL_QUERY.sub(r"\1", redact_url_credentials(message))
+lazy from .progress import format_bytes
 
 
-def _log_exception(exc: Exception) -> Exception:
-    # Keep the original traceback without rendering credentials from the exception chain.
-    current: BaseException | None = exc
-    seen: set[int] = set()
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        message = str(current)
-        if _safe_message(message) != message:
-            return RuntimeError(f"{type(exc).__name__}: {_error_detail(exc)}").with_traceback(exc.__traceback__)
-        current = current.__cause__ or current.__context__
-    return exc
+def _error_code(exc: Exception) -> str:
+    if isinstance(exc, UpdateError):
+        return exc.code.value
+    return UpdateErrorCode.UNEXPECTED.value
+
+
+def _error_key(error: UpdateError) -> LiteralString:
+    return f"update.error.{error.code.value}"
+
+
+def _localized_error(error: UpdateError) -> LocalizedText:
+    if error.code is UpdateErrorCode.HTTP_STATUS:
+        return tr_lazy(_error_key(error), status=error.context["status"])
+    if error.code is UpdateErrorCode.INSUFFICIENT_SPACE:
+        return tr_lazy(
+            _error_key(error),
+            required=format_bytes(error.context["required"]),
+            available=format_bytes(error.context["available"]),
+        )
+    return tr_lazy(_error_key(error))
 
 
 def _error_detail(exc: Exception) -> UpdateErrorDetail:
-    if isinstance(exc, MigrationPendingError):
-        return tr_lazy("update.error.migration_pending")
-    if isinstance(exc, UpdatePathError):
-        return tr_lazy("update.error.no_path")
-    return _safe_message(str(exc))
+    if isinstance(exc, UpdateError):
+        return _localized_error(exc)
+    return tr_lazy("update.error.unexpected")
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,7 +79,7 @@ class GuiUpdateController(QObject):
     installed_notes_failed = Signal(str, object)
     _bytes_received = Signal(object)
     progress_changed = Signal(object)
-    error_occurred = Signal(str)
+    error_occurred = Signal(object)
     restart_requested = Signal()
 
     def __init__(self) -> None:
@@ -93,6 +97,7 @@ class GuiUpdateController(QObject):
         self._notes: Metadata | None = None
         self._download: Download | None = None
         self._downloaded = 0
+        self._total = 0
         self._samples: deque[tuple[float, int]] = deque()
         self._progress_timer = QTimer(self)
         self._progress_timer.setInterval(500)
@@ -159,11 +164,6 @@ class GuiUpdateController(QObject):
         transfer = Download(self._manager, info.asset_url)
         self._download = transfer
         self._start_operation("update-download", "downloading", lambda: self._download_worker(info, transfer))
-        if self._download is not None:
-            self._downloaded = 0
-            self._samples.append((monotonic(), 0))
-            self._progress_timer.start()
-            self.progress_changed.emit(DownloadProgress(0, info.asset.size))
 
     def install(self) -> None:
         if self._state != "ready":
@@ -171,12 +171,11 @@ class GuiUpdateController(QObject):
         prepared = self._prepared
         if prepared is None:
             logger.error(
-                "Cannot install GUI update: prepared update is unavailable; target_version={!r}, install_dir={!s}",
+                "Cannot install GUI update: prepared update is unavailable; code=not_prepared, target_version={!r}",
                 self.snapshot.version,
-                INSTALL_DIR,
             )
             self._set_state("error")
-            self.error_occurred.emit(tr("update.error.not_prepared"))
+            self.error_occurred.emit(tr_lazy("update.error.not_prepared"))
             return
 
         if self._notes is not None:
@@ -186,21 +185,15 @@ class GuiUpdateController(QObject):
 
     def _install_worker(self, prepared: PreparedUpdate) -> _Failed | None:
         try:
-            if self._closing.is_set():
-                return _Failed(None)
             self._service.launch_helper(prepared)
             self._owned_update = None
         except Exception as exc:
-            logger.opt(exception=_log_exception(exc)).error(
-                "Failed to launch update helper; state={}, current_version={}, target_version={}, "
-                "install_dir={!s}, archive_path={!s}, payload_dir={!s}, executable={!r}",
+            logger.opt(exception=safe_update_exception(exc)).error(
+                "Failed to launch update helper; code={}, state={}, current_version={}, target_version={}",
+                _error_code(exc),
                 "applying",
                 get_version_display(),
                 prepared.info.manifest.version,
-                INSTALL_DIR,
-                prepared.archive_path,
-                prepared.payload_dir,
-                prepared.package_manifest.executable,
             )
             return _Failed(_error_detail(exc))
         return None
@@ -217,7 +210,13 @@ class GuiUpdateController(QObject):
             return
 
         def run() -> None:
-            self._operation_finished.emit(target())
+            try:
+                with cancellation_scope(self._closing.is_set):
+                    checkpoint()
+                    result = target()
+            except UpdateCancelled:
+                result = _Failed(None)
+            self._operation_finished.emit(result)
 
         thread = threading.Thread(target=run, name=name, daemon=True)
         self._thread = thread
@@ -225,7 +224,9 @@ class GuiUpdateController(QObject):
         try:
             thread.start()
         except RuntimeError as exc:
-            logger.exception("Cannot start GUI update worker; operation={}", name)
+            logger.opt(exception=safe_update_exception(exc)).error(
+                "Cannot start GUI update worker; code={}, operation={}", _error_code(exc), name
+            )
             self._finish_operation(_Failed(_error_detail(exc) if notify_errors else None))
 
     @Slot(object)
@@ -247,7 +248,7 @@ class GuiUpdateController(QObject):
         elif isinstance(result, _Failed):
             self._set_state("error")
             if result.detail is not None:
-                self.error_occurred.emit(str(result.detail))
+                self.error_occurred.emit(result.detail)
         else:
             self.restart_requested.emit()
 
@@ -256,14 +257,14 @@ class GuiUpdateController(QObject):
             self._discard_staged()
             local = get_build_info()
             if local is None or local.version == UNKNOWN_VERSION:
-                raise UpdateError("Local build metadata is unavailable")
+                raise UpdateErrorCode.LOCAL_BUILD_UNAVAILABLE.error()
             return _CheckReady(local, notify_errors)
         except Exception as exc:
-            logger.opt(exception=_log_exception(exc)).error(
-                "GUI update check failed; state={}, current_version={}, install_dir={!s}, notify_errors={}, thread={}",
+            logger.opt(exception=safe_update_exception(exc)).error(
+                "GUI update check failed; code={}, state={}, current_version={}, notify_errors={}, thread={}",
+                _error_code(exc),
                 "checking",
                 get_version_display(),
-                INSTALL_DIR,
                 notify_errors,
                 threading.current_thread().name,
             )
@@ -272,43 +273,58 @@ class GuiUpdateController(QObject):
     def _finish_check(self, result: UpdateInfo | Exception | None, notify_errors: bool) -> None:
         self._check = None
         if isinstance(result, Exception):
-            logger.opt(exception=_log_exception(result)).error("GUI update check failed")
+            logger.opt(exception=safe_update_exception(result)).error(
+                "GUI update check failed; code={}", _error_code(result)
+            )
             self._finish_operation(_Failed(_error_detail(result) if notify_errors else None))
             return
         self._info = result
         self._prepared = None
         self._set_state("available" if result is not None else "current")
 
-    def _report_progress(self, downloaded: int, _total: int) -> None:
-        if self._closing.is_set():
-            raise InterruptedError("Application is closing")
-        self._bytes_received.emit(downloaded)
+    def _report_progress(self, downloaded: int, total: int) -> None:
+        self._bytes_received.emit((downloaded, total))
 
     def _stop_sampling(self) -> None:
         self._progress_timer.stop()
         self._samples.clear()
 
     @Slot(object)
-    def _record_bytes(self, downloaded: int) -> None:
-        if self._info is None or not self._samples:
+    def _record_bytes(self, payload: tuple[int, int]) -> None:
+        if self._info is None or self._download is None or self._closing.is_set():
+            return
+        downloaded, total = payload
+        if downloaded == 0:
+            self._downloaded = 0
+            self._total = total
+            self._samples.clear()
+            self._samples.append((monotonic(), 0))
+            self._progress_timer.start()
+            self.progress_changed.emit(DownloadProgress(0, total))
             return
         self._downloaded = downloaded
-        if downloaded == self._info.asset.size:
+        self._total = total
+        if total > 0 and downloaded == total:
             self._stop_sampling()
-            self.progress_changed.emit(DownloadProgress(downloaded, downloaded))
+            self.progress_changed.emit(DownloadProgress(downloaded, total))
+        elif not self._samples:
+            self._samples.append((monotonic(), 0))
+            self._progress_timer.start()
 
     @Slot()
     def _sample_progress(self) -> None:
-        if self._info is None or not self._samples:
+        if self._info is None or self._download is None or not self._samples or self._closing.is_set():
             return
         now = monotonic()
         # Keep the sample straddling the window boundary despite timer jitter.
         while len(self._samples) > 1 and self._samples[1][0] <= now - 2:
             self._samples.popleft()
         start, previous = self._samples[0]
+        if now <= start:
+            return
         speed = (self._downloaded - previous) / (now - start)
         self._samples.append((now, self._downloaded))
-        self.progress_changed.emit(DownloadProgress(self._downloaded, self._info.asset.size, speed))
+        self.progress_changed.emit(DownloadProgress(self._downloaded, self._total, speed))
 
     def _download_worker(self, info: UpdateInfo, transfer: Download) -> PreparedUpdate | _Failed:
         try:
@@ -316,18 +332,14 @@ class GuiUpdateController(QObject):
             prepared = self._service.prepare(info, transfer.chunks(), self._report_progress)
             self._owned_update = prepared
         except Exception as exc:
-            if self._closing.is_set() and isinstance(exc, InterruptedError):
-                return _Failed(None)
-            logger.opt(exception=_log_exception(exc)).error(
-                "GUI update download failed; state={}, target_version={}, release_tag={}, asset_name={!r}, "
-                "expected_size={}, expected_sha256={}, install_dir={!s}, thread={}",
+            logger.opt(exception=safe_update_exception(exc)).error(
+                "GUI update download failed; code={}, state={}, target_version={}, "
+                "expected_size={}, expected_sha256={}, thread={}",
+                _error_code(exc),
                 "downloading",
                 info.manifest.version,
-                info.manifest.tag,
-                info.asset.name,
                 info.asset.size,
                 info.asset.sha256,
-                INSTALL_DIR,
                 threading.current_thread().name,
             )
             return _Failed(_error_detail(exc))
@@ -347,8 +359,10 @@ class GuiUpdateController(QObject):
     def _finish_notes(self, version: str, result: tuple[str, str] | Exception) -> None:
         self._notes = None
         if isinstance(result, Exception):
-            logger.opt(exception=_log_exception(result)).warning(
-                "Failed to fetch installed version release notes; version={}", version
+            logger.opt(exception=safe_update_exception(result)).warning(
+                "Failed to fetch installed version release notes; code={}, version={}",
+                _error_code(result),
+                version,
             )
             self.installed_notes_failed.emit(version, _error_detail(result))
         else:

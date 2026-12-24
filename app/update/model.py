@@ -10,6 +10,8 @@ lazy from packaging.version import InvalidVersion, Version
 
 lazy from app.const import APP_NAME
 
+from .errors import UpdateErrorCode
+
 _WINDOWS_RESERVED_RE = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$", re.IGNORECASE)
 
 
@@ -25,22 +27,6 @@ def is_safe_filename_segment(segment: str) -> bool:
     ):
         return False
     return not any(ord(ch) < 0x20 for ch in segment)
-
-
-class UpdateError(Exception):
-    """Base error raised by the application updater."""
-
-
-class UpdateProtocolError(UpdateError):
-    """The release requires a newer updater protocol."""
-
-
-class UpdatePathError(UpdateError):
-    """No supported upgrade path starts at the installed version."""
-
-
-class MigrationPendingError(UpdateError):
-    """The installed release must finish migrating user data before updating."""
 
 
 class ReleaseAssetSpec(BaseModel):
@@ -162,7 +148,7 @@ class PreparedUpdate:
 def current_platform_key() -> str:
     os_name = {"win32": "windows", "linux": "linux"}.get(sys.platform)
     if os_name is None:
-        raise UpdateError(f"Unsupported update platform: {sys.platform}")
+        raise UpdateErrorCode.PLATFORM_UNSUPPORTED.error()
 
     machine = platform.machine().lower()
     architecture = {
@@ -172,7 +158,7 @@ def current_platform_key() -> str:
         "arm64": "arm64",
     }.get(machine)
     if architecture is None:
-        raise UpdateError(f"Unsupported update architecture: {machine}")
+        raise UpdateErrorCode.PLATFORM_UNSUPPORTED.error()
     return f"{os_name}-{architecture}"
 
 
