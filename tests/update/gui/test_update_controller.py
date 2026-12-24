@@ -84,27 +84,27 @@ def test_download_speed_stall_recovery_and_retry(monkeypatch: pytest.MonkeyPatch
     try:
         updater.download()
         assert events == []
-        updater._report_progress(0, 1000)
+        updater._report_progress("full", 0, 1000)
         assert events == [DownloadProgress(0, 1000)]
-        updater._report_progress(200, 1000)
+        updater._report_progress("full", 200, 1000)
         updater._sample_progress()
         assert events[-1].bytes_per_second == 400
         updater._sample_progress()
         assert events[-1].bytes_per_second == 200
         updater._sample_progress()
         assert events[-1].bytes_per_second == 0
-        updater._report_progress(600, 1000)
+        updater._report_progress("full", 600, 1000)
         updater._sample_progress()
         assert events[-1].bytes_per_second == 200
-        updater._report_progress(1000, 1000)
+        updater._report_progress("full", 1000, 1000)
         assert events[-1].verifying
         assert not updater._progress_timer.isActive()
         updater._finish_operation(update_module._Failed(None))
         updater.download()
         assert events[-1] == DownloadProgress(1000, 1000)
-        updater._report_progress(0, 1000)
+        updater._report_progress("full", 0, 1000)
         assert events[-1] == DownloadProgress(0, 1000)
-        updater._report_progress(25, 1000)
+        updater._report_progress("full", 25, 1000)
         updater._sample_progress()
         assert events[-1].bytes_per_second == 100
     finally:
@@ -415,7 +415,7 @@ def test_closing_updater_waits_for_download_and_rejects_new_work() -> None:
     def download() -> update_module._Failed:
         started.set()
         assert updater._closing.wait(5)
-        updater._report_progress(1, 2)
+        updater._report_progress("full", 1, 2)
         try:
             checkpoint()
         except UpdateCancelled:

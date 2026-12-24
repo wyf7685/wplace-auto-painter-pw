@@ -1,6 +1,6 @@
 lazy from .cancellation import UpdateCancelled, cancellation_scope, checkpoint
 lazy from .errors import IncrementalError, IncrementalErrorCode, UpdateError, UpdateErrorCode
-lazy from .model import PreparedUpdate, UpdateInfo
+lazy from .model import DownloadPhase, PreparedUpdate, UpdateInfo
 lazy from .release import (
     API_VERSION,
     MAX_METADATA_BYTES,
@@ -14,6 +14,7 @@ lazy from .service import UpdateService
 __all__ = [
     "API_VERSION",
     "MAX_METADATA_BYTES",
+    "DownloadPhase",
     "IncrementalError",
     "IncrementalErrorCode",
     "PreparedUpdate",

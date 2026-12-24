@@ -27,6 +27,7 @@ lazy from .container import decode_index
 lazy from .errors import IncrementalError, IncrementalErrorCode, UpdateError, UpdateErrorCode
 lazy from .incremental import apply_plan, select_plan, validate_managed_entries
 lazy from .model import (
+    DownloadPhase,
     PackageManifest,
     PreparedUpdate,
     UpdateDataSpec,
@@ -36,7 +37,7 @@ lazy from .model import (
     is_safe_filename_segment,
 )
 
-type ProgressCallback = Callable[[int, int], None]
+type ProgressCallback = Callable[[DownloadPhase, int, int], None]
 type RangeFetcher = Callable[[str, int, int, int], Iterable[memoryview]]
 EXTRACT_CHUNK_SIZE = 1024 * 1024
 MAX_UNPACKED_SIZE = 2 * 1024 * 1024 * 1024
@@ -184,12 +185,13 @@ def _iter_range(
     offset: int,
     length: int,
     total: int,
+    phase: DownloadPhase,
     progress: ProgressCallback,
 ) -> Generator[memoryview]:
     checkpoint()
     if not length:
         return
-    progress(0, length)
+    progress(phase, 0, length)
     received = 0
     try:
         iterator = iter(fetch_range(url, offset, length, total))
@@ -209,7 +211,7 @@ def _iter_range(
             received += len(chunk)
             if received > length:
                 raise IncrementalErrorCode.RANGE_INVALID.error()
-            progress(received, length)
+            progress(phase, received, length)
             checkpoint()
             yield chunk
         if received != length:
@@ -293,7 +295,7 @@ class UpdateService:
             raise IncrementalErrorCode.DATA_UNAVAILABLE.error() from exc
 
         index_buffer = bytearray()
-        for chunk in _iter_range(fetch_range, url, 0, data.index.size, data.size, progress):
+        for chunk in _iter_range(fetch_range, url, 0, data.index.size, data.size, "index", progress):
             index_buffer.extend(chunk)
         index = decode_index(bytes(index_buffer), info.manifest)
         plan = select_plan(index, platform_key, local.version, local.commit)
@@ -318,6 +320,7 @@ class UpdateService:
                 data.index.size + plan.payload_offset,
                 plan.payload_size,
                 data.size,
+                "payload",
                 progress,
             )
             with contextlib.closing(stream):
@@ -350,7 +353,7 @@ class UpdateService:
         try:
             checkpoint()
             update_root.mkdir(parents=True)
-            progress(0, info.asset.size)
+            progress("full", 0, info.asset.size)
             partial_path = archive_path.with_suffix(f"{archive_path.suffix}.part")
             with partial_path.open("wb") as output:
                 for chunk in chunks:
@@ -360,7 +363,7 @@ class UpdateService:
                         raise UpdateErrorCode.DOWNLOAD_SIZE_MISMATCH.error()
                     output.write(chunk)
                     digest.update(chunk)
-                    progress(downloaded, info.asset.size)
+                    progress("full", downloaded, info.asset.size)
                     checkpoint()
                 output.flush()
                 os.fsync(output.fileno())

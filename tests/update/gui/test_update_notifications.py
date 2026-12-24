@@ -526,7 +526,13 @@ def test_update_error_notification_localizes_and_retranslates(monkeypatch: pytes
         controller.window.config_editor.finish_pending_operations()
         app.processEvents()
         lang.set_language("zh_CN")
+        updater.error_occurred.emit(update_module._error_detail(UpdateErrorCode.NETWORK_FAILED.error()))
+        previous_bar = controller.updates.notifications._error_bar
+        assert previous_bar is not None
+        closed: list[bool] = []
+        previous_bar.closedSignal.connect(lambda: closed.append(True))
         updater.error_occurred.emit(update_module._error_detail(UpdateErrorCode.HTTP_STATUS.error(status=503)))
+        assert closed == [True]
         app.processEvents()
         bar = controller.updates.notifications._error_bar
         assert bar is not None

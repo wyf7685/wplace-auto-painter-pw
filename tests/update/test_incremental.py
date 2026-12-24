@@ -16,7 +16,7 @@ import app.update.incremental as incremental
 import app.update.service as service
 from app.const import APP_NAME
 from app.log import logger
-from app.update import UpdateCancelled, cancellation_scope
+from app.update import DownloadPhase, UpdateCancelled, cancellation_scope
 from app.update.container import Baseline, FileEntry, PlatformIndex, Segment, UpdateDataIndex, encode_index
 from app.update.errors import IncrementalErrorCode, UpdateError, UpdateErrorCode
 from app.update.model import (
@@ -132,8 +132,8 @@ def _update_roots(scenario: Scenario) -> list[Path]:
     return list(scenario.updates_dir.iterdir())
 
 
-def _progress(events: list[tuple[int, int]]) -> Callable[[int, int], None]:
-    return lambda downloaded, total: events.append((downloaded, total))
+def _progress(events: list[tuple[DownloadPhase, int, int]]) -> Callable[[DownloadPhase, int, int], None]:
+    return lambda phase, downloaded, total: events.append((phase, downloaded, total))
 
 
 def _build_index(
@@ -359,7 +359,7 @@ def test_prepare_incremental_stages_target_and_discards(tmp_path: Path, monkeypa
     scenario = _configure(tmp_path, monkeypatch)
     range_server = FakeRange(scenario, chunk_size=7)
     chunks = LazyChunks(scenario.full_archive)
-    events: list[tuple[int, int]] = []
+    events: list[tuple[DownloadPhase, int, int]] = []
 
     prepared = UpdateService().prepare(
         scenario.info,
@@ -380,9 +380,11 @@ def test_prepare_incremental_stages_target_and_discards(tmp_path: Path, monkeypa
         ),
     ]
     assert range_server.closed == 2
-    assert events[0] == (0, scenario.index_size)
-    assert events[-1] == (scenario.payload_size, scenario.payload_size)
-    assert events.index((scenario.index_size, scenario.index_size)) < events.index((0, scenario.payload_size))
+    assert events[0] == ("index", 0, scenario.index_size)
+    assert events[-1] == ("payload", scenario.payload_size, scenario.payload_size)
+    assert events.index(("index", scenario.index_size, scenario.index_size)) < events.index(
+        ("payload", 0, scenario.payload_size)
+    )
     assert _tree_files(prepared.payload_dir) == scenario.target_files
     assert prepared.package_manifest.version == TARGET_VERSION
     assert prepared.package_manifest.commit == TARGET_COMMIT
@@ -407,7 +409,7 @@ def test_prepare_incremental_local_only_baseline(tmp_path: Path, monkeypatch: py
         segment_groups=[],
     )
     range_server = FakeRange(scenario)
-    events: list[tuple[int, int]] = []
+    events: list[tuple[DownloadPhase, int, int]] = []
     chunks = LazyChunks(scenario.full_archive)
 
     prepared = UpdateService().prepare(
@@ -420,9 +422,9 @@ def test_prepare_incremental_local_only_baseline(tmp_path: Path, monkeypatch: py
     assert not chunks.iterated
     assert scenario.payload_size == 0
     assert len(range_server.calls) == 1
-    assert events[0] == (0, scenario.index_size)
-    assert events[-1] == (scenario.index_size, scenario.index_size)
-    assert all(total == scenario.index_size for _, total in events)
+    assert events[0] == ("index", 0, scenario.index_size)
+    assert events[-1] == ("index", scenario.index_size, scenario.index_size)
+    assert all(phase == "index" for phase, _, _ in events)
     assert _tree_files(prepared.payload_dir) == target_files
 
 
@@ -441,7 +443,7 @@ def test_prepare_incremental_uses_baseline_segment_prefix(tmp_path: Path, monkey
     )
     range_server = FakeRange(scenario, chunk_size=5)
     chunks = LazyChunks(scenario.full_archive)
-    events: list[tuple[int, int]] = []
+    events: list[tuple[DownloadPhase, int, int]] = []
 
     prepared = UpdateService().prepare(
         scenario.info,
@@ -456,7 +458,7 @@ def test_prepare_incremental_uses_baseline_segment_prefix(tmp_path: Path, monkey
     assert len(range_server.calls) == 2
     assert range_server.calls[1][1] == scenario.index_size
     assert range_server.calls[1][2] == scenario.payload_size
-    assert events[-1] == (scenario.payload_size, scenario.payload_size)
+    assert events[-1] == ("payload", scenario.payload_size, scenario.payload_size)
     assert _tree_files(prepared.payload_dir) == target_files
 
 
@@ -513,7 +515,7 @@ def test_prepare_incremental_falls_back_for_unsupported_or_bad_index(
             error=lambda _url, offset, _length, _total: UpdateErrorCode.NETWORK_FAILED.error() if offset == 0 else None,
         )
     chunks = LazyChunks(scenario.full_archive)
-    events: list[tuple[int, int]] = []
+    events: list[tuple[DownloadPhase, int, int]] = []
 
     prepared = UpdateService().prepare(scenario.info, chunks, _progress(events), fetch_range=range_server)
 
@@ -526,8 +528,8 @@ def test_prepare_incremental_falls_back_for_unsupported_or_bad_index(
         assert len(range_server.calls) == 1
         assert range_server.calls[0][1] == 0
     asset_size = scenario.info.asset.size
-    assert events[-1] == (asset_size, asset_size)
-    assert (0, asset_size) in events
+    assert events[-1] == ("full", asset_size, asset_size)
+    assert ("full", 0, asset_size) in events
 
 
 @pytest.mark.parametrize(
@@ -559,7 +561,7 @@ def test_prepare_incremental_falls_back_for_range_and_payload_failures(
             transform=lambda offset, _length, data: data[:-1] + bytes([data[-1] ^ 1]) if offset else data,
         )
     chunks = LazyChunks(scenario.full_archive)
-    events: list[tuple[int, int]] = []
+    events: list[tuple[DownloadPhase, int, int]] = []
 
     prepared = UpdateService().prepare(scenario.info, chunks, _progress(events), fetch_range=range_server)
 
@@ -567,7 +569,7 @@ def test_prepare_incremental_falls_back_for_range_and_payload_failures(
     assert chunks.calls == 1
     assert _tree_files(prepared.payload_dir) == scenario.target_files
     assert len(range_server.calls) == 2
-    assert events[-1] == (scenario.info.asset.size, scenario.info.asset.size)
+    assert events[-1] == ("full", scenario.info.asset.size, scenario.info.asset.size)
 
 
 @pytest.mark.parametrize("case", ["version-mismatch", "commit-mismatch"])
@@ -580,7 +582,7 @@ def test_prepare_incremental_falls_back_without_matching_baseline(
         scenario = _configure(tmp_path, monkeypatch, local_commit="9" * 40)
     range_server = FakeRange(scenario)
     chunks = LazyChunks(scenario.full_archive)
-    events: list[tuple[int, int]] = []
+    events: list[tuple[DownloadPhase, int, int]] = []
 
     prepared = UpdateService().prepare(scenario.info, chunks, _progress(events), fetch_range=range_server)
 
@@ -611,7 +613,7 @@ def test_prepare_incremental_falls_back_for_local_source_mismatch(
             pytest.skip(f"symlink creation is unavailable: {exc}")
     range_server = FakeRange(scenario)
     chunks = LazyChunks(scenario.full_archive)
-    events: list[tuple[int, int]] = []
+    events: list[tuple[DownloadPhase, int, int]] = []
 
     prepared = UpdateService().prepare(scenario.info, chunks, _progress(events), fetch_range=range_server)
 
@@ -639,7 +641,7 @@ def test_prepare_incremental_falls_back_for_linked_source_directory(
         local_internal.symlink_to(external, target_is_directory=True)
     range_server = FakeRange(scenario)
     chunks = LazyChunks(scenario.full_archive)
-    events: list[tuple[int, int]] = []
+    events: list[tuple[DownloadPhase, int, int]] = []
 
     prepared = UpdateService().prepare(scenario.info, chunks, _progress(events), fetch_range=range_server)
 
@@ -665,7 +667,7 @@ def test_prepare_incremental_rejects_linked_source_root(tmp_path: Path, monkeypa
         scenario.local_dir.symlink_to(external, target_is_directory=True)
     range_server = FakeRange(scenario)
     chunks = LazyChunks(scenario.full_archive)
-    events: list[tuple[int, int]] = []
+    events: list[tuple[DownloadPhase, int, int]] = []
 
     prepared = UpdateService().prepare(scenario.info, chunks, _progress(events), fetch_range=range_server)
 
@@ -759,14 +761,14 @@ def test_prepare_incremental_rejects_bad_segment_or_staging_and_falls_back(
     )
     range_server = FakeRange(scenario)
     chunks = LazyChunks(scenario.full_archive)
-    events: list[tuple[int, int]] = []
+    events: list[tuple[DownloadPhase, int, int]] = []
 
     prepared = UpdateService().prepare(scenario.info, chunks, _progress(events), fetch_range=range_server)
 
     assert chunks.iterated
     assert chunks.calls == 1
     assert _tree_files(prepared.payload_dir) == target_files
-    assert events[-1] == (scenario.info.asset.size, scenario.info.asset.size)
+    assert events[-1] == ("full", scenario.info.asset.size, scenario.info.asset.size)
 
 
 def test_missing_helper_stops_before_payload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -849,13 +851,11 @@ def test_prepare_incremental_cancellation_stops_without_fallback(
     else:
         range_server = FakeRange(scenario, chunk_size=3)
     chunks = LazyChunks(scenario.full_archive)
-    events: list[tuple[int, int]] = []
+    events: list[tuple[DownloadPhase, int, int]] = []
 
-    def progress(downloaded: int, total: int) -> None:
-        events.append((downloaded, total))
-        cancelling = (mode == "index-progress" and total == scenario.index_size) or (
-            mode == "payload-progress" and total == scenario.payload_size
-        )
+    def progress(phase: DownloadPhase, downloaded: int, total: int) -> None:
+        events.append((phase, downloaded, total))
+        cancelling = mode == f"{phase}-progress"
         if cancelling and downloaded:
             state["cancelled"] = True
         elif mode == "progress-interrupted" and downloaded:
@@ -951,11 +951,11 @@ def test_prepare_full_fallback_cancellation_stops_without_retry(
     )
     chunks = LazyChunks(scenario.full_archive, chunk_size=5)
     state = {"cancelled": False}
-    events: list[tuple[int, int]] = []
+    events: list[tuple[DownloadPhase, int, int]] = []
 
-    def progress(downloaded: int, total: int) -> None:
-        events.append((downloaded, total))
-        if total == scenario.info.asset.size and downloaded:
+    def progress(phase: DownloadPhase, downloaded: int, total: int) -> None:
+        events.append((phase, downloaded, total))
+        if phase == "full" and downloaded:
             state["cancelled"] = True
 
     with cancellation_scope(lambda: state["cancelled"]), pytest.raises(UpdateCancelled):

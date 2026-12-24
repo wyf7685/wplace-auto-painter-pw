@@ -13,6 +13,7 @@ lazy from app.i18n import LocalizedText, tr_lazy
 lazy from app.log import logger
 lazy from app.proxy import redact_url_credentials
 lazy from app.update import (
+    DownloadPhase,
     IncrementalError,
     PreparedUpdate,
     UpdateCancelled,
@@ -27,7 +28,7 @@ lazy from app.update import (
 )
 lazy from app.version import UNKNOWN_VERSION, BuildInfo, get_build_info, get_version_display
 
-lazy from .model import DownloadPhase, DownloadProgress, UpdateErrorDetail, UpdateSnapshot, UpdateState
+lazy from .model import DownloadProgress, UpdateErrorDetail, UpdateSnapshot, UpdateState
 lazy from .network import Download, Metadata, RangeDownload, create_manager
 lazy from .progress import format_bytes
 
@@ -130,6 +131,7 @@ class GuiUpdateController(QObject):
         self._ranges: RangeDownload | None = None
         self._downloaded = 0
         self._total = 0
+        self._phase: DownloadPhase | None = None
         self._samples: deque[tuple[float, int]] = deque()
         self._progress_timer = QTimer(self)
         self._progress_timer.setInterval(500)
@@ -326,42 +328,32 @@ class GuiUpdateController(QObject):
         self._prepared = None
         self._set_state("available" if result is not None else "current")
 
-    def _report_progress(self, downloaded: int, total: int) -> None:
-        self._bytes_received.emit((downloaded, total))
+    def _report_progress(self, phase: DownloadPhase, downloaded: int, total: int) -> None:
+        self._bytes_received.emit((phase, downloaded, total))
 
     def _stop_sampling(self) -> None:
         self._progress_timer.stop()
         self._samples.clear()
 
-    def _phase_for(self, total: int) -> DownloadPhase | None:
-        info = self._info
-        if info is None or info.update_data_url is None:
-            return None
-        spec = info.manifest.update_data
-        if spec is not None and spec.supported and total == spec.index.size and total != info.asset.size:
-            return "index"
-        if total == info.asset.size:
-            return "full"
-        return "payload"
-
     @Slot(object)
-    def _record_bytes(self, payload: tuple[int, int]) -> None:
+    def _record_bytes(self, payload: tuple[DownloadPhase, int, int]) -> None:
         if self._info is None or self._download is None or self._closing.is_set():
             return
-        downloaded, total = payload
+        phase, downloaded, total = payload
+        self._phase = phase if self._info.update_data_url is not None else None
         if downloaded == 0:
             self._downloaded = 0
             self._total = total
             self._samples.clear()
             self._samples.append((monotonic(), 0))
             self._progress_timer.start()
-            self.progress_changed.emit(DownloadProgress(0, total, phase=self._phase_for(total)))
+            self.progress_changed.emit(DownloadProgress(0, total, phase=self._phase))
             return
         self._downloaded = downloaded
         self._total = total
         if total > 0 and downloaded == total:
             self._stop_sampling()
-            self.progress_changed.emit(DownloadProgress(downloaded, total, phase=self._phase_for(total)))
+            self.progress_changed.emit(DownloadProgress(downloaded, total, phase=self._phase))
         elif not self._samples:
             self._samples.append((monotonic(), 0))
             self._progress_timer.start()
@@ -379,9 +371,7 @@ class GuiUpdateController(QObject):
             return
         speed = (self._downloaded - previous) / (now - start)
         self._samples.append((now, self._downloaded))
-        self.progress_changed.emit(
-            DownloadProgress(self._downloaded, self._total, speed, phase=self._phase_for(self._total))
-        )
+        self.progress_changed.emit(DownloadProgress(self._downloaded, self._total, speed, phase=self._phase))
 
     def _download_worker(
         self, info: UpdateInfo, transfer: Download, ranges: RangeDownload | None

@@ -19,6 +19,7 @@ from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QWidget
 
+import app.gui.update.controller as controller_module
 import app.gui.update.network as network_module
 import app.update.service as service
 from app.config import GlobalConfig
@@ -28,7 +29,7 @@ from app.gui.shell import AboutPage
 from app.gui.update.controller import GuiUpdateController
 from app.gui.update.model import DownloadProgress, UpdateSnapshot
 from app.i18n import lang, tr
-from app.update import UpdateCancelled, UpdateError, checkpoint
+from app.update import DownloadPhase, UpdateCancelled, UpdateError, checkpoint
 from app.update.container import PlatformIndex, UpdateDataIndex
 from app.update.model import (
     DigestSpec,
@@ -321,6 +322,31 @@ def test_release_to_qt_staging(
     assert not prepared.payload_dir.exists()
 
 
+def test_equal_size_download_phases_keep_their_identity(
+    tmp_path: Path, incremental_server: _IncrementalServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = QApplication.instance() or QApplication([])
+    updater = GuiUpdateController()
+    updater._info = _make_prepared(tmp_path, incremental_server, update_data_url=f"{incremental_server.base}/data").info
+    monkeypatch.setattr(updater, "_start_operation", lambda *_args: None)
+    clock = iter(range(6))
+    monkeypatch.setattr(controller_module, "monotonic", lambda: next(clock))
+    events: list[DownloadProgress] = []
+    updater.progress_changed.connect(events.append)
+    try:
+        updater.download()
+        phases: list[DownloadPhase] = ["index", "payload", "full"]
+        for phase in phases:
+            updater._report_progress(phase, 0, _INDEX_SIZE)
+            updater._report_progress(phase, _INDEX_SIZE // 2, _INDEX_SIZE)
+            updater._sample_progress()
+            updater._report_progress(phase, _INDEX_SIZE, _INDEX_SIZE)
+        assert [e.phase for e in events] == [phase for phase in phases for _ in range(3)]
+    finally:
+        updater.close()
+        app.processEvents()
+
+
 def test_legacy_download_keeps_three_argument_prepare_and_200_full(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, incremental_server: _IncrementalServer
 ) -> None:
@@ -334,13 +360,13 @@ def test_legacy_download_keeps_three_argument_prepare_and_200_full(
         _service: UpdateService,
         prepared_info: UpdateInfo,
         chunks: Iterable[memoryview],
-        progress: Callable[[int, int], None],
+        progress: Callable[[DownloadPhase, int, int], None],
     ) -> PreparedUpdate:
         assert prepared_info is info
-        progress(0, prepared_info.asset.size)
+        progress("full", 0, prepared_info.asset.size)
         for chunk in chunks:
             received.extend(chunk)
-            progress(len(received), prepared_info.asset.size)
+            progress("full", len(received), prepared_info.asset.size)
         assert bytes(received) == _ASSET
         return prepared
 
@@ -378,19 +404,19 @@ def test_failed_partial_range_falls_back_to_idle_full_download(
         _service: UpdateService,
         prepared_info: UpdateInfo,
         chunks: Iterable[memoryview],
-        progress: Callable[[int, int], None],
+        progress: Callable[[DownloadPhase, int, int], None],
         *,
         fetch_range: Callable[[str, int, int, int], Iterable[memoryview]] | None = None,
     ) -> PreparedUpdate:
         assert fetch_range is not None
         assert prepared_info.update_data_url is not None
-        progress(0, _INDEX_SIZE)
+        progress("index", 0, _INDEX_SIZE)
         index = b"".join(
             bytes(chunk) for chunk in fetch_range(prepared_info.update_data_url, 0, _INDEX_SIZE, len(_DATA))
         )
         assert index == _DATA[:_INDEX_SIZE]
-        progress(_INDEX_SIZE, _INDEX_SIZE)
-        progress(0, _PAYLOAD_SIZE)
+        progress("index", _INDEX_SIZE, _INDEX_SIZE)
+        progress("payload", 0, _PAYLOAD_SIZE)
         try:
             for chunk in fetch_range(prepared_info.update_data_url, _INDEX_SIZE, _PAYLOAD_SIZE, len(_DATA)):
                 partial.extend(chunk)
@@ -399,11 +425,11 @@ def test_failed_partial_range_falls_back_to_idle_full_download(
             assert bytes(partial) == _DATA[_INDEX_SIZE : _INDEX_SIZE + 5]
             checkpoint()
             fallback.set()
-            progress(0, prepared_info.asset.size)
+            progress("full", 0, prepared_info.asset.size)
             full = bytearray()
             for chunk in chunks:
                 full.extend(chunk)
-                progress(len(full), prepared_info.asset.size)
+                progress("full", len(full), prepared_info.asset.size)
             assert bytes(full) == _ASSET
             return prepared
         raise AssertionError("Partial range download should have failed")
@@ -451,7 +477,7 @@ def test_controller_retries_failed_range_with_fresh_transfer_and_redacted_error(
         _service: UpdateService,
         prepared_info: UpdateInfo,
         chunks: Iterable[memoryview],
-        progress: Callable[[int, int], None],
+        progress: Callable[[DownloadPhase, int, int], None],
         *,
         fetch_range: Callable[[str, int, int, int], Iterable[memoryview]] | None = None,
     ) -> PreparedUpdate:
@@ -460,12 +486,12 @@ def test_controller_retries_failed_range_with_fresh_transfer_and_redacted_error(
         attempts += 1
         assert fetch_range is not None
         assert prepared_info.update_data_url is not None
-        progress(0, _INDEX_SIZE)
+        progress("index", 0, _INDEX_SIZE)
         index = b"".join(
             bytes(chunk) for chunk in fetch_range(prepared_info.update_data_url, 0, _INDEX_SIZE, len(_DATA))
         )
         assert index == _DATA[:_INDEX_SIZE]
-        progress(_INDEX_SIZE, _INDEX_SIZE)
+        progress("index", _INDEX_SIZE, _INDEX_SIZE)
         return failed if attempts == 1 else retried
 
     monkeypatch.setattr(UpdateService, "prepare", prepare)
@@ -515,30 +541,30 @@ def test_abandoned_partial_range_releases_reply_and_full_fallback_succeeds(
         _service: UpdateService,
         prepared_info: UpdateInfo,
         chunks: Iterable[memoryview],
-        progress: Callable[[int, int], None],
+        progress: Callable[[DownloadPhase, int, int], None],
         *,
         fetch_range: Callable[[str, int, int, int], Iterable[memoryview]] | None = None,
     ) -> PreparedUpdate:
         assert fetch_range is not None
         assert prepared_info.update_data_url is not None
-        progress(0, _INDEX_SIZE)
+        progress("index", 0, _INDEX_SIZE)
         index = b"".join(
             bytes(chunk) for chunk in fetch_range(prepared_info.update_data_url, 0, _INDEX_SIZE, len(_DATA))
         )
         assert index == _DATA[:_INDEX_SIZE]
-        progress(_INDEX_SIZE, _INDEX_SIZE)
-        progress(0, _PAYLOAD_SIZE)
+        progress("index", _INDEX_SIZE, _INDEX_SIZE)
+        progress("payload", 0, _PAYLOAD_SIZE)
         stream = cast(
             "Generator[memoryview]",
             iter(fetch_range(prepared_info.update_data_url, _INDEX_SIZE, _PAYLOAD_SIZE, len(_DATA))),
         )
         consumed.extend(next(stream))
         stream.close()
-        progress(0, prepared_info.asset.size)
+        progress("full", 0, prepared_info.asset.size)
         full = bytearray()
         for chunk in chunks:
             full.extend(chunk)
-            progress(len(full), prepared_info.asset.size)
+            progress("full", len(full), prepared_info.asset.size)
         assert bytes(full) == _ASSET
         return prepared
 
@@ -577,14 +603,14 @@ def test_closing_during_running_range_stops_without_fallback(
         _service: UpdateService,
         prepared_info: UpdateInfo,
         chunks: Iterable[memoryview],
-        progress: Callable[[int, int], None],
+        progress: Callable[[DownloadPhase, int, int], None],
         *,
         fetch_range: Callable[[str, int, int, int], Iterable[memoryview]] | None = None,
     ) -> PreparedUpdate:
         del chunks
         assert fetch_range is not None
         assert prepared_info.update_data_url is not None
-        progress(0, _INDEX_SIZE)
+        progress("index", 0, _INDEX_SIZE)
         try:
             for _chunk in fetch_range(prepared_info.update_data_url, 0, _INDEX_SIZE, len(_DATA)):
                 pass

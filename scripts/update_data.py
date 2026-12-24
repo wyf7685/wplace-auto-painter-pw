@@ -244,7 +244,8 @@ def _build_platform_layers(
     layer_prefix: str,
     offset_start: int,
 ) -> tuple[PlatformIndex, list[_Layer], int]:
-    covered: set[int] = set()
+    # A baseline needs only the prefix through its last changed file's layer.
+    file_layers = [0] * len(files)
     segments: list[Segment] = []
     accepted_baselines: list[Baseline] = []
     layers: list[_Layer] = []
@@ -261,13 +262,20 @@ def _build_platform_layers(
         if old_platform is None:
             continue
         old_files = {entry.path: entry for entry in old_platform.files}
-        indices = tuple(
-            index for index, entry in enumerate(files) if index not in covered and old_files.get(entry.path) != entry
-        )
+        required_prefix = 0
+        uncovered: list[int] = []
+        for number, entry in enumerate(files):
+            if old_files.get(entry.path) == entry:
+                continue
+            if layer := file_layers[number]:
+                required_prefix = max(required_prefix, layer)
+            else:
+                uncovered.append(number)
+        indices = tuple(uncovered)
         version = candidate.index.version
         commit = candidate.index.commit
         if not indices:
-            accepted_baselines.append(Baseline(version=version, commit=commit, segment_count=len(segments)))
+            accepted_baselines.append(Baseline(version=version, commit=commit, segment_count=required_prefix))
             continue
 
         budget = previous_budget if candidate.previous else older_budget
@@ -293,7 +301,8 @@ def _build_platform_layers(
         layers.append(_Layer(path=layer_path, size=layer_size))
         payload_offset += layer_size
         platform_bytes += layer_size
-        covered.update(indices)
+        for number in indices:
+            file_layers[number] = len(segments)
         accepted_baselines.append(Baseline(version=version, commit=commit, segment_count=len(segments)))
 
     if rejected_baselines:

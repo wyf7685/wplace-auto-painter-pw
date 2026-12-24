@@ -3,7 +3,6 @@ lazy from .coordinator import UpdateCoordinator
 lazy from .model import (
     ACTIONABLE_UPDATE_STATES,
     UPDATE_BUTTON_ACTION_MAP,
-    DownloadPhase,
     DownloadProgress,
     UpdateErrorDetail,
     UpdateSnapshot,
@@ -18,7 +17,6 @@ __all__ = [
     "UPDATE_BUTTON_ACTION_MAP",
     "AutoUpdateScheduler",
     "DownloadDetails",
-    "DownloadPhase",
     "DownloadProgress",
     "GuiUpdateController",
     "UpdateCoordinator",

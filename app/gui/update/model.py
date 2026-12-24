@@ -2,10 +2,10 @@ from dataclasses import dataclass
 from typing import Literal, LiteralString
 
 lazy from app.i18n import LocalizedText
+lazy from app.update import DownloadPhase
 
 type UpdateErrorDetail = str | LocalizedText
 
-type DownloadPhase = Literal["index", "payload", "full"]
 
 type UpdateState = Literal[
     "idle",

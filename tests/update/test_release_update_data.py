@@ -191,6 +191,26 @@ def test_dual_budget_accepts_previous_and_free_baselines_over_older_budget(tmp_p
     assert len(raw) == spec.size
 
 
+def test_covered_baselines_use_shortest_required_prefix(tmp_path: Path) -> None:
+    archives, entries = build_release_archives(
+        tmp_path, "0.3.5", {"a": noisy_bytes(1000, 1), "b": noisy_bytes(2000, 2), "keep": noisy_bytes(20000, 3)}
+    )
+    baselines = [
+        UpdateDataBaseline(
+            make_baseline_index(
+                f"0.3.{version}", str(version) * 40, entries, frozenset(f"_internal/{n}" for n in names)
+            ),
+            previous=version == 4,
+        )
+        for version, names in [(4, "a"), (3, "ab"), (2, "a"), (1, ""), (0, "b")]
+    ]
+    spec = generate_update_data("0.3.5", COMMIT, archives, baselines, output_dir=tmp_path)
+    _, index = read_generated(tmp_path, "0.3.5", COMMIT, spec)
+    for platform in index.platforms.values():
+        assert [base.segment_count for base in platform.baselines] == [1, 2, 1, 0, 2]
+        assert len(platform.segments) == 2
+
+
 def test_missing_previous_index_does_not_transfer_sixty_percent_budget(tmp_path: Path) -> None:
     version = "0.3.5"
     internal = {

@@ -5,9 +5,10 @@ lazy from PySide6.QtWidgets import QHBoxLayout
 lazy from qfluentwidgets import CaptionLabel
 
 lazy from app.i18n import tr
+lazy from app.update import DownloadPhase
 
 lazy from ..theme import colors, set_label_color
-lazy from .model import DownloadPhase, DownloadProgress
+lazy from .model import DownloadProgress
 
 _PHASE_KEYS: dict[DownloadPhase, LiteralString] = {
     "index": "update.phase.index",

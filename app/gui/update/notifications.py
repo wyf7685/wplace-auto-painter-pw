@@ -128,6 +128,7 @@ class UpdateNotifications:
         bar.closedSignal.connect(clear_ref)
 
     def show_error(self, detail: UpdateErrorDetail) -> None:
+        self._close_error()
         self._error_detail = detail
         bar = InfoBar.error(
             tr("update.error.title"),
