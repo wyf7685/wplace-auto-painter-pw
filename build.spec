@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+from importlib.metadata import version
 from pathlib import Path
 
 ROOT = Path.cwd()
@@ -15,6 +16,7 @@ from PyInstaller.building.build_main import Analysis
 from PyInstaller.config import CONF
 
 from app.const import APP_NAME, EXECUTABLE_SUFFIX, UPDATER_NAME
+from app.update.helper import HelperDigest
 from app.version import UPDATER_PROTOCOL
 from scripts.release import read_required_updater_protocol
 
@@ -135,7 +137,7 @@ def read_commit_hash() -> str:
     return commit.lower()
 
 
-def write_build_info() -> dict[str, object]:
+def write_build_info(updater_file: Path) -> dict[str, object]:
     version = read_project_version()
     tag = os.getenv("BUILD_TAG", f"v{version}")
     if tag != f"v{version}":
@@ -148,11 +150,17 @@ def write_build_info() -> dict[str, object]:
         "updater_protocol": UPDATER_PROTOCOL,
     }
     GENERATED_DIR.mkdir(parents=True, exist_ok=True)
-    BUILD_INFO_FILE.write_text(json.dumps(build_info, indent=2) + "\n", encoding="utf-8")
+    with updater_file.open("rb") as stream:
+        metadata = build_info | {"update_helper": HelperDigest.from_stream(stream).model_dump()}
+    BUILD_INFO_FILE.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     return build_info
 
 
 def build_updater() -> EXE:
+    print(f"Python {sys.version}; PyInstaller {version('pyinstaller')}; hooks {version('pyinstaller-hooks-contrib')}")
+    if sys.platform == "linux":
+        for tool in ("objcopy", "ldd"):
+            print(subprocess.check_output([tool, "--version"], text=True).splitlines()[0])  # noqa: S603
     analysis = Analysis(
         scripts=[UPDATER_ENTRYPOINT],
         pathex=[ROOT],
@@ -217,7 +225,7 @@ def build_app(updater_file: Path) -> COLLECT:
 
     scripts = browser_scripts()
 
-    build_info = write_build_info()
+    build_info = write_build_info(updater_file)
 
     bundle_assets = ASSETS.relative_to(ROOT)
     analysis = Analysis(

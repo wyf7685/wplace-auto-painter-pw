@@ -19,6 +19,7 @@ lazy from app.utils import subprocess_options
 lazy from app.version import UNKNOWN_VERSION, get_build_info
 
 lazy from .compatibility import validate_target
+lazy from .helper import HelperBuildInfo
 lazy from .model import (
     MigrationPendingError,
     PackageManifest,
@@ -235,9 +236,10 @@ class UpdateService:
         update_root = prepared.payload_dir.parent.parent
         helper_suffix = ".exe" if os.name == "nt" else ""
         helper_path = UPDATES_DIR / f"helper-{uuid.uuid4().hex}{helper_suffix}"
-        shutil.copy2(assets.update_helper, helper_path)
-        if os.name != "nt":
-            helper_path.chmod(0o755)
+        try:
+            expected = HelperBuildInfo.model_validate_json(assets.build_info.read_bytes()).update_helper
+        except OSError, ValueError:
+            raise UpdateError("Local update helper metadata is missing or invalid") from None
 
         ready_file = update_root / "ready"
         plan_file = update_root / "update-plan.json"
@@ -256,9 +258,18 @@ class UpdateService:
             "new_managed_entries": prepared.package_manifest.managed_entries,
             "readiness_timeout": 45.0,
         }
-        write_document(plan_file, plan)
-
         try:
+            shutil.copyfile(assets.update_helper, helper_path)
+            # Verify the exact copy we will execute against this installation, not the target.
+            with helper_path.open("rb") as stream:
+                if (
+                    os.fstat(stream.fileno()).st_size != expected.size
+                    or hashlib.file_digest(stream, "sha256").hexdigest() != expected.sha256
+                ):
+                    raise UpdateError("Update helper integrity check failed")
+            if os.name != "nt":
+                helper_path.chmod(0o755)
+            write_document(plan_file, plan)
             return subprocess.Popen(  # noqa: S603
                 [str(helper_path), str(plan_file)],
                 cwd=INSTALL_DIR,
