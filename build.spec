@@ -18,7 +18,7 @@ from PyInstaller.config import CONF
 from app.const import APP_NAME, EXECUTABLE_SUFFIX, UPDATER_NAME
 from app.update.helper import HelperDigest
 from app.version import UPDATER_PROTOCOL
-from scripts.release import read_required_updater_protocol
+from scripts.release.declaration import read_required_updater_protocol
 
 APP_ENTRYPOINT = ROOT / "main.py"
 UPDATER_ENTRYPOINT = ROOT / "app" / "update_helper.py"

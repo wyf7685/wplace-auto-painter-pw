@@ -1,0 +1,178 @@
+import argparse
+import json
+import subprocess
+import time
+from collections import defaultdict
+from pathlib import Path
+
+import pytest
+
+from app.update.model import (
+    UPDATE_DATA_NAME,
+    UpdateManifest,
+)
+from scripts.release import declaration as declarations
+from scripts.release import git as git_tools
+from scripts.release import github, publish
+from scripts.release.update_data import generate_update_data
+
+from .helpers import (
+    make_release_assets,
+)
+
+
+def remote_asset(asset: publish.ReleaseAsset) -> dict[str, object]:
+    return {
+        "name": asset.path.name,
+        "size": asset.size,
+        "digest": asset.digest,
+        "state": "uploaded",
+    }
+
+
+@pytest.mark.parametrize("case", ["commit", "updater_protocol", "min_upgrade_version", "chain"])
+def test_publish_rechecks_release_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    declaration = declarations.UpdateDeclaration(
+        version="0.4.0", min_upgrade_version="0.3.0", required_updater_protocol=2
+    )
+    monkeypatch.setattr(declarations, "read_declaration", lambda: declaration)
+    monkeypatch.setattr(git_tools, "tag_commit", lambda _: "b" * 40 if case == "commit" else "a" * 40)
+    monkeypatch.setattr(publish, "prepare_draft_release", lambda _: pytest.fail("Unexpected remote modification"))
+    make_release_assets(tmp_path)
+    path = tmp_path / "update-manifest.json"
+    data = json.loads(path.read_bytes())
+    if case != "chain":
+        data["compatible_releases"] = [{"version": "0.3.4", "min_upgrade_version": "0.2.0"}]
+    if case == "updater_protocol":
+        data[case] = 1
+    if case == "min_upgrade_version":
+        data[case] = "0.3.1"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    expected = {"commit": "commit does not match tag", "chain": "Broken upgrade chain"}
+    with pytest.raises(ValueError, match=expected.get(case, "does not match update declaration")):
+        publish.publish_release(argparse.Namespace(assets_dir=tmp_path, tag=data["tag"]))
+
+
+def test_publish_rejects_changed_container_before_creating_draft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_release_assets(tmp_path)
+    container = tmp_path / UPDATE_DATA_NAME
+    container.write_bytes(bytes(container.stat().st_size))
+    monkeypatch.setattr(publish, "prepare_draft_release", lambda _: pytest.fail("Unexpected remote modification"))
+    with pytest.raises(ValueError, match="does not match manifest"):
+        publish.publish_release(argparse.Namespace(assets_dir=tmp_path, tag=f"v{declarations.read_project_version()}"))
+
+
+def test_publish_rejects_index_from_another_release_before_creating_draft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_release_assets(tmp_path)
+    path = tmp_path / "update-manifest.json"
+    manifest = json.loads(path.read_text("utf-8"))
+    manifest["commit"] = "c" * 40
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setattr(publish, "prepare_draft_release", lambda _: pytest.fail("Unexpected remote modification"))
+    with pytest.raises(ValueError, match="Invalid update data index") as error:
+        publish.publish_release(argparse.Namespace(assets_dir=tmp_path, tag=f"v{declarations.read_project_version()}"))
+    assert error.value.__cause__ is None
+
+
+@pytest.mark.parametrize("extra_platform", [False, True], ids=["missing", "extra"])
+def test_publish_rejects_mismatched_index_platforms_before_creating_draft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra_platform: bool
+) -> None:
+    make_release_assets(tmp_path)
+    path = tmp_path / "update-manifest.json"
+    manifest = UpdateManifest.model_validate_json(path.read_bytes())
+    archives = {platform: tmp_path / asset.name for platform, asset in manifest.assets.items()}
+    if extra_platform:
+        archives["linux-arm64"] = archives["linux-x86_64"]
+    else:
+        del archives["linux-x86_64"]
+    manifest.update_data = generate_update_data(manifest.version, manifest.commit, archives, output_dir=tmp_path)
+    path.write_text(manifest.model_dump_json(), encoding="utf-8")
+    monkeypatch.setattr(publish, "prepare_draft_release", lambda _: pytest.fail("Unexpected remote modification"))
+    with pytest.raises(ValueError, match="Update data platforms do not match release assets"):
+        publish.publish_release(argparse.Namespace(assets_dir=tmp_path, tag=manifest.tag))
+
+
+def test_publish_release_retries_timeout_and_resumes_verified_assets(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assets = make_release_assets(tmp_path)
+    manifest = next(asset for asset in assets if asset.path.name == "update-manifest.json")
+    windows = next(asset for asset in assets if asset.path.suffix == ".zip")
+    remote_assets = {manifest.path.name: remote_asset(manifest)}
+    attempts: defaultdict[str, int] = defaultdict(int)
+    state = {"published": False}
+
+    def fake_run_gh(
+        *arguments: str,
+        check: bool = True,
+        capture_output: bool = False,
+        timeout: int | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        del check, capture_output, timeout
+        if arguments[:2] == ("release", "view"):
+            payload = {"isDraft": not state["published"], "assets": list(remote_assets.values())}
+            return subprocess.CompletedProcess(arguments, 0, json.dumps(payload), "")
+        if arguments[:2] == ("release", "edit"):
+            assert all(asset.path.name in remote_assets for asset in assets)
+            state["published"] = True
+            return subprocess.CompletedProcess(arguments, 0, "", "")
+        raise AssertionError(f"Unexpected GitHub CLI call: {arguments}")
+
+    def fake_upload(_release: dict[str, object], asset: publish.ReleaseAsset) -> None:
+        attempts[asset.path.name] += 1
+        if asset == windows and attempts[asset.path.name] == 1:
+            raise subprocess.TimeoutExpired(["curl"], publish.UPLOAD_TIMEOUT_SECONDS)
+        remote_assets[asset.path.name] = remote_asset(asset)
+
+    monkeypatch.setattr(github, "run_gh", fake_run_gh)
+    monkeypatch.setattr(git_tools, "tag_commit", lambda _: "a" * 40)
+    monkeypatch.setattr(publish, "upload_release_asset_data", fake_upload)
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+
+    publish.publish_release(argparse.Namespace(assets_dir=tmp_path, tag=f"v{declarations.read_project_version()}"))
+
+    assert attempts[windows.path.name] == 2
+    assert attempts[manifest.path.name] == 0
+    assert attempts[UPDATE_DATA_NAME] == 1
+    assert state["published"] is True
+
+
+def test_publish_release_does_not_publish_after_upload_retries_fail(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    make_release_assets(tmp_path)
+    state = {"published": False}
+
+    def fake_run_gh(
+        *arguments: str,
+        check: bool = True,
+        capture_output: bool = False,
+        timeout: int | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        del check, capture_output, timeout
+        if arguments[:2] == ("release", "view"):
+            return subprocess.CompletedProcess(arguments, 0, json.dumps({"isDraft": True, "assets": []}), "")
+        if arguments[:2] == ("release", "edit"):
+            state["published"] = True
+            return subprocess.CompletedProcess(arguments, 0, "", "")
+        raise AssertionError(f"Unexpected GitHub CLI call: {arguments}")
+
+    def fake_upload(_release: dict[str, object], _asset: publish.ReleaseAsset) -> None:
+        raise subprocess.TimeoutExpired(["curl"], publish.UPLOAD_TIMEOUT_SECONDS)
+
+    monkeypatch.setattr(github, "run_gh", fake_run_gh)
+    monkeypatch.setattr(git_tools, "tag_commit", lambda _: "a" * 40)
+    monkeypatch.setattr(publish, "upload_release_asset_data", fake_upload)
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+
+    with pytest.raises(RuntimeError, match="upload exhausted retries"):
+        publish.publish_release(argparse.Namespace(assets_dir=tmp_path, tag=f"v{declarations.read_project_version()}"))
+
+    assert state["published"] is False
