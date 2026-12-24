@@ -20,13 +20,22 @@ sys.path.insert(0, str(ROOT))
 from packaging.version import Version
 from pydantic import Field, ValidationError, model_validator
 
-from app.const import UPDATER_NAME
+from app.const import APP_NAME, UPDATER_NAME
+from app.update.container import UpdateDataIndex, decode_index
+from app.update.errors import IncrementalError, UpdateError
 from app.update.helper import HelperBuildInfo, HelperDigest
-from app.update.model import STABLE_VERSION, ReleaseAssetSpec, ReleaseCompatibility, UpdateManifest
+from app.update.model import (
+    STABLE_VERSION,
+    UPDATE_DATA_NAME,
+    ReleaseAssetSpec,
+    ReleaseCompatibility,
+    UpdateManifest,
+)
 from app.version import UPDATER_PROTOCOL
+from scripts.update_data import UpdateDataBaseline, generate_update_data
+lazy from scripts import update_history
 
 BASELINE = Version("0.2.0")
-APP_NAME = "wplace-auto-painter"
 PLATFORM_SUFFIXES = {
     "windows-x86_64": ".zip",
     "linux-x86_64": ".tar.gz",
@@ -35,6 +44,17 @@ PLATFORM_SUFFIXES = {
 UPLOAD_ATTEMPTS = 3
 UPLOAD_TIMEOUT_SECONDS = 120
 UPLOAD_RETRY_DELAY_SECONDS = 10
+MAX_BASELINE_RELEASES = 10
+HISTORY_BUDGET_SECONDS = 300
+OPTIONAL_HISTORY_ERRORS = (
+    UpdateError,
+    IncrementalError,
+    RuntimeError,
+    TypeError,
+    ValueError,
+    OSError,
+    subprocess.SubprocessError,
+)
 
 
 @dataclass(frozen=True)
@@ -66,9 +86,18 @@ class UpdateDeclaration(ReleaseCompatibility):
 
 def parse_declaration(source: str, *, current: bool = False) -> UpdateDeclaration | None:
     project = tomllib.loads(source)
-    update = project.get("tool", {}).get("wplace", {}).get("update")
+    tool = project.get("tool", {})
+    if not isinstance(tool, dict):
+        raise TypeError("Expected a [tool] table")
+    wplace = tool.get("wplace", {})
+    if not isinstance(wplace, dict):
+        raise TypeError("Expected a [tool.wplace] table")
+    update = wplace.get("update")
     if update is None:
         return None
+    metadata = project.get("project", {})
+    if not isinstance(metadata, dict):
+        raise TypeError("Expected a [project] table")
     if not isinstance(update, dict):
         raise TypeError("Expected a [tool.wplace.update] table")
     # Historical tags may contain fields that are no longer part of the current contract.
@@ -78,7 +107,7 @@ def parse_declaration(source: str, *, current: bool = False) -> UpdateDeclaratio
             raise ValueError(f"Unknown [tool.wplace.update] fields: {', '.join(sorted(unknown))}")
     declaration = UpdateDeclaration.model_validate(
         {
-            "version": project.get("project", {}).get("version"),
+            "version": metadata.get("version"),
             "min_upgrade_version": update.get("min_upgrade_version"),
             "required_updater_protocol": update.get("required_updater_protocol"),
         }
@@ -153,7 +182,7 @@ def run_gh(
         check=check,
         capture_output=capture_output,
         text=True,
-        timeout=timeout,
+        timeout=update_history.limit_timeout(timeout) if timeout is not None else None,
     )
 
 
@@ -187,6 +216,7 @@ def get_release_assets(assets_dir: Path) -> list[ReleaseAsset]:
         for platform_key, suffix in PLATFORM_SUFFIXES.items()
     ]
     paths.append(assets_dir / "update-manifest.json")
+    paths.append(assets_dir / UPDATE_DATA_NAME)
 
     assets: list[ReleaseAsset] = []
     for path in paths:
@@ -323,11 +353,44 @@ def verify_release_assets(tag: str, assets: list[ReleaseAsset]) -> None:
 
 
 def publish_release(args: argparse.Namespace) -> None:
-    version = read_project_version()
+    declaration = read_declaration()
+    version = declaration.version
     if args.tag != f"v{version}":
         raise ValueError(f"Tag {args.tag!r} does not match project version {version!r}")
 
     assets = get_release_assets(args.assets_dir)
+    manifest = UpdateManifest.model_validate_json((args.assets_dir / "update-manifest.json").read_bytes(), strict=True)
+    if manifest.tag != args.tag or manifest.update_data is None or not manifest.update_data.supported:
+        raise ValueError("Missing or incompatible update data in release manifest")
+    by_name = {asset.path.name: asset for asset in assets}
+    for platform, suffix in PLATFORM_SUFFIXES.items():
+        if (
+            platform not in manifest.assets
+            or manifest.assets[platform].name != f"{APP_NAME}-{args.tag}-{platform}{suffix}"
+        ):
+            raise ValueError(f"Incorrect release asset for {platform}")
+    for spec in (*manifest.assets.values(), manifest.update_data):
+        asset = by_name.get(spec.name)
+        if asset is None or asset.size != spec.size or asset.digest != f"sha256:{spec.sha256}":
+            raise ValueError(f"Release asset does not match manifest: {spec.name}")
+    with (args.assets_dir / UPDATE_DATA_NAME).open("rb") as stream:
+        header = stream.read(manifest.update_data.index.size)
+    try:
+        index = decode_index(header, manifest)
+    except IncrementalError as exc:
+        raise ValueError(f"Invalid update data index: {exc}") from None
+    if index.platforms.keys() != manifest.assets.keys():
+        raise ValueError("Update data platforms do not match release assets")
+    if manifest.commit != tag_commit(args.tag):
+        raise ValueError("Release commit does not match tag")
+    if (
+        manifest.min_upgrade_version != declaration.min_upgrade_version
+        or manifest.updater_protocol != declaration.required_updater_protocol
+    ):
+        raise ValueError("Manifest does not match update declaration")
+    oldest = manifest.compatible_releases[-1] if manifest.compatible_releases else manifest
+    if Version(oldest.min_upgrade_version) > BASELINE:
+        raise ValueError(f"Broken upgrade chain: missing coverage from {BASELINE}")
     prepare_draft_release(args.tag)
     for asset in assets:
         upload_release_asset(args.tag, asset)
@@ -345,7 +408,7 @@ def run_git(*arguments: str) -> str:
         check=True,
         capture_output=True,
         encoding="utf-8",
-        timeout=30,
+        timeout=update_history.limit_timeout(30),
     ).stdout.strip()
 
 
@@ -353,8 +416,7 @@ def tag_commit(tag: str) -> str:
     return run_git("rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}")
 
 
-def bridge_available(candidate: UpdateDeclaration) -> bool:
-    tag = f"v{candidate.version}"
+def read_eligible_release(tag: str, candidate: UpdateDeclaration) -> tuple[dict[str, object], UpdateManifest] | None:
     release = read_release(tag)
     if (
         release is None
@@ -362,10 +424,10 @@ def bridge_available(candidate: UpdateDeclaration) -> bool:
         or release.get("isDraft") is not False
         or release.get("isPrerelease") is not False
     ):
-        return False
+        return None
     remote = get_remote_release_asset("update-manifest.json", release)
     if remote is None or remote.get("state") != "uploaded":
-        return False
+        return None
     download = run_gh(
         "release",
         "download",
@@ -380,24 +442,29 @@ def bridge_available(candidate: UpdateDeclaration) -> bool:
     try:
         manifest = UpdateManifest.model_validate_json(download.stdout, strict=True)
     except ValidationError:
-        return False
+        return None
     if (
         manifest.tag != tag
+        or manifest.version != candidate.version
         or manifest.min_upgrade_version != candidate.min_upgrade_version
         or manifest.updater_protocol != candidate.required_updater_protocol
         or manifest.commit != tag_commit(tag)
     ):
-        return False
+        return None
     for platform, suffix in PLATFORM_SUFFIXES.items():
         asset = manifest.assets.get(platform)
         if asset is None or asset.name != f"{APP_NAME}-{tag}-{platform}{suffix}":
-            return False
-        remote = get_remote_release_asset(asset.name, release)
-        if remote is None or remote.get("state") != "uploaded" or remote.get("size") != asset.size:
-            return False
-        if remote.get("digest") not in (None, f"sha256:{asset.sha256}"):
-            return False
-    return True
+            return None
+        remote_asset = get_remote_release_asset(asset.name, release)
+        if remote_asset is None or remote_asset.get("state") != "uploaded" or remote_asset.get("size") != asset.size:
+            return None
+        if remote_asset.get("digest") not in (None, f"sha256:{asset.sha256}"):
+            return None
+    return release, manifest
+
+
+def bridge_available(candidate: UpdateDeclaration) -> bool:
+    return read_eligible_release(f"v{candidate.version}", candidate) is not None
 
 
 def compatible_releases(current: UpdateDeclaration) -> list[ReleaseCompatibility]:
@@ -436,6 +503,96 @@ def compatible_releases(current: UpdateDeclaration) -> list[ReleaseCompatibility
     raise RuntimeError(f"Broken upgrade chain: no available bridge from {BASELINE} to {minimum}")
 
 
+def fetch_update_data_index(tag: str, manifest: UpdateManifest) -> UpdateDataIndex:
+    return update_history.fetch_update_data_index(tag, manifest, run_gh)
+
+
+def collect_update_data_baselines(current: UpdateDeclaration) -> list[UpdateDataBaseline]:
+    with update_history.deadline.set(time.monotonic() + HISTORY_BUDGET_SECONDS):
+        return _collect_baselines(current)
+
+
+def _collect_baselines(current: UpdateDeclaration) -> list[UpdateDataBaseline]:
+    try:
+        tags = run_git("tag", "--merged", f"refs/tags/v{current.version}", "--list", "v*")
+    except OPTIONAL_HISTORY_ERRORS as exc:
+        print(f"Skipping unavailable release tag history: {type(exc).__name__}", file=sys.stderr)
+        return []
+    target = Version(current.version)
+    minimum = Version(current.min_upgrade_version)
+    versions = sorted(
+        (
+            Version(tag[1:])
+            for tag in tags.splitlines()
+            if tag.startswith("v") and re.fullmatch(STABLE_VERSION, tag[1:])
+        ),
+        reverse=True,
+    )
+    candidates: list[tuple[str, UpdateDeclaration]] = []
+    # Only a known ineligible declaration can pass the 60% budget to an older tag.
+    previous_tag: str | None = None
+    for version in versions:
+        if version >= target:
+            continue
+        if version < minimum:
+            break
+        if update_history.expired():
+            break
+        tag = f"v{version}"
+        try:
+            source = run_git("show", f"refs/tags/{tag}:pyproject.toml")
+        except OPTIONAL_HISTORY_ERRORS as exc:
+            previous_tag = previous_tag or tag
+            print(f"Skipping unreadable declaration for {tag}: {type(exc).__name__}", file=sys.stderr)
+            continue
+        try:
+            candidate = parse_declaration(source)
+        except (TypeError, ValueError) as exc:
+            print(f"Skipping unusable declaration for {tag}: {type(exc).__name__}", file=sys.stderr)
+            continue
+        if candidate is None or candidate.version != str(version):
+            continue
+        previous_tag = previous_tag or tag
+        candidates.append((tag, candidate))
+        if len(candidates) >= MAX_BASELINE_RELEASES:
+            break
+
+    baselines: list[UpdateDataBaseline] = []
+    for tag, candidate in candidates:
+        if update_history.expired():
+            print("Optional release history budget exhausted", file=sys.stderr)
+            break
+        try:
+            published = read_eligible_release(tag, candidate)
+        except OPTIONAL_HISTORY_ERRORS as exc:
+            print(f"Skipping unavailable release history for {tag}: {type(exc).__name__}", file=sys.stderr)
+            continue
+        if published is None:
+            print(f"Skipping unavailable release {tag}", file=sys.stderr)
+            continue
+        release, manifest = published
+        spec = manifest.update_data
+        if spec is None or not spec.supported:
+            print(f"Skipping historical release without update data: {tag}", file=sys.stderr)
+            continue
+        remote = get_remote_release_asset(spec.name, release)
+        if (
+            remote is None
+            or remote.get("state") != "uploaded"
+            or remote.get("size") != spec.size
+            or remote.get("digest") not in (None, f"sha256:{spec.sha256}")
+        ):
+            print(f"Skipping release with unavailable update data: {tag}", file=sys.stderr)
+            continue
+        try:
+            index = fetch_update_data_index(tag, manifest)
+        except OPTIONAL_HISTORY_ERRORS as exc:
+            print(f"Skipping unreadable update data for {tag}: {type(exc).__name__}", file=sys.stderr)
+            continue
+        baselines.append(UpdateDataBaseline(index=index, previous=tag == previous_tag))
+    return baselines
+
+
 def build_manifest(args: argparse.Namespace) -> None:
     declaration = read_declaration()
     version = declaration.version
@@ -456,6 +613,17 @@ def build_manifest(args: argparse.Namespace) -> None:
             raise FileNotFoundError(f"Release asset is missing: {path}")
         assets[platform_key] = ReleaseAssetSpec(name=name, size=path.stat().st_size, sha256=sha256_file(path))
 
+    compatible = compatible_releases(declaration)
+    baselines = collect_update_data_baselines(declaration)
+    update_data = generate_update_data(
+        version=version,
+        commit=commit,
+        archives={platform_key: args.assets_dir / spec.name for platform_key, spec in assets.items()},
+        baselines=baselines,
+        output_dir=args.assets_dir,
+    )
+    print(f"Generated {UPDATE_DATA_NAME}: {update_data.size} bytes", flush=True)
+
     manifest = UpdateManifest(
         schema_version=1,
         version=version,
@@ -463,8 +631,9 @@ def build_manifest(args: argparse.Namespace) -> None:
         commit=commit,
         updater_protocol=declaration.required_updater_protocol,
         min_upgrade_version=declaration.min_upgrade_version,
-        compatible_releases=compatible_releases(declaration),
+        compatible_releases=compatible,
         assets=assets,
+        update_data=update_data,
     )
     args.output.write_text(manifest.model_dump_json(indent=2) + "\n", encoding="utf-8")
 

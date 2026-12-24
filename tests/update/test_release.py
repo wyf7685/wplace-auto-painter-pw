@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from app.const import APP_NAME
 from scripts import release
 
 
@@ -19,7 +20,7 @@ def test_verify_archived_helper(tmp_path: Path, suffix: str, case: str) -> None:
     path = tmp_path / f"app{suffix}"
     digest = hashlib.sha256(b"exe").hexdigest()
     spec = {"size": 4 if case == "wrong-size" else 3, "sha256": digest}
-    assets = f"{release.APP_NAME}/_internal/app/assets"
+    assets = f"{APP_NAME}/_internal/app/assets"
     helper = f"{assets}/updater/{release.UPDATER_NAME}"
     metadata = f"{assets}/build_info.json"
     data = json.dumps({"update_helper": spec}).encode()
@@ -45,7 +46,7 @@ def test_verify_archived_helper(tmp_path: Path, suffix: str, case: str) -> None:
 def test_reject_non_executable_linux_helper(tmp_path: Path) -> None:
     path = tmp_path / "app.tar.gz"
     with tarfile.open(path, "w:gz") as archive:
-        member = tarfile.TarInfo(f"{release.APP_NAME}/_internal/app/assets/updater/{release.UPDATER_NAME}")
+        member = tarfile.TarInfo(f"{APP_NAME}/_internal/app/assets/updater/{release.UPDATER_NAME}")
         member.size = 3
         member.mode = 0o644
         archive.addfile(member, io.BytesIO(b"exe"))
@@ -53,11 +54,53 @@ def test_reject_non_executable_linux_helper(tmp_path: Path) -> None:
         release._verify_archived_helper(path)
 
 
+def write_release_archive(path: Path, platform_key: str, marker: str = "release") -> None:
+    executable = f"{APP_NAME}.exe" if platform_key.startswith("windows") else APP_NAME
+    files = {
+        executable: f"exe-{marker}".encode(),
+        "package-manifest.json": b"{}\n",
+        "_internal/runtime.txt": f"runtime-{marker}".encode(),
+    }
+    if path.suffix == ".zip":
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+            for name, data in files.items():
+                archive.writestr(f"{APP_NAME}/{name}", data)
+        return
+    with tarfile.open(path, "w:gz") as archive:
+        for name, data in files.items():
+            info = tarfile.TarInfo(f"{APP_NAME}/{name}")
+            info.size = len(data)
+            info.mode = 0o755 if name == executable else 0o644
+            info.mtime = 0
+            archive.addfile(info, io.BytesIO(data))
+
+
 def make_release_assets(root: Path) -> list[release.ReleaseAsset]:
-    version = release.read_project_version()
-    for platform_key, suffix in release.PLATFORM_SUFFIXES.items():
-        root.joinpath(f"{release.APP_NAME}-v{version}-{platform_key}{suffix}").write_bytes(platform_key.encode())
-    root.joinpath("update-manifest.json").write_text("{}\n", encoding="utf-8")
+    declaration = release.read_declaration()
+    version = declaration.version
+    archives = {
+        platform: root / f"{APP_NAME}-v{version}-{platform}{suffix}"
+        for platform, suffix in release.PLATFORM_SUFFIXES.items()
+    }
+    for platform, path in archives.items():
+        write_release_archive(path, platform)
+    manifest = release.UpdateManifest(
+        schema_version=1,
+        version=version,
+        tag=f"v{version}",
+        commit="a" * 40,
+        min_upgrade_version=declaration.min_upgrade_version,
+        updater_protocol=declaration.required_updater_protocol,
+        compatible_releases=[],
+        assets={
+            platform: release.ReleaseAssetSpec(
+                name=path.name, size=path.stat().st_size, sha256=release.sha256_file(path)
+            )
+            for platform, path in archives.items()
+        },
+        update_data=release.generate_update_data(version, "a" * 40, archives, output_dir=root),
+    )
+    root.joinpath("update-manifest.json").write_text(manifest.model_dump_json(), encoding="utf-8")
     return release.get_release_assets(root)
 
 
@@ -68,6 +111,73 @@ def remote_asset(asset: release.ReleaseAsset) -> dict[str, object]:
         "digest": asset.digest,
         "state": "uploaded",
     }
+
+
+@pytest.mark.parametrize("case", ["commit", "updater_protocol", "min_upgrade_version", "chain"])
+def test_publish_rechecks_release_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    declaration = release.UpdateDeclaration(version="0.4.0", min_upgrade_version="0.3.0", required_updater_protocol=2)
+    monkeypatch.setattr(release, "read_declaration", lambda: declaration)
+    monkeypatch.setattr(release, "tag_commit", lambda _: "b" * 40 if case == "commit" else "a" * 40)
+    monkeypatch.setattr(release, "prepare_draft_release", lambda _: pytest.fail("Unexpected remote modification"))
+    make_release_assets(tmp_path)
+    path = tmp_path / "update-manifest.json"
+    data = json.loads(path.read_bytes())
+    if case != "chain":
+        data["compatible_releases"] = [{"version": "0.3.4", "min_upgrade_version": "0.2.0"}]
+    if case == "updater_protocol":
+        data[case] = 1
+    if case == "min_upgrade_version":
+        data[case] = "0.3.1"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    expected = {"commit": "commit does not match tag", "chain": "Broken upgrade chain"}
+    with pytest.raises(ValueError, match=expected.get(case, "does not match update declaration")):
+        release.publish_release(argparse.Namespace(assets_dir=tmp_path, tag=data["tag"]))
+
+
+def test_publish_rejects_changed_container_before_creating_draft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_release_assets(tmp_path)
+    container = tmp_path / release.UPDATE_DATA_NAME
+    container.write_bytes(bytes(container.stat().st_size))
+    monkeypatch.setattr(release, "prepare_draft_release", lambda _: pytest.fail("Unexpected remote modification"))
+    with pytest.raises(ValueError, match="does not match manifest"):
+        release.publish_release(argparse.Namespace(assets_dir=tmp_path, tag=f"v{release.read_project_version()}"))
+
+
+def test_publish_rejects_index_from_another_release_before_creating_draft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_release_assets(tmp_path)
+    path = tmp_path / "update-manifest.json"
+    manifest = json.loads(path.read_text("utf-8"))
+    manifest["commit"] = "c" * 40
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setattr(release, "prepare_draft_release", lambda _: pytest.fail("Unexpected remote modification"))
+    with pytest.raises(ValueError, match="Invalid update data index") as error:
+        release.publish_release(argparse.Namespace(assets_dir=tmp_path, tag=f"v{release.read_project_version()}"))
+    assert error.value.__cause__ is None
+
+
+@pytest.mark.parametrize("extra_platform", [False, True], ids=["missing", "extra"])
+def test_publish_rejects_mismatched_index_platforms_before_creating_draft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra_platform: bool
+) -> None:
+    make_release_assets(tmp_path)
+    path = tmp_path / "update-manifest.json"
+    manifest = release.UpdateManifest.model_validate_json(path.read_bytes())
+    archives = {platform: tmp_path / asset.name for platform, asset in manifest.assets.items()}
+    if extra_platform:
+        archives["linux-arm64"] = archives["linux-x86_64"]
+    else:
+        del archives["linux-x86_64"]
+    manifest.update_data = release.generate_update_data(
+        manifest.version, manifest.commit, archives, output_dir=tmp_path
+    )
+    path.write_text(manifest.model_dump_json(), encoding="utf-8")
+    monkeypatch.setattr(release, "prepare_draft_release", lambda _: pytest.fail("Unexpected remote modification"))
+    with pytest.raises(ValueError, match="Update data platforms do not match release assets"):
+        release.publish_release(argparse.Namespace(assets_dir=tmp_path, tag=manifest.tag))
 
 
 def test_publish_release_retries_timeout_and_resumes_verified_assets(
@@ -104,6 +214,7 @@ def test_publish_release_retries_timeout_and_resumes_verified_assets(
         remote_assets[asset.path.name] = remote_asset(asset)
 
     monkeypatch.setattr(release, "run_gh", fake_run_gh)
+    monkeypatch.setattr(release, "tag_commit", lambda _: "a" * 40)
     monkeypatch.setattr(release, "upload_release_asset_data", fake_upload)
     monkeypatch.setattr(release.time, "sleep", lambda _seconds: None)
 
@@ -111,6 +222,7 @@ def test_publish_release_retries_timeout_and_resumes_verified_assets(
 
     assert attempts[windows.path.name] == 2
     assert attempts[manifest.path.name] == 0
+    assert attempts[release.UPDATE_DATA_NAME] == 1
     assert state["published"] is True
 
 
@@ -139,6 +251,7 @@ def test_publish_release_does_not_publish_after_upload_retries_fail(
         raise subprocess.TimeoutExpired(["curl"], release.UPLOAD_TIMEOUT_SECONDS)
 
     monkeypatch.setattr(release, "run_gh", fake_run_gh)
+    monkeypatch.setattr(release, "tag_commit", lambda _: "a" * 40)
     monkeypatch.setattr(release, "upload_release_asset_data", fake_upload)
     monkeypatch.setattr(release.time, "sleep", lambda _seconds: None)
 
@@ -255,7 +368,7 @@ def test_manifest_uses_highest_published_ancestor_bridges(tmp_path: Path, monkey
 
     def gh(*args: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
         tag = args[2]
-        if tag == "v0.3.11":
+        if tag == "v0.3.11" or tag not in published:
             return subprocess.CompletedProcess(args, 1, "", "release not found")
         manifest = published[tag]
         if args[1] == "download":
@@ -290,6 +403,7 @@ def test_manifest_uses_highest_published_ancestor_bridges(tmp_path: Path, monkey
     project.write_text(latest_source, encoding="utf-8")
     release.build_manifest(latest)
     manifest = json.loads(latest.output.read_text("utf-8"))
+    assert manifest["update_data"]["name"] == release.UPDATE_DATA_NAME
     assert manifest["min_upgrade_version"] == "0.4.0"
     assert manifest["updater_protocol"] == 2
     assert manifest["compatible_releases"] == [
@@ -331,7 +445,7 @@ def test_reject_unusable_bridge(
 ) -> None:
     candidate = release.UpdateDeclaration(version="0.3.0", min_upgrade_version="0.2.0", required_updater_protocol=1)
     assets = {
-        key: {"name": f"{release.APP_NAME}-v0.3.0-{key}{suffix}", "size": 10, "sha256": "a" * 64}
+        key: {"name": f"{APP_NAME}-v0.3.0-{key}{suffix}", "size": 10, "sha256": "a" * 64}
         for key, suffix in release.PLATFORM_SUFFIXES.items()
     }
     manifest: dict[str, object] = {

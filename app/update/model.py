@@ -3,9 +3,9 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
-from typing import Literal
+from typing import Final, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationError, ValidatorFunctionWrapHandler, field_validator, model_validator
 lazy from packaging.version import InvalidVersion, Version
 
 lazy from app.const import APP_NAME
@@ -29,10 +29,18 @@ def is_safe_filename_segment(segment: str) -> bool:
     return not any(ord(ch) < 0x20 for ch in segment)
 
 
-class ReleaseAssetSpec(BaseModel):
-    name: str = Field(min_length=1)
+UPDATE_DATA_NAME = "update-data.bin"
+UPDATE_DATA_FORMAT: Final = 1
+MAX_INDEX_SIZE = 4 * 1024 * 1024
+
+
+class DigestSpec(BaseModel):
     size: int = Field(gt=0)
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class ReleaseAssetSpec(DigestSpec):
+    name: str = Field(min_length=1)
 
     @field_validator("name")
     @classmethod
@@ -40,6 +48,19 @@ class ReleaseAssetSpec(BaseModel):
         if not is_safe_filename_segment(name):
             raise ValueError(f"Unsafe release asset name: {name!r}")
         return name
+
+
+class UpdateDataSpec(ReleaseAssetSpec):
+    format: int = Field(ge=1)
+    index: DigestSpec
+
+    @property
+    def supported(self) -> bool:
+        return (
+            self.name == UPDATE_DATA_NAME
+            and self.format == UPDATE_DATA_FORMAT
+            and self.index.size <= min(MAX_INDEX_SIZE, self.size)
+        )
 
 
 STABLE_VERSION = r"^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$"
@@ -66,6 +87,16 @@ class UpdateManifest(ReleaseCompatibility):
     commit: str = Field(pattern=r"^[0-9a-f]{40}$")
     updater_protocol: int = Field(ge=1)
     assets: dict[str, ReleaseAssetSpec]
+    update_data: UpdateDataSpec | None = None
+
+    @field_validator("update_data", mode="wrap")
+    @classmethod
+    def optional_update_data(cls, value: object, handler: ValidatorFunctionWrapHandler) -> UpdateDataSpec | None:
+        # A malformed or future extension must not invalidate the mandatory upgrade chain.
+        try:
+            return handler(value)
+        except ValidationError:
+            return None
 
     @model_validator(mode="after")
     def validate_version_tag(self) -> UpdateManifest:

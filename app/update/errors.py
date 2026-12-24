@@ -87,3 +87,32 @@ _MESSAGES: dict[UpdateErrorCode, LiteralString] = {
     UpdateErrorCode.HELPER_FAILED: "Cannot start update helper",
     UpdateErrorCode.UNEXPECTED: "Unexpected update failure",
 }
+
+
+class IncrementalErrorCode(StrEnum):
+    INDEX_INVALID = "index_invalid"
+    INDEX_CHECKSUM_MISMATCH = "index_checksum_mismatch"
+    INDEX_RELEASE_MISMATCH = "index_release_mismatch"
+    INDEX_LENGTH_MISMATCH = "index_length_mismatch"
+
+    def error(self) -> IncrementalError:
+        return IncrementalError(self)
+
+
+class IncrementalError(Exception):
+    """An optional update index failed validation."""
+
+    def __init__(self, code: IncrementalErrorCode) -> None:
+        super().__init__(code)
+        self.code = code
+
+    def __str__(self) -> str:
+        return _INCREMENTAL_MESSAGES[self.code]
+
+
+_INCREMENTAL_MESSAGES: dict[IncrementalErrorCode, LiteralString] = {
+    IncrementalErrorCode.INDEX_INVALID: "Invalid update index",
+    IncrementalErrorCode.INDEX_CHECKSUM_MISMATCH: "Update index checksum mismatch",
+    IncrementalErrorCode.INDEX_RELEASE_MISMATCH: "Update index does not match release",
+    IncrementalErrorCode.INDEX_LENGTH_MISMATCH: "Update data length mismatch",
+}
