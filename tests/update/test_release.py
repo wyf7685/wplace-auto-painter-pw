@@ -123,6 +123,20 @@ def test_publish_rejects_changed_container_before_creating_draft(
         release.publish_release(argparse.Namespace(assets_dir=tmp_path, tag=f"v{release.read_project_version()}"))
 
 
+def test_publish_rejects_index_from_another_release_before_creating_draft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_release_assets(tmp_path)
+    path = tmp_path / "update-manifest.json"
+    manifest = json.loads(path.read_text("utf-8"))
+    manifest["commit"] = "c" * 40
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setattr(release, "prepare_draft_release", lambda _: pytest.fail("Unexpected remote modification"))
+    with pytest.raises(ValueError, match="Invalid update data index") as error:
+        release.publish_release(argparse.Namespace(assets_dir=tmp_path, tag=f"v{release.read_project_version()}"))
+    assert error.value.__cause__ is None
+
+
 def test_publish_release_retries_timeout_and_resumes_verified_assets(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

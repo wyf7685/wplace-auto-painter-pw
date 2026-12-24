@@ -21,7 +21,7 @@ from packaging.version import Version
 from pydantic import Field, ValidationError, model_validator
 
 from app.const import UPDATER_NAME
-from app.update.container import UpdateDataIndex
+from app.update.container import UpdateDataIndex, decode_index
 from app.update.errors import IncrementalError, UpdateError
 from app.update.helper import HelperBuildInfo, HelperDigest
 from app.update.model import (
@@ -363,6 +363,12 @@ def publish_release(args: argparse.Namespace) -> None:
         asset = by_name.get(spec.name)
         if asset is None or asset.size != spec.size or asset.digest != f"sha256:{spec.sha256}":
             raise ValueError(f"Release asset does not match manifest: {spec.name}")
+    with (args.assets_dir / UPDATE_DATA_NAME).open("rb") as stream:
+        header = stream.read(manifest.update_data.index.size)
+    try:
+        decode_index(header, manifest)
+    except IncrementalError as exc:
+        raise ValueError(f"Invalid update data index: {exc}") from None
     prepare_draft_release(args.tag)
     for asset in assets:
         upload_release_asset(args.tag, asset)
