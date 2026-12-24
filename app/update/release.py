@@ -7,7 +7,8 @@ lazy from app.const import REPOSITORY_API_URL
 lazy from app.version import BuildInfo
 
 lazy from .compatibility import select_update_target, validate_target
-lazy from .model import GitHubRelease, UpdateError, UpdateInfo, UpdateManifest, current_platform_key
+lazy from .errors import UpdateErrorCode
+lazy from .model import GitHubRelease, UpdateInfo, UpdateManifest, current_platform_key
 
 type ReleaseWorkflow[T] = Generator[str, bytes, T]
 
@@ -24,7 +25,7 @@ TRUSTED_GITHUB_HOSTS = frozenset(
 )
 
 
-def _require_https_url(url: str, *, label: str, allowed_hosts: frozenset[str] | None = None) -> str:
+def _require_https_url(url: str, *, allowed_hosts: frozenset[str] | None = None) -> str:
     # Never echo credentials or signed download URLs in diagnostics.
     try:
         parsed = urlsplit(url)
@@ -38,43 +39,50 @@ def _require_https_url(url: str, *, label: str, allowed_hosts: frozenset[str] | 
     except ValueError:
         valid = False
     if not valid:
-        raise UpdateError(f"Invalid or untrusted {label} URL")
+        raise UpdateErrorCode.INVALID_URL.error()
     return url
 
 
 def validate_url(url: str) -> str:
-    return _require_https_url(url, label="update", allowed_hosts=TRUSTED_GITHUB_HOSTS)
+    return _require_https_url(url, allowed_hosts=TRUSTED_GITHUB_HOSTS)
 
 
 def _release(endpoint: str) -> ReleaseWorkflow[GitHubRelease]:
     raw_release = yield f"{REPOSITORY_API_URL}/releases/{endpoint}"
-    release = GitHubRelease.model_validate_json(raw_release)
-    _require_https_url(release.html_url, label="release page")
+    try:
+        release = GitHubRelease.model_validate_json(raw_release)
+    except ValueError:
+        # Validation errors can include signed URLs from the response body.
+        raise UpdateErrorCode.INVALID_MANIFEST.error() from None
+    _require_https_url(release.html_url)
     return release
 
 
 def _fetch_release(endpoint: str) -> ReleaseWorkflow[tuple[GitHubRelease, UpdateManifest]]:
     release = yield from _release(endpoint)
     if release.draft or release.prerelease:
-        raise UpdateError("Release is not a stable published release")
+        raise UpdateErrorCode.INVALID_MANIFEST.error()
 
     manifest_asset = next((asset for asset in release.assets if asset.name == MANIFEST_ASSET_NAME), None)
     if manifest_asset is None or manifest_asset.state != "uploaded":
-        raise UpdateError("Release update manifest is missing")
+        raise UpdateErrorCode.ASSET_MISSING.error()
     if manifest_asset.size > MAX_METADATA_BYTES:
-        raise UpdateError("Release update manifest exceeds maximum allowed size")
+        raise UpdateErrorCode.INVALID_MANIFEST.error()
     raw_manifest = yield validate_url(manifest_asset.browser_download_url)
-    manifest = UpdateManifest.model_validate_json(raw_manifest)
+    try:
+        manifest = UpdateManifest.model_validate_json(raw_manifest)
+    except ValueError:
+        raise UpdateErrorCode.INVALID_MANIFEST.error() from None
     if manifest.tag != release.tag_name:
-        raise UpdateError("Release tag does not match update manifest")
+        raise UpdateErrorCode.INVALID_MANIFEST.error()
     return release, manifest
 
 
 def check_release(local: BuildInfo) -> ReleaseWorkflow[UpdateInfo | None]:
     try:
         installed = Version(local.version)
-    except InvalidVersion as exc:
-        raise UpdateError(f"Invalid local version: {local.version}") from exc
+    except InvalidVersion:
+        raise UpdateErrorCode.LOCAL_BUILD_UNAVAILABLE.error() from None
 
     release, latest = yield from _fetch_release("latest")
     target = select_update_target(installed, latest)
@@ -84,19 +92,19 @@ def check_release(local: BuildInfo) -> ReleaseWorkflow[UpdateInfo | None]:
     if target.version != latest.version:
         release, manifest = yield from _fetch_release(f"tags/v{target.version}")
         if manifest.version != target.version or manifest.min_upgrade_version != target.min_upgrade_version:
-            raise UpdateError("Release does not match the upgrade index")
+            raise UpdateErrorCode.INVALID_MANIFEST.error()
     validate_target(local, manifest)
 
     platform_key = current_platform_key()
     asset_spec = manifest.assets.get(platform_key)
     if asset_spec is None:
-        raise UpdateError(f"Release does not contain an asset for {platform_key}")
+        raise UpdateErrorCode.ASSET_MISSING.error()
 
     release_asset = next((asset for asset in release.assets if asset.name == asset_spec.name), None)
     if release_asset is None or release_asset.state != "uploaded":
-        raise UpdateError(f"Release asset is missing: {asset_spec.name}")
+        raise UpdateErrorCode.ASSET_MISSING.error()
     if release_asset.size != asset_spec.size:
-        raise UpdateError(f"Release asset size does not match manifest: {asset_spec.name}")
+        raise UpdateErrorCode.INVALID_MANIFEST.error()
 
     return UpdateInfo(
         manifest=manifest,
@@ -111,6 +119,6 @@ def check_release(local: BuildInfo) -> ReleaseWorkflow[UpdateInfo | None]:
 def release_notes(version: str) -> ReleaseWorkflow[tuple[str, str]]:
     tag = version.strip().removeprefix("v")
     if not tag or tag in {".", ".."}:
-        raise UpdateError(f"Invalid release tag: {version!r}")
+        raise UpdateErrorCode.INVALID_MANIFEST.error()
     release = yield from _release(f"tags/v{quote(tag, safe='')}")
     return release.body or "", release.html_url

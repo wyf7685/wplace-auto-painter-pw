@@ -1,11 +1,6 @@
-lazy from .model import (
-    MigrationPendingError,
-    PreparedUpdate,
-    UpdateError,
-    UpdateInfo,
-    UpdatePathError,
-    UpdateProtocolError,
-)
+lazy from .cancellation import UpdateCancelled, cancellation_scope, checkpoint
+lazy from .errors import UpdateError, UpdateErrorCode, safe_update_exception
+lazy from .model import PreparedUpdate, UpdateInfo
 lazy from .release import (
     API_VERSION,
     MAX_METADATA_BYTES,
@@ -19,15 +14,17 @@ lazy from .service import UpdateService
 __all__ = [
     "API_VERSION",
     "MAX_METADATA_BYTES",
-    "MigrationPendingError",
     "PreparedUpdate",
     "ReleaseWorkflow",
+    "UpdateCancelled",
     "UpdateError",
+    "UpdateErrorCode",
     "UpdateInfo",
-    "UpdatePathError",
-    "UpdateProtocolError",
     "UpdateService",
+    "cancellation_scope",
     "check_release",
+    "checkpoint",
     "release_notes",
+    "safe_update_exception",
     "validate_url",
 ]

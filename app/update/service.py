@@ -1,15 +1,12 @@
+import contextlib
 import hashlib
 import os
-import stat
 import uuid
-from collections.abc import Callable, Iterable
-from pathlib import Path, PurePosixPath
-from typing import IO
+from collections.abc import Callable, Generator, Iterable
+from pathlib import Path
 lazy import shutil
 lazy import subprocess
-lazy import tarfile
 lazy import tempfile
-lazy import zipfile
 
 lazy from packaging.version import Version
 
@@ -18,180 +15,106 @@ lazy from app.const import APP_NAME, INSTALL_DIR, IS_FROZEN, PACKAGE_MANIFEST_FI
 lazy from app.utils import subprocess_options
 lazy from app.version import UNKNOWN_VERSION, get_build_info
 
+lazy from .archive import extract_archive
+lazy from .cancellation import checkpoint
 lazy from .compatibility import validate_target
+lazy from .errors import UpdateErrorCode
 lazy from .helper import HelperBuildInfo
-lazy from .model import (
-    MigrationPendingError,
-    PackageManifest,
-    PreparedUpdate,
-    UpdateError,
-    UpdateInfo,
-    expected_executable_name,
-    is_safe_filename_segment,
-)
+lazy from .model import PackageManifest, PreparedUpdate, UpdateInfo, expected_executable_name
 
 type ProgressCallback = Callable[[int, int], None]
-EXTRACT_CHUNK_SIZE = 1024 * 1024
-MAX_UNPACKED_SIZE = 2 * 1024 * 1024 * 1024
-MAX_EXPANSION_RATIO = 12
+# Reserve space for directory entries, block rounding and the installation plan.
+STAGING_METADATA_RESERVE = 8 * 1024 * 1024
 
 
-def _safe_member_path(root: Path, member_name: str) -> Path:
-    if "\\" in member_name or ":" in member_name or "\x00" in member_name:
-        raise UpdateError(f"Archive member uses an invalid separator: {member_name!r}")
-
-    member = PurePosixPath(member_name)
-    if member.is_absolute() or not member.parts or any(not is_safe_filename_segment(part) for part in member.parts):
-        raise UpdateError(f"Unsafe archive member: {member_name!r}")
-
-    resolved_root = root.resolve()
-    target = root.joinpath(*member.parts).resolve()
-    if not target.is_relative_to(resolved_root) or target == resolved_root:
-        raise UpdateError(f"Archive member escapes staging directory: {member_name!r}")
-    return target
-
-
-def _max_unpacked_bytes(archive_size: int) -> int:
-    return min(MAX_UNPACKED_SIZE, archive_size * MAX_EXPANSION_RATIO)
-
-
-def _validate_unpacked_size(total: int, archive_size: int) -> int:
-    maximum = _max_unpacked_bytes(archive_size)
-    if total > maximum:
-        raise UpdateError(f"Archive expands beyond the allowed size: {total} > {maximum}")
-    return maximum
-
-
-def _copy_bounded(source: IO[bytes], output: IO[bytes], *, written: int, maximum: int) -> int:
-    while chunk := source.read(EXTRACT_CHUNK_SIZE):
-        written += len(chunk)
-        if written > maximum:
-            raise UpdateError(f"Archive expands beyond the allowed size: {written} > {maximum}")
-        output.write(chunk)
-    return written
-
-
-def _extract_zip(archive: Path, destination: Path, archive_size: int) -> None:
-    with zipfile.ZipFile(archive) as file:
-        infos = file.infolist()
-        maximum = _validate_unpacked_size(sum(info.file_size for info in infos), archive_size)
-        written = 0
-        seen_files: set[str] = set()
-        for info in infos:
-            target = _safe_member_path(destination, info.filename)
-            mode = info.external_attr >> 16
-            file_type = stat.S_IFMT(mode)
-            if stat.S_ISLNK(mode):
-                raise UpdateError(f"Archive contains a symbolic link: {info.filename}")
-            if file_type not in {0, stat.S_IFREG, stat.S_IFDIR}:
-                raise UpdateError(f"Archive contains a non-regular entry: {info.filename}")
-            if info.is_dir():
-                target.mkdir(parents=True, exist_ok=True)
-                continue
-
-            folded = str(target).casefold()
-            if folded in seen_files:
-                raise UpdateError(f"Archive contains colliding file entries: {info.filename}")
-            seen_files.add(folded)
-
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with file.open(info) as source, target.open("wb") as output:
-                written = _copy_bounded(source, output, written=written, maximum=maximum)
-            if mode and os.name != "nt":
-                target.chmod(mode & 0o777)
-
-
-def _extract_tar(archive: Path, destination: Path, archive_size: int) -> None:
-    with tarfile.open(archive, "r:gz") as file:
-        members = file.getmembers()
-        maximum = _validate_unpacked_size(sum(member.size for member in members), archive_size)
-        written = 0
-        seen_files: set[str] = set()
-        for member in members:
-            target = _safe_member_path(destination, member.name)
-            if member.isdir():
-                target.mkdir(parents=True, exist_ok=True)
-                continue
-            if not member.isfile():
-                raise UpdateError(f"Archive contains a non-file entry: {member.name}")
-
-            folded = str(target).casefold()
-            if folded in seen_files:
-                raise UpdateError(f"Archive contains colliding file entries: {member.name}")
-            seen_files.add(folded)
-
-            source = file.extractfile(member)
-            if source is None:
-                raise UpdateError(f"Cannot read archive member: {member.name}")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with source, target.open("wb") as output:
-                written = _copy_bounded(source, output, written=written, maximum=maximum)
-            if os.name != "nt":
-                target.chmod(member.mode & 0o777)
-
-
-def _extract_archive(archive: Path, destination: Path, archive_size: int) -> None:
-    if archive.name.endswith(".zip"):
-        _extract_zip(archive, destination, archive_size)
-    elif archive.name.endswith(".tar.gz"):
-        _extract_tar(archive, destination, archive_size)
-    else:
-        raise UpdateError(f"Unsupported update archive: {archive.name}")
+@contextlib.contextmanager
+def _staging_root(version: str) -> Generator[Path]:
+    """Own the new tree until a prepared update is handed to the caller."""
+    checkpoint()
+    root = UPDATES_DIR / f"{version}-{uuid.uuid4().hex}"
+    root.mkdir()
+    try:
+        (root / "staging").mkdir()
+        yield root
+        checkpoint()
+    except BaseException:
+        shutil.rmtree(root, ignore_errors=True)
+        raise
 
 
 def load_package_manifest(path: Path) -> PackageManifest:
     try:
         return PackageManifest.model_validate_json(path.read_bytes())
-    except Exception as exc:
-        raise UpdateError(f"Invalid package manifest: {path}") from exc
+    except OSError, ValueError:
+        raise UpdateErrorCode.PACKAGE_INVALID.error() from None
+
+
+def _check_space(required: int) -> None:
+    UPDATES_DIR.mkdir(parents=True, exist_ok=True)
+    available = shutil.disk_usage(UPDATES_DIR).free
+    if available < required:
+        raise UpdateErrorCode.INSUFFICIENT_SPACE.error(required=required, available=available)
+
+
+def _download_archive(
+    info: UpdateInfo, chunks: Iterable[memoryview], progress: ProgressCallback, archive_path: Path
+) -> None:
+    digest = hashlib.sha256()
+    downloaded = 0
+    progress(0, info.asset.size)
+    partial_path = archive_path.with_suffix(f"{archive_path.suffix}.part")
+    with partial_path.open("wb") as output:
+        for chunk in chunks:
+            checkpoint()
+            downloaded += len(chunk)
+            if downloaded > info.asset.size:
+                raise UpdateErrorCode.DOWNLOAD_SIZE_MISMATCH.error()
+            output.write(chunk)
+            digest.update(chunk)
+            progress(downloaded, info.asset.size)
+            checkpoint()
+        output.flush()
+        os.fsync(output.fileno())
+
+    if downloaded != info.asset.size:
+        raise UpdateErrorCode.DOWNLOAD_SIZE_MISMATCH.error()
+    if digest.hexdigest() != info.asset.sha256:
+        raise UpdateErrorCode.DOWNLOAD_CHECKSUM_MISMATCH.error()
+    checkpoint()
+    partial_path.replace(archive_path)
 
 
 class UpdateService:
-    def prepare(self, info: UpdateInfo, chunks: Iterable[memoryview], progress: ProgressCallback) -> PreparedUpdate:
+    def prepare(
+        self,
+        info: UpdateInfo,
+        chunks: Iterable[memoryview],
+        progress: ProgressCallback,
+    ) -> PreparedUpdate:
         if not IS_FROZEN:
-            raise UpdateError("Self-update is only available in a packaged application")
-
-        UPDATES_DIR.mkdir(parents=True, exist_ok=True)
-        required_space = info.asset.size * 5
-        if shutil.disk_usage(UPDATES_DIR).free < required_space:
-            raise UpdateError(f"Not enough free space to stage update; need at least {required_space} bytes")
-
-        update_root = UPDATES_DIR / f"{info.manifest.version}-{uuid.uuid4().hex}"
-        archive_path = update_root / info.asset.name
-        staging_root = update_root / "staging"
-        update_root.mkdir(parents=True)
-
-        digest = hashlib.sha256()
-        downloaded = 0
+            raise UpdateErrorCode.LOCAL_BUILD_UNAVAILABLE.error()
+        checkpoint()
         try:
-            partial_path = archive_path.with_suffix(f"{archive_path.suffix}.part")
-            with partial_path.open("wb") as output:
-                for chunk in chunks:
-                    downloaded += len(chunk)
-                    if downloaded > info.asset.size:
-                        raise UpdateError("Downloaded update is larger than the release manifest")
-                    output.write(chunk)
-                    digest.update(chunk)
-                    progress(downloaded, info.asset.size)
-                output.flush()
-                os.fsync(output.fileno())
+            helper_size = assets.update_helper.stat().st_size
+        except FileNotFoundError:
+            raise UpdateErrorCode.HELPER_MISSING.error() from None
+        except OSError as exc:
+            raise UpdateErrorCode.HELPER_INVALID.error() from exc
 
-            if downloaded != info.asset.size:
-                raise UpdateError(f"Downloaded update size mismatch: {downloaded} != {info.asset.size}")
-            if digest.hexdigest() != info.asset.sha256:
-                raise UpdateError("Downloaded update checksum mismatch")
-            partial_path.replace(archive_path)
-
-            staging_root.mkdir()
-            _extract_archive(archive_path, staging_root, info.asset.size)
-            payload_dir = staging_root / APP_NAME
-            package_manifest = load_package_manifest(payload_dir / "package-manifest.json")
-            self._validate_package(info, payload_dir, package_manifest)
-        except Exception:
-            shutil.rmtree(update_root, ignore_errors=True)
-            raise
-
-        return PreparedUpdate(info, archive_path, payload_dir, package_manifest)
+        try:
+            # Budget the archive plus four times its size for the extracted application.
+            _check_space(info.asset.size * 5 + helper_size + STAGING_METADATA_RESERVE)
+            with _staging_root(info.manifest.version) as root:
+                archive = root / info.asset.name
+                _download_archive(info, chunks, progress, archive)
+                staging = root / "staging"
+                extract_archive(archive, staging, info.asset.size)
+                payload = staging / APP_NAME
+                package = load_package_manifest(payload / "package-manifest.json")
+                self._validate_package(info, payload, package)
+                return PreparedUpdate(info, archive, payload, package)
+        except OSError as exc:
+            raise UpdateErrorCode.STAGING_FAILED.error() from exc
 
     @staticmethod
     def discard(prepared: PreparedUpdate) -> None:
@@ -204,42 +127,49 @@ class UpdateService:
 
     @staticmethod
     def _validate_package(info: UpdateInfo, payload_dir: Path, package: PackageManifest) -> None:
-        if package.version != info.manifest.version or package.tag != info.manifest.tag:
-            raise UpdateError("Package version does not match update manifest")
-        if package.commit != info.manifest.commit:
-            raise UpdateError("Package commit does not match update manifest")
-        if package.updater_protocol != info.manifest.updater_protocol:
-            raise UpdateError("Package updater protocol does not match update manifest")
-        if package.executable != expected_executable_name():
-            raise UpdateError(f"Unexpected package executable: {package.executable}")
-        for entry in package.managed_entries:
-            if not (payload_dir / entry).exists():
-                raise UpdateError(f"Package managed entry is missing: {entry}")
+        if (
+            package.version != info.manifest.version
+            or package.tag != info.manifest.tag
+            or package.commit != info.manifest.commit
+            or package.updater_protocol != info.manifest.updater_protocol
+            or package.executable != expected_executable_name()
+            or any(not (payload_dir / entry).exists() for entry in package.managed_entries)
+        ):
+            raise UpdateErrorCode.PACKAGE_INVALID.error()
 
     def launch_helper(self, prepared: PreparedUpdate) -> subprocess.Popen[bytes]:
         if not IS_FROZEN:
-            raise UpdateError("Self-update is only available in a packaged application")
+            raise UpdateErrorCode.LOCAL_BUILD_UNAVAILABLE.error()
         local = get_build_info()
         if local is None or local.version == UNKNOWN_VERSION:
-            raise UpdateError("Local build metadata is unavailable")
+            raise UpdateErrorCode.LOCAL_BUILD_UNAVAILABLE.error()
         target = prepared.info.manifest
         validate_target(local, target)
         # v0.3.x can repair incomplete migrations; later releases drop both importers.
         if Version(target.version) >= Version("0.4.0") and not migration_complete():
-            raise MigrationPendingError("Configuration migration is incomplete")
+            raise UpdateErrorCode.MIGRATION_PENDING.error()
         if not assets.update_helper.is_file():
-            raise UpdateError(f"Update helper is missing: {assets.update_helper}")
+            raise UpdateErrorCode.HELPER_MISSING.error()
 
         current_package = load_package_manifest(PACKAGE_MANIFEST_FILE)
         self._check_install_writable()
+        # Once handoff starts, the helper must acquire ownership without interruption.
+        checkpoint()
 
+        try:
+            return self._start_helper(prepared, current_package)
+        except OSError as exc:
+            raise UpdateErrorCode.HELPER_FAILED.error() from exc
+
+    @staticmethod
+    def _start_helper(prepared: PreparedUpdate, current_package: PackageManifest) -> subprocess.Popen[bytes]:
         update_root = prepared.payload_dir.parent.parent
         helper_suffix = ".exe" if os.name == "nt" else ""
         helper_path = UPDATES_DIR / f"helper-{uuid.uuid4().hex}{helper_suffix}"
         try:
             expected = HelperBuildInfo.model_validate_json(assets.build_info.read_bytes()).update_helper
         except OSError, ValueError:
-            raise UpdateError("Local update helper metadata is missing or invalid") from None
+            raise UpdateErrorCode.HELPER_INVALID.error() from None
 
         ready_file = update_root / "ready"
         plan_file = update_root / "update-plan.json"
@@ -266,7 +196,7 @@ class UpdateService:
                     os.fstat(stream.fileno()).st_size != expected.size
                     or hashlib.file_digest(stream, "sha256").hexdigest() != expected.sha256
                 ):
-                    raise UpdateError("Update helper integrity check failed")
+                    raise UpdateErrorCode.HELPER_INVALID.error()
             if os.name != "nt":
                 helper_path.chmod(0o755)
             write_document(plan_file, plan)
@@ -289,7 +219,7 @@ class UpdateService:
             with tempfile.NamedTemporaryFile(dir=INSTALL_DIR, prefix=".update-write-test-", delete=True):
                 pass
         except OSError as exc:
-            raise UpdateError(f"Application directory is not writable: {INSTALL_DIR}") from exc
+            raise UpdateErrorCode.INSTALL_NOT_WRITABLE.error() from exc
 
     @staticmethod
     def cleanup_old_helpers() -> None:

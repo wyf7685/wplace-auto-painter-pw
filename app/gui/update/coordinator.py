@@ -111,6 +111,9 @@ class UpdateCoordinator:
         self._first_boot_pending = False
         self.notifications.close()
 
+    def retranslate(self) -> None:
+        self.notifications.retranslate()
+
     def prepare_restart(self) -> None:
         self._cache.prepare_restart(self._snapshot)
 
@@ -204,7 +207,7 @@ class UpdateCoordinator:
             self._show_available_release_notes()
         self._startup_notes_pending = False
 
-    def _handle_update_error(self, detail: str) -> None:
+    def _handle_update_error(self, detail: UpdateErrorDetail) -> None:
         self.actions.update_failed()
         self.notifications.show_error(detail)
 

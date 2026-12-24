@@ -7,7 +7,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 from app.gui.release_notes.dialog import ReleaseNotesDialog
 from app.gui.shell import AboutPage, MainWindow
 from app.gui.update.model import DownloadProgress, UpdateSnapshot, UpdateState
-from app.i18n import lang, tr
+from app.i18n import lang, tr, tr_lazy
 
 
 @pytest.mark.parametrize("language", lang.supported_languages)
@@ -201,6 +201,18 @@ def test_retranslate_installed_notes_distinguishes_status_from_release_content()
         lang.set_language("zh_CN")
         dialog.retranslate()
         assert dialog.notes_browser.toPlainText() == tr("update.release_notes.load_failed", detail=detail)
+        structured = tr_lazy("update.error.http_status", status=404)
+        dialog.set_installed_status(structured)
+        lang.set_language("en_US")
+        dialog.retranslate()
+        assert dialog.notes_browser.toPlainText() == tr(
+            "update.release_notes.load_failed", detail=tr("update.error.http_status", status=404)
+        )
+        lang.set_language("zh_CN")
+        dialog.retranslate()
+        assert dialog.notes_browser.toPlainText() == tr(
+            "update.release_notes.load_failed", detail=tr("update.error.http_status", status=404)
+        )
         dialog.set_content(UpdateSnapshot("current", "1.2.3", loading), installed_mode=True, on_update=None)
         lang.set_language("lzh")
         dialog.retranslate()

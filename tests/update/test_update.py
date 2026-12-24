@@ -2,7 +2,9 @@ import hashlib
 import io
 import json
 import sys
+import tarfile
 import tempfile
+import threading
 import zipfile
 from dataclasses import replace
 from pathlib import Path
@@ -16,17 +18,13 @@ import app.config.storage as storage
 import app.update.service as service
 from app.const import REPOSITORY_API_URL
 from app.proxy import proxy_url
+from app.update import UpdateCancelled, cancellation_scope, checkpoint, safe_update_exception
+from app.update.archive import _copy_bounded, extract_archive
 from app.update.compatibility import select_update_target, validate_target
-from app.update.model import (
-    MigrationPendingError,
-    PackageManifest,
-    UpdateError,
-    UpdateManifest,
-    UpdatePathError,
-    UpdateProtocolError,
-)
+from app.update.errors import UpdateError, UpdateErrorCode
+from app.update.model import PackageManifest, UpdateInfo, UpdateManifest, expected_executable_name
 from app.update.release import MAX_METADATA_BYTES, check_release, release_notes, validate_url
-from app.update.service import UpdateService, _copy_bounded, _extract_archive
+from app.update.service import UpdateService
 from app.update_helper import UpdatePlan, apply_update, wait_for_process_exit
 from app.version import BuildInfo
 
@@ -121,8 +119,8 @@ def test_archive_extraction_rejects_parent_directory_escape() -> None:
         with zipfile.ZipFile(archive, "w") as file:
             file.writestr("../escaped.txt", "unsafe")
 
-        with pytest.raises(UpdateError), patch("app.update.service.MAX_EXPANSION_RATIO", 100):
-            _extract_archive(archive, root / "staging", archive.stat().st_size)
+        with pytest.raises(UpdateError), patch("app.update.archive.MAX_EXPANSION_RATIO", 100):
+            extract_archive(archive, root / "staging", archive.stat().st_size)
         assert not root.joinpath("escaped.txt").exists()
 
 
@@ -130,13 +128,29 @@ def test_archive_extraction_rejects_ntfs_stream_member(tmp_path: Path) -> None:
     archive = tmp_path / "ads.zip"
     with zipfile.ZipFile(archive, "w") as file:
         file.writestr("wplace-auto-painter/file.txt:hidden", b"payload")
-    with pytest.raises(UpdateError, match="invalid separator"):
-        _extract_archive(archive, tmp_path / "out", archive.stat().st_size)
+    with pytest.raises(UpdateError) as error:
+        extract_archive(archive, tmp_path / "out", archive.stat().st_size)
+    assert error.value.code is UpdateErrorCode.ARCHIVE_INVALID
+
+
+@pytest.mark.parametrize("kind", [tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.FIFOTYPE])
+def test_tar_rejects_special_members(tmp_path: Path, kind: bytes) -> None:
+    path = tmp_path / "app.tar.gz"
+    with tarfile.open(path, "w:gz") as archive:
+        member = tarfile.TarInfo("app/file")
+        member.type = kind
+        member.linkname = "../outside"
+        archive.addfile(member)
+    with pytest.raises(UpdateError) as error:
+        extract_archive(path, tmp_path / "out", path.stat().st_size)
+    assert error.value.code is UpdateErrorCode.ARCHIVE_INVALID
+    assert not (tmp_path / "out/app/file").exists()
 
 
 def test_copy_bounded_rejects_stream_beyond_byte_budget() -> None:
-    with pytest.raises(UpdateError, match="expands beyond the allowed size"):
+    with pytest.raises(UpdateError) as error:
         _copy_bounded(io.BytesIO(b"A" * 4096), io.BytesIO(), written=0, maximum=512)
+    assert error.value.code is UpdateErrorCode.ARCHIVE_INVALID
 
 
 def test_helper_success_replaces_managed_entries_and_preserves_data() -> None:
@@ -245,8 +259,9 @@ def test_release_notes_accepts_version_or_tag(version: str) -> None:
 
 @pytest.mark.parametrize("version", ["", " ", ".", ".."])
 def test_release_notes_rejects_invalid_tag(version: str) -> None:
-    with pytest.raises(UpdateError, match="Invalid release tag"):
+    with pytest.raises(UpdateError) as error:
         next(release_notes(version))
+    assert error.value.code is UpdateErrorCode.INVALID_MANIFEST
 
 
 @pytest.mark.parametrize("installed", ["1.0.0", "1.1.0"])
@@ -272,15 +287,19 @@ def test_check_release_selects_newer_platform_asset(installed: str) -> None:
 @pytest.mark.parametrize(
     ("release", "error"),
     [
-        (_release_json("1.1.0", host="untrusted.test"), "untrusted"),
-        (_release_json("1.1.0", manifest_size=MAX_METADATA_BYTES + 1), "exceeds"),
+        (_release_json("1.1.0", host="untrusted.test"), UpdateErrorCode.INVALID_URL),
+        (_release_json("1.1.0", manifest_size=MAX_METADATA_BYTES + 1), UpdateErrorCode.INVALID_MANIFEST),
+        (b'{"assets":"https://github.com/a?signature=private-value"}', UpdateErrorCode.INVALID_MANIFEST),
     ],
 )
-def test_check_release_rejects_unsafe_manifest_before_download(release: bytes, error: str) -> None:
+def test_check_release_rejects_unsafe_manifest_before_download(release: bytes, error: UpdateErrorCode) -> None:
     workflow = check_release(BuildInfo("1.0.0", "v1.0.0", None, 2))
     next(workflow)
-    with pytest.raises(UpdateError, match=error):
+    with pytest.raises(UpdateError) as caught:
         workflow.send(release)
+    assert caught.value.code is error
+    assert not caught.value.context
+    assert "private-value" not in str(caught.value)
 
 
 def _manifest(version: str, minimum: str, *bridges: tuple[str, str], protocol: int = 2) -> UpdateManifest:
@@ -298,6 +317,140 @@ def _manifest(version: str, minimum: str, *bridges: tuple[str, str], protocol: i
     )
 
 
+@pytest.fixture(params=[".zip", ".tar.gz"])
+def full_package(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[UpdateInfo, bytes]:
+    helper = tmp_path / "helper"
+    helper.write_bytes(b"installed helper")
+    monkeypatch.setattr(service, "IS_FROZEN", True)
+    monkeypatch.setattr(service, "UPDATES_DIR", tmp_path / "updates")
+    monkeypatch.setattr(service, "assets", MagicMock(update_helper=helper))
+    manifest = _manifest("0.3.6", "0.2.0", protocol=1)
+    executable = expected_executable_name()
+    package = PackageManifest(
+        schema_version=1,
+        version=manifest.version,
+        tag=manifest.tag,
+        commit=manifest.commit,
+        updater_protocol=manifest.updater_protocol,
+        executable=executable,
+        managed_entries=[executable, "package-manifest.json"],
+    )
+    files = {
+        f"{service.APP_NAME}/{executable}": b"binary",
+        f"{service.APP_NAME}/package-manifest.json": package.model_dump_json().encode(),
+    }
+    buffer = io.BytesIO()
+    if request.param == ".zip":
+        with zipfile.ZipFile(buffer, "w") as archive:
+            for name, data in files.items():
+                archive.writestr(name, data)
+    else:
+        with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+            for name, data in files.items():
+                entry = tarfile.TarInfo(name)
+                entry.size = len(data)
+                entry.mode = 0o755
+                archive.addfile(entry, io.BytesIO(data))
+    content = buffer.getvalue()
+    asset = manifest.assets["linux-x86_64"]
+    asset.name = f"app{request.param}"
+    asset.size = len(content)
+    asset.sha256 = hashlib.sha256(content).hexdigest()
+    return UpdateInfo(
+        manifest, asset, "https://github.com/app", "https://github.com/release", "", manifest.version
+    ), content
+
+
+def test_prepare_full_preserves_handed_off_tree(full_package: tuple[UpdateInfo, bytes]) -> None:
+    info, content = full_package
+    events: list[tuple[int, int]] = []
+    updater = UpdateService()
+    prepared = updater.prepare(info, [memoryview(content)], lambda done, total: events.append((done, total)))
+    assert events == [(0, len(content)), (len(content), len(content))]
+    executable = prepared.payload_dir / prepared.package_manifest.executable
+    assert executable.read_bytes() == b"binary"
+    plan = prepared.archive_path.parent / "update-plan.json"
+    plan.touch()
+    updater.discard(prepared)
+    assert executable.is_file()
+    plan.unlink()
+    updater.discard(prepared)
+    assert not prepared.archive_path.parent.exists()
+
+
+@pytest.mark.parametrize("stage", ["download", "extract", "complete"])
+def test_cancel_removes_staging(full_package: tuple[UpdateInfo, bytes], stage: str) -> None:
+    info, content = full_package
+    cancelled = threading.Event()
+
+    def progress(done: int, _total: int) -> None:
+        if stage == "download" and done:
+            cancelled.set()
+
+    def should_cancel() -> bool:
+        if stage == "extract":
+            return any(service.UPDATES_DIR.glob("*/staging/*/*"))
+        return cancelled.is_set()
+
+    def validate(info: UpdateInfo, payload: Path, package: PackageManifest) -> None:
+        UpdateService._validate_package(info, payload, package)
+        if stage == "complete":
+            cancelled.set()
+
+    updater = UpdateService()
+    with (
+        patch.object(updater, "_validate_package", validate),
+        cancellation_scope(should_cancel),
+        pytest.raises(UpdateCancelled),
+    ):
+        updater.prepare(info, [memoryview(content)], progress)
+    assert not list(service.UPDATES_DIR.iterdir())
+
+
+@pytest.mark.parametrize("case", ["short", "long", "corrupt", "package"])
+def test_prepare_rejects_invalid_download(full_package: tuple[UpdateInfo, bytes], case: str) -> None:
+    info, content = full_package
+    expected = UpdateErrorCode.DOWNLOAD_SIZE_MISMATCH
+    if case == "short":
+        content = content[:-1]
+    elif case == "long":
+        content += b"!"
+    elif case == "corrupt":
+        content = b"!" + content[1:]
+        expected = UpdateErrorCode.DOWNLOAD_CHECKSUM_MISMATCH
+    else:
+        info.manifest.commit = "b" * 40
+        expected = UpdateErrorCode.PACKAGE_INVALID
+    with pytest.raises(UpdateError) as error:
+        UpdateService().prepare(info, [memoryview(content)], MagicMock())
+    assert error.value.code is expected
+    assert not list(service.UPDATES_DIR.iterdir())
+
+
+def test_failed_archive_write_removes_staging(full_package: tuple[UpdateInfo, bytes]) -> None:
+    info, content = full_package
+    with patch.object(service.os, "fsync", side_effect=OSError("private-path")), pytest.raises(UpdateError) as error:
+        UpdateService().prepare(info, [memoryview(content)], MagicMock())
+    assert error.value.code is UpdateErrorCode.STAGING_FAILED
+    assert "private-path" not in str(error.value)
+    assert not list(service.UPDATES_DIR.iterdir())
+
+
+def test_space_reserves_helper_before_download(full_package: tuple[UpdateInfo, bytes]) -> None:
+    info, content = full_package
+    available = len(content) * 5 + service.STAGING_METADATA_RESERVE
+    with (
+        patch.object(service.shutil, "disk_usage", return_value=MagicMock(free=available)),
+        pytest.raises(UpdateError) as error,
+    ):
+        UpdateService().prepare(info, [], MagicMock())
+    assert error.value.code is UpdateErrorCode.INSUFFICIENT_SPACE
+    assert error.value.context == {"available": available, "required": available + len(b"installed helper")}
+    assert not list(service.UPDATES_DIR.iterdir())
+
+
 def test_update_chain_selects_highest_reachable_release() -> None:
     latest = _manifest("0.6.2", "0.5.0", ("0.5.3", "0.3.0"), ("0.3.8", "0.2.0"))
     for local, expected in [("0.2.7", "0.3.8"), ("0.3.0", "0.5.3"), ("0.5.0", "0.6.2")]:
@@ -306,8 +459,9 @@ def test_update_chain_selects_highest_reachable_release() -> None:
         assert target.version == expected
     assert select_update_target(Version("0.6.2"), latest) is None
     assert select_update_target(Version("0.7.0"), latest) is None
-    with pytest.raises(UpdatePathError):
+    with pytest.raises(UpdateError) as error:
         select_update_target(Version("0.1.0"), latest)
+    assert error.value.code is UpdateErrorCode.NO_UPGRADE_PATH
 
 
 @pytest.mark.parametrize("bridge", [("0.2.9", "0.2.0"), ("0.4.0", "0.2.0"), ("0.3.2", "0.3.0")])
@@ -326,8 +480,9 @@ def test_check_release_resolves_and_rechecks_bridge(mismatch: bool) -> None:
     assert workflow.send(latest.model_dump_json().encode()) == f"{REPOSITORY_API_URL}/releases/tags/v0.5.3"
     assert workflow.send(_release_json("0.5.3")) == "https://github.com/0.5.3.json"
     if mismatch:
-        with pytest.raises(UpdateError, match="upgrade index"):
+        with pytest.raises(UpdateError) as error:
             workflow.send(bridge.model_dump_json().encode())
+        assert error.value.code is UpdateErrorCode.INVALID_MANIFEST
         return
     with (
         patch("app.update.release.current_platform_key", return_value="linux-x86_64"),
@@ -340,13 +495,58 @@ def test_check_release_resolves_and_rechecks_bridge(mismatch: bool) -> None:
     assert info.release_notes == "Notes for 0.5.3"
 
 
+def test_staging_log_keeps_system_codes_without_paths() -> None:
+    failure = OSError(13, "private-message", "private-path", 32)
+    error = UpdateErrorCode.STAGING_FAILED.error()
+    error.__cause__ = failure
+    logged = safe_update_exception(error)
+    cause = str(logged.__cause__)
+    assert f"errno={failure.errno}" in cause
+    if sys.platform == "win32":
+        assert "winerror=32" in cause
+    assert "private" not in cause
+
+
+def test_nested_cancellation_restores_outer_scope() -> None:
+    outer = threading.Event()
+    with cancellation_scope(outer.is_set):
+        with pytest.raises(UpdateCancelled), cancellation_scope(lambda: True):
+            checkpoint()
+        checkpoint()
+        outer.set()
+        with cancellation_scope(lambda: False), pytest.raises(UpdateCancelled):
+            checkpoint()
+    checkpoint()
+
+
+def test_cancellation_is_local_to_worker() -> None:
+    active = threading.Event()
+    done = threading.Event()
+
+    def worker() -> None:
+        with cancellation_scope(lambda: True):
+            active.set()
+            assert done.wait(5)
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    try:
+        assert active.wait(5)
+        checkpoint()
+    finally:
+        done.set()
+        thread.join()
+
+
 def test_install_blocks_protocol_and_migration_before_helper(monkeypatch: pytest.MonkeyPatch) -> None:
     local = BuildInfo("0.3.0", "v0.3.0", None, 2)
     latest = _manifest("0.4.0", "0.3.0")
-    with pytest.raises(UpdateProtocolError):
+    with pytest.raises(UpdateError) as error:
         validate_target(BuildInfo("0.3.0", "v0.3.0", None, 1), latest)
-    with pytest.raises(UpdatePathError):
+    assert error.value.code is UpdateErrorCode.PROTOCOL_UNSUPPORTED
+    with pytest.raises(UpdateError) as error:
         validate_target(BuildInfo("0.2.7", "v0.2.7", None, 2), latest)
+    assert error.value.code is UpdateErrorCode.NO_UPGRADE_PATH
     monkeypatch.setattr(service, "IS_FROZEN", True)
     monkeypatch.setattr(service, "get_build_info", lambda: local)
     monkeypatch.setattr(service, "migration_complete", lambda: False)
@@ -354,14 +554,36 @@ def test_install_blocks_protocol_and_migration_before_helper(monkeypatch: pytest
     updater = UpdateService()
     prepared = MagicMock()
     prepared.info.manifest = latest
-    with pytest.raises(MigrationPendingError):
+    with pytest.raises(UpdateError) as error:
         updater.launch_helper(prepared)
+    assert error.value.code is UpdateErrorCode.MIGRATION_PENDING
     prepared.info.manifest = _manifest("0.3.8", "0.2.0", protocol=1)
-    with pytest.raises(UpdateError, match="helper is missing"):
+    with pytest.raises(UpdateError) as error:
         updater.launch_helper(prepared)
+    assert error.value.code is UpdateErrorCode.HELPER_MISSING
 
 
-@pytest.mark.parametrize("case", ["valid", "missing", "invalid", "size", "corrupt-copy", "plan-failure"])
+def test_cancel_before_helper_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(service, "IS_FROZEN", True)
+    monkeypatch.setattr(service, "get_build_info", lambda: BuildInfo("0.3.0", "v0.3.0", None, 2))
+    monkeypatch.setattr(service, "assets", MagicMock(update_helper=Path(__file__)))
+    monkeypatch.setattr(service, "INSTALL_DIR", tmp_path)
+    monkeypatch.setattr(service, "load_package_manifest", MagicMock())
+    prepared = MagicMock()
+    prepared.info.manifest = _manifest("0.3.8", "0.2.0", protocol=1)
+    updater = UpdateService()
+    with (
+        patch.object(updater, "_start_helper") as launch,
+        cancellation_scope(lambda: True),
+        pytest.raises(UpdateCancelled),
+    ):
+        updater.launch_helper(prepared)
+    launch.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "case", ["valid", "missing", "invalid", "size", "corrupt-copy", "plan-failure", "launch-failure"]
+)
 def test_launch_verifies_current_helper_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
     plan = make_plan(tmp_path)
     assets = plan.install_dir / "_internal" / "app" / "assets"
@@ -405,9 +627,13 @@ def test_launch_verifies_current_helper_copy(tmp_path: Path, monkeypatch: pytest
             if sys.platform != "win32":
                 assert copied.stat().st_mode & 0o100
             return
-        with pytest.raises(OSError if case == "plan-failure" else UpdateError):
+        if case == "launch-failure":
+            launch.side_effect = OSError("access denied")
+        with pytest.raises(UpdateError) as error:
             UpdateService().launch_helper(prepared)
-        launch.assert_not_called()
+        expected = UpdateErrorCode.HELPER_FAILED if case.endswith("-failure") else UpdateErrorCode.HELPER_INVALID
+        assert error.value.code is expected
+        assert launch.called == (case == "launch-failure")
     assert not list(updates.glob("helper-*"))
     assert not plan_file.exists()
     assert helper.read_bytes() == b"old"
@@ -450,6 +676,7 @@ def test_helper_rejects_case_variant_of_unmanaged_file(tmp_path: Path) -> None:
     ],
 )
 def test_release_download_rejects_untrusted_urls(url: str) -> None:
-    with pytest.raises(UpdateError, match="untrusted") as error:
+    with pytest.raises(UpdateError) as error:
         validate_url(url)
+    assert error.value.code is UpdateErrorCode.INVALID_URL
     assert url not in str(error.value)

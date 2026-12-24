@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QApplication
 
 from app.config import GlobalConfig
 from app.gui.update import network
-from app.update.model import UpdateError
+from app.update import UpdateCancelled, UpdateError, UpdateErrorCode
 from app.update.release import validate_url
 
 _PAYLOAD = bytes(range(251)) * 521 + b"tail"
@@ -55,7 +55,8 @@ def server(monkeypatch: pytest.MonkeyPatch, request_paths: list[str]) -> Iterato
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             request_paths.append(self.path)
-            if self.path == "/pending":
+            path = self.path.partition("?")[0]
+            if path == "/pending":
                 self.send_response(200)
                 self.send_header("Content-Length", "2")
                 self.end_headers()
@@ -63,16 +64,24 @@ def server(monkeypatch: pytest.MonkeyPatch, request_paths: list[str]) -> Iterato
                 release.wait(timeout=5)
                 return
             redirects = {"/redirect": "/ok", "/blocked": "/outside", "/loop": "/loop"}
-            if self.path in redirects:
+            if path in redirects:
                 self.send_response(302)
-                self.send_header("Location", redirects[self.path])
+                self.send_header("Location", redirects[path])
                 self.send_header("Content-Length", "0")
                 self.send_header("Connection", "close")
                 self.end_headers()
                 return
-            self.send_response(404 if self.path == "/missing" else 200)
-            body = _PAYLOAD if self.path == "/file" else b"payload"
-            self.send_header("Content-Length", "100" if self.path == "/truncated" else str(len(body)))
+            if path == "/reply-206":
+                self.send_response(206)
+                self.send_header("Content-Range", "bytes 0-6/7")
+                self.send_header("Content-Length", "7")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(b"payload")
+                return
+            self.send_response(404 if path == "/missing" else 200)
+            body = _PAYLOAD if path == "/file" else b"payload"
+            self.send_header("Content-Length", "100" if path == "/truncated" else str(len(body)))
             self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(body)
@@ -100,18 +109,24 @@ def server(monkeypatch: pytest.MonkeyPatch, request_paths: list[str]) -> Iterato
 
 
 @pytest.mark.parametrize(
-    ("path", "error"),
+    ("path", "code", "context"),
     [
-        ("redirect", None),
-        ("blocked", "Invalid or untrusted update URL"),
-        ("loop", "Invalid or excessive update redirect"),
-        ("missing", "404"),
-        ("oversized", "exceeded maximum allowed size"),
-        ("truncated", "RemoteHostClosedError (HTTP 200)"),
+        ("redirect", None, None),
+        ("blocked", UpdateErrorCode.INVALID_URL, {}),
+        ("loop", UpdateErrorCode.INVALID_URL, {}),
+        ("missing", UpdateErrorCode.HTTP_STATUS, {"status": 404}),
+        ("oversized", UpdateErrorCode.INVALID_MANIFEST, {}),
+        ("truncated", UpdateErrorCode.NETWORK_FAILED, {}),
+        ("reply-206", UpdateErrorCode.HTTP_STATUS, {"status": 206}),
     ],
 )
 def test_metadata(
-    server: str, request_paths: list[str], monkeypatch: pytest.MonkeyPatch, path: str, error: str | None
+    server: str,
+    request_paths: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    code: UpdateErrorCode | None,
+    context: dict[str, int] | None,
 ) -> None:
     app = QApplication.instance() or QApplication([])
     manager = network.create_manager(app)
@@ -141,11 +156,12 @@ def test_metadata(
     timer.stop()
     manager.deleteLater()
     assert len(results) == 1
-    if error is None:
+    if code is None:
         assert results == [b"payloadpayload"]
     else:
         assert isinstance(results[0], UpdateError)
-        assert error in str(results[0])
+        assert results[0].code is code
+        assert results[0].context == context
     if path == "blocked":
         assert request_paths == ["/blocked"]
     elif path == "loop":
@@ -171,7 +187,7 @@ def test_stream_download(server: str, monkeypatch: pytest.MonkeyPatch, cancel: b
                 buffers.add(id(chunk.obj))
                 sizes.append(len(chunk))
                 received.extend(chunk)
-        except InterruptedError:
+        except UpdateCancelled:
             cancelled.set()
 
     worker = threading.Thread(target=read)
@@ -204,7 +220,7 @@ def test_cancel_active_download(server: str) -> None:
             for chunk in job.chunks():
                 if chunk == b"a":
                     received.set()
-        except InterruptedError:
+        except UpdateCancelled:
             cancelled.set()
 
     worker = threading.Thread(target=read)
@@ -223,3 +239,34 @@ def test_cancel_active_download(server: str) -> None:
     assert reply.error() == QNetworkReply.NetworkError.OperationCanceledError
     assert not worker.is_alive()
     assert cancelled.is_set()
+
+
+def test_full_download_rejects_206(server: str) -> None:
+    app = QApplication.instance() or QApplication([])
+    manager = network.create_manager(app)
+    job = network.Download(manager, f"{server}/reply-206")
+    received = bytearray()
+    errors: list[Exception] = []
+
+    def read() -> None:
+        try:
+            for chunk in job.chunks():
+                received.extend(chunk)
+        except Exception as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=read)
+    worker.start()
+    try:
+        _wait_until(lambda: not worker.is_alive())
+    finally:
+        if worker.is_alive():
+            job.cancel()
+        worker.join(timeout=2)
+        manager.deleteLater()
+    assert not worker.is_alive()
+    assert received == bytearray()
+    assert len(errors) == 1
+    assert isinstance(errors[0], UpdateError)
+    assert errors[0].code is UpdateErrorCode.HTTP_STATUS
+    assert errors[0].context == {"status": 206}
