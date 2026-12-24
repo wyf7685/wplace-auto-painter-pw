@@ -75,11 +75,13 @@ verify-browser-scripts.sequence = [
 ruff-check.cmd = "ruff check ."
 ruff-format.cmd = "ruff format --check ."
 ty-check.cmd = "ty check --python-platform all ."
+check-update-declaration.cmd = "python scripts/release.py check-declaration"
 
 lint.parallel = [
   "ruff-check",
   "ruff-format",
   "ty-check",
+  "check-update-declaration",
   "check-browser-scripts",
 ]
 lint.ignore_fail = "return_non_zero"

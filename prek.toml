@@ -2,6 +2,14 @@
 repo = "local"
 
 [[repos.hooks]]
+id = "check-update-declaration"
+name = "Check update declaration"
+entry = "uv run poe check-update-declaration"
+language = "system"
+files = '^(pyproject\.toml|scripts/release\.py|app/(version|update/model)\.py)$'
+pass_filenames = false
+
+[[repos.hooks]]
 id = "check-browser-scripts"
 name = "Check browser scripts"
 entry = "uv run poe verify-browser-scripts"

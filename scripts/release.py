@@ -62,27 +62,46 @@ class UpdateDeclaration(ReleaseCompatibility):
         return self
 
 
-def parse_declaration(source: str) -> UpdateDeclaration | None:
+def parse_declaration(source: str, *, current: bool = False) -> UpdateDeclaration | None:
     project = tomllib.loads(source)
     update = project.get("tool", {}).get("wplace", {}).get("update")
     if update is None:
         return None
     if not isinstance(update, dict):
         raise TypeError("Expected a [tool.wplace.update] table")
-    return UpdateDeclaration.model_validate(
+    # Historical tags may contain fields that are no longer part of the current contract.
+    if current:
+        unknown = update.keys() - {"min_upgrade_version", "required_updater_protocol"}
+        if unknown:
+            raise ValueError(f"Unknown [tool.wplace.update] fields: {', '.join(sorted(unknown))}")
+    declaration = UpdateDeclaration.model_validate(
         {
             "version": project.get("project", {}).get("version"),
             "min_upgrade_version": update.get("min_upgrade_version"),
             "required_updater_protocol": update.get("required_updater_protocol"),
         }
     )
+    if not current:
+        return declaration
+    if declaration.min_upgrade_version == declaration.version:
+        raise ValueError("min_upgrade_version must be lower than the project version")
+    if declaration.version.startswith("0.3.") and declaration.min_upgrade_version != str(BASELINE):
+        raise ValueError(f"Releases in the 0.3.x migration window must set min_upgrade_version to {BASELINE}")
+    return declaration
 
 
 def read_declaration() -> UpdateDeclaration:
-    declaration = parse_declaration(ROOT.joinpath("pyproject.toml").read_text("utf-8"))
+    declaration = parse_declaration(ROOT.joinpath("pyproject.toml").read_text("utf-8"), current=True)
     if declaration is None:
         raise ValueError("Missing [tool.wplace.update] declaration")
     return declaration
+
+
+def _check_declaration(_args: argparse.Namespace) -> None:
+    try:
+        read_declaration()
+    except (TypeError, ValueError) as exc:
+        raise SystemExit(f"Invalid update declaration in pyproject.toml: {exc}") from None
 
 
 def read_project_version() -> str:
@@ -492,6 +511,8 @@ def package_asset(args: argparse.Namespace) -> None:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    subparsers.add_parser("check-declaration").set_defaults(handler=_check_declaration)
 
     info_parser = subparsers.add_parser("build-info")
     info_parser.add_argument("--tag", default="")
