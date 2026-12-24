@@ -445,7 +445,11 @@ def fetch_update_data_index(tag: str, manifest: UpdateManifest) -> UpdateDataInd
 
 
 def collect_update_data_baselines(current: UpdateDeclaration) -> list[UpdateDataBaseline]:
-    tags = run_git("tag", "--merged", f"refs/tags/v{current.version}", "--list", "v*")
+    try:
+        tags = run_git("tag", "--merged", f"refs/tags/v{current.version}", "--list", "v*")
+    except OPTIONAL_HISTORY_ERRORS as exc:
+        print(f"Skipping unavailable release tag history: {type(exc).__name__}", file=sys.stderr)
+        return []
     target = Version(current.version)
     minimum = Version(current.min_upgrade_version)
     versions = sorted(
@@ -457,6 +461,8 @@ def collect_update_data_baselines(current: UpdateDeclaration) -> list[UpdateData
         reverse=True,
     )
     candidates: list[tuple[str, UpdateDeclaration]] = []
+    # Only a known ineligible declaration can pass the 60% budget to an older tag.
+    previous_tag: str | None = None
     for version in versions:
         if version >= target:
             continue
@@ -464,21 +470,23 @@ def collect_update_data_baselines(current: UpdateDeclaration) -> list[UpdateData
             break
         tag = f"v{version}"
         try:
-            candidate = parse_declaration(run_git("show", f"refs/tags/{tag}:pyproject.toml"))
-        except (TypeError, ValueError, subprocess.CalledProcessError) as exc:
-            print(f"Skipping unusable declaration for {tag}: {exc}", file=sys.stderr)
+            source = run_git("show", f"refs/tags/{tag}:pyproject.toml")
+        except OPTIONAL_HISTORY_ERRORS as exc:
+            previous_tag = previous_tag or tag
+            print(f"Skipping unreadable declaration for {tag}: {type(exc).__name__}", file=sys.stderr)
+            continue
+        try:
+            candidate = parse_declaration(source)
+        except (TypeError, ValueError) as exc:
+            print(f"Skipping unusable declaration for {tag}: {type(exc).__name__}", file=sys.stderr)
             continue
         if candidate is None or candidate.version != str(version):
             continue
+        previous_tag = previous_tag or tag
         candidates.append((tag, candidate))
         if len(candidates) >= MAX_BASELINE_RELEASES:
             break
-    if not candidates:
-        return []
 
-    # The newest eligible stable tag owns the 60% budget even when its index is unavailable;
-    # older releases must never inherit that budget.
-    previous_tag = candidates[0][0]
     baselines: list[UpdateDataBaseline] = []
     for tag, candidate in candidates:
         try:

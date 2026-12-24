@@ -272,6 +272,7 @@ def _configure(
     monkeypatch.setattr(service, "IS_FROZEN", True)
     monkeypatch.setattr(service, "UPDATES_DIR", updates_dir)
     monkeypatch.setattr(service, "INSTALL_DIR", local_dir)
+    monkeypatch.setattr(service.assets, "update_helper", Path(__file__))
     monkeypatch.setattr(service, "get_build_info", lambda: local_build)
     platform_index = index.platforms[platform]
     selected = platform_index.segments[: platform_index.baselines[0].segment_count]
@@ -768,20 +769,34 @@ def test_prepare_incremental_rejects_bad_segment_or_staging_and_falls_back(
     assert events[-1] == (scenario.info.asset.size, scenario.info.asset.size)
 
 
+def test_missing_helper_stops_before_payload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    scenario = _configure(tmp_path, monkeypatch)
+    monkeypatch.setattr(service.assets, "update_helper", tmp_path / "missing")
+    ranges = FakeRange(scenario)
+    chunks = LazyChunks(scenario.full_archive)
+    with pytest.raises(UpdateError) as error:
+        UpdateService().prepare(scenario.info, chunks, lambda *_: None, fetch_range=ranges)
+    assert error.value.code is UpdateErrorCode.HELPER_MISSING
+    assert len(ranges.calls) == 1
+    assert not chunks.iterated
+    assert _update_roots(scenario) == []
+
+
 def test_prepare_incremental_does_not_fallback_on_disk_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     scenario = _configure(tmp_path, monkeypatch)
     range_server = FakeRange(scenario)
     chunks = LazyChunks(scenario.full_archive)
-    monkeypatch.setattr(
-        shutil,
-        "disk_usage",
-        lambda _path: type("Usage", (), {"free": scenario.target_size - 1})(),
-    )
+    helper = tmp_path / "helper"
+    helper.write_bytes(b"x" * (2 * 1024 * 1024))
+    monkeypatch.setattr(service.assets, "update_helper", helper)
+    available = scenario.target_size + helper.stat().st_size - 1
+    monkeypatch.setattr(shutil, "disk_usage", lambda _path: type("Usage", (), {"free": available})())
 
     with pytest.raises(UpdateError) as error:
         UpdateService().prepare(scenario.info, chunks, lambda *_: None, fetch_range=range_server)
     assert error.value.code is UpdateErrorCode.INSUFFICIENT_SPACE
-    assert error.value.context == {"required": scenario.target_size, "available": scenario.target_size - 1}
+    assert error.value.context["available"] == available
+    assert error.value.context["required"] > scenario.target_size + helper.stat().st_size
 
     assert not chunks.iterated
     assert len(range_server.calls) == 1

@@ -41,6 +41,9 @@ type RangeFetcher = Callable[[str, int, int, int], Iterable[memoryview]]
 EXTRACT_CHUNK_SIZE = 1024 * 1024
 MAX_UNPACKED_SIZE = 2 * 1024 * 1024 * 1024
 MAX_EXPANSION_RATIO = 12
+# Allow one allocation unit per file plus directory and plan metadata.
+FILE_ALLOCATION_SLACK = 4096
+STAGING_METADATA_RESERVE = 1024 * 1024
 
 
 def _safe_member_path(root: Path, member_name: str) -> Path:
@@ -294,7 +297,12 @@ class UpdateService:
             index_buffer.extend(chunk)
         index = decode_index(bytes(index_buffer), info.manifest)
         plan = select_plan(index, platform_key, local.version, local.commit)
-        _check_space(plan.target_size)
+        try:
+            helper_size = assets.update_helper.stat().st_size
+        except FileNotFoundError:
+            raise UpdateErrorCode.HELPER_MISSING.error() from None
+        overhead = len(plan.platform.files) * FILE_ALLOCATION_SLACK + STAGING_METADATA_RESERVE
+        _check_space(plan.target_size + helper_size + overhead)
 
         update_root = UPDATES_DIR / f"{info.manifest.version}-{uuid.uuid4().hex}"
         staging_root = update_root / "staging"

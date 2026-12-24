@@ -598,7 +598,29 @@ def test_baseline_scanner_marks_only_previous_actual_release(tmp_path: Path, mon
     assert [baseline.previous for baseline in baselines] == [True, False]
 
 
-@pytest.mark.parametrize("failure", ["unsupported", "metadata", "metadata_error", "update_error", "digest", "index"])
+@pytest.mark.parametrize("command", ["tag", "show"])
+@pytest.mark.parametrize("error", [subprocess.TimeoutExpired("git", 30), OSError("unavailable")])
+def test_required_bridge_scan_propagates_git_errors(
+    monkeypatch: pytest.MonkeyPatch, command: str, error: Exception
+) -> None:
+    current = release.UpdateDeclaration(version="0.4.0", min_upgrade_version="0.3.0", required_updater_protocol=2)
+
+    def fake_run_git(*arguments: str) -> str:
+        if arguments[0] == command:
+            raise error
+        assert arguments[0] == "tag"
+        return "v0.3.4"
+
+    monkeypatch.setattr(release, "run_git", fake_run_git)
+    with pytest.raises(type(error)):
+        release.compatible_releases(current)
+    assert release.collect_update_data_baselines(current) == []
+
+
+@pytest.mark.parametrize(
+    "failure",
+    ["timeout", "io", "git_error", "unsupported", "metadata", "metadata_error", "update_error", "digest", "index"],
+)
 def test_missing_previous_index_is_not_transferred(
     monkeypatch: pytest.MonkeyPatch,
     failure: str,
@@ -612,6 +634,13 @@ def test_missing_previous_index_is_not_transferred(
         if arguments[0] == "tag":
             return "\n".join([*versions, "v0.3.5"])
         if arguments[0] == "show":
+            if arguments[1] == "refs/tags/v0.3.4:pyproject.toml":
+                if failure == "timeout":
+                    raise subprocess.TimeoutExpired("git", 30)
+                if failure == "io":
+                    raise OSError("unavailable")
+                if failure == "git_error":
+                    raise subprocess.CalledProcessError(1, "git")
             return arguments[1].split(":")[0].removeprefix("refs/tags/")
         raise AssertionError(arguments)
 
@@ -722,11 +751,13 @@ def test_baseline_scanner_limits_to_recent_ten_eligible_releases(
 ) -> None:
     del tmp_path
     current = release.UpdateDeclaration(version="0.3.20", min_upgrade_version="0.2.0", required_updater_protocol=1)
-    versions = [f"0.3.{number}" for number in range(19, 5, -1)]
+    versions = [f"0.3.{number}" for number in range(18, 5, -1)]
 
     def fake_run_git(*arguments: str) -> str:
         if arguments[0] == "tag":
-            return "\n".join(f"v{version}" for version in versions)
+            return "\n".join(f"v{version}" for version in ["0.3.19", *versions])
+        if arguments[0] == "show" and arguments[1] == "refs/tags/v0.3.19:pyproject.toml":
+            return "v0.3.18"
         if arguments[0] == "show":
             return arguments[1].split(":")[0].removeprefix("refs/tags/")
         raise AssertionError(arguments)

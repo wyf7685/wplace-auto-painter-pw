@@ -122,6 +122,7 @@ def server(
                 "/range-partial",
                 "/range-bad-start",
                 "/range-bad-total",
+                "/range-oversized-number",
                 "/range-bad-length",
                 "/range-missing-length",
             }
@@ -134,6 +135,8 @@ def server(
                     content_range = f"bytes {start + 1}-{end + 1}/{len(_PAYLOAD)}"
                 elif path == "/range-bad-total":
                     content_range = f"bytes {start}-{end}/{len(_PAYLOAD) + 1}"
+                elif path == "/range-oversized-number":
+                    content_range = f"bytes {start}-{end}/{'9' * 5000}"
                 elif path == "/range-bad-length":
                     content_length = len(body) + 1
                 self.send_response(206)
@@ -394,6 +397,7 @@ def test_range_download_matches_content_range_and_preserves_range_across_redirec
         ("/range-200?signature=private-token", IncrementalErrorCode.RANGE_UNSUPPORTED),
         ("/range-bad-start", IncrementalErrorCode.RANGE_INVALID),
         ("/range-bad-total", IncrementalErrorCode.RANGE_INVALID),
+        ("/range-oversized-number", IncrementalErrorCode.RANGE_INVALID),
         ("/range-bad-length", IncrementalErrorCode.RANGE_INVALID),
         ("/range-missing-length", IncrementalErrorCode.RANGE_INVALID),
     ],
@@ -436,12 +440,23 @@ def test_range_download_rejects_untrusted_or_looping_redirect(server: str, reque
         manager.deleteLater()
 
 
-def test_range_download_partial_failure_after_chunks(server: str, partial_gate: threading.Event) -> None:
+def test_range_download_partial_failure_after_chunks(
+    server: str, partial_gate: threading.Event, monkeypatch: pytest.MonkeyPatch
+) -> None:
     app = QApplication.instance() or QApplication([])
     manager = network.create_manager(app)
     job = network.RangeDownload(manager)
     offset, length = 10, 100
     first = threading.Event()
+    resume = threading.Event()
+    starts: list[str] = []
+    start = job.start
+
+    def record_start(url: str) -> None:
+        starts.append(url)
+        start(url)
+
+    monkeypatch.setattr(job, "start", record_start)
     data = bytearray()
     errors: list[Exception] = []
 
@@ -450,6 +465,7 @@ def test_range_download_partial_failure_after_chunks(server: str, partial_gate: 
             for chunk in job.chunks(f"{server}/range-partial", offset, length, len(_PAYLOAD)):
                 data.extend(chunk)
                 first.set()
+                resume.wait(timeout=5)
         except Exception as exc:
             errors.append(exc)
 
@@ -459,9 +475,16 @@ def test_range_download_partial_failure_after_chunks(server: str, partial_gate: 
         _wait_until(first.is_set)
         assert first.is_set()
         partial_gate.set()
+        # Let Qt release the reply and enqueue the error before the next read.
+        _wait_until(lambda: job.reply is None)
+        assert job.reply is None
+        resume.set()
         _wait_until(lambda: not worker.is_alive())
+        QApplication.processEvents()
+        assert starts == [f"{server}/range-partial"]
     finally:
         partial_gate.set()
+        resume.set()
         if worker.is_alive():
             job.cancel()
         worker.join(timeout=2)

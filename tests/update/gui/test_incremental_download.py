@@ -271,6 +271,7 @@ def test_release_to_qt_staging(
     monkeypatch.setattr(sys.modules[__name__], "_ASSET", full)
     monkeypatch.setattr(service, "IS_FROZEN", True)
     monkeypatch.setattr(service, "INSTALL_DIR", install)
+    monkeypatch.setattr(service.assets, "update_helper", install / executable)
     monkeypatch.setattr(service, "UPDATES_DIR", tmp_path / "updates")
     monkeypatch.setattr(service, "get_build_info", lambda: old)
     asset = ReleaseAssetSpec(name=target.name, size=len(full), sha256=hashlib.sha256(full).hexdigest())

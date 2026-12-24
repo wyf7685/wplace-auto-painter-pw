@@ -35,7 +35,10 @@ def _parse_content_range(value: bytes) -> tuple[int, int, int] | None:
     match = _CONTENT_RANGE_RE.fullmatch(text)
     if match is None:
         return None
-    start, end, total = (int(part) for part in match.groups())
+    try:
+        start, end, total = (int(part) for part in match.groups())
+    except ValueError:
+        return None
     if start > end or end >= total:
         return None
     return start, end, total
@@ -262,6 +265,12 @@ class _RangeRequest:
     total: int
     queue: SimpleQueue[int | Exception | UpdateCancelled | None]
     received: int = 0
+    terminal: bool = False
+
+    def finish(self, result: Exception | UpdateCancelled | None) -> None:
+        if not self.terminal:
+            self.terminal = True
+            self.queue.put(result)
 
 
 class RangeDownload(_Transfer):
@@ -317,14 +326,17 @@ class RangeDownload(_Transfer):
 
     @Slot(object)
     def _handle_request(self, request: _RangeRequest) -> None:
+        # A failure can be queued while the worker still holds the previous chunk.
+        if request.terminal:
+            return
         if self._closed:
-            request.queue.put(UpdateCancelled())
+            request.finish(UpdateCancelled())
             return
         if request is not self._request:
             previous = self._request
             self._release()
             if previous is not None:
-                previous.queue.put(IncrementalErrorCode.RANGE_INVALID.error())
+                previous.finish(IncrementalErrorCode.RANGE_INVALID.error())
             self._redirects = 0
             self._request = request
             self._waiting = True
@@ -338,6 +350,7 @@ class RangeDownload(_Transfer):
 
     @Slot(object)
     def _abandon_request(self, request: _RangeRequest) -> None:
+        request.terminal = True
         if self._request is request:
             self._request = None
             self._waiting = False
@@ -391,7 +404,7 @@ class RangeDownload(_Transfer):
             self._waiting = False
             self._request = None
             self._release()
-            request.queue.put(None)
+            request.finish(None)
 
     @override
     def _unexpected_status(self, status: int) -> Exception:
@@ -406,7 +419,7 @@ class RangeDownload(_Transfer):
         self._waiting = False
         self._release()
         if request is not None:
-            request.queue.put(error)
+            request.finish(error)
 
     @override
     def cancel(self) -> None:
@@ -418,7 +431,7 @@ class RangeDownload(_Transfer):
             worker_request = self._worker_request
         self._release()
         if request is not None:
-            request.queue.put(UpdateCancelled())
+            request.finish(UpdateCancelled())
         if worker_request is not None and worker_request is not request:
-            worker_request.queue.put(UpdateCancelled())
+            worker_request.finish(UpdateCancelled())
         super().cancel()
