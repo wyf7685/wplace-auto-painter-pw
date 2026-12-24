@@ -75,6 +75,30 @@ class IncrementalError(Exception):
         return _INCREMENTAL_MESSAGES[self.code]
 
 
+def _diagnostic(exc: BaseException) -> Exception:
+    if isinstance(exc, UpdateError):
+        return exc.code.error(**exc.context)
+    if isinstance(exc, IncrementalError):
+        return exc.code.error()
+
+    # Arbitrary exception messages can contain paths, signed URLs or validation input.
+    detail = type(exc).__name__
+    if isinstance(exc, OSError):
+        for field in ("errno", "winerror"):
+            value = getattr(exc, field, None)
+            if type(value) is int:
+                detail += f" {field}={value}"
+    return RuntimeError(detail)
+
+
+def safe_update_exception(exc: Exception) -> Exception:
+    """Preserve failure frames and the explicit cause without rendering raw input."""
+    safe = _diagnostic(exc).with_traceback(exc.__traceback__)
+    if (cause := exc.__cause__) is not None:
+        safe.__cause__ = _diagnostic(cause).with_traceback(cause.__traceback__)
+    return safe
+
+
 _MESSAGES: dict[UpdateErrorCode, LiteralString] = {
     UpdateErrorCode.LOCAL_BUILD_UNAVAILABLE: "Local build metadata is unavailable",
     UpdateErrorCode.PLATFORM_UNSUPPORTED: "Unsupported update platform or architecture",

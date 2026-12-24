@@ -1,5 +1,5 @@
 lazy from .cancellation import UpdateCancelled, cancellation_scope, checkpoint
-lazy from .errors import IncrementalError, IncrementalErrorCode, UpdateError, UpdateErrorCode
+lazy from .errors import IncrementalError, IncrementalErrorCode, UpdateError, UpdateErrorCode, safe_update_exception
 lazy from .model import DownloadPhase, PreparedUpdate, UpdateInfo
 lazy from .release import (
     API_VERSION,
@@ -28,5 +28,6 @@ __all__ = [
     "check_release",
     "checkpoint",
     "release_notes",
+    "safe_update_exception",
     "validate_url",
 ]

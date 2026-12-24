@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+import app.update.archive as archive_module
 import app.update.incremental as incremental
 import app.update.service as service
 from app.const import APP_NAME
@@ -883,6 +884,29 @@ def test_prepare_incremental_cancellation_stops_without_fallback(
         assert range_server.closed == 2
 
 
+@pytest.mark.parametrize("use_delta", [True, False])
+def test_cancel_at_handoff_removes_completed_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_delta: bool
+) -> None:
+    scenario = _configure(tmp_path, monkeypatch)
+    chunks = LazyChunks(scenario.full_archive)
+    validated = False
+    validate = UpdateService._validate_package
+
+    def cancel_after_validation(info: UpdateInfo, payload_dir: Path, package: PackageManifest) -> None:
+        nonlocal validated
+        validate(info, payload_dir, package)
+        validated = True
+
+    monkeypatch.setattr(UpdateService, "_validate_package", staticmethod(cancel_after_validation))
+    with cancellation_scope(lambda: validated), pytest.raises(UpdateCancelled):
+        UpdateService().prepare(
+            scenario.info, chunks, lambda *_: None, fetch_range=FakeRange(scenario) if use_delta else None
+        )
+    assert chunks.iterated != use_delta
+    assert _update_roots(scenario) == []
+
+
 def test_cancel_wins_over_range_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     scenario = _configure(tmp_path, monkeypatch)
     chunks = LazyChunks(scenario.full_archive)
@@ -905,7 +929,7 @@ def test_cancel_during_staging_removes_partial_output(
 ) -> None:
     block_size = 256 * 1024
     monkeypatch.setattr(incremental, "CHUNK_SIZE", block_size)
-    monkeypatch.setattr(service, "EXTRACT_CHUNK_SIZE", block_size)
+    monkeypatch.setattr(archive_module, "EXTRACT_CHUNK_SIZE", block_size)
     path = "_internal/keep.txt" if source == "local" else EXECUTABLE
     content = hashlib.shake_128(b"test archive").digest(3 * block_size)
     files = _default_target_files() | {path: content}
@@ -999,7 +1023,7 @@ def test_prepare_full_falls_back_only_once_when_full_download_fails(
         (IncrementalErrorCode.BASELINE_UNAVAILABLE.error(), IncrementalErrorCode.BASELINE_UNAVAILABLE, "DEBUG"),
         (IncrementalErrorCode.RANGE_UNSUPPORTED.error(), IncrementalErrorCode.RANGE_UNSUPPORTED, "INFO"),
         (
-            OSError("https://user:password@github.com/file?signature=private-value"),
+            OSError(5, "https://user:password@github.com/file?signature=private-value", "private-path"),
             IncrementalErrorCode.RANGE_FAILED,
             "WARNING",
         ),
@@ -1031,6 +1055,9 @@ def test_fallback_logs_safe_reason_without_interrupting_download(
     assert messages[0].startswith(f"{level}:{code.value}:")
     assert "private-value" not in messages[0]
     assert "password" not in messages[0]
+    if isinstance(failure, OSError):
+        assert "errno=5" in messages[0]
+        assert "private-path" not in messages[0]
 
 
 def test_prepare_direct_full_cancellation_from_chunks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

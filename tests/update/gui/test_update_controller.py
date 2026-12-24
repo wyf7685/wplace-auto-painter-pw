@@ -20,7 +20,14 @@ from app.gui.update.network import Metadata
 from app.gui.update.scheduler import AutoUpdateScheduler
 from app.i18n import LocalizedText, lang, tr
 from app.log import logger
-from app.update import IncrementalErrorCode, UpdateCancelled, UpdateError, UpdateErrorCode, checkpoint
+from app.update import (
+    IncrementalErrorCode,
+    UpdateCancelled,
+    UpdateError,
+    UpdateErrorCode,
+    checkpoint,
+    safe_update_exception,
+)
 from app.update.model import (
     PackageManifest,
     PreparedUpdate,
@@ -296,10 +303,11 @@ def test_update_errors_omit_signed_queries_and_credentials() -> None:
     with pytest.raises(RuntimeError) as raised:
         raise error
     exc = raised.value
-    logged = update_module._log_exception(exc)
+    logged = safe_update_exception(exc)
     assert logged.__traceback__ is exc.__traceback__
     assert exc.__traceback__ is not None
-    assert "example.com/file" in str(logged)
+    assert "RuntimeError" in str(logged)
+    assert "example.com/file" not in str(logged)
     assert "private" not in str(logged)
     assert "secret" not in str(logged)
 
@@ -311,7 +319,7 @@ def test_update_errors_omit_signed_queries_and_credentials() -> None:
 
     with pytest.raises(UpdateError) as chained:
         raise_chained()
-    logged = update_module._log_exception(chained.value)
+    logged = safe_update_exception(chained.value)
     assert logged.__traceback__ is chained.value.__traceback__
     assert str(logged) == "Update request failed"
     assert "example.com/file" not in str(logged)

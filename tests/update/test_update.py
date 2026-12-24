@@ -16,12 +16,13 @@ import app.config.storage as storage
 import app.update.service as service
 from app.const import REPOSITORY_API_URL
 from app.proxy import proxy_url
-from app.update import UpdateCancelled, cancellation_scope, checkpoint
+from app.update import UpdateCancelled, cancellation_scope, checkpoint, safe_update_exception
+from app.update.archive import _copy_bounded, extract_archive
 from app.update.compatibility import select_update_target, validate_target
 from app.update.errors import UpdateError, UpdateErrorCode
 from app.update.model import PackageManifest, UpdateManifest
 from app.update.release import MAX_METADATA_BYTES, check_release, release_notes, validate_url
-from app.update.service import UpdateService, _copy_bounded, _extract_archive
+from app.update.service import UpdateService
 from app.update_helper import UpdatePlan, apply_update, wait_for_process_exit
 from app.version import BuildInfo
 
@@ -111,8 +112,8 @@ def test_archive_extraction_rejects_parent_directory_escape() -> None:
         with zipfile.ZipFile(archive, "w") as file:
             file.writestr("../escaped.txt", "unsafe")
 
-        with pytest.raises(UpdateError), patch("app.update.service.MAX_EXPANSION_RATIO", 100):
-            _extract_archive(archive, root / "staging", archive.stat().st_size)
+        with pytest.raises(UpdateError), patch("app.update.archive.MAX_EXPANSION_RATIO", 100):
+            extract_archive(archive, root / "staging", archive.stat().st_size)
         assert not root.joinpath("escaped.txt").exists()
 
 
@@ -121,7 +122,7 @@ def test_archive_extraction_rejects_ntfs_stream_member(tmp_path: Path) -> None:
     with zipfile.ZipFile(archive, "w") as file:
         file.writestr("wplace-auto-painter/file.txt:hidden", b"payload")
     with pytest.raises(UpdateError) as error:
-        _extract_archive(archive, tmp_path / "out", archive.stat().st_size)
+        extract_archive(archive, tmp_path / "out", archive.stat().st_size)
     assert error.value.code is UpdateErrorCode.ARCHIVE_INVALID
 
 
@@ -362,6 +363,18 @@ def test_check_release_resolves_and_rechecks_bridge(mismatch: bool) -> None:
     assert info.latest_version == "0.6.0"
     assert info.asset_url == "https://github.com/0.5.3.zip"
     assert info.release_notes == "Notes for 0.5.3"
+
+
+def test_staging_log_keeps_system_codes_without_paths() -> None:
+    failure = OSError(13, "private-message", "private-path", 32)
+    error = UpdateErrorCode.STAGING_FAILED.error()
+    error.__cause__ = failure
+    logged = safe_update_exception(error)
+    cause = str(logged.__cause__)
+    assert f"errno={failure.errno}" in cause
+    if sys.platform == "win32":
+        assert "winerror=32" in cause
+    assert "private" not in cause
 
 
 def test_nested_cancellation_restores_outer_scope() -> None:
