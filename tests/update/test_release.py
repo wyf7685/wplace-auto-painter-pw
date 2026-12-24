@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from app.const import APP_NAME
 from scripts import release
 
 
@@ -19,7 +20,7 @@ def test_verify_archived_helper(tmp_path: Path, suffix: str, case: str) -> None:
     path = tmp_path / f"app{suffix}"
     digest = hashlib.sha256(b"exe").hexdigest()
     spec = {"size": 4 if case == "wrong-size" else 3, "sha256": digest}
-    assets = f"{release.APP_NAME}/_internal/app/assets"
+    assets = f"{APP_NAME}/_internal/app/assets"
     helper = f"{assets}/updater/{release.UPDATER_NAME}"
     metadata = f"{assets}/build_info.json"
     data = json.dumps({"update_helper": spec}).encode()
@@ -45,7 +46,7 @@ def test_verify_archived_helper(tmp_path: Path, suffix: str, case: str) -> None:
 def test_reject_non_executable_linux_helper(tmp_path: Path) -> None:
     path = tmp_path / "app.tar.gz"
     with tarfile.open(path, "w:gz") as archive:
-        member = tarfile.TarInfo(f"{release.APP_NAME}/_internal/app/assets/updater/{release.UPDATER_NAME}")
+        member = tarfile.TarInfo(f"{APP_NAME}/_internal/app/assets/updater/{release.UPDATER_NAME}")
         member.size = 3
         member.mode = 0o644
         archive.addfile(member, io.BytesIO(b"exe"))
@@ -54,7 +55,7 @@ def test_reject_non_executable_linux_helper(tmp_path: Path) -> None:
 
 
 def write_release_archive(path: Path, platform_key: str, marker: str = "release") -> None:
-    executable = f"{release.APP_NAME}.exe" if platform_key.startswith("windows") else release.APP_NAME
+    executable = f"{APP_NAME}.exe" if platform_key.startswith("windows") else APP_NAME
     files = {
         executable: f"exe-{marker}".encode(),
         "package-manifest.json": b"{}\n",
@@ -63,11 +64,11 @@ def write_release_archive(path: Path, platform_key: str, marker: str = "release"
     if path.suffix == ".zip":
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
             for name, data in files.items():
-                archive.writestr(f"{release.APP_NAME}/{name}", data)
+                archive.writestr(f"{APP_NAME}/{name}", data)
         return
     with tarfile.open(path, "w:gz") as archive:
         for name, data in files.items():
-            info = tarfile.TarInfo(f"{release.APP_NAME}/{name}")
+            info = tarfile.TarInfo(f"{APP_NAME}/{name}")
             info.size = len(data)
             info.mode = 0o755 if name == executable else 0o644
             info.mtime = 0
@@ -78,7 +79,7 @@ def make_release_assets(root: Path) -> list[release.ReleaseAsset]:
     declaration = release.read_declaration()
     version = declaration.version
     archives = {
-        platform: root / f"{release.APP_NAME}-v{version}-{platform}{suffix}"
+        platform: root / f"{APP_NAME}-v{version}-{platform}{suffix}"
         for platform, suffix in release.PLATFORM_SUFFIXES.items()
     }
     for platform, path in archives.items():
@@ -444,7 +445,7 @@ def test_reject_unusable_bridge(
 ) -> None:
     candidate = release.UpdateDeclaration(version="0.3.0", min_upgrade_version="0.2.0", required_updater_protocol=1)
     assets = {
-        key: {"name": f"{release.APP_NAME}-v0.3.0-{key}{suffix}", "size": 10, "sha256": "a" * 64}
+        key: {"name": f"{APP_NAME}-v0.3.0-{key}{suffix}", "size": 10, "sha256": "a" * 64}
         for key, suffix in release.PLATFORM_SUFFIXES.items()
     }
     manifest: dict[str, object] = {

@@ -26,6 +26,7 @@ from app.update.container import (
     encode_index,
 )
 from app.update.model import (
+    UPDATE_DATA_FORMAT,
     UPDATE_DATA_NAME,
     DigestSpec,
     UpdateDataSpec,
@@ -386,7 +387,7 @@ def generate_update_data(
             layers.extend(accepted)
             shutil.rmtree(source)
 
-        index = UpdateDataIndex(format=1, version=version, commit=commit, platforms=platforms)
+        index = UpdateDataIndex(format=UPDATE_DATA_FORMAT, version=version, commit=commit, platforms=platforms)
         header = encode_index(index)
         total_size = len(header) + sum(layer.size for layer in layers)
         temporary_output = output_dir / f".{UPDATE_DATA_NAME}.tmp"
@@ -412,7 +413,7 @@ def generate_update_data(
 
     return UpdateDataSpec(
         name=UPDATE_DATA_NAME,
-        format=1,
+        format=UPDATE_DATA_FORMAT,
         size=total_size,
         sha256=digest.hexdigest(),
         index=DigestSpec(size=len(header), sha256=hashlib.sha256(header).hexdigest()),

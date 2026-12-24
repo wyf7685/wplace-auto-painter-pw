@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT))
 from packaging.version import Version
 from pydantic import Field, ValidationError, model_validator
 
-from app.const import UPDATER_NAME
+from app.const import APP_NAME, UPDATER_NAME
 from app.update.container import UpdateDataIndex, decode_index
 from app.update.errors import IncrementalError, UpdateError
 from app.update.helper import HelperBuildInfo, HelperDigest
@@ -36,7 +36,6 @@ from scripts.update_data import UpdateDataBaseline, generate_update_data
 lazy from scripts import update_history
 
 BASELINE = Version("0.2.0")
-APP_NAME = "wplace-auto-painter"
 PLATFORM_SUFFIXES = {
     "windows-x86_64": ".zip",
     "linux-x86_64": ".tar.gz",

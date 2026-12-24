@@ -3,7 +3,7 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
-from typing import Literal
+from typing import Final, Literal
 
 from pydantic import BaseModel, Field, ValidationError, ValidatorFunctionWrapHandler, field_validator, model_validator
 lazy from packaging.version import InvalidVersion, Version
@@ -30,6 +30,7 @@ def is_safe_filename_segment(segment: str) -> bool:
 
 
 UPDATE_DATA_NAME = "update-data.bin"
+UPDATE_DATA_FORMAT: Final = 1
 MAX_INDEX_SIZE = 4 * 1024 * 1024
 
 
@@ -55,7 +56,11 @@ class UpdateDataSpec(ReleaseAssetSpec):
 
     @property
     def supported(self) -> bool:
-        return self.name == UPDATE_DATA_NAME and self.format == 1 and self.index.size <= min(MAX_INDEX_SIZE, self.size)
+        return (
+            self.name == UPDATE_DATA_NAME
+            and self.format == UPDATE_DATA_FORMAT
+            and self.index.size <= min(MAX_INDEX_SIZE, self.size)
+        )
 
 
 STABLE_VERSION = r"^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$"
