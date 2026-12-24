@@ -20,6 +20,8 @@ sys.path.insert(0, str(ROOT))
 from packaging.version import Version
 from pydantic import Field, ValidationError, model_validator
 
+from app.const import UPDATER_NAME
+from app.update.helper import HelperBuildInfo, HelperDigest
 from app.update.model import STABLE_VERSION, ReleaseAssetSpec, ReleaseCompatibility, UpdateManifest
 from app.version import UPDATER_PROTOCOL
 
@@ -467,6 +469,41 @@ def build_manifest(args: argparse.Namespace) -> None:
     args.output.write_text(manifest.model_dump_json(indent=2) + "\n", encoding="utf-8")
 
 
+def _verify_archived_helper(path: Path) -> HelperDigest:
+    assets = f"{APP_NAME}/_internal/app/assets"
+    metadata = f"{assets}/build_info.json"
+    helper = f"{assets}/updater/{UPDATER_NAME}"
+    if path.suffix == ".zip":
+        with zipfile.ZipFile(path) as archive:
+            expected = HelperBuildInfo.model_validate_json(archive.read(metadata)).update_helper
+            with archive.open(f"{helper}.exe") as stream:
+                actual = HelperDigest.from_stream(stream)
+    else:
+        expected = actual = None
+        # Read the compressed tar once, regardless of which file appears first.
+        with tarfile.open(path, "r|gz") as archive:
+            for member in archive:
+                if member.name not in {metadata, helper}:
+                    continue
+                if not member.isfile():
+                    raise ValueError(f"Expected a regular file: {member.name}")
+                stream = archive.extractfile(member)
+                if stream is None:
+                    raise ValueError(f"Cannot read {member.name}")
+                with stream:
+                    if member.name == metadata:
+                        expected = HelperBuildInfo.model_validate_json(stream.read()).update_helper
+                    else:
+                        if not member.mode & 0o100:
+                            raise ValueError("Packaged update helper is not executable")
+                        actual = HelperDigest.from_stream(stream)
+                if expected is not None and actual is not None:
+                    break
+    if actual is None or actual != expected:
+        raise ValueError("Packaged update helper does not match build_info.json")
+    return actual
+
+
 def package_asset(args: argparse.Namespace) -> None:
     version = read_project_version()
     suffix = PLATFORM_SUFFIXES.get(args.platform)
@@ -505,7 +542,10 @@ def package_asset(args: argparse.Namespace) -> None:
                     raise FileNotFoundError(f"Managed package entry is missing: {source}")
                 archive.add(source, arcname=Path(APP_NAME) / entry, recursive=True)
 
-    write_github_output(args.github_output, asset_name=asset_name, asset_path=str(asset_path))
+    helper = _verify_archived_helper(asset_path)
+    write_github_output(
+        args.github_output, asset_name=asset_name, asset_path=str(asset_path), helper_sha256=helper.sha256
+    )
 
 
 def parse_args() -> argparse.Namespace:

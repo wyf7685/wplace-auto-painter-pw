@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import sys
@@ -69,6 +70,11 @@ def write_package(root: Path, marker: str) -> None:
     root.joinpath("wplace-auto-painter.exe").write_text(f"exe-{marker}", encoding="utf-8")
     root.joinpath("_internal").mkdir()
     root.joinpath("_internal", "runtime.txt").write_text(marker, encoding="utf-8")
+    assets = root / "_internal" / "app" / "assets"
+    (assets / "updater").mkdir(parents=True)
+    (assets / "updater" / "helper").write_bytes(marker.encode())
+    metadata = {"size": len(marker), "sha256": hashlib.sha256(marker.encode()).hexdigest()}
+    (assets / "build_info.json").write_text(json.dumps({"update_helper": metadata}), encoding="utf-8")
     root.joinpath("package-manifest.json").write_text(f"manifest-{marker}", encoding="utf-8")
 
 
@@ -150,6 +156,12 @@ def test_helper_success_replaces_managed_entries_and_preserves_data() -> None:
 
         assert plan.install_dir.joinpath("wplace-auto-painter.exe").read_text(encoding="utf-8") == "exe-new"
         assert plan.install_dir.joinpath("_internal", "runtime.txt").read_text(encoding="utf-8") == "new"
+        assets = plan.install_dir / "_internal" / "app" / "assets"
+        assert (assets / "updater" / "helper").read_bytes() == b"new"
+        assert (
+            json.loads((assets / "build_info.json").read_bytes())["update_helper"]["sha256"]
+            == hashlib.sha256(b"new").hexdigest()
+        )
         assert plan.install_dir.joinpath("data", "config.json").read_text(encoding="utf-8") == "preserved"
         assert not plan.backup_dir.exists()
 
@@ -186,6 +198,12 @@ def test_helper_failed_new_version_restores_old_package(logging_fails: bool) -> 
 
         assert plan.install_dir.joinpath("wplace-auto-painter.exe").read_text(encoding="utf-8") == "exe-old"
         assert plan.install_dir.joinpath("_internal", "runtime.txt").read_text(encoding="utf-8") == "old"
+        assets = plan.install_dir / "_internal" / "app" / "assets"
+        assert (assets / "updater" / "helper").read_bytes() == b"old"
+        assert (
+            json.loads((assets / "build_info.json").read_bytes())["update_helper"]["sha256"]
+            == hashlib.sha256(b"old").hexdigest()
+        )
         assert plan.install_dir.joinpath("data", "config.json").read_text(encoding="utf-8") == "preserved"
         assert launch.call_count == 2
 
@@ -341,6 +359,58 @@ def test_install_blocks_protocol_and_migration_before_helper(monkeypatch: pytest
     prepared.info.manifest = _manifest("0.3.8", "0.2.0", protocol=1)
     with pytest.raises(UpdateError, match="helper is missing"):
         updater.launch_helper(prepared)
+
+
+@pytest.mark.parametrize("case", ["valid", "missing", "invalid", "size", "corrupt-copy", "plan-failure"])
+def test_launch_verifies_current_helper_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    plan = make_plan(tmp_path)
+    assets = plan.install_dir / "_internal" / "app" / "assets"
+    helper = assets / "updater" / "helper"
+    metadata = assets / "build_info.json"
+    updates = plan.log_file.parent
+    plan_file = plan.ready_file.parent / "update-plan.json"
+    local = BuildInfo("0.3.5", "v0.3.5", None, 2)
+    prepared = MagicMock(payload_dir=plan.staging_dir)
+    prepared.info.manifest = _manifest("0.3.6", "0.2.0", protocol=1)
+    prepared.package_manifest.managed_entries = list(MANAGED_ENTRIES)
+    prepared.package_manifest.executable = plan.executable
+    monkeypatch.setattr(service, "IS_FROZEN", True)
+    monkeypatch.setattr(service, "INSTALL_DIR", plan.install_dir)
+    monkeypatch.setattr(service, "UPDATES_DIR", updates)
+    monkeypatch.setattr(service, "get_build_info", lambda: local)
+    monkeypatch.setattr(service, "assets", MagicMock(update_helper=helper, build_info=metadata))
+    monkeypatch.setattr(service, "load_package_manifest", lambda _: prepared.package_manifest)
+    if case == "missing":
+        metadata.write_text("{}", encoding="utf-8")
+    elif case == "invalid":
+        metadata.write_text('{"update_helper":{"size":true,"sha256":"bad"}}', encoding="utf-8")
+    elif case == "size":
+        info = json.loads(metadata.read_bytes())
+        info["update_helper"]["size"] += 1
+        metadata.write_text(json.dumps(info), encoding="utf-8")
+    elif case == "corrupt-copy":
+        monkeypatch.setattr(service.shutil, "copyfile", lambda _src, dest: dest.write_bytes(b"bad"))
+    elif case == "plan-failure":
+        monkeypatch.setattr(service, "write_document", MagicMock(side_effect=OSError("disk full")))
+
+    with patch("app.update.service.subprocess.Popen") as launch:
+        if case == "valid":
+            UpdateService().launch_helper(prepared)
+            command = launch.call_args.args[0]
+            copied = Path(command[0])
+            assert copied.parent == updates
+            assert copied.read_bytes() == b"old"
+            assert Path(command[1]) == plan_file
+            assert plan_file.is_file()
+            if sys.platform != "win32":
+                assert copied.stat().st_mode & 0o100
+            return
+        with pytest.raises(OSError if case == "plan-failure" else UpdateError):
+            UpdateService().launch_helper(prepared)
+        launch.assert_not_called()
+    assert not list(updates.glob("helper-*"))
+    assert not plan_file.exists()
+    assert helper.read_bytes() == b"old"
 
 
 def test_cleanup_preserves_unowned_and_incomplete_updates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

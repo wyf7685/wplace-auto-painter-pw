@@ -93,7 +93,7 @@ check.sequence = ["lint", "test"]
 
 # Packaging and release
 build-updater.cmd = "pyinstaller --clean --noconfirm build.spec"
-build-updater.env = { BUILD_TARGET = "updater" }
+build-updater.env = { BUILD_TARGET = "updater", PYTHONHASHSEED = "1", SOURCE_DATE_EPOCH = "1700000000" }
 
 build-app.deps = ["build-browser-scripts"]
 build-app.cmd = "pyinstaller --clean --noconfirm build.spec"
@@ -101,7 +101,7 @@ build-app.env = { BUILD_TARGET = "app" }
 
 build-all.deps = ["build-browser-scripts"]
 build-all.cmd = "pyinstaller --clean --noconfirm build.spec"
-build-all.env = { BUILD_TARGET = "all" }
+build-all.env = { BUILD_TARGET = "all", PYTHONHASHSEED = "1", SOURCE_DATE_EPOCH = "1700000000" }
 
 build.sequence = ["check", "build-all"]
 release.cmd = "python scripts/release.py"

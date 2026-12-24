@@ -11,6 +11,9 @@ on:
 jobs:
   check:
     name: Check on ${{ matrix.platform.os }}
+    outputs:
+      linux: ${{ steps.helper.outputs.linux }}
+      windows: ${{ steps.helper.outputs.windows }}
     runs-on: ${{ matrix.platform.runner }}
     strategy:
       fail-fast: false
@@ -45,6 +48,14 @@ jobs:
 
       - name: Check
         run: uv run poe check
+
+      - name: Build independent updater reference
+        id: helper
+        shell: bash
+        run: |
+          uv run poe build-updater
+          digest=$(sha256sum dist/wplace-auto-painter-updater*)
+          echo "${{ matrix.platform.os }}=${digest%% *}" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build ${{ matrix.platform.key }}
@@ -118,6 +129,15 @@ jobs:
           --bundle-dir dist/wplace-auto-painter
           --platform ${{ matrix.platform.key }}
           --output-dir release
+
+      - name: Compare archived updater with independent build
+        shell: bash
+        env:
+          EXPECTED: ${{ needs.check.outputs[matrix.platform.os] }}
+          ACTUAL: ${{ steps.package.outputs.helper_sha256 }}
+        run: |
+          echo "Reference: $EXPECTED; packaged: $ACTUAL"
+          test -n "$EXPECTED" && test "$EXPECTED" = "$ACTUAL"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
