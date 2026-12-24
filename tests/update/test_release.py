@@ -137,6 +137,27 @@ def test_publish_rejects_index_from_another_release_before_creating_draft(
     assert error.value.__cause__ is None
 
 
+@pytest.mark.parametrize("extra_platform", [False, True], ids=["missing", "extra"])
+def test_publish_rejects_mismatched_index_platforms_before_creating_draft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra_platform: bool
+) -> None:
+    make_release_assets(tmp_path)
+    path = tmp_path / "update-manifest.json"
+    manifest = release.UpdateManifest.model_validate_json(path.read_bytes())
+    archives = {platform: tmp_path / asset.name for platform, asset in manifest.assets.items()}
+    if extra_platform:
+        archives["linux-arm64"] = archives["linux-x86_64"]
+    else:
+        del archives["linux-x86_64"]
+    manifest.update_data = release.generate_update_data(
+        manifest.version, manifest.commit, archives, output_dir=tmp_path
+    )
+    path.write_text(manifest.model_dump_json(), encoding="utf-8")
+    monkeypatch.setattr(release, "prepare_draft_release", lambda _: pytest.fail("Unexpected remote modification"))
+    with pytest.raises(ValueError, match="Update data platforms do not match release assets"):
+        release.publish_release(argparse.Namespace(assets_dir=tmp_path, tag=manifest.tag))
+
+
 def test_publish_release_retries_timeout_and_resumes_verified_assets(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

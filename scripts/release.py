@@ -366,9 +366,11 @@ def publish_release(args: argparse.Namespace) -> None:
     with (args.assets_dir / UPDATE_DATA_NAME).open("rb") as stream:
         header = stream.read(manifest.update_data.index.size)
     try:
-        decode_index(header, manifest)
+        index = decode_index(header, manifest)
     except IncrementalError as exc:
         raise ValueError(f"Invalid update data index: {exc}") from None
+    if index.platforms.keys() != manifest.assets.keys():
+        raise ValueError("Update data platforms do not match release assets")
     prepare_draft_release(args.tag)
     for asset in assets:
         upload_release_asset(args.tag, asset)
