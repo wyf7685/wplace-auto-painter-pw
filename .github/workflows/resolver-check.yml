@@ -15,6 +15,7 @@ on:
       - package-lock.json
       - tsconfig.json
       - pyproject.toml
+      - .python-version
       - .github/workflows/resolver-check.yml
   schedule:
     - cron: "17 2 * * *"
@@ -40,7 +41,6 @@ jobs:
       - name: Setup uv
         uses: astral-sh/setup-uv@v7
         with:
-          python-version: "3.15"
           enable-cache: true
 
       - name: Setup node
