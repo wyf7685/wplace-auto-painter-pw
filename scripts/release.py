@@ -46,6 +46,7 @@ UPLOAD_ATTEMPTS = 3
 UPLOAD_TIMEOUT_SECONDS = 120
 UPLOAD_RETRY_DELAY_SECONDS = 10
 MAX_BASELINE_RELEASES = 10
+HISTORY_BUDGET_SECONDS = 300
 OPTIONAL_HISTORY_ERRORS = (
     UpdateError,
     IncrementalError,
@@ -86,9 +87,18 @@ class UpdateDeclaration(ReleaseCompatibility):
 
 def parse_declaration(source: str, *, current: bool = False) -> UpdateDeclaration | None:
     project = tomllib.loads(source)
-    update = project.get("tool", {}).get("wplace", {}).get("update")
+    tool = project.get("tool", {})
+    if not isinstance(tool, dict):
+        raise TypeError("Expected a [tool] table")
+    wplace = tool.get("wplace", {})
+    if not isinstance(wplace, dict):
+        raise TypeError("Expected a [tool.wplace] table")
+    update = wplace.get("update")
     if update is None:
         return None
+    metadata = project.get("project", {})
+    if not isinstance(metadata, dict):
+        raise TypeError("Expected a [project] table")
     if not isinstance(update, dict):
         raise TypeError("Expected a [tool.wplace.update] table")
     # Historical tags may contain fields that are no longer part of the current contract.
@@ -98,7 +108,7 @@ def parse_declaration(source: str, *, current: bool = False) -> UpdateDeclaratio
             raise ValueError(f"Unknown [tool.wplace.update] fields: {', '.join(sorted(unknown))}")
     declaration = UpdateDeclaration.model_validate(
         {
-            "version": project.get("project", {}).get("version"),
+            "version": metadata.get("version"),
             "min_upgrade_version": update.get("min_upgrade_version"),
             "required_updater_protocol": update.get("required_updater_protocol"),
         }
@@ -173,7 +183,7 @@ def run_gh(
         check=check,
         capture_output=capture_output,
         text=True,
-        timeout=timeout,
+        timeout=update_history.limit_timeout(timeout) if timeout is not None else None,
     )
 
 
@@ -344,7 +354,8 @@ def verify_release_assets(tag: str, assets: list[ReleaseAsset]) -> None:
 
 
 def publish_release(args: argparse.Namespace) -> None:
-    version = read_project_version()
+    declaration = read_declaration()
+    version = declaration.version
     if args.tag != f"v{version}":
         raise ValueError(f"Tag {args.tag!r} does not match project version {version!r}")
 
@@ -371,6 +382,16 @@ def publish_release(args: argparse.Namespace) -> None:
         raise ValueError(f"Invalid update data index: {exc}") from None
     if index.platforms.keys() != manifest.assets.keys():
         raise ValueError("Update data platforms do not match release assets")
+    if manifest.commit != tag_commit(args.tag):
+        raise ValueError("Release commit does not match tag")
+    if (
+        manifest.min_upgrade_version != declaration.min_upgrade_version
+        or manifest.updater_protocol != declaration.required_updater_protocol
+    ):
+        raise ValueError("Manifest does not match update declaration")
+    oldest = manifest.compatible_releases[-1] if manifest.compatible_releases else manifest
+    if Version(oldest.min_upgrade_version) > BASELINE:
+        raise ValueError(f"Broken upgrade chain: missing coverage from {BASELINE}")
     prepare_draft_release(args.tag)
     for asset in assets:
         upload_release_asset(args.tag, asset)
@@ -388,7 +409,7 @@ def run_git(*arguments: str) -> str:
         check=True,
         capture_output=True,
         encoding="utf-8",
-        timeout=30,
+        timeout=update_history.limit_timeout(30),
     ).stdout.strip()
 
 
@@ -488,6 +509,11 @@ def fetch_update_data_index(tag: str, manifest: UpdateManifest) -> UpdateDataInd
 
 
 def collect_update_data_baselines(current: UpdateDeclaration) -> list[UpdateDataBaseline]:
+    with update_history.deadline.set(time.monotonic() + HISTORY_BUDGET_SECONDS):
+        return _collect_baselines(current)
+
+
+def _collect_baselines(current: UpdateDeclaration) -> list[UpdateDataBaseline]:
     try:
         tags = run_git("tag", "--merged", f"refs/tags/v{current.version}", "--list", "v*")
     except OPTIONAL_HISTORY_ERRORS as exc:
@@ -511,6 +537,8 @@ def collect_update_data_baselines(current: UpdateDeclaration) -> list[UpdateData
             continue
         if version < minimum:
             break
+        if update_history.expired():
+            break
         tag = f"v{version}"
         try:
             source = run_git("show", f"refs/tags/{tag}:pyproject.toml")
@@ -532,6 +560,9 @@ def collect_update_data_baselines(current: UpdateDeclaration) -> list[UpdateData
 
     baselines: list[UpdateDataBaseline] = []
     for tag, candidate in candidates:
+        if update_history.expired():
+            print("Optional release history budget exhausted", file=sys.stderr)
+            break
         try:
             published = read_eligible_release(tag, candidate)
         except OPTIONAL_HISTORY_ERRORS as exc:

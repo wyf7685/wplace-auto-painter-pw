@@ -112,6 +112,27 @@ def remote_asset(asset: release.ReleaseAsset) -> dict[str, object]:
     }
 
 
+@pytest.mark.parametrize("case", ["commit", "updater_protocol", "min_upgrade_version", "chain"])
+def test_publish_rechecks_release_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    declaration = release.UpdateDeclaration(version="0.4.0", min_upgrade_version="0.3.0", required_updater_protocol=2)
+    monkeypatch.setattr(release, "read_declaration", lambda: declaration)
+    monkeypatch.setattr(release, "tag_commit", lambda _: "b" * 40 if case == "commit" else "a" * 40)
+    monkeypatch.setattr(release, "prepare_draft_release", lambda _: pytest.fail("Unexpected remote modification"))
+    make_release_assets(tmp_path)
+    path = tmp_path / "update-manifest.json"
+    data = json.loads(path.read_bytes())
+    if case != "chain":
+        data["compatible_releases"] = [{"version": "0.3.4", "min_upgrade_version": "0.2.0"}]
+    if case == "updater_protocol":
+        data[case] = 1
+    if case == "min_upgrade_version":
+        data[case] = "0.3.1"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    expected = {"commit": "commit does not match tag", "chain": "Broken upgrade chain"}
+    with pytest.raises(ValueError, match=expected.get(case, "does not match update declaration")):
+        release.publish_release(argparse.Namespace(assets_dir=tmp_path, tag=data["tag"]))
+
+
 def test_publish_rejects_changed_container_before_creating_draft(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -192,6 +213,7 @@ def test_publish_release_retries_timeout_and_resumes_verified_assets(
         remote_assets[asset.path.name] = remote_asset(asset)
 
     monkeypatch.setattr(release, "run_gh", fake_run_gh)
+    monkeypatch.setattr(release, "tag_commit", lambda _: "a" * 40)
     monkeypatch.setattr(release, "upload_release_asset_data", fake_upload)
     monkeypatch.setattr(release.time, "sleep", lambda _seconds: None)
 
@@ -228,6 +250,7 @@ def test_publish_release_does_not_publish_after_upload_retries_fail(
         raise subprocess.TimeoutExpired(["curl"], release.UPLOAD_TIMEOUT_SECONDS)
 
     monkeypatch.setattr(release, "run_gh", fake_run_gh)
+    monkeypatch.setattr(release, "tag_commit", lambda _: "a" * 40)
     monkeypatch.setattr(release, "upload_release_asset_data", fake_upload)
     monkeypatch.setattr(release.time, "sleep", lambda _seconds: None)
 

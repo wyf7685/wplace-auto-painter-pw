@@ -6,6 +6,7 @@ import json
 import stat
 import subprocess
 import tarfile
+import threading
 import zipfile
 from collections.abc import Mapping
 from pathlib import Path
@@ -606,6 +607,29 @@ def test_build_manifest_generates_index_only_first_release_cross_platform(
     assert published["value"] is True
 
 
+@pytest.mark.parametrize("source", ["tool = false", "[tool]\nwplace = false", "project = false\n[tool.wplace.update]"])
+def test_invalid_history_tables_do_not_block_older_releases(monkeypatch: pytest.MonkeyPatch, source: str) -> None:
+    current = release.UpdateDeclaration(version="0.3.5", min_upgrade_version="0.2.0", required_updater_protocol=1)
+    seen: list[str] = []
+
+    def git(*args: str) -> str:
+        if args[0] == "tag":
+            return "v0.3.4\nv0.3.3"
+        if "v0.3.4" in args[1]:
+            return source
+        return (
+            '[project]\nversion="0.3.3"\n[tool.wplace.update]\nmin_upgrade_version="0.2.0"\nrequired_updater_protocol=1'
+        )
+
+    def read(tag: str, _: release.UpdateDeclaration) -> None:
+        seen.append(tag)
+
+    monkeypatch.setattr(release, "run_git", git)
+    monkeypatch.setattr(release, "read_eligible_release", read)
+    assert release.collect_update_data_baselines(current) == []
+    assert seen == ["v0.3.3"]
+
+
 def test_baseline_scanner_marks_only_previous_actual_release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     del tmp_path
     current = release.UpdateDeclaration(version="0.3.5", min_upgrade_version="0.2.0", required_updater_protocol=1)
@@ -885,6 +909,52 @@ def test_baseline_scanner_limits_to_recent_ten_eligible_releases(
     baselines = release.collect_update_data_baselines(current)
     assert [baseline.index.version for baseline in baselines] == versions[:10]
     assert [baseline.previous for baseline in baselines] == [True, *([False] * 9)]
+
+    now = 0.0
+    seen: list[str] = []
+
+    def slow_read(tag: str, candidate: release.UpdateDeclaration) -> tuple[dict[str, object], UpdateManifest]:
+        nonlocal now
+        seen.append(tag)
+        if len(seen) == 1:
+            now += release.HISTORY_BUDGET_SECONDS - 2
+            return fake_read(tag, candidate)
+        assert update_history.limit_timeout(30) == 2
+        now += 2
+        raise subprocess.TimeoutExpired("gh", 2)
+
+    monkeypatch.setattr(release.time, "monotonic", lambda: now)
+    monkeypatch.setattr(release, "read_eligible_release", slow_read)
+    retained = release.collect_update_data_baselines(current)
+    assert seen == ["v0.3.18", "v0.3.17"]
+    assert [baseline.index.version for baseline in retained] == ["0.3.18"]
+    assert update_history.limit_timeout(30) == 30
+
+
+def test_range_wait_ends_at_history_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = UpdateDataSpec(
+        name=UPDATE_DATA_NAME, format=1, size=8, sha256="a" * 64, index=DigestSpec(size=4, sha256="b" * 64)
+    )
+    unblock = threading.Event()
+    finished = threading.Event()
+    timeouts: list[float] = []
+
+    def stalled(*_args: object, timeout: float) -> bytes:
+        timeouts.append(timeout)
+        unblock.wait(2)
+        finished.set()
+        return b"data"
+
+    ticks = iter([9.0, 10.0])
+    monkeypatch.setattr(update_history.time, "monotonic", lambda: next(ticks, 10.0))
+    monkeypatch.setattr(update_history, "fetch_index_range", stalled)
+    try:
+        with update_history.deadline.set(10.0), pytest.raises(TimeoutError):
+            update_history._read_index("https://github.com/owner/repo", spec)
+    finally:
+        unblock.set()
+    assert finished.wait(2)
+    assert timeouts == [1.0]
 
 
 def test_fetch_index_range_validates_content_range(monkeypatch: pytest.MonkeyPatch) -> None:

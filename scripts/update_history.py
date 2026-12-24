@@ -2,12 +2,16 @@
 
 import json
 import re
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from contextvars import ContextVar
 from http.client import HTTPException
 from typing import Any
 from urllib.parse import quote
+lazy import queue
+lazy import threading
 
 from app.const import APP_NAME, REPOSITORY_NAME, REPOSITORY_OWNER
 from app.update.container import UpdateDataIndex, decode_index
@@ -16,6 +20,22 @@ from app.update.model import UpdateDataSpec, UpdateManifest
 from app.update.release import validate_url
 
 RANGE_TIMEOUT_SECONDS = 60
+deadline: ContextVar[float | None] = ContextVar("history_deadline", default=None)
+
+
+def expired() -> bool:
+    end = deadline.get()
+    return end is not None and time.monotonic() >= end
+
+
+def limit_timeout(seconds: int) -> float:
+    end = deadline.get()
+    if end is None:
+        return seconds
+    remaining = end - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("Optional release history budget exhausted")
+    return min(seconds, remaining)
 
 
 class _TrustedRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -38,7 +58,7 @@ def fetch_index_range(
     length: int,
     total: int,
     *,
-    timeout: int = RANGE_TIMEOUT_SECONDS,
+    timeout: float = RANGE_TIMEOUT_SECONDS,
 ) -> bytes:
     """Fetch and validate one HTTP byte range from a trusted release asset URL."""
     if offset < 0 or length <= 0 or total < offset + length:
@@ -122,5 +142,29 @@ def fetch_update_data_index(
     if spec is None or not spec.supported:
         raise ValueError(f"Release has no supported update data: {tag}")
     url = update_data_download_url(tag, spec, run_gh)
-    raw = fetch_index_range(url, 0, spec.index.size, spec.size)
-    return decode_index(raw, manifest)
+    return decode_index(_read_index(url, spec), manifest)
+
+
+def _read_index(url: str, spec: UpdateDataSpec) -> bytes:
+    end = deadline.get()
+    if end is None:
+        return fetch_index_range(url, 0, spec.index.size, spec.size)
+
+    # urllib bounds individual socket operations, not a slow trickle or a redirect chain.
+    timeout = limit_timeout(RANGE_TIMEOUT_SECONDS)
+    result: queue.SimpleQueue[bytes | Exception] = queue.SimpleQueue()
+
+    def read() -> None:
+        try:
+            result.put(fetch_index_range(url, 0, spec.index.size, spec.size, timeout=timeout))
+        except Exception as exc:
+            result.put(exc)
+
+    threading.Thread(target=read, daemon=True).start()
+    try:
+        value = result.get(timeout=max(0, end - time.monotonic()))
+    except queue.Empty:
+        raise TimeoutError("Optional release history budget exhausted") from None
+    if isinstance(value, Exception):
+        raise value
+    return value
