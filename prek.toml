@@ -6,7 +6,7 @@ id = "check-update-declaration"
 name = "Check update declaration"
 entry = "uv run poe check-update-declaration"
 language = "system"
-files = '^(pyproject\.toml|scripts/release\.py|app/(version|update/model)\.py)$'
+files = '^(pyproject\.toml|scripts/release/(__main__|declaration)\.py|app/(version|update/model)\.py)$'
 pass_filenames = false
 
 [[repos.hooks]]

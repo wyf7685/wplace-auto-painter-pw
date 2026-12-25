@@ -1,41 +1,73 @@
-"""Trusted GitHub release history transport for incremental update data."""
+"""GitHub release commands and trusted range transport for release tooling."""
 
 import json
 import re
-import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
-from contextvars import ContextVar
 from http.client import HTTPException
 from typing import Any
 from urllib.parse import quote
-lazy import queue
-lazy import threading
+lazy import shutil
+lazy import subprocess
 
 from app.const import APP_NAME, REPOSITORY_NAME, REPOSITORY_OWNER
-from app.update.container import UpdateDataIndex, decode_index
 from app.update.errors import UpdateError
-from app.update.model import UpdateDataSpec, UpdateManifest
+from app.update.model import UpdateDataSpec
 from app.update.release import validate_url
 
+QUERY_TIMEOUT_SECONDS = 30
 RANGE_TIMEOUT_SECONDS = 60
-deadline: ContextVar[float | None] = ContextVar("history_deadline", default=None)
 
 
-def expired() -> bool:
-    end = deadline.get()
-    return end is not None and time.monotonic() >= end
+def run_gh(
+    *arguments: str,
+    check: bool = True,
+    capture_output: bool = False,
+    timeout: float | None = None,
+) -> subprocess.CompletedProcess[str]:
+    executable = shutil.which("gh")
+    if executable is None:
+        raise RuntimeError("GitHub CLI is unavailable")
+    return subprocess.run(  # noqa: S603
+        [executable, *arguments],
+        check=check,
+        capture_output=capture_output,
+        text=True,
+        timeout=timeout,
+    )
 
 
-def limit_timeout(seconds: int) -> float:
-    end = deadline.get()
-    if end is None:
-        return seconds
-    remaining = end - time.monotonic()
-    if remaining <= 0:
-        raise TimeoutError("Optional release history budget exhausted")
-    return min(seconds, remaining)
+def read_release(tag: str, *, timeout: float = QUERY_TIMEOUT_SECONDS) -> dict[str, object] | None:
+    process = run_gh(
+        "release",
+        "view",
+        tag,
+        "--json",
+        "tagName,isDraft,isPrerelease,assets,uploadUrl",
+        check=False,
+        capture_output=True,
+        timeout=timeout,
+    )
+    if process.returncode != 0:
+        message = (process.stderr or "").strip()
+        if "release not found" in message.lower():
+            return None
+        raise RuntimeError(f"Unable to inspect release {tag}: {message or 'unknown GitHub CLI error'}")
+
+    release = json.loads(process.stdout)
+    if not isinstance(release, dict):
+        raise TypeError("GitHub release metadata must be an object")
+    return release
+
+
+def get_remote_release_asset(name: str, release: dict[str, object]) -> dict[str, object] | None:
+    remote_assets = release.get("assets")
+    if not isinstance(remote_assets, list):
+        raise TypeError("GitHub release assets must be a list")
+    return next(
+        (remote for remote in remote_assets if isinstance(remote, dict) and remote.get("name") == name),
+        None,
+    )
 
 
 class _TrustedRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -99,9 +131,9 @@ def fetch_index_range(
     return data
 
 
-def _read_release_rest(tag: str, run_gh: Callable[..., Any]) -> dict[str, object]:
+def _read_release_rest(tag: str, *, timeout: float = QUERY_TIMEOUT_SECONDS) -> dict[str, object]:
     endpoint = f"repos/{REPOSITORY_OWNER}/{REPOSITORY_NAME}/releases/tags/{quote(tag, safe='')}"
-    process = run_gh("api", endpoint, check=False, capture_output=True, timeout=30)
+    process = run_gh("api", endpoint, check=False, capture_output=True, timeout=timeout)
     if process.returncode != 0:
         message = (process.stderr or "").strip()
         raise RuntimeError(f"Unable to inspect release {tag}: {message or 'unknown GitHub CLI error'}")
@@ -111,8 +143,13 @@ def _read_release_rest(tag: str, run_gh: Callable[..., Any]) -> dict[str, object
     return release
 
 
-def update_data_download_url(tag: str, spec: UpdateDataSpec, run_gh: Callable[..., Any]) -> str:
-    release = _read_release_rest(tag, run_gh)
+def update_data_download_url(
+    tag: str,
+    spec: UpdateDataSpec,
+    *,
+    timeout: float = QUERY_TIMEOUT_SECONDS,
+) -> str:
+    release = _read_release_rest(tag, timeout=timeout)
     if release.get("tag_name") != tag or release.get("draft") is not False or release.get("prerelease") is not False:
         raise RuntimeError(f"Release metadata is not stable: {tag}")
     assets = release.get("assets")
@@ -131,40 +168,3 @@ def update_data_download_url(tag: str, spec: UpdateDataSpec, run_gh: Callable[..
     if not isinstance(url, str) or not url:
         raise RuntimeError(f"Update data asset URL is unavailable: {spec.name}")
     return validate_url(url)
-
-
-def fetch_update_data_index(
-    tag: str,
-    manifest: UpdateManifest,
-    run_gh: Callable[..., Any],
-) -> UpdateDataIndex:
-    spec = manifest.update_data
-    if spec is None or not spec.supported:
-        raise ValueError(f"Release has no supported update data: {tag}")
-    url = update_data_download_url(tag, spec, run_gh)
-    return decode_index(_read_index(url, spec), manifest)
-
-
-def _read_index(url: str, spec: UpdateDataSpec) -> bytes:
-    end = deadline.get()
-    if end is None:
-        return fetch_index_range(url, 0, spec.index.size, spec.size)
-
-    # urllib bounds individual socket operations, not a slow trickle or a redirect chain.
-    timeout = limit_timeout(RANGE_TIMEOUT_SECONDS)
-    result: queue.SimpleQueue[bytes | Exception] = queue.SimpleQueue()
-
-    def read() -> None:
-        try:
-            result.put(fetch_index_range(url, 0, spec.index.size, spec.size, timeout=timeout))
-        except Exception as exc:
-            result.put(exc)
-
-    threading.Thread(target=read, daemon=True).start()
-    try:
-        value = result.get(timeout=max(0, end - time.monotonic()))
-    except queue.Empty:
-        raise TimeoutError("Optional release history budget exhausted") from None
-    if isinstance(value, Exception):
-        raise value
-    return value
