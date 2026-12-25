@@ -1,0 +1,46 @@
+from datetime import UTC, datetime, timedelta
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.schemas import to_camel_case
+
+START = datetime(2026, 12, 24, 15, tzinfo=UTC)
+END = START + timedelta(days=7)
+
+
+class Player(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True, alias_generator=to_camel_case)
+
+    energy: int
+    gold: int
+    bar: int
+    clicks: int
+    packs: int
+    copies: int
+    placed: set[str]
+    stock: dict[str, int]
+    upgrades: list[str]
+    fever_energy: int = Field(default=0)
+    fever_until: int | None = Field(default=None)
+
+    def spare(self, sticker: str) -> int:
+        return self.stock.get(sticker, 0) - int(sticker not in self.placed)
+
+    def target(self, minimum: int) -> int:
+        return min(minimum, 100 + 15 * self.upgrades.count("cell"))
+
+    def wait_seconds(self, minimum: int) -> float:
+        interval = 50 if "recharge" in self.upgrades else 60
+        interval *= 0.9 ** min(self.copies, 5)
+        return max(1, self.target(minimum) - self.energy) * interval
+
+
+class AlbumResponse(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    now: int
+    me: Player | None
+
+    @property
+    def fever(self) -> bool:
+        return bool(self.me and self.me.fever_energy and (not self.me.fever_until or self.me.fever_until > self.now))

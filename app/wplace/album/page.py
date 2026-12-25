@@ -1,0 +1,245 @@
+from typing import TYPE_CHECKING
+lazy import asyncio
+
+import anyio
+lazy from playwright.async_api import Response
+
+from app.log import logger
+
+from .config import AlbumConfig
+from .model import AlbumResponse, Player
+
+if TYPE_CHECKING:
+    from playwright.async_api import Locator, Page
+
+logger = logger.opt(colors=True)
+# Focusing a second account interrupts the first window's native pointer repeat.
+_HOUSE_LOCK = anyio.Lock()
+
+BACKEND = "https://backend.wplace.live"
+ALBUM = f"{BACKEND}/album"
+
+
+def _received(before: Player, after: Player) -> str:
+    items = []
+    for sticker, count in after.stock.items():
+        previous = before.stock.get(sticker, 0)
+        if count <= previous:
+            continue
+        name = sticker if sticker.isascii() and sticker.isalpha() and len(sticker) <= 32 else "unknown"
+        fresh = " (new)" if not previous and sticker not in before.placed else ""
+        items.append(f"{name} x{count - previous}{fresh}")
+    return ", ".join(items) or "no inventory gain"
+
+
+async def _read(response: Response) -> AlbumResponse:
+    if response.status != 200:
+        path = response.url.partition("?")[0].removeprefix(ALBUM)
+        raise RuntimeError(f"Album {path} failed: HTTP {response.status}")
+    return AlbumResponse.model_validate_json(await response.body())
+
+
+def _log_batch(player: Player, updated: Player | None) -> None:
+    if updated is None or updated.clicks <= player.clicks:
+        raise RuntimeError("House hold made no progress")
+    logger.debug(
+        "House batch: <g>+{} taps</>, energy <y>{}</> -> <y>{}</>, gold <g>{:+d}</>, "
+        "pack progress <c>{}</> -> <c>{}</>",
+        updated.clicks - player.clicks,
+        player.energy,
+        updated.energy,
+        updated.gold - player.gold,
+        player.bar,
+        updated.bar,
+    )
+    if updated.packs > player.packs:
+        logger.info("Packs earned: <g>+{}</> (available=<y>{}</>)", updated.packs - player.packs, updated.packs)
+
+
+class AlbumPage:
+    def __init__(self, page: Page) -> None:
+        self.page = page
+        self.house = page.locator(".cell.mine .building")
+        self.dialog = page.locator("#christmas-album #dialog[open]")
+
+    async def open(self) -> AlbumResponse:
+        self.page.set_default_timeout(15_000)
+        # A saved map position inside the village can load the album before the menu click.
+        async with self.page.expect_response(f"{ALBUM}/me", timeout=90_000) as album:
+            async with self.page.expect_response(f"{BACKEND}/me", timeout=60_000) as login:
+                await self.page.goto("https://wplace.live/", wait_until="domcontentloaded", timeout=60_000)
+            response = await login.value
+            if response.status != 200:
+                raise RuntimeError(f"Login failed: HTTP {response.status}")
+            await response.body()
+            await self.page.locator('button[aria-label="Christmas Album"]').click()
+        state = await _read(await album.value)
+        if state.me is not None:
+            await self.house.wait_for()
+        return state
+
+    async def _click(self, button: Locator, path: str) -> AlbumResponse:
+        async with self.page.expect_response(
+            lambda r: r.url == f"{ALBUM}/{path}" and r.request.method == "POST",
+        ) as pending:
+            await button.click()
+        state = await _read(await pending.value)
+        if state.me is None:
+            raise RuntimeError("Album membership lost")
+        return state
+
+    async def _hold(self, player: Player) -> AlbumResponse:
+        # The site batches taps for two seconds. Releasing the pointer does not flush the batch.
+        batches: asyncio.Queue[Response] = asyncio.Queue()
+
+        def capture(response: Response) -> None:
+            if response.url == f"{ALBUM}/clicks" and response.request.method == "POST":
+                batches.put_nowait(response)
+
+        async with _HOUSE_LOCK:
+            await self.page.bring_to_front()
+            await self.house.hover()
+            empty = self.page.locator("#map:not(.hot) .mine #energy.empty")
+            self.page.on("response", capture)
+            pressed = True
+            try:
+                await self.page.mouse.down()
+                while True:
+                    with anyio.fail_after(15):
+                        while pressed and batches.empty():
+                            if await empty.is_visible():
+                                with anyio.CancelScope(shield=True):
+                                    await self.page.mouse.up()
+                                pressed = False
+                                break
+                            if not await self.page.evaluate("document.hasFocus()"):
+                                raise RuntimeError("House hold interrupted: window lost focus")
+                            await anyio.sleep(0.2)
+                        state = await _read(await batches.get())
+                    _log_batch(player, state.me)
+                    assert state.me is not None
+                    if not state.me.energy and not state.fever:
+                        return state
+                    player = state.me
+            finally:
+                self.page.remove_listener("response", capture)
+                if pressed:
+                    with anyio.CancelScope(shield=True):
+                        await self.page.mouse.up()
+
+    async def _close(self) -> None:
+        await self.dialog.locator("#close").click()
+        await self.dialog.wait_for(state="hidden")
+
+    async def _pack(self, player: Player) -> AlbumResponse:
+        state = await self._click(self.page.locator("#nav #open-packs"), "packs/open")
+        if state.me is None or state.me.packs >= player.packs:
+            raise RuntimeError("Pack count did not decrease")
+        logger.info(
+            "Opened pack: <g>{}</>; <y>{}</> remaining<lm>{}</>",
+            _received(player, state.me),
+            state.me.packs,
+            "; Fever active" if state.fever else "",
+        )
+        await self.page.locator('#dialog[open][data-view="packs"]').wait_for()
+        await self.dialog.locator(".opening").wait_for(state="hidden")
+        await self._close()
+        return state
+
+    async def _sticker(self, player: Player, *, trade: bool) -> AlbumResponse | None:
+        # Reopening selects a page with a ready sticker, including after a trade.
+        await self.page.locator('#nav button[data-view="albums"]').click()
+        await self.page.locator('#dialog[open][data-view="albums"]').wait_for()
+        if trade:
+            await self.dialog.locator('button[data-action="trade"]').click()
+            await self.page.locator('#dialog[open][data-view="trade"]').wait_for()
+            button = self.dialog.locator('button[data-action^="exchange:"]:enabled')
+            if not await button.count():
+                logger.debug("No eligible exchange offered for the remaining duplicates")
+                await self._close()
+                return None
+        else:
+            button = self.dialog.locator('button.slot.ready[data-action^="paste:"]:enabled').first
+        action = await button.get_attribute("data-action")
+        sticker = (action or "").partition(":")[2]
+        if not sticker.isalpha() or not player.stock.get(sticker):
+            raise RuntimeError("Selected sticker is not in inventory")
+        if (trade and player.spare(sticker) < 2) or (not trade and sticker in player.placed):
+            raise RuntimeError("Album selection disagrees with inventory")
+        selected = self.dialog.locator(f'button[data-action="{action}"]:enabled')
+        state = await self._click(selected, "stickers/trade" if trade else "stickers/place")
+        updated = state.me
+        assert updated is not None
+        if trade:
+            if updated.stock.get(sticker, 0) >= player.stock[sticker]:
+                raise RuntimeError("Trade did not consume stickers")
+            logger.info("Traded <c>{} x2</> for <g>{}</>", sticker, _received(player, updated))
+        elif updated.copies > player.copies:
+            logger.success("Placed <c>{}</> and completed album <g>#{}</>", sticker, updated.copies)
+        elif sticker not in updated.placed:
+            raise RuntimeError("Sticker not placed")
+        else:
+            logger.info("Placed <c>{}</>: <g>{}/50</> stickers", sticker, len(updated.placed))
+        await self._close()
+        return state
+
+    async def cycle(self, config: AlbumConfig) -> Player | None:
+        state = await self.open()
+        if (player := state.me) is None:
+            logger.info("Join <y>Christmas Album</> manually before running this account")
+            return None
+        initial = player
+        target = player.target(config.min_energy)
+        produce = player.energy >= target
+        holds = opened = pasted = trades = 0
+        logger.info(
+            "Album cycle: energy=<y>{}</> (threshold=<c>{}</>), gold=<y>{}</>, packs=<y>{}</>, "
+            "stickers=<g>{}/50</>, completed=<g>{}</>",
+            player.energy,
+            target,
+            player.gold,
+            player.packs,
+            len(player.placed),
+            player.copies,
+        )
+        while (player := state.me) is not None:
+            if (produce and player.energy) or state.fever:
+                logger.info("Holding house: energy=<y>{}</>, fever=<lm>{}</>", player.energy, state.fever)
+                state = await self._hold(player)
+                holds += 1
+            elif config.open_packs and player.packs:
+                state = await self._pack(player)
+                opened += 1
+            elif player.copies:
+                break
+            elif config.place_stickers and any(n and k not in player.placed for k, n in player.stock.items()):
+                placed = await self._sticker(player, trade=False)
+                assert placed is not None
+                state = placed
+                pasted += 1
+            elif config.trade_duplicates and any(player.spare(k) >= 2 for k in player.stock):
+                traded = await self._sticker(player, trade=True)
+                if traded is None:
+                    break
+                state = traded
+                trades += 1
+            else:
+                break
+        final = state.me
+        assert final is not None
+        logger.info(
+            "Cycle finished: holds=<c>{}</>, taps=<c>{}</>, opened=<c>{}</>, placed=<c>{}</>, trades=<c>{}</>; "
+            "energy=<y>{}</>, gold=<y>{}</> (<g>{:+d}</>), packs=<y>{}</>, stickers=<g>{}/50</>, completed=<g>{}</>",
+            holds,
+            final.clicks - initial.clicks,
+            opened,
+            pasted,
+            trades,
+            final.energy,
+            final.gold,
+            final.gold - initial.gold,
+            final.packs,
+            len(final.placed),
+            final.copies,
+        )
+        return final

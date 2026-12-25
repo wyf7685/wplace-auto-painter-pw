@@ -7,7 +7,7 @@ lazy from .user import (
     UserConfig,
     WplaceCredentials,
 )
-lazy from .wplace import WplaceUserInfo
+lazy from .wplace import WplaceUserInfo, to_camel_case
 
 __all__ = [
     "PurchaseChargeConfig",
@@ -18,4 +18,5 @@ __all__ = [
     "WplaceCredentials",
     "WplacePixelCoords",
     "WplaceUserInfo",
+    "to_camel_case",
 ]
