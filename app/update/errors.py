@@ -30,6 +30,28 @@ class UpdateErrorCode(StrEnum):
         return UpdateError(self, context)
 
 
+class IncrementalErrorCode(StrEnum):
+    DATA_UNAVAILABLE = "data_unavailable"
+    BASELINE_UNAVAILABLE = "baseline_unavailable"
+    RANGE_FAILED = "range_failed"
+    RANGE_UNSUPPORTED = "range_unsupported"
+    RANGE_INVALID = "range_invalid"
+    INDEX_INVALID = "index_invalid"
+    INDEX_CHECKSUM_MISMATCH = "index_checksum_mismatch"
+    INDEX_RELEASE_MISMATCH = "index_release_mismatch"
+    INDEX_LENGTH_MISMATCH = "index_length_mismatch"
+    SOURCE_MISSING = "source_missing"
+    SOURCE_CHANGED = "source_changed"
+    SOURCE_UNSAFE = "source_unsafe"
+    SOURCE_UNREADABLE = "source_unreadable"
+    FILE_CHECKSUM_MISMATCH = "file_checksum_mismatch"
+    SEGMENT_INVALID = "segment_invalid"
+    PACKAGE_MISMATCH = "package_mismatch"
+
+    def error(self) -> IncrementalError:
+        return IncrementalError(self)
+
+
 class UpdateError(Exception):
     """A terminal update failure with safe arguments for localization."""
 
@@ -43,9 +65,23 @@ class UpdateError(Exception):
         return _MESSAGES[self.code].format_map(self.context)
 
 
+class IncrementalError(Exception):
+    """Only the delta failed; the same release's full asset may still be valid."""
+
+    def __init__(self, code: IncrementalErrorCode) -> None:
+        super().__init__(code)
+        self.code = code
+
+    def __str__(self) -> str:
+        return _INCREMENTAL_MESSAGES[self.code]
+
+
 def _diagnostic(exc: BaseException) -> Exception:
     if isinstance(exc, UpdateError):
         return exc.code.error(**exc.context)
+    if isinstance(exc, IncrementalError):
+        return exc.code.error()
+
     # Arbitrary exception messages can contain paths, signed URLs or validation input.
     detail = type(exc).__name__
     if isinstance(exc, OSError):
@@ -88,31 +124,21 @@ _MESSAGES: dict[UpdateErrorCode, LiteralString] = {
     UpdateErrorCode.UNEXPECTED: "Unexpected update failure",
 }
 
-
-class IncrementalErrorCode(StrEnum):
-    INDEX_INVALID = "index_invalid"
-    INDEX_CHECKSUM_MISMATCH = "index_checksum_mismatch"
-    INDEX_RELEASE_MISMATCH = "index_release_mismatch"
-    INDEX_LENGTH_MISMATCH = "index_length_mismatch"
-
-    def error(self) -> IncrementalError:
-        return IncrementalError(self)
-
-
-class IncrementalError(Exception):
-    """An optional update index failed validation."""
-
-    def __init__(self, code: IncrementalErrorCode) -> None:
-        super().__init__(code)
-        self.code = code
-
-    def __str__(self) -> str:
-        return _INCREMENTAL_MESSAGES[self.code]
-
-
 _INCREMENTAL_MESSAGES: dict[IncrementalErrorCode, LiteralString] = {
+    IncrementalErrorCode.DATA_UNAVAILABLE: "No supported incremental data available",
+    IncrementalErrorCode.BASELINE_UNAVAILABLE: "No matching incremental baseline",
+    IncrementalErrorCode.RANGE_FAILED: "Update range request failed",
+    IncrementalErrorCode.RANGE_UNSUPPORTED: "Server does not support update ranges",
+    IncrementalErrorCode.RANGE_INVALID: "Invalid update range response",
     IncrementalErrorCode.INDEX_INVALID: "Invalid update index",
     IncrementalErrorCode.INDEX_CHECKSUM_MISMATCH: "Update index checksum mismatch",
     IncrementalErrorCode.INDEX_RELEASE_MISMATCH: "Update index does not match release",
     IncrementalErrorCode.INDEX_LENGTH_MISMATCH: "Update data length mismatch",
+    IncrementalErrorCode.SOURCE_MISSING: "Local update source is missing",
+    IncrementalErrorCode.SOURCE_CHANGED: "Local update source has changed",
+    IncrementalErrorCode.SOURCE_UNSAFE: "Unsafe local update source",
+    IncrementalErrorCode.SOURCE_UNREADABLE: "Cannot read local update source",
+    IncrementalErrorCode.FILE_CHECKSUM_MISMATCH: "Rebuilt file checksum mismatch",
+    IncrementalErrorCode.SEGMENT_INVALID: "Invalid update segment",
+    IncrementalErrorCode.PACKAGE_MISMATCH: "Rebuilt package does not match release",
 }

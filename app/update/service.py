@@ -12,18 +12,31 @@ lazy from packaging.version import Version
 
 lazy from app.config import migration_complete, write_document
 lazy from app.const import APP_NAME, INSTALL_DIR, IS_FROZEN, PACKAGE_MANIFEST_FILE, UPDATES_DIR, assets
+lazy from app.log import logger
 lazy from app.utils import subprocess_options
 lazy from app.version import UNKNOWN_VERSION, get_build_info
 
 lazy from .archive import extract_archive
 lazy from .cancellation import checkpoint
 lazy from .compatibility import validate_target
-lazy from .errors import UpdateErrorCode
+lazy from .container import decode_index
+lazy from .errors import IncrementalError, IncrementalErrorCode, UpdateError, UpdateErrorCode, safe_update_exception
 lazy from .helper import HelperBuildInfo
-lazy from .model import PackageManifest, PreparedUpdate, UpdateInfo, expected_executable_name
+lazy from .incremental import apply_plan, select_plan, validate_managed_entries
+lazy from .model import (
+    DownloadPhase,
+    PackageManifest,
+    PreparedUpdate,
+    UpdateDataSpec,
+    UpdateInfo,
+    current_platform_key,
+    expected_executable_name,
+)
 
-type ProgressCallback = Callable[[int, int], None]
-# Reserve space for directory entries, block rounding and the installation plan.
+type ProgressCallback = Callable[[DownloadPhase, int, int], None]
+type RangeFetcher = Callable[[str, int, int, int], Iterable[memoryview]]
+# Allow one allocation unit per file plus directory and plan metadata.
+FILE_ALLOCATION_SLACK = 4096
 STAGING_METADATA_RESERVE = 8 * 1024 * 1024
 
 
@@ -61,7 +74,7 @@ def _download_archive(
 ) -> None:
     digest = hashlib.sha256()
     downloaded = 0
-    progress(0, info.asset.size)
+    progress("full", 0, info.asset.size)
     partial_path = archive_path.with_suffix(f"{archive_path.suffix}.part")
     with partial_path.open("wb") as output:
         for chunk in chunks:
@@ -71,7 +84,7 @@ def _download_archive(
                 raise UpdateErrorCode.DOWNLOAD_SIZE_MISMATCH.error()
             output.write(chunk)
             digest.update(chunk)
-            progress(downloaded, info.asset.size)
+            progress("full", downloaded, info.asset.size)
             checkpoint()
         output.flush()
         os.fsync(output.fileno())
@@ -84,15 +97,75 @@ def _download_archive(
     partial_path.replace(archive_path)
 
 
+def _iter_range(
+    fetch_range: RangeFetcher,
+    url: str,
+    offset: int,
+    length: int,
+    total: int,
+    phase: DownloadPhase,
+    progress: ProgressCallback,
+) -> Generator[memoryview]:
+    checkpoint()
+    if not length:
+        return
+    progress(phase, 0, length)
+    received = 0
+    try:
+        iterator = iter(fetch_range(url, offset, length, total))
+    except (OSError, UpdateError) as exc:
+        raise IncrementalErrorCode.RANGE_FAILED.error() from exc
+    try:
+        while True:
+            checkpoint()
+            try:
+                chunk = next(iterator)
+            except StopIteration:
+                break
+            except (OSError, UpdateError) as exc:
+                raise IncrementalErrorCode.RANGE_FAILED.error() from exc
+            if not chunk:
+                continue
+            received += len(chunk)
+            if received > length:
+                raise IncrementalErrorCode.RANGE_INVALID.error()
+            progress(phase, received, length)
+            checkpoint()
+            yield chunk
+        if received != length:
+            raise IncrementalErrorCode.RANGE_INVALID.error()
+    finally:
+        if isinstance(iterator, Generator):
+            iterator.close()
+
+
+def _report_fallback(error: IncrementalError, target: str) -> None:
+    log = logger.bind(code=error.code.value, target=target, fallback="full")
+    message = "Incremental update unavailable; code={}, target={}, fallback=full"
+    if error.code in {IncrementalErrorCode.BASELINE_UNAVAILABLE, IncrementalErrorCode.DATA_UNAVAILABLE}:
+        log.debug(message, error.code, target)
+    elif error.code in {
+        IncrementalErrorCode.RANGE_UNSUPPORTED,
+        IncrementalErrorCode.SOURCE_CHANGED,
+        IncrementalErrorCode.SOURCE_MISSING,
+    }:
+        log.info(message, error.code, target)
+    else:
+        log.opt(exception=safe_update_exception(error)).warning(message, error.code, target)
+
+
 class UpdateService:
     def prepare(
         self,
         info: UpdateInfo,
         chunks: Iterable[memoryview],
         progress: ProgressCallback,
+        *,
+        fetch_range: RangeFetcher | None = None,
     ) -> PreparedUpdate:
         if not IS_FROZEN:
             raise UpdateErrorCode.LOCAL_BUILD_UNAVAILABLE.error()
+
         checkpoint()
         try:
             helper_size = assets.update_helper.stat().st_size
@@ -101,25 +174,106 @@ class UpdateService:
         except OSError as exc:
             raise UpdateErrorCode.HELPER_INVALID.error() from exc
 
+        data = info.manifest.update_data
         try:
-            # Budget the archive plus four times its size for the extracted application.
-            _check_space(info.asset.size * 5 + helper_size + STAGING_METADATA_RESERVE)
-            with _staging_root(info.manifest.version) as root:
-                archive = root / info.asset.name
-                _download_archive(info, chunks, progress, archive)
-                staging = root / "staging"
-                extract_archive(archive, staging, info.asset.size)
-                payload = staging / APP_NAME
-                package = load_package_manifest(payload / "package-manifest.json")
-                self._validate_package(info, payload, package)
-                return PreparedUpdate(info, archive, payload, package)
+            if info.update_data_url is not None and fetch_range is not None and data is not None and data.supported:
+                try:
+                    return self._prepare_incremental(
+                        info, data, info.update_data_url, progress, fetch_range, helper_size
+                    )
+                except IncrementalError as exc:
+                    checkpoint()
+                    _report_fallback(exc, info.manifest.version)
+            else:
+                logger.debug(
+                    "Using full update; code={code}, target={target}",
+                    code=IncrementalErrorCode.DATA_UNAVAILABLE.value,
+                    target=info.manifest.version,
+                )
+            return self._prepare_full(info, chunks, progress, helper_size)
         except OSError as exc:
             raise UpdateErrorCode.STAGING_FAILED.error() from exc
 
+    def _prepare_incremental(
+        self,
+        info: UpdateInfo,
+        data: UpdateDataSpec,
+        url: str,
+        progress: ProgressCallback,
+        fetch_range: RangeFetcher,
+        helper_size: int,
+    ) -> PreparedUpdate:
+        local = get_build_info()
+        if (
+            local is None
+            or local.version == UNKNOWN_VERSION
+            or not local.commit
+            or len(local.commit) != 40
+            or any(char not in "0123456789abcdef" for char in local.commit)
+        ):
+            raise IncrementalErrorCode.BASELINE_UNAVAILABLE.error()
+        try:
+            platform_key = current_platform_key()
+        except UpdateError as exc:
+            raise IncrementalErrorCode.DATA_UNAVAILABLE.error() from exc
+
+        index_buffer = bytearray()
+        for chunk in _iter_range(fetch_range, url, 0, data.index.size, data.size, "index", progress):
+            index_buffer.extend(chunk)
+        index = decode_index(bytes(index_buffer), info.manifest)
+        plan = select_plan(index, platform_key, local.version, local.commit)
+        overhead = (
+            len(plan.platform.files) + len(plan.platform.empty_dirs)
+        ) * FILE_ALLOCATION_SLACK + STAGING_METADATA_RESERVE
+        _check_space(plan.target_size + helper_size + overhead)
+
+        with _staging_root(info.manifest.version) as update_root:
+            payload_dir = update_root / "staging" / APP_NAME
+            payload_dir.mkdir()
+            stream = _iter_range(
+                fetch_range,
+                url,
+                data.index.size + plan.payload_offset,
+                plan.payload_size,
+                data.size,
+                "payload",
+                progress,
+            )
+            with contextlib.closing(stream):
+                apply_plan(plan, local_root=INSTALL_DIR, payload_dir=payload_dir, payload=stream)
+            try:
+                package_manifest = load_package_manifest(payload_dir / "package-manifest.json")
+                validate_managed_entries(plan.platform, package_manifest)
+                self._validate_package(info, payload_dir, package_manifest)
+            except UpdateError as exc:
+                raise IncrementalErrorCode.PACKAGE_MISMATCH.error() from exc
+            return PreparedUpdate(info, None, payload_dir, package_manifest)
+
+    def _prepare_full(
+        self,
+        info: UpdateInfo,
+        chunks: Iterable[memoryview],
+        progress: ProgressCallback,
+        helper_size: int,
+    ) -> PreparedUpdate:
+        # Budget the archive plus four times its size for the extracted application.
+        _check_space(info.asset.size * 5 + helper_size + STAGING_METADATA_RESERVE)
+        with _staging_root(info.manifest.version) as root:
+            archive = root / info.asset.name
+            _download_archive(info, chunks, progress, archive)
+            staging = root / "staging"
+            extract_archive(archive, staging, info.asset.size)
+            payload = staging / APP_NAME
+            package = load_package_manifest(payload / "package-manifest.json")
+            self._validate_package(info, payload, package)
+            return PreparedUpdate(info, archive, payload, package)
+
     @staticmethod
     def discard(prepared: PreparedUpdate) -> None:
-        root = prepared.archive_path.parent
+        root = prepared.payload_dir.parent.parent
         if root.parent != UPDATES_DIR or prepared.payload_dir != root / "staging" / APP_NAME:
+            return
+        if prepared.archive_path is not None and prepared.archive_path.parent != root:
             return
         if (root / "backup").exists() or (root / "update-plan.json").exists():
             return

@@ -2,8 +2,10 @@ from dataclasses import dataclass
 from typing import Literal, LiteralString
 
 lazy from app.i18n import LocalizedText
+lazy from app.update import DownloadPhase
 
 type UpdateErrorDetail = str | LocalizedText
+
 
 type UpdateState = Literal[
     "idle",
@@ -50,6 +52,7 @@ class DownloadProgress:
     downloaded: int
     total: int
     bytes_per_second: float | None = None
+    phase: DownloadPhase | None = None
 
     @property
     def verifying(self) -> bool:

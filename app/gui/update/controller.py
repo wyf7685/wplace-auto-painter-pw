@@ -11,6 +11,8 @@ lazy from app.const import IS_FROZEN
 lazy from app.i18n import LocalizedText, tr_lazy
 lazy from app.log import logger
 lazy from app.update import (
+    DownloadPhase,
+    IncrementalError,
     PreparedUpdate,
     UpdateCancelled,
     UpdateError,
@@ -26,12 +28,12 @@ lazy from app.update import (
 lazy from app.version import UNKNOWN_VERSION, BuildInfo, get_build_info, get_version_display
 
 lazy from .model import DownloadProgress, UpdateErrorDetail, UpdateSnapshot, UpdateState
-lazy from .network import Download, Metadata, create_manager
+lazy from .network import Download, Metadata, RangeDownload, create_manager
 lazy from .progress import format_bytes
 
 
 def _error_code(exc: Exception) -> str:
-    if isinstance(exc, UpdateError):
+    if isinstance(exc, (UpdateError, IncrementalError)):
         return exc.code.value
     return UpdateErrorCode.UNEXPECTED.value
 
@@ -96,8 +98,10 @@ class GuiUpdateController(QObject):
         self._check: Metadata | None = None
         self._notes: Metadata | None = None
         self._download: Download | None = None
+        self._ranges: RangeDownload | None = None
         self._downloaded = 0
         self._total = 0
+        self._phase: DownloadPhase | None = None
         self._samples: deque[tuple[float, int]] = deque()
         self._progress_timer = QTimer(self)
         self._progress_timer.setInterval(500)
@@ -130,10 +134,10 @@ class GuiUpdateController(QObject):
         # The instance lock must outlive every worker that can write to data/updates.
         self._closing.set()
         self._stop_sampling()
-        for transfer in (self._check, self._notes, self._download):
+        for transfer in (self._check, self._notes, self._download, self._ranges):
             if transfer is not None:
                 transfer.cancel()
-        self._check = self._notes = self._download = None
+        self._check = self._notes = self._download = self._ranges = None
         if self._thread is not None:
             self._thread.join()
         self._discard_staged()
@@ -162,8 +166,10 @@ class GuiUpdateController(QObject):
         if self._busy():
             return
         transfer = Download(self._manager, info.asset_url)
+        ranges = RangeDownload(self._manager) if info.update_data_url is not None else None
         self._download = transfer
-        self._start_operation("update-download", "downloading", lambda: self._download_worker(info, transfer))
+        self._ranges = ranges
+        self._start_operation("update-download", "downloading", lambda: self._download_worker(info, transfer, ranges))
 
     def install(self) -> None:
         if self._state != "ready":
@@ -234,10 +240,13 @@ class GuiUpdateController(QObject):
         self._thread = None
         if self._closing.is_set():
             return
-        if self._download is not None:
+        if self._download is not None or self._ranges is not None:
             self._stop_sampling()
-            self._download.cancel()
+            for transfer in (self._download, self._ranges):
+                if transfer is not None:
+                    transfer.cancel()
             self._download = None
+            self._ranges = None
         if isinstance(result, _CheckReady):
             self._check = Metadata(self._manager, check_release(result.local))
             self._check.completed.connect(lambda value: self._finish_check(value, result.notify_errors))
@@ -282,31 +291,32 @@ class GuiUpdateController(QObject):
         self._prepared = None
         self._set_state("available" if result is not None else "current")
 
-    def _report_progress(self, downloaded: int, total: int) -> None:
-        self._bytes_received.emit((downloaded, total))
+    def _report_progress(self, phase: DownloadPhase, downloaded: int, total: int) -> None:
+        self._bytes_received.emit((phase, downloaded, total))
 
     def _stop_sampling(self) -> None:
         self._progress_timer.stop()
         self._samples.clear()
 
     @Slot(object)
-    def _record_bytes(self, payload: tuple[int, int]) -> None:
+    def _record_bytes(self, payload: tuple[DownloadPhase, int, int]) -> None:
         if self._info is None or self._download is None or self._closing.is_set():
             return
-        downloaded, total = payload
+        phase, downloaded, total = payload
+        self._phase = phase if self._info.update_data_url is not None else None
         if downloaded == 0:
             self._downloaded = 0
             self._total = total
             self._samples.clear()
             self._samples.append((monotonic(), 0))
             self._progress_timer.start()
-            self.progress_changed.emit(DownloadProgress(0, total))
+            self.progress_changed.emit(DownloadProgress(0, total, phase=self._phase))
             return
         self._downloaded = downloaded
         self._total = total
         if total > 0 and downloaded == total:
             self._stop_sampling()
-            self.progress_changed.emit(DownloadProgress(downloaded, total))
+            self.progress_changed.emit(DownloadProgress(downloaded, total, phase=self._phase))
         elif not self._samples:
             self._samples.append((monotonic(), 0))
             self._progress_timer.start()
@@ -324,12 +334,19 @@ class GuiUpdateController(QObject):
             return
         speed = (self._downloaded - previous) / (now - start)
         self._samples.append((now, self._downloaded))
-        self.progress_changed.emit(DownloadProgress(self._downloaded, self._total, speed))
+        self.progress_changed.emit(DownloadProgress(self._downloaded, self._total, speed, phase=self._phase))
 
-    def _download_worker(self, info: UpdateInfo, transfer: Download) -> PreparedUpdate | _Failed:
+    def _download_worker(
+        self, info: UpdateInfo, transfer: Download, ranges: RangeDownload | None
+    ) -> PreparedUpdate | _Failed:
         try:
             self._discard_staged()
-            prepared = self._service.prepare(info, transfer.chunks(), self._report_progress)
+            if ranges is None:
+                prepared = self._service.prepare(info, transfer.chunks(), self._report_progress)
+            else:
+                prepared = self._service.prepare(
+                    info, transfer.chunks(), self._report_progress, fetch_range=ranges.chunks
+                )
             self._owned_update = prepared
         except Exception as exc:
             logger.opt(exception=safe_update_exception(exc)).error(
