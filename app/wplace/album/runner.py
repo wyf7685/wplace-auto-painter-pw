@@ -10,6 +10,7 @@ lazy from app.wplace.page import UserContext
 
 from .config import AlbumConfig
 from .model import END, START
+from .purchase import next_delay
 lazy from .page import AlbumPage
 
 logger = logger.opt(colors=True)
@@ -22,11 +23,12 @@ async def _run_user(user: UserConfig, config: AlbumConfig, *, once: bool) -> Non
             player = await AlbumPage(page).cycle(config)
         if player is None or once:
             return
-        delay = player.wait_seconds(config.min_energy)
-        wake = datetime.now(UTC) + timedelta(seconds=delay)
-        if wake >= END:
-            logger.info("Stopping: next refill would be after the event ends")
+        now = datetime.now(UTC)
+        delay = next_delay(config, player, now)
+        if delay is None:
+            logger.info("No further album cycles before the event ends")
             return
+        wake = now + timedelta(seconds=delay)
         logger.info("Next album cycle at <g>{:%Y-%m-%d %H:%M:%S}</> (in <y>{:.0f}s</>)", wake.astimezone(), delay)
         await anyio.sleep(delay)
 

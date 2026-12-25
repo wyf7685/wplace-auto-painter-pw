@@ -1,0 +1,138 @@
+from datetime import datetime, timedelta
+
+import pytest
+from pydantic import ValidationError
+
+from app.wplace.album import AlbumConfig
+from app.wplace.album.model import END, START, AlbumResponse, Player
+from app.wplace.album.purchase import FINAL_ROUND, Purchase, energy_goal, next_delay, plan_purchase
+
+CORE = ("tools", "luck", "cell", "recharge", "coins", "bonus", "festive")
+
+
+def policy(kind: str, **options: object) -> AlbumConfig:
+    return AlbumConfig.model_validate({"auto_purchase": {"type": kind, **options}})
+
+
+def snapshot(at: datetime = START + timedelta(days=3), **fields: object) -> AlbumResponse:
+    values = {
+        "energy": 0,
+        "gold": 1000,
+        "bar": 0,
+        "clicks": 10,
+        "packs": 0,
+        "copies": 1,
+        "stock": {},
+        "placed": [],
+        "upgrades": list(CORE),
+        "mice": 2,
+    }
+    return AlbumResponse(
+        now=int(at.timestamp() * 1000), day=(at - START).days + 1, me=Player.model_validate(values | fields)
+    )
+
+
+@pytest.mark.parametrize("options", [{}, {"target_hours": 3, "target_max": 200}, {"target_hours": 0}])
+def test_capacity_requires_one_unambiguous_target(options: dict[str, int]) -> None:
+    with pytest.raises(ValidationError):
+        policy("capacity", **options)
+
+
+def test_disabled_policy_does_not_spend_or_change_wakeup() -> None:
+    state = snapshot(upgrades=[])
+    assert state.me is not None
+    config = AlbumConfig(min_energy=5)
+    assert plan_purchase(config, state, "production") is None
+    assert plan_purchase(config, state, "surplus") is None
+    assert next_delay(config, state.me, START) == 270
+
+
+def test_unlocks_use_server_day_and_recheck_prerequisites() -> None:
+    config = policy("balanced")
+    for index, item in enumerate(CORE):
+        state = snapshot(upgrades=list(CORE[:index]))
+        purchase = plan_purchase(config, state, "production")
+        assert purchase is not None
+        assert purchase.item == item
+    state = snapshot(upgrades=list(CORE[:3]))
+    state.day = 1
+    assert plan_purchase(config, state, "production") is None
+    state.day = 2
+    assert plan_purchase(config, state, "production") == Purchase(item="coins", price=65)
+    state.day = 3
+    assert plan_purchase(config, state, "production") == Purchase(item="recharge", price=125)
+
+
+def test_reserve_upcoming_upgrade_except_before_album_reset() -> None:
+    config = policy("balanced", target_hours=6, retain_gold=10)
+    fields = {"upgrades": ["tools", "luck", *(["cell"] * 9)], "gold": 94, "copies": 0}
+    early = snapshot(START, **fields)
+    late = snapshot(START + timedelta(hours=23), **fields)
+    cell = Purchase(item="cell", price=65)
+    assert plan_purchase(config, early, "surplus") == cell
+    assert plan_purchase(config, late, "surplus") is None
+    assert plan_purchase(config, late, "reset") == cell
+    assert plan_purchase(policy("balanced", target_hours=6, retain_gold=30), late, "reset") is None
+
+
+def test_mice_precede_capacity_but_not_production_or_fever() -> None:
+    config = policy("balanced")
+    state = snapshot(mice=1)
+    assert plan_purchase(config, state, "production") is None
+    assert plan_purchase(config, state, "surplus") == Purchase(item="mouse", price=150)
+    assert plan_purchase(config, snapshot(mice=1, feverEnergy=30), "surplus") is None
+    assert plan_purchase(config, snapshot(), "surplus") == Purchase(item="cell", price=25)
+
+
+def test_capacity_tracks_prestige_and_is_capped_for_scheduling() -> None:
+    config = policy("balanced", target_hours=4)
+    player = snapshot(copies=5).me
+    assert player is not None
+    assert energy_goal(config, player) == 488
+    assert next_delay(config, player, START) == pytest.approx(115 * 29.524)
+    player.upgrades.extend(["cell"] * 25)
+    assert player.capacity == 490
+    assert next_delay(config, player, START) == pytest.approx(488 * 29.524)
+    assert energy_goal(policy("packs"), player) == 50
+
+
+def test_shop_requires_completed_album_and_respects_budget_and_targets() -> None:
+    config = policy("packs", retain_gold=100)
+    assert plan_purchase(config, snapshot(copies=0), "surplus") == Purchase(item="cell", price=25)
+    assert plan_purchase(config, snapshot(packs=1), "surplus") is None
+    assert plan_purchase(config, snapshot(gold=199), "surplus") is None
+    assert plan_purchase(config, snapshot(gold=1099), "surplus") == Purchase(item="packs", price=100)
+    ten = Purchase(item="packs", price=1000, count=10)
+    assert plan_purchase(config, snapshot(gold=1100), "surplus") == ten
+    assert plan_purchase(policy("capacity", target_max=115), snapshot(), "surplus") == ten
+    assert (
+        plan_purchase(policy("capacity", target_max=115, buy_packs_after_target=False), snapshot(), "surplus") is None
+    )
+
+
+def test_final_day_and_last_wakeup() -> None:
+    config = policy("balanced")
+    state = snapshot(END - timedelta(days=1))
+    assert state.me is not None
+    assert plan_purchase(config, state, "surplus") == Purchase(item="packs", count=10, price=1000)
+    assert next_delay(config, state.me, FINAL_ROUND - timedelta(minutes=7)) == 420
+    assert next_delay(config, state.me, FINAL_ROUND) is None
+    late = snapshot(FINAL_ROUND, upgrades=["tools", "cell", "luck", "coins"])
+    assert plan_purchase(config, late, "production") is None
+    assert plan_purchase(config, snapshot(END), "surplus") is None
+
+
+def test_purchase_verifies_debit_and_delivery() -> None:
+    player = snapshot().me
+    assert player is not None
+    order = Purchase(item="packs", count=10, price=1000)
+    response = snapshot(gold=0)
+    response.result = {"opens": [{}] * 10}
+    order.verify(player, response)
+    response.result = {"opens": [{}] * 9}
+    with pytest.raises(RuntimeError, match="Unconfirmed"):
+        order.verify(player, response)
+    with pytest.raises(RuntimeError, match="gold balance"):
+        Purchase(item="mouse", price=250).verify(player, snapshot(gold=800, mice=3))
+    with pytest.raises(RuntimeError, match="Unconfirmed"):
+        Purchase(item="cell", price=25).verify(player, snapshot(gold=975))

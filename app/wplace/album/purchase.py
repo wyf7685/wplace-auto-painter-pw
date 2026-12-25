@@ -1,0 +1,144 @@
+"""Decide one album purchase at a time from the latest server snapshot."""
+
+import math
+from datetime import datetime, timedelta
+from typing import Literal
+
+from pydantic import BaseModel
+
+from .config import AlbumConfig, Balanced, Capacity, Packs
+from .model import END, START, AlbumResponse, Player
+
+FINAL_ROUND = END - timedelta(minutes=5)
+PACK_PRICE = 100
+
+
+class Purchase(BaseModel, frozen=True):
+    item: str
+    price: int
+    count: int = 1
+
+    def verify(self, before: Player, response: AlbumResponse) -> None:
+        after = response.me
+        if after is None:
+            raise RuntimeError("Missing player after purchase")
+        if before.gold - after.gold != self.price:
+            raise RuntimeError(f"Unexpected gold balance after buying {self.item}")
+        if self.item == "mouse":
+            confirmed = after.mice == before.mice + 1
+        elif self.item == "packs":
+            # The auto-opener can consume purchased packs immediately.
+            opens = response.result.get("opens") if isinstance(response.result, dict) else None
+            confirmed = isinstance(opens, list) and len(opens) + after.packs - before.packs == self.count
+        else:
+            confirmed = after.upgrades.count(self.item) == before.upgrades.count(self.item) + 1
+        if not confirmed:
+            raise RuntimeError(f"Unconfirmed {self.item} purchase; check the account before retrying")
+
+
+# Priority, unlock day and prerequisite are independent: a locked skill never blocks today's purchases.
+_SKILLS = (
+    (Purchase(item="tools", price=5), 1, None),
+    (Purchase(item="luck", price=30), 1, None),
+    (Purchase(item="cell", price=20), 1, None),
+    (Purchase(item="recharge", price=125), 3, "cell"),
+    (Purchase(item="coins", price=65), 2, "tools"),
+    (Purchase(item="bonus", price=125), 4, "coins"),
+    (Purchase(item="festive", price=160), 4, "luck"),
+)
+
+
+def cell_price(player: Player) -> int:
+    return 20 + 5 * player.upgrades.count("cell")
+
+
+def energy_goal(config: AlbumConfig, player: Player) -> int:
+    policy = config.auto_purchase
+    if policy is None or isinstance(policy, Packs):
+        return config.min_energy
+    if policy.target_hours is not None:
+        return math.ceil(policy.target_hours * 3600 / player.recharge_seconds)
+    assert isinstance(policy, Capacity)
+    assert policy.target_max is not None
+    return policy.target_max
+
+
+def next_delay(config: AlbumConfig, player: Player, now: datetime) -> float | None:
+    delay = player.wait_seconds(energy_goal(config, player))
+    if config.auto_purchase is None:
+        return delay if now + timedelta(seconds=delay) < END else None
+    if now >= FINAL_ROUND:
+        return None
+    return min(delay, (FINAL_ROUND - now).total_seconds())
+
+
+def _pays_back(skill: Purchase, player: Player, remaining: float) -> bool:
+    # Conservative break-even estimate: ignore future Fever and prestige gains.
+    taps = player.energy + int(remaining / player.recharge_seconds)
+    if skill.item == "cell":
+        return remaining >= player.capacity * player.recharge_seconds
+    if skill.item == "recharge":
+        gold = 1 + sum(key in player.upgrades for key in ("tools", "coins", "bonus"))
+        return remaining / player.recharge_seconds * 0.2 * gold >= skill.price
+    if skill.item in ("luck", "festive"):
+        old, new = (20, 17) if skill.item == "luck" else (17, 15)
+        return taps * (1 / new - 1 / old) * PACK_PRICE >= skill.price
+    return taps >= skill.price
+
+
+def plan_purchase(
+    config: AlbumConfig, state: AlbumResponse, phase: Literal["production", "reset", "surplus"]
+) -> Purchase | None:
+    policy, player = config.auto_purchase, state.me
+    if policy is None or player is None or state.fever or state.day is None:
+        return None
+    now = state.time
+    if not START <= now < END:
+        return None
+    available = player.gold - policy.retain_gold
+    if available <= 0:
+        return None
+    remaining = (END - now).total_seconds()
+    goal = energy_goal(config, player)
+    horizon = now + timedelta(seconds=player.target(goal) * player.recharge_seconds)
+    reserve = 0
+    reset = phase == "reset"
+    for skill, day, parent in _SKILLS:
+        if skill.item in player.upgrades:
+            continue
+        if day > state.day:
+            if not reset and START + timedelta(days=day - 1) <= horizon:
+                reserve += skill.price
+            continue
+        if parent and parent not in player.upgrades:
+            continue
+        if not _pays_back(skill, player, remaining):
+            continue
+        if available >= skill.price:
+            return skill
+        if not reset:
+            return None
+
+    if phase == "production":
+        return None
+    available -= reserve
+    if player.mice < policy.target_mice and remaining >= player.capacity * player.recharge_seconds:
+        price = 50 + 100 * player.mice
+        if available >= price:
+            return Purchase(item="mouse", price=price)
+        if not reset:
+            return None
+
+    if isinstance(policy, Packs):
+        expand = not player.copies
+    else:
+        expand = player.capacity < goal and not (isinstance(policy, Balanced) and remaining <= 86400)
+    if expand and remaining >= player.capacity * player.recharge_seconds:
+        price = cell_price(player)
+        return Purchase(item="cell", price=price) if available >= price else None
+    if isinstance(policy, Capacity) and (not policy.buy_packs_after_target or player.capacity < goal):
+        return None
+    if not player.copies or player.packs or available < PACK_PRICE:
+        return None
+    count = 10 if available >= 10 * PACK_PRICE else 1
+    return Purchase(item="packs", price=count * PACK_PRICE, count=count)

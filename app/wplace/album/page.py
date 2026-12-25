@@ -8,6 +8,7 @@ from app.log import logger
 
 from .config import AlbumConfig
 from .model import AlbumResponse, Player
+from .purchase import FINAL_ROUND, Purchase, energy_goal, plan_purchase
 
 if TYPE_CHECKING:
     from playwright.async_api import Locator, Page
@@ -86,6 +87,44 @@ class AlbumPage:
         state = await _read(await pending.value)
         if state.me is None:
             raise RuntimeError("Album membership lost")
+        return state
+
+    async def _buy(self, player: Player, order: Purchase) -> AlbumResponse:
+        if order.item == "packs":
+            # The same button opens a pack instead of the shop when inventory is nonempty.
+            await self.page.locator("#nav #open-packs:not(.available)").click()
+            action, path, label = f"pay:{order.count}", "packs/buy", ".offer-price"
+        else:
+            await self.page.locator("#resources #gold").click()
+            action, path, label = f"buy:{order.item}", "upgrades/buy", ".charm strong"
+            if order.item == "mouse":
+                action, path = "mouse", "mice/buy"
+        button = self.dialog.locator(f'button[data-action="{action}"]')
+        await button.wait_for()
+        if not await button.is_enabled():
+            raise RuntimeError(f"Purchase unavailable: {action}")
+        quote = (await button.locator(label).inner_text()).strip()
+        # The English shop displays grouped prices for ten-packs.
+        if quote not in (str(order.price), f"{order.price:,}"):
+            raise RuntimeError(f"Unexpected {action} price; expected {order.price} gold")
+        logger.info("Buying <c>{} x{}</> for <y>{}</> gold", order.item, order.count, order.price)
+        state = await self._click(button, path)
+        order.verify(player, state)
+        updated = state.me
+        assert updated is not None
+        logger.success(
+            "Purchased <g>{} x{}</>: gold <y>{}</> -> <y>{}</>, capacity <g>{}</>, mice <c>{}</>",
+            order.item,
+            order.count,
+            player.gold,
+            updated.gold,
+            updated.capacity,
+            updated.mice,
+        )
+        if order.item == "packs" and isinstance(state.result, dict) and state.result.get("opens"):
+            await self.page.locator('#dialog[open][data-view="packs"]').wait_for()
+            await self.dialog.locator(".opening").wait_for(state="hidden")
+        await self._close()
         return state
 
     async def _hold(self, player: Player) -> AlbumResponse:
@@ -189,9 +228,10 @@ class AlbumPage:
             logger.info("Join <y>Christmas Album</> manually before running this account")
             return None
         initial = player
-        target = player.target(config.min_energy)
-        produce = player.energy >= target
-        holds = opened = pasted = trades = 0
+        target = player.target(energy_goal(config, player))
+        produce = player.energy >= target or (config.auto_purchase is not None and state.time >= FINAL_ROUND)
+        holds = opened = pasted = trades = spent = 0
+        can_trade = config.trade_duplicates
         logger.info(
             "Album cycle: energy=<y>{}</> (threshold=<c>{}</>), gold=<y>{}</>, packs=<y>{}</>, "
             "stickers=<g>{}/50</>, completed=<g>{}</>",
@@ -203,24 +243,46 @@ class AlbumPage:
             player.copies,
         )
         while (player := state.me) is not None:
-            if (produce and player.energy) or state.fever:
+            ready = (
+                not player.copies
+                and config.place_stickers
+                and any(n and k not in player.placed for k, n in player.stock.items())
+            )
+            trade = not player.copies and can_trade and any(player.spare(k) >= 2 for k in player.stock)
+            hold = state.fever or (produce and player.energy > 0)
+            unpack = config.open_packs and player.packs > 0
+            if ready and len(player.placed) == 49:
+                order = plan_purchase(config, state, "reset")
+            elif hold or unpack or ready or trade:
+                order = plan_purchase(config, state, "production")
+            else:
+                order = plan_purchase(config, state, "surplus")
+
+            if order is not None:
+                state = await self._buy(player, order)
+                spent += order.price
+                if order.item == "cell":
+                    produce = True
+            elif hold:
                 logger.info("Holding house: energy=<y>{}</>, fever=<lm>{}</>", player.energy, state.fever)
                 state = await self._hold(player)
                 holds += 1
-            elif config.open_packs and player.packs:
+            elif unpack:
                 state = await self._pack(player)
                 opened += 1
-            elif player.copies:
-                break
-            elif config.place_stickers and any(n and k not in player.placed for k, n in player.stock.items()):
+                can_trade = config.trade_duplicates
+            elif ready:
                 placed = await self._sticker(player, trade=False)
                 assert placed is not None
                 state = placed
                 pasted += 1
-            elif config.trade_duplicates and any(player.spare(k) >= 2 for k in player.stock):
+                if state.me and state.me.copies > player.copies:
+                    produce = True
+            elif trade:
                 traded = await self._sticker(player, trade=True)
                 if traded is None:
-                    break
+                    can_trade = False
+                    continue
                 state = traded
                 trades += 1
             else:
@@ -229,12 +291,14 @@ class AlbumPage:
         assert final is not None
         logger.info(
             "Cycle finished: holds=<c>{}</>, taps=<c>{}</>, opened=<c>{}</>, placed=<c>{}</>, trades=<c>{}</>; "
-            "energy=<y>{}</>, gold=<y>{}</> (<g>{:+d}</>), packs=<y>{}</>, stickers=<g>{}/50</>, completed=<g>{}</>",
+            "spent=<y>{}</>, energy=<y>{}</>, gold=<y>{}</> ({:+d}), packs=<y>{}</>, "
+            "stickers=<g>{}/50</>, completed=<g>{}</>",
             holds,
             final.clicks - initial.clicks,
             opened,
             pasted,
             trades,
+            spent,
             final.energy,
             final.gold,
             final.gold - initial.gold,

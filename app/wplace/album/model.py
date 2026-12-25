@@ -20,26 +20,40 @@ class Player(BaseModel):
     placed: set[str]
     stock: dict[str, int]
     upgrades: list[str]
+    mice: int = Field(default=0, ge=0)
     fever_energy: int = Field(default=0)
     fever_until: int | None = Field(default=None)
 
     def spare(self, sticker: str) -> int:
         return self.stock.get(sticker, 0) - int(sticker not in self.placed)
 
+    @property
+    def capacity(self) -> int:
+        return 100 + 15 * self.upgrades.count("cell")
+
     def target(self, minimum: int) -> int:
-        return min(minimum, 100 + 15 * self.upgrades.count("cell"))
+        return min(minimum, self.capacity)
+
+    @property
+    def recharge_seconds(self) -> float:
+        base = 50 if "recharge" in self.upgrades else 60
+        return int(base * 1000 * 0.9 ** min(self.copies, 5)) / 1000
 
     def wait_seconds(self, minimum: int) -> float:
-        interval = 50 if "recharge" in self.upgrades else 60
-        interval *= 0.9 ** min(self.copies, 5)
-        return max(1, self.target(minimum) - self.energy) * interval
+        return max(1, self.target(minimum) - self.energy) * self.recharge_seconds
 
 
 class AlbumResponse(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
 
     now: int
+    day: int | None = Field(default=None, ge=1)
     me: Player | None
+    result: object = Field(default=None, repr=False)
+
+    @property
+    def time(self) -> datetime:
+        return datetime.fromtimestamp(self.now / 1000, UTC)
 
     @property
     def fever(self) -> bool:
