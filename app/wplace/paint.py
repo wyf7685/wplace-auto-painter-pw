@@ -55,6 +55,7 @@ class Wait(BaseModel, frozen=True):
 
 class Retry(BaseModel, frozen=True):
     retry_at: float
+    account_wide: bool = False
 
 
 type CycleResult = Literal["continue", "finished"] | Wait | Retry
@@ -265,6 +266,7 @@ class Painter:
         # Limit only the first batch in a fresh context, where a manual challenge can stall submission.
         limit = random.uniform(5, 15) if first_cycle else float("inf")
         retry_at = 0.0
+        account_wide = False
         finished = False
         try:
             return await self._run_once(context, limit)
@@ -277,7 +279,8 @@ class Painter:
         except* RetryableError as exc_group:
             logger.exception("Recoverable error occurred")
             retry_at = max(exc.retry_at for exc in flatten_exception_group(exc_group))
-        except* PaintRequestFailed:
+        except* PaintRequestFailed as exc_group:
+            account_wide = any(exc.status == 429 for exc in flatten_exception_group(exc_group))
             logger.exception("Paint request failed")
             retry_at = max(retry_at, time.monotonic() + random.uniform(5, 10) * 60)
         except* httpx2.RequestError:
@@ -292,4 +295,4 @@ class Painter:
         now = time.monotonic()
         retry_at = max(now + 1, retry_at)
         logger.warning(f"Sleeping for <y>{(retry_at - now) / 60:.2f}</> minutes before retrying...")
-        return Retry(retry_at=retry_at)
+        return Retry(retry_at=retry_at, account_wide=account_wide)

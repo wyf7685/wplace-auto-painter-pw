@@ -63,6 +63,11 @@ def energy_goal(config: AlbumConfig, player: Player) -> int:
     return policy.target_max
 
 
+def threshold(config: AlbumConfig, player: Player, *, early: bool) -> int:
+    goal = min(energy_goal(config, player), player.capacity - 5)
+    return (goal + 1) // 2 if early else goal
+
+
 def next_delay(config: AlbumConfig, player: Player, now: datetime) -> float | None:
     delay = player.wait_seconds(energy_goal(config, player))
     if config.auto_purchase is None:

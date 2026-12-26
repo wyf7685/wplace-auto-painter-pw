@@ -4,11 +4,12 @@ lazy import asyncio
 import anyio
 lazy from playwright.async_api import Response
 
+from app.exception import TokenExpired
 from app.log import logger
 
 from .config import AlbumConfig
 from .model import AlbumResponse, Player
-from .purchase import FINAL_ROUND, Purchase, energy_goal, plan_purchase
+from .purchase import FINAL_ROUND, Purchase, energy_goal, plan_purchase, threshold
 
 if TYPE_CHECKING:
     from playwright.async_api import Locator, Page
@@ -34,6 +35,8 @@ def _received(before: Player, after: Player) -> str:
 
 
 async def _read(response: Response) -> AlbumResponse:
+    if response.status == 401:
+        raise TokenExpired("Authentication expired during album request")
     if response.status != 200:
         path = response.url.partition("?")[0].removeprefix(ALBUM)
         raise RuntimeError(f"Album {path} failed: HTTP {response.status}")
@@ -70,6 +73,8 @@ class AlbumPage:
             async with self.page.expect_response(f"{BACKEND}/me", timeout=60_000) as login:
                 await self.page.goto("https://wplace.live/", wait_until="domcontentloaded", timeout=60_000)
             response = await login.value
+            if response.status == 401:
+                raise TokenExpired("Authentication expired during album login")
             if response.status != 200:
                 raise RuntimeError(f"Login failed: HTTP {response.status}")
             await response.body()
@@ -222,14 +227,16 @@ class AlbumPage:
         await self._close()
         return state
 
-    async def cycle(self, config: AlbumConfig) -> Player | None:
+    async def cycle(self, config: AlbumConfig, *, combined: bool, early: bool) -> AlbumResponse:
         state = await self.open()
         if (player := state.me) is None:
             logger.info("Join <y>Christmas Album</> manually before running this account")
-            return None
+            return state
         initial = player
-        target = player.target(energy_goal(config, player))
-        produce = player.energy >= target or (config.auto_purchase is not None and state.time >= FINAL_ROUND)
+        target = threshold(config, player, early=early) if combined else player.target(energy_goal(config, player))
+        produce = player.energy >= target or (
+            (combined or config.auto_purchase is not None) and state.time >= FINAL_ROUND
+        )
         holds = opened = pasted = trades = spent = 0
         can_trade = config.trade_duplicates
         logger.info(
@@ -306,4 +313,4 @@ class AlbumPage:
             len(final.placed),
             final.copies,
         )
-        return final
+        return state

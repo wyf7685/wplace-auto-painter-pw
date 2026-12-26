@@ -1,4 +1,5 @@
-from datetime import UTC, datetime, timedelta
+import time
+from datetime import UTC, datetime
 
 lazy import anyio
 
@@ -10,27 +11,18 @@ lazy from app.wplace.page import UserContext
 
 from .config import AlbumConfig
 from .model import END, START
-from .purchase import next_delay
-lazy from .page import AlbumPage
+from .task import run_cycle
 
 logger = logger.opt(colors=True)
 
 
 async def _run_user(user: UserConfig, config: AlbumConfig, *, once: bool) -> None:
     while datetime.now(UTC) < END:
-        # Release the persistent profile before waiting for a refill.
-        async with UserContext.create(user) as context, context.new_page(close_others=False) as page:
-            player = await AlbumPage(page).cycle(config)
-        if player is None or once:
+        async with UserContext.create(user) as context:
+            window = await run_cycle(context, config, combined=False, once=once)
+        if window is None:
             return
-        now = datetime.now(UTC)
-        delay = next_delay(config, player, now)
-        if delay is None:
-            logger.info("No further album cycles before the event ends")
-            return
-        wake = now + timedelta(seconds=delay)
-        logger.info("Next album cycle at <g>{:%Y-%m-%d %H:%M:%S}</> (in <y>{:.0f}s</>)", wake.astimezone(), delay)
-        await anyio.sleep(delay)
+        await anyio.sleep(max(0, window.preferred_at - time.monotonic()))
 
 
 async def run_album(config: AlbumConfig, *, once: bool) -> bool:

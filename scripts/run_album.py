@@ -1,4 +1,4 @@
-"""Run Christmas Album separately from the GUI and the headless painter."""
+"""Run Christmas Album alone or alongside the painter."""
 
 import argparse
 import sys
@@ -13,6 +13,9 @@ def main() -> int:
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--init", action="store_true", help="Create or validate event settings without a browser")
     modes.add_argument("--once", action="store_true", help="Run one cycle per selected account and exit")
+    modes.add_argument(
+        "--with-paint", action="store_true", help="Paint for all accounts and share selected sessions with the album"
+    )
     args = parser.parse_args()
 
     import anyio
@@ -36,6 +39,10 @@ def main() -> int:
         setup_logging(LOGS_DIR)
         lang.set_language(GlobalConfig.load().language)
         logger.opt(colors=True).info("Starting <g>Christmas Album</>")
+        if args.with_paint:
+            from app.wplace import run_painter
+
+            return 0 if anyio.run(lambda: run_painter(album=config)) else 1
         return 0 if anyio.run(lambda: run_album(config, once=args.once)) else 1
     except (OSError, ValueError) as exc:
         parser.error(str(exc))

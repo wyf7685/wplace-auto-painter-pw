@@ -12,6 +12,7 @@ class Player(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True, alias_generator=to_camel_case)
 
     energy: int
+    charge_at: int | None = Field(default=None)
     gold: int
     bar: int
     clicks: int
