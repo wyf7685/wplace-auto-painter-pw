@@ -84,10 +84,12 @@ def test_joint_priority_and_reuse(
         *,
         combined: bool,
         early: bool,
+        initial: bool,
         progress: Any = None,
     ) -> task.AlbumWindow | None:
         assert combined
         assert progress is not None
+        assert initial is (len(events) == 2)
         events.append(("album", context, early))
         if len(events) == 3:
             return task.AlbumWindow(eligible_at=130, preferred_at=160, latest_at=180)
@@ -123,6 +125,7 @@ def test_retry_discards_context_and_respects_scope(
         return "finished"
 
     async def album(context: UserContext, *_args: object, **_kwargs: object) -> None:
+        assert _kwargs["initial"] is True
         assert context is not contexts[0]
         starts.append(clock.now)
 
@@ -173,9 +176,18 @@ def test_album_authentication_failure_stops_account(monkeypatch: pytest.MonkeyPa
         anyio.run(worker.run)
 
 
-@pytest.mark.parametrize(("combined", "early", "holds"), [(False, False, 0), (True, False, 0), (True, True, 1)])
-def test_only_opportunistic_cycle_lowers_production_threshold(
-    monkeypatch: pytest.MonkeyPatch, *, combined: bool, early: bool, holds: int
+@pytest.mark.parametrize(
+    ("combined", "early", "initial", "holds"),
+    [
+        (False, False, False, 0),
+        (True, False, False, 0),
+        (True, True, False, 1),
+        (False, False, True, 1),
+        (True, False, True, 1),
+    ],
+)
+def test_initial_and_opportunistic_production_thresholds(
+    monkeypatch: pytest.MonkeyPatch, *, combined: bool, early: bool, initial: bool, holds: int
 ) -> None:
     state = AlbumResponse.model_validate(
         {
@@ -206,7 +218,7 @@ def test_only_opportunistic_cycle_lowers_production_threshold(
 
     monkeypatch.setattr(page, "open", open_album)
     monkeypatch.setattr(page, "_hold", hold)
-    result = anyio.run(lambda: page.cycle(config, combined=combined, early=early))
+    result = anyio.run(lambda: page.cycle(config, combined=combined, early=early, initial=initial))
     assert result.me is not None
     assert result.me.energy == 25 * (1 - holds)
     assert config.min_energy == 50
@@ -214,4 +226,4 @@ def test_only_opportunistic_cycle_lowers_production_threshold(
 
 def test_expired_album_does_not_open_page(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(task, "datetime", SimpleNamespace(now=lambda _zone: task.END))
-    assert anyio.run(lambda: task.run_cycle(cast("Any", None), AlbumConfig(), combined=True)) is None
+    assert anyio.run(lambda: task.run_cycle(cast("Any", None), AlbumConfig(), combined=True, initial=True)) is None

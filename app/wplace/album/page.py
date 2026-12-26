@@ -275,7 +275,7 @@ class AlbumPage:
         await self._close()
         return state
 
-    async def cycle(self, config: AlbumConfig, *, combined: bool, early: bool) -> AlbumResponse:
+    async def cycle(self, config: AlbumConfig, *, combined: bool, early: bool, initial: bool) -> AlbumResponse:
         state = await self.open()
         if state.me is None and config.auto_join:
             state = await self._join()
@@ -284,19 +284,22 @@ class AlbumPage:
                 self.progress.not_joined()
             logger.info("Join <y>Christmas Album</> manually before running this account")
             return state
-        initial = player
+        initial_gold = player.gold
         cycle = _Cycle(initial_clicks=player.clicks)
         self._cycle = cycle
         self._publish(state)
         target = threshold(config, player, early=early) if combined else player.target(energy_goal(config, player))
-        produce = player.energy >= target or (
-            (combined or config.auto_purchase is not None) and state.time >= FINAL_ROUND
+        produce = (
+            initial
+            or player.energy >= target
+            or ((combined or config.auto_purchase is not None) and state.time >= FINAL_ROUND)
         )
         can_trade = config.trade_duplicates
         logger.info(
-            "Album cycle: energy=<y>{}</> (threshold=<c>{}</>), gold=<y>{}</>, packs=<y>{}</>, "
+            "Album cycle: energy=<y>{}</> ({}=<c>{}</>), gold=<y>{}</>, packs=<y>{}</>, "
             "stickers=<g>{}/50</>, completed=<g>{}</>",
             player.energy,
+            "initial, target" if initial else "threshold",
             target,
             player.gold,
             player.packs,
@@ -363,14 +366,14 @@ class AlbumPage:
             "spent=<y>{}</>, energy=<y>{}</>, gold=<y>{}</> ({:+d}), packs=<y>{}</>, "
             "stickers=<g>{}/50</>, completed=<g>{}</>",
             cycle.holds,
-            final.clicks - initial.clicks,
+            final.clicks - cycle.initial_clicks,
             cycle.opened,
             cycle.pasted,
             cycle.trades,
             cycle.spent,
             final.energy,
             final.gold,
-            final.gold - initial.gold,
+            final.gold - initial_gold,
             final.packs,
             len(final.placed),
             final.copies,

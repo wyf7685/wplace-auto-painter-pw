@@ -19,9 +19,11 @@ logger = logger.opt(colors=True)
 
 
 async def _run_user(user: UserConfig, config: AlbumConfig, *, once: bool, progress: ProgressTracker) -> None:
+    initial = True
     while datetime.now(UTC) < END:
         async with UserContext.create(user) as context:
-            window = await run_cycle(context, config, combined=False, once=once, progress=progress)
+            window = await run_cycle(context, config, combined=False, initial=initial, once=once, progress=progress)
+        initial = False
         if window is None:
             return
         progress.waiting(paint_at=None, album_window=window)

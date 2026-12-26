@@ -63,6 +63,7 @@ async def run_cycle(
     config: AlbumConfig,
     *,
     combined: bool,
+    initial: bool,
     early: bool = False,
     once: bool = False,
     progress: ProgressTracker | None = None,
@@ -74,7 +75,9 @@ async def run_cycle(
         progress.begin_album()
     with anyio.move_on_after((END - now).total_seconds()):
         async with context.new_page(close_others=False) as page:
-            state = await AlbumPage(page, progress=progress).cycle(config, combined=combined, early=early)
+            state = await AlbumPage(page, progress=progress).cycle(
+                config, combined=combined, initial=initial, early=early
+            )
             if once or state.me is None:
                 return None
             clock = time.monotonic()

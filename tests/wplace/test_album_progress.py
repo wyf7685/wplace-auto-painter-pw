@@ -199,7 +199,9 @@ def test_album_page_cycle_publishes_incremental_progress(monkeypatch: pytest.Mon
     monkeypatch.setattr(page, "_buy", buy)
     monkeypatch.setattr(page_module, "plan_purchase", plan_purchase)
 
-    result = anyio.run(lambda: page.cycle(AlbumConfig(trade_duplicates=True), combined=False, early=False))
+    result = anyio.run(
+        lambda: page.cycle(AlbumConfig(trade_duplicates=True), combined=False, early=False, initial=True)
+    )
 
     assert result is purchased
     assert plan_phases == ["production", "production", "production", "surplus", "surplus"]
@@ -280,7 +282,7 @@ def test_album_page_completion_resets_book_and_increments_copies(monkeypatch: py
     monkeypatch.setattr(page, "_sticker", paste)
     monkeypatch.setattr(page_module, "plan_purchase", plan_purchase)
 
-    result = anyio.run(lambda: page.cycle(AlbumConfig(), combined=False, early=False))
+    result = anyio.run(lambda: page.cycle(AlbumConfig(), combined=False, early=False, initial=True))
 
     assert result is completed
     assert phases == ["reset", "surplus"]
@@ -343,7 +345,7 @@ def test_balanced_drains_each_refill_before_first_album_reset(monkeypatch: pytes
     monkeypatch.setattr(page, "_hold", hold)
     monkeypatch.setattr(page, "_buy", buy)
     monkeypatch.setattr(page, "_sticker", paste)
-    result = anyio.run(lambda: page.cycle(config, combined=False, early=False))
+    result = anyio.run(lambda: page.cycle(config, combined=False, early=False, initial=False))
     assert holds == [35, *([15] * 7), 505]
     assert [order.price for order in orders if order.item == "cell"] == [120, 125, 130, 135, 140, 145, 150]
     assert orders[7] == Purchase(item="packs", count=10, price=1000)
@@ -366,7 +368,7 @@ def test_album_page_reports_non_member(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(page, "open", open_album)
 
-    result = anyio.run(lambda: page.cycle(AlbumConfig(), combined=False, early=False))
+    result = anyio.run(lambda: page.cycle(AlbumConfig(), combined=False, early=False, initial=True))
 
     assert result is empty
     assert snapshots[-1].phase == "album"
@@ -391,7 +393,7 @@ def test_auto_join_submits_at_most_once(monkeypatch: pytest.MonkeyPatch, outcome
     monkeypatch.setattr(page, "_click", submit)
 
     async def run() -> AlbumResponse:
-        return await page.cycle(AlbumConfig(auto_join=True), combined=False, early=False)
+        return await page.cycle(AlbumConfig(auto_join=True), combined=False, early=False, initial=True)
 
     if outcome == "unconfirmed":
         with pytest.raises(RuntimeError, match="Lost join response"):
@@ -566,7 +568,10 @@ def test_task_cycle_marks_album_phase_and_publishes_observed_state(monkeypatch: 
 
     context = SimpleNamespace(new_page=new_page)
 
-    async def cycle(self: AlbumPage, _config: AlbumConfig, *, combined: bool, early: bool) -> AlbumResponse:
+    async def cycle(
+        self: AlbumPage, _config: AlbumConfig, *, combined: bool, early: bool, initial: bool
+    ) -> AlbumResponse:
+        assert initial
         assert self.progress is tracker
         assert combined is True
         assert early is False
@@ -576,7 +581,9 @@ def test_task_cycle_marks_album_phase_and_publishes_observed_state(monkeypatch: 
     monkeypatch.setattr(AlbumPage, "cycle", cycle)
 
     window = anyio.run(
-        lambda: task.run_cycle(cast("Any", context), AlbumConfig(min_energy=10), combined=True, progress=tracker)
+        lambda: task.run_cycle(
+            cast("Any", context), AlbumConfig(min_energy=10), combined=True, initial=True, progress=tracker
+        )
     )
 
     assert window == AlbumWindow(eligible_at=100, preferred_at=400, latest_at=5500)
@@ -614,12 +621,14 @@ def test_standalone_album_emits_waiting_error_and_calls_user_failed(
         _config: AlbumConfig,
         *,
         combined: bool,
+        initial: bool,
         once: bool,
         progress: ProgressTracker,
     ) -> AlbumWindow | None:
         nonlocal calls
         assert combined is False
         assert once is False
+        assert initial is (calls == 0)
         assert isinstance(progress, ProgressTracker)
         progress.begin_album()
         calls += 1
@@ -685,11 +694,13 @@ def test_standalone_album_preserves_not_joined_and_finishes_once(monkeypatch: py
         _config: AlbumConfig,
         *,
         combined: bool,
+        initial: bool,
         once: bool,
         progress: ProgressTracker,
     ) -> None:
         assert combined is False
         assert once is True
+        assert initial
         progress.begin_album()
         progress.not_joined()
 
@@ -831,10 +842,12 @@ def test_combined_session_schedules_album_window_and_preserves_progress(
         _config: AlbumConfig,
         *,
         combined: bool,
+        initial: bool,
         early: bool,
         progress: ProgressTracker,
     ) -> AlbumWindow | None:
         nonlocal albums
+        assert initial is (albums == 0)
         assert combined is True
         assert early is False
         progress.begin_album()
@@ -925,9 +938,11 @@ def test_combined_first_paint_continue_hides_initial_album_placeholder(
         _config: AlbumConfig,
         *,
         combined: bool,
+        initial: bool,
         early: bool,
         progress: ProgressTracker,
     ) -> None:
+        assert initial
         assert combined is True
         assert early is False
         progress.begin_album()
@@ -985,9 +1000,11 @@ def test_combined_album_failure_publishes_error_and_keeps_painting(
         _config: AlbumConfig,
         *,
         combined: bool,
+        initial: bool,
         early: bool,
         progress: ProgressTracker,
     ) -> None:
+        assert initial
         assert combined is True
         assert early is False
         progress.begin_album()
@@ -1048,9 +1065,11 @@ def test_setup_paint_reports_album_failure_only_through_progress(
         _config: AlbumConfig,
         *,
         combined: bool,
+        initial: bool,
         early: bool,
         progress: ProgressTracker,
     ) -> None:
+        assert initial
         assert combined is True
         assert early is False
         progress.begin_album()
@@ -1102,10 +1121,12 @@ def test_combined_non_member_keeps_painting(monkeypatch: pytest.MonkeyPatch) -> 
         _config: AlbumConfig,
         *,
         combined: bool,
+        initial: bool,
         early: bool,
         progress: ProgressTracker,
     ) -> None:
         nonlocal albums
+        assert initial is (albums == 0)
         assert combined is True
         assert early is False
         progress.begin_album()
