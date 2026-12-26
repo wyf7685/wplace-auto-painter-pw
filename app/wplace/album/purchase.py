@@ -22,6 +22,9 @@ class Purchase(BaseModel, frozen=True):
         after = response.me
         if after is None:
             raise RuntimeError("Missing player after purchase")
+        if self.item == "packs" and after.copies > before.copies:
+            self._verify_reset(before, after, response.opens)
+            return
         if before.gold - after.gold != self.price:
             raise RuntimeError(f"Unexpected gold balance after buying {self.item}")
         if self.item == "mouse":
@@ -34,6 +37,21 @@ class Purchase(BaseModel, frozen=True):
             confirmed = after.upgrades.count(self.item) == before.upgrades.count(self.item) + 1
         if not confirmed:
             raise RuntimeError(f"Unconfirmed {self.item} purchase; check the account before retrying")
+
+    def _verify_reset(self, before: Player, after: Player, opens: list[object] | None) -> None:
+        # Completion clears gold in the purchase response. Require independent delivery and reset evidence.
+        if before.gold < self.price or after.gold != 0:
+            raise RuntimeError("Unexpected gold balance after album reset")
+        if not opens or len(opens) != self.count or after.packs != before.packs:
+            raise RuntimeError("Unconfirmed pack delivery during album reset")
+        completed = 0
+        for pack in opens:
+            albums = pack.get("albums", 0) if isinstance(pack, dict) else None
+            if type(albums) is not int or albums < 0:
+                raise RuntimeError("Invalid album completion count")
+            completed += albums
+        if completed != after.copies - before.copies:
+            raise RuntimeError("Unconfirmed album reset during pack purchase")
 
 
 # Priority, unlock day and prerequisite are independent: a locked skill never blocks today's purchases.

@@ -187,6 +187,8 @@ class AlbumPage:
             updated.mice,
         )
         if order.item == "packs" and state.opens:
+            if updated.copies > player.copies:
+                logger.info("Album reset cleared <y>{}</> remaining gold", player.gold - order.price)
             await self.page.locator('#dialog[open][data-view="packs"]').wait_for()
             await self.dialog.locator(".opening").wait_for(state="hidden")
         await self._close()
@@ -347,7 +349,7 @@ class AlbumPage:
                 if order.item == "packs":
                     cycle.record_opens(player, state)
                 self._publish(state)
-                if order.item == "cell":
+                if order.item == "cell" or (state.me and state.me.copies > player.copies):
                     produce = True
             elif hold:
                 logger.info("Holding house: energy=<y>{}</>, fever=<lm>{}</>", player.energy, state.fever)

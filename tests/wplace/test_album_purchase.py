@@ -136,6 +136,26 @@ def test_final_day_and_last_wakeup() -> None:
     assert plan_purchase(config, snapshot(END), "surplus") is None
 
 
+@pytest.mark.parametrize("count", [1, 10])
+def test_pack_reset_requires_matching_completion_and_delivery(count: int) -> None:
+    order = Purchase(item="packs", count=count, price=100 * count)
+    before = snapshot(gold=order.price + 500).me
+    assert before is not None
+    response = snapshot(gold=0, copies=2)
+    opens = [{} for _ in range(count - 1)] + [{"albums": 1}]
+    response.result = {"opens": opens}
+    order.verify(before, response)
+    for invalid in (opens[:-1], [{}] * count, [*opens[:-1], {"albums": 2}], [*opens[:-1], {"albums": True}]):
+        response.result = {"opens": invalid}
+        with pytest.raises(RuntimeError):
+            order.verify(before, response)
+    for gold, copies in [(0, 1), (10, 2)]:
+        response = snapshot(gold=gold, copies=copies)
+        response.result = {"opens": opens}
+        with pytest.raises(RuntimeError, match="gold balance"):
+            order.verify(before, response)
+
+
 def test_purchase_verifies_debit_and_delivery() -> None:
     player = snapshot().me
     assert player is not None

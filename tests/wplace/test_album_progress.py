@@ -575,6 +575,35 @@ def test_cycle_counts_automatic_opens_and_placements_across_books(monkeypatch: p
     assert (final.opened, final.pasted, final.trades, final.spent) == (2, 5, 0, 100)
 
 
+def test_verified_pack_reset_spends_only_price_and_uses_refill(monkeypatch: pytest.MonkeyPatch) -> None:
+    snapshots: list[UserRunSnapshot] = []
+    stamp = int((START + timedelta(days=2)).timestamp() * 1000)
+    stickers = tuple(s for group in RARITY_STICKERS for s in group)
+    initial = album_state(
+        stamp, copies=1, gold=600, placed=stickers[:-1], mice=2, upgrades=["tools", "luck", "cell", "coins", "recharge"]
+    )
+    initial.day = 3
+    bought = album_state(stamp + 1, copies=2, energy=115)
+    bought.result = {"opens": [{"albums": 1}]}
+    drained = album_state(stamp + 2, copies=2, clicks=115, gold=345)
+    page = AlbumPage(Mock(), ProgressTracker("one", snapshots.append, album=True))
+    monkeypatch.setattr(page, "open", AsyncMock(return_value=initial))
+    monkeypatch.setattr(page, "_hold", AsyncMock(return_value=drained))
+
+    async def buy(player: Player, order: Purchase) -> AlbumResponse:
+        assert order.item == "packs"
+        order.verify(player, bought)
+        return bought
+
+    monkeypatch.setattr(page, "_buy", buy)
+    config = AlbumConfig.model_validate({"auto_purchase": {"type": "packs"}})
+    result = anyio.run(lambda: page.cycle(config, combined=False, early=False, initial=False))
+    assert result is drained
+    progress = snapshots[-1].album
+    assert progress is not None
+    assert (progress.spent, progress.opened, progress.pasted) == (100, 1, 1)
+
+
 def test_task_cycle_marks_album_phase_and_publishes_observed_state(monkeypatch: pytest.MonkeyPatch) -> None:
     snapshots: list[UserRunSnapshot] = []
     tracker = ProgressTracker("one", snapshots.append, album=True)
