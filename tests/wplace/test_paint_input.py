@@ -11,6 +11,8 @@ import loguru
 import pytest
 
 import app.wplace.paint as paint_module
+import app.wplace.runner as runner_module
+import app.wplace.session as session_module
 from app.exception import PaintFinished, PaintRequestFailed, ResolveTemporarilyUnavailable, RetryableError, TokenExpired
 from app.log import logger
 from app.wplace.page import UserContext, WplacePage
@@ -50,17 +52,17 @@ def test_space_drag_strokes_stay_within_anchor_radius() -> None:
 def test_setup_paint_distinguishes_completion_from_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     user = cast("Any", SimpleNamespace(identifier="test-user"))
     monkeypatch.setattr(
-        paint_module.UsersConfig,
+        runner_module.UsersConfig,
         "load",
         staticmethod(lambda: SimpleNamespace(users=[user])),
     )
 
     async def run_with(error: Exception) -> bool:
-        async def stop_painter(_self: paint_module.Painter) -> float:
+        async def stop_painter(_self: paint_module.Painter, _context: UserContext, _limit: float) -> None:
             raise error
 
         monkeypatch.setattr(paint_module.Painter, "_run_once", stop_painter)
-        return await paint_module.setup_paint()
+        return await runner_module.setup_paint()
 
     assert asyncio.run(run_with(PaintFinished("complete")))
     assert not asyncio.run(run_with(TokenExpired("expired")))
@@ -70,7 +72,7 @@ def test_setup_paint_reports_failure_without_stopping_other_users(monkeypatch: p
     failed_user = cast("Any", SimpleNamespace(identifier="failed-user"))
     healthy_user = cast("Any", SimpleNamespace(identifier="healthy-user"))
     monkeypatch.setattr(
-        paint_module.UsersConfig,
+        runner_module.UsersConfig,
         "load",
         staticmethod(lambda: SimpleNamespace(users=[failed_user, healthy_user])),
     )
@@ -89,8 +91,10 @@ def test_setup_paint_reports_failure_without_stopping_other_users(monkeypatch: p
         reported_users: list[str] = []
         setup_results: list[bool] = []
 
-        class PainterStub:
-            def __init__(self, user: Any) -> None:
+        class SessionStub:
+            album_failed = False
+
+            def __init__(self, user: Any, _album: Any, **_kwargs: Any) -> None:
                 self.user = user
 
             async def run(self) -> None:
@@ -104,14 +108,14 @@ def test_setup_paint_reports_failure_without_stopping_other_users(monkeypatch: p
                 finally:
                     logger.info("Closing browser")
 
-        monkeypatch.setattr(paint_module, "Painter", PainterStub)
+        monkeypatch.setattr(runner_module, "UserSession", SessionStub)
 
         def report_failure(identifier: str) -> None:
             reported_users.append(identifier)
             failure_reported.set()
 
         async def run_setup() -> None:
-            setup_results.append(await paint_module.setup_paint(report_failure))
+            setup_results.append(await runner_module.setup_paint(report_failure))
 
         async with anyio.create_task_group() as task_group:
             task_group.start_soon(run_setup)
@@ -184,14 +188,15 @@ def test_painter_preserves_retry_deadline_in_exception_groups(
     if mixed_error:
         errors.append(RuntimeError("another concurrent failure"))
 
-    async def run_once() -> float:
+    async def run_once(_context: UserContext, _limit: float) -> None:
         raise ExceptionGroup("recoverable failures", [ExceptionGroup("nested failures", errors)])
 
     monkeypatch.setattr(painter, "_run_once", run_once)
     monkeypatch.setattr(paint_module, "time", SimpleNamespace(monotonic=lambda: 100.0))
     monkeypatch.setattr(paint_module.random, "uniform", lambda _low, _high: 1.0)
 
-    assert anyio.run(painter._run_once_with_catch) == expected_wait
+    result = anyio.run(lambda: painter.run_cycle(UserContext(painter.user), first_cycle=True))
+    assert result == paint_module.Retry(retry_at=100 + expected_wait)
 
 
 @pytest.mark.parametrize(
@@ -212,7 +217,7 @@ def test_painter_preserves_completion_in_exception_groups(
 ) -> None:
     painter = paint_module.Painter(cast("Any", SimpleNamespace(identifier="test-user")))
 
-    async def run_once() -> float:
+    async def run_once(_context: UserContext, _limit: float) -> None:
         raise ExceptionGroup(
             "concurrent failures", [ExceptionGroup("finished", [PaintFinished("complete")]), other_error]
         )
@@ -223,10 +228,10 @@ def test_painter_preserves_completion_in_exception_groups(
 
     if propagates:
         with pytest.raises(ExceptionGroup) as exc_info:
-            anyio.run(painter._run_once_with_catch)
+            anyio.run(lambda: painter.run_cycle(UserContext(painter.user), first_cycle=True))
         assert exc_info.value.subgroup(type(other_error)) is not None
     else:
-        assert anyio.run(painter._run_once_with_catch) is None
+        assert anyio.run(lambda: painter.run_cycle(UserContext(painter.user), first_cycle=True)) == "finished"
 
 
 def test_setup_paint_retries_shared_resolver_block_without_failing_users(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -235,7 +240,7 @@ def test_setup_paint_retries_shared_resolver_block_without_failing_users(monkeyp
     active_contexts: set[str] = set()
     waits: list[float] = []
     failed_users: list[str] = []
-    monkeypatch.setattr(paint_module.UsersConfig, "load", lambda: SimpleNamespace(users=users))
+    monkeypatch.setattr(runner_module.UsersConfig, "load", lambda: SimpleNamespace(users=users))
     monkeypatch.setattr(paint_module, "time", SimpleNamespace(monotonic=lambda: 100.0))
 
     @asynccontextmanager
@@ -246,7 +251,7 @@ def test_setup_paint_retries_shared_resolver_block_without_failing_users(monkeyp
         finally:
             active_contexts.remove(user.identifier)
 
-    async def run_once(painter: paint_module.Painter) -> float:
+    async def run_once(painter: paint_module.Painter, _context: UserContext, _limit: float) -> None:
         identifier = painter.user.identifier
         assert identifier in active_contexts
         attempts[identifier] = attempts.get(identifier, 0) + 1
@@ -258,15 +263,18 @@ def test_setup_paint_retries_shared_resolver_block_without_failing_users(monkeyp
         if delay != 30:
             assert not active_contexts
             waits.append(delay)
+            while len(waits) < len(users):
+                await anyio.lowlevel.checkpoint()
         await anyio.lowlevel.checkpoint()
 
-    monkeypatch.setattr(paint_module.UserContext, "create", context)
+    monkeypatch.setattr(session_module, "time", SimpleNamespace(monotonic=lambda: 220.0 if len(waits) == 2 else 100.0))
+    monkeypatch.setattr(session_module.UserContext, "create", context)
     monkeypatch.setattr(paint_module.Painter, "_run_once", run_once)
     monkeypatch.setattr(paint_module.anyio, "sleep", sleep)
 
     async def run() -> None:
         with anyio.fail_after(5):
-            assert await paint_module.setup_paint(failed_users.append)
+            assert await runner_module.setup_paint(failed_users.append)
 
     anyio.run(run)
 

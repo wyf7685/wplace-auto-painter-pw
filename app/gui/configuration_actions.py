@@ -3,25 +3,25 @@ from typing import Literal, Protocol
 
 lazy from app.log import logger
 
-lazy from .config import SaveIntent, SaveResult
+lazy from .config import SaveResult
+lazy from .runtime import RunRequest
 
 type Confirmation = Literal["save", "discard", "cancel"]
-type Action = Literal["start", "save", "exit", "update"]
+type Action = Literal["start", "save", "save_album", "exit", "update"]
 
 
 class Editor(Protocol):
     @property
     def is_busy(self) -> bool: ...
     def has_unsaved_changes(self) -> bool: ...
-    def request_save(
-        self, callback: Callable[[SaveResult], None], *, show_message: bool, scope: SaveIntent
-    ) -> None: ...
+    def request_save(self, callback: Callable[[SaveResult], None], *, album_only: bool) -> None: ...
+    def request_start(self, callback: Callable[[SaveResult, RunRequest | None], None], *, once: bool) -> None: ...
 
 
 class Runtime(Protocol):
     @property
     def is_running(self) -> bool: ...
-    def start(self) -> bool: ...
+    def start(self, request: RunRequest) -> bool: ...
     def stop(self) -> None: ...
 
 
@@ -54,6 +54,12 @@ class ConfigurationActions:
     def start(self) -> None:
         self._request("start")
 
+    def start_album_once(self) -> None:
+        self._request("start", once=True)
+
+    def save_album(self) -> None:
+        self._request("save_album")
+
     def save(self) -> None:
         self._request("save")
 
@@ -67,8 +73,8 @@ class ConfigurationActions:
             return
         self._request("update")
 
-    def _request(self, action: Action, source: str = "") -> None:
-        if self._pending is not None or self._editor.is_busy:
+    def _request(self, action: Action, source: str = "", *, once: bool = False) -> None:
+        if self._pending is not None or self._editor.is_busy or (action == "start" and self._runtime.is_running):
             if action == "exit":
                 logger.info("GUI exit blocked by configuration operation; source={}", source)
             self._ui.show_busy()
@@ -79,20 +85,26 @@ class ConfigurationActions:
         # A rejected save can invoke its callback before request_save returns.
         self._pending = action
 
-        def saved(result: SaveResult) -> None:
-            if action == "start" and not result.success:
+        def prepared(result: SaveResult, request: RunRequest | None) -> None:
+            self._pending = None
+            if not result.success:
                 self._ui.show_start_error(result)
+                return
+            assert request is not None
+            self._ui.show_logs(self._runtime.start(request))
+
+        def saved(result: SaveResult) -> None:
             self._finish(action, source, result.success)
 
         def confirmed(choice: Confirmation) -> None:
             if choice == "save":
-                self._editor.request_save(
-                    saved, show_message=action != "start", scope="start" if action == "start" else "all"
-                )
+                self._editor.request_save(saved, album_only=action == "save_album")
             else:
                 self._finish(action, source, choice == "discard")
 
-        if action in {"start", "save"}:
+        if action == "start":
+            self._editor.request_start(prepared, once=once)
+        elif action in {"save", "save_album"}:
             confirmed("save")
         elif self._editor.has_unsaved_changes():
             self._ui.confirm_unsaved(confirmed)
@@ -108,9 +120,7 @@ class ConfigurationActions:
                 self._updater.emit_current_state()
             return
 
-        if action == "start":
-            self._ui.show_logs(self._runtime.start())
-        elif action == "exit":
+        if action == "exit":
             self._accept_exit(source)
         elif action == "update":
             # install() may emit restart_requested synchronously on the GUI thread.
