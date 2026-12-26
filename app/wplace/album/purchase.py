@@ -7,12 +7,11 @@ from typing import Literal, Protocol
 from pydantic import BaseModel
 
 from .config import AlbumConfig, Balanced, Capacity, Packs
-from .model import ALBUM_SIZE, END, START, AlbumResponse, Player
+from .model import END, START, AlbumResponse, Player
 
 FINAL_ROUND = END - timedelta(minutes=5)
 CELL_ENERGY = 15
 PACK_PRICE = 100
-PACK_SIZE = 3
 BULK_PACKS = 10
 
 
@@ -107,13 +106,17 @@ def next_delay(config: AlbumConfig, player: Player, now: datetime) -> float | No
 
 
 def _base_gold(player: Player) -> int:
-    return 1 + sum(key in player.upgrades for key in ("tools", "coins", "bonus"))
+    for skill, gold in (("bonus", 4), ("coins", 3), ("tools", 2)):
+        if skill in player.upgrades:
+            return gold
+    return 1
 
 
 def _efficient_cell(player: Player, price: int) -> bool:
     # Value fractional pack progress, ignoring Fever and the permanent capacity gain.
     taps = 15 if "festive" in player.upgrades else 17 if "luck" in player.upgrades else 20
-    net_cost = price - CELL_ENERGY * _base_gold(player)
+    gold_per_click = math.floor(_base_gold(player) * 1.1 ** min(player.copies, 10))
+    net_cost = price - CELL_ENERGY * gold_per_click
     return net_cost * taps <= PACK_PRICE * CELL_ENERGY
 
 
@@ -128,20 +131,6 @@ def _pays_back(skill: Purchase, player: Player, remaining: float) -> bool:
         old, new = (20, 17) if skill.item == "luck" else (17, 15)
         return taps * (1 / new - 1 / old) * PACK_PRICE >= skill.price
     return taps >= skill.price
-
-
-def _protect_balance(player: Player, available: int, remaining: float, *, buying: bool) -> Purchase | None:
-    # A pack can finish the book before we get another chance to spend. Buy consecutive cells
-    # before consuming their energy. Keep the ten-pack budget when only a bulk order poses a risk.
-    if not player.copies or remaining <= 86400 or remaining < player.capacity * player.recharge_seconds:
-        return None
-    missing = ALBUM_SIZE - len(player.placed)
-    if missing > PACK_SIZE:
-        if not buying or missing > PACK_SIZE * BULK_PACKS:
-            return None
-        available -= PACK_PRICE * BULK_PACKS
-    price = cell_price(player)
-    return Purchase(item="cell", price=price) if available >= price else None
 
 
 def plan_purchase(
@@ -188,9 +177,18 @@ def plan_purchase(
             return None
 
     available -= reserve
+    if (
+        isinstance(policy, Balanced)
+        and remaining > 86400
+        and player.capacity >= goal
+        and player.mice >= policy.target_mice
+        and (player.copies or phase == "surplus")
+    ):
+        budget = available if player.copies else available - optional_reserve
+        price = cell_price(player)
+        if budget >= price and _efficient_cell(player, price):
+            return Purchase(item="cell", price=price)
     if phase == "production":
-        if isinstance(policy, Balanced):
-            return _protect_balance(player, available, remaining, buying=False)
         return None
     if player.mice < policy.target_mice and remaining >= player.capacity * player.recharge_seconds:
         price = 50 + 100 * player.mice
@@ -206,19 +204,9 @@ def plan_purchase(
     if expand and remaining >= player.capacity * player.recharge_seconds:
         price = cell_price(player)
         return Purchase(item="cell", price=price) if available >= price else None
-    if not player.copies and isinstance(policy, Balanced) and not expand and remaining > 86400:
-        price = cell_price(player)
-        if available - optional_reserve >= price and _efficient_cell(player, price):
-            return Purchase(item="cell", price=price)
     if isinstance(policy, Capacity) and (not policy.buy_packs_after_target or player.capacity < goal):
         return None
-    if not player.copies or player.packs:
-        return None
-    if isinstance(policy, Balanced):
-        protection = _protect_balance(player, available, remaining, buying=True)
-        if protection is not None:
-            return protection
-    if available < PACK_PRICE:
+    if not player.copies or player.packs or available < PACK_PRICE:
         return None
     count = BULK_PACKS if available >= BULK_PACKS * PACK_PRICE else 1
     return Purchase(item="packs", price=count * PACK_PRICE, count=count)

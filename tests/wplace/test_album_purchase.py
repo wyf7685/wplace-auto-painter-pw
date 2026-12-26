@@ -173,24 +173,49 @@ def test_shop_requires_completed_album_and_respects_budget_and_targets() -> None
     )
 
 
-def test_later_books_expand_before_production_or_bulk_purchases() -> None:
+@pytest.mark.parametrize(("copies", "cells"), [(1, 40), (3, 26)])
+def test_later_books_prefer_packs_over_expensive_capacity(copies: int, cells: int) -> None:
     config = policy("balanced", retain_gold=50)
-    upgrades = [*CORE, *(["cell"] * 19)]
-    stickers = [str(i) for i in range(49)]
-    cell = Purchase(item="cell", price=120)
+    upgrades = ["tools", "luck", "coins", *(["cell"] * cells)]
+    state = snapshot(START + timedelta(days=1), copies=copies, upgrades=upgrades, placed=[str(i) for i in range(49)])
+    assert state.me is not None
+    assert plan_purchase(config, state, "production") is None
+    for gold, count in [(1650, 10), (1050, 10), (1049, 1), (150, 1), (149, 0)]:
+        state.me.gold = gold
+        expected = Purchase(item="packs", price=100 * count, count=count) if count else None
+        assert plan_purchase(config, state, "surplus") == expected
+
+
+@pytest.mark.parametrize(("copies", "limit"), [(1, 160), (3, 175), (5, 190), (8, 220), (10, 250), (25, 250)])
+def test_later_books_use_rounded_and_capped_click_income(copies: int, limit: int) -> None:
+    upgrades = [*CORE, *(["cell"] * ((limit - 20) // 5 - 1))]
+    state = snapshot(upgrades=upgrades, copies=copies, gold=limit + 50)
+    config = policy("balanced", retain_gold=50)
+    cell = Purchase(item="cell", price=limit)
     single = Purchase(item="packs", price=100)
-    ten = Purchase(item="packs", price=1000, count=10)
-    near = snapshot(upgrades=upgrades, gold=170, placed=stickers[:47], energy=15)
-    assert plan_purchase(config, near, "production") == cell
-    assert plan_purchase(config, snapshot(upgrades=upgrades, gold=169, placed=stickers), "surplus") == single
-    assert plan_purchase(config, snapshot(upgrades=upgrades, gold=600, placed=stickers[:46]), "surplus") == single
-    assert plan_purchase(config, snapshot(upgrades=upgrades, gold=1170, placed=stickers[:20]), "surplus") == cell
-    assert plan_purchase(config, snapshot(upgrades=upgrades, gold=1169, placed=stickers[:20]), "surplus") == ten
-    assert plan_purchase(config, snapshot(upgrades=upgrades, gold=1170, placed=stickers[:19]), "surplus") == ten
-    last = snapshot(END - timedelta(days=1), upgrades=upgrades, gold=600, placed=stickers)
-    assert plan_purchase(config, last, "surplus") == single
-    assert plan_purchase(policy("packs"), near, "surplus") == single
-    assert plan_purchase(policy("capacity", target_max=400), near, "surplus") == single
+    assert plan_purchase(config, state, "production") == cell
+    assert plan_purchase(config, state, "surplus") == cell
+    assert plan_purchase(policy("packs"), state, "surplus") == single
+    assert plan_purchase(policy("capacity", target_max=400), state, "surplus") == single
+    assert state.me is not None
+    state.me.upgrades.append("cell")
+    state.me.gold = 1050
+    assert plan_purchase(config, state, "production") is None
+    assert plan_purchase(config, state, "surplus") == Purchase(item="packs", price=1000, count=10)
+
+
+def test_later_books_respect_capacity_goal_unlock_budget_and_last_day() -> None:
+    config = policy("balanced", retain_gold=50)
+    state = snapshot(START + timedelta(hours=47), gold=305, upgrades=["tools", "luck", "coins", *(["cell"] * 22)])
+    assert plan_purchase(config, state, "surplus") == Purchase(item="cell", price=130)
+    assert state.me is not None
+    state.me.gold -= 1
+    assert plan_purchase(config, state, "surplus") == Purchase(item="packs", price=100)
+    state.me.upgrades.append("cell")
+    state.me.gold = 500
+    assert plan_purchase(policy("balanced", target_hours=10), state, "surplus") == Purchase(item="cell", price=135)
+    last = snapshot(END - timedelta(days=1), upgrades=[*CORE, *(["cell"] * 19)], gold=600)
+    assert plan_purchase(config, last, "surplus") == Purchase(item="packs", price=100)
 
 
 def test_final_day_and_last_wakeup() -> None:

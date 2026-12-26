@@ -110,7 +110,7 @@
   "album.page.phase.stopped": "已停止",
   "album.page.phase.waiting": "等待中",
   "album.page.policy.balanced": "均衡发展",
-  "album.page.policy.balanced.summary": "优先升级并留足升级费。首册用扩容补充的能量产包，成本不高于买包时可超目标扩容；贴最后一张前耗尽能量，用余金扩容。后续册临近集齐或十连可能集齐时提前扩容。最后一天仅保留首册结算前的额外扩容。",
+  "album.page.policy.balanced.summary": "优先升级并预留金币。达到恢复目标后，仅当扩容补充的能量产包不比买包贵时才继续扩容，最后一天停止额外扩容。首册贴最后一张前仍会用尽能量、用余金扩容。后续册的余金用于买包。",
   "album.page.policy.capacity": "优先容量",
   "album.page.policy.capacity.summary": "优先容量先达到指定的恢复时长或能量上限，启用后其余金币用于卡包。",
   "album.page.policy.none": "不购买",

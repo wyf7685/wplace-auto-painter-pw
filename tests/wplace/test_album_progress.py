@@ -666,7 +666,7 @@ def test_verified_pack_reset_spends_only_price_and_uses_refill(monkeypatch: pyte
     assert (progress.spent, progress.opened, progress.pasted) == (100, 1, 1)
 
 
-def test_balanced_buys_consecutive_cells_before_risking_an_auto_open(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_balanced_respects_pack_cost_with_one_sticker_left(monkeypatch: pytest.MonkeyPatch) -> None:
     stamp = int((START + timedelta(days=1)).timestamp() * 1000)
     initial = album_state(
         stamp,
@@ -694,14 +694,14 @@ def test_balanced_buys_consecutive_cells_before_risking_an_auto_open(monkeypatch
         return initial.model_copy(update={"me": updated})
 
     async def hold(player: Player) -> AlbumResponse:
-        assert (player.capacity, player.energy, player.gold) == (460, 60, 90)
-        return album_state(stamp + 1, copies=2, clicks=60)
+        assert (player.capacity, player.energy, player.gold) == (445, 45, 225)
+        return album_state(stamp + 1, copies=2, clicks=45)
 
     monkeypatch.setattr(page, "_buy", buy)
     monkeypatch.setattr(page, "_hold", hold)
     config = AlbumConfig.model_validate({"auto_purchase": {"type": "balanced"}})
     anyio.run(lambda: page.cycle(config, combined=False, early=False, initial=True))
-    assert prices == [120, 125, 130, 135]
+    assert prices == [120, 125, 130]
 
 
 def test_task_cycle_marks_album_phase_and_publishes_observed_state(monkeypatch: pytest.MonkeyPatch) -> None:
