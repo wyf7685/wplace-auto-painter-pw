@@ -50,6 +50,27 @@ def test_about_card_text_and_layout_on_start_and_language_change(
         app.processEvents()
 
 
+def test_download_click_requires_the_target_seen_at_press() -> None:
+    app = QApplication.instance() or QApplication([])
+    actions: list[str] = []
+    page = AboutPage(QIcon(), lambda: actions.append(page.update_card.button.text()))
+    page.set_update_state(UpdateSnapshot("available", "1.2.3"))
+    page.show()
+    app.processEvents()
+    button = page.update_card.button
+    try:
+        QTest.mousePress(button, Qt.MouseButton.LeftButton)
+        assert button.isDown()
+        page.set_update_state(UpdateSnapshot("available", "1.2.4"))
+        QTest.mouseRelease(button, Qt.MouseButton.LeftButton)
+        assert not actions
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        assert actions == [tr("update.action.download", version="1.2.4")]
+    finally:
+        page.close()
+        app.processEvents()
+
+
 def test_update_card_state_and_action() -> None:
     app = QApplication.instance() or QApplication([])
     invoked: list[bool] = []
@@ -65,7 +86,7 @@ def test_update_card_state_and_action() -> None:
     assert "Highlights" in page.release_notes_browser.toPlainText()
     assert "Faster updates" in page.release_notes_browser.toPlainText()
 
-    page.update_card.clicked.emit()
+    page.update_card.button.click()
     assert invoked == [True]
 
     page.set_update_state(UpdateSnapshot("downloading", "1.2.3", "## Highlights\n\n- Faster updates"))

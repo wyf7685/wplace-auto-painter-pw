@@ -440,6 +440,10 @@ def test_refresh_waits_for_notes_and_replaces_only_the_latest_notification(
         assert "0.4.3" in notifications.banner.titleLabel.text()
         updater.check(notify_errors=False)
         requests[-1]._finish(None)
+        assert notifications.banner is not None
+        assert controller.window.has_update_badge
+        assert state.cached_release_notes is not None
+        requests[-1]._finish(False)
         assert notifications.banner is None
         assert not controller.window.has_update_badge
         assert state.cached_release_notes is None

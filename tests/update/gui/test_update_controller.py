@@ -131,16 +131,14 @@ def test_refresh_preserves_verified_target_on_failure_or_mutation(
     assert events == [available.snapshot]
     _refresh(available)._finish(_candidate(info, "0.5.2"))
     assert available.snapshot.release_notes == "Notes 0.5.2"
-    _refresh(available)._finish(None)
-    assert available.state == "current"
-    assert available._info is None
 
 
+@pytest.mark.parametrize("no_update", [True, False])
 @pytest.mark.parametrize("status", [200, 404, 503])
 def test_regressed_target_requires_confirmed_withdrawal(
-    available: GuiUpdateController, prepared: PreparedUpdate, status: int
+    available: GuiUpdateController, prepared: PreparedUpdate, status: int, no_update: bool
 ) -> None:
-    _refresh(available)._finish(_candidate(prepared.info, "0.3.9"))
+    _refresh(available)._finish(None if no_update else _candidate(prepared.info, "0.3.9"))
     probe = available._refresh
     assert probe is not None
     if status == 200:
@@ -152,6 +150,32 @@ def test_regressed_target_requires_confirmed_withdrawal(
         assert available._info is None
     else:
         assert available._info is prepared.info
+
+
+@pytest.mark.parametrize("manual_retry", [True, False])
+def test_failed_download_defers_only_automatic_checks_while_reading(
+    available: GuiUpdateController, monkeypatch: pytest.MonkeyPatch, prepared: PreparedUpdate, manual_retry: bool
+) -> None:
+    monkeypatch.setattr(available, "_download_worker", lambda *_args: update_module._Failed(None))
+    available.set_reading_update(True)
+    available.download()
+    _finish_worker(available)
+    assert available.state == "error"
+    available.check(notify_errors=False)
+    available.check(notify_errors=False)
+    assert available.state == "error"
+    assert available._info is prepared.info
+    if manual_retry:
+        available.check(notify_errors=True)
+    else:
+        available.set_reading_update(False)
+    assert available.state == "checking"
+    _finish_worker(available)
+    assert available._check is not None
+    available._check._finish(_candidate(prepared.info, "0.5.2"))
+    assert available.snapshot.version == "0.5.2"
+    available.set_reading_update(False)
+    assert available._refresh is None
 
 
 def test_disabling_auto_check_drops_pending_and_inflight_refresh(available: GuiUpdateController) -> None:

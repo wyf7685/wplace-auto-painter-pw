@@ -161,10 +161,12 @@ class GuiUpdateController(QObject):
         if not IS_FROZEN:
             self._set_state("unsupported")
             return
+        if self._reading_update and not notify_errors:
+            self._refresh_due = True
+            return
+        self._refresh_due = False
         if self._state == "available":
-            if self._reading_update:
-                self._refresh_due = True
-            elif self._refresh is None and self._local is not None and not self._busy():
+            if self._refresh is None and self._local is not None and not self._busy():
                 self._refresh = Metadata(self._manager, check_release(self._local))
                 self._refresh.completed.connect(self._finish_refresh)
                 self._refresh.run()
@@ -186,7 +188,7 @@ class GuiUpdateController(QObject):
             self._refresh_due = True
         elif not reading and self._refresh_due:
             self._refresh_due = False
-            if self._state == "available":
+            if self._state in {"available", "error", "idle", "current"}:
                 self.check(notify_errors=False)
 
     @Slot(object)
@@ -198,17 +200,16 @@ class GuiUpdateController(QObject):
         if isinstance(result, Exception):
             logger.warning("Background update refresh failed; code={}", _error_code(result))
             return
-        if result is None or previous is None:
-            self._finish_check(result, False)
+        if previous is None:
             return
-        before, after = previous.manifest, result.manifest
-        if Version(after.version) < Version(before.version):
-            # A stale latest response must not silently downgrade the advertised target.
-            logger.warning("Update target regressed from {} to {}", before.version, after.version)
+        before = previous.manifest
+        # A stale latest response can also point at or below the installed version.
+        if result is None or Version(result.manifest.version) < Version(before.version):
             self._refresh = Metadata(self._manager, release_published(before.tag))
             self._refresh.completed.connect(self._finish_publication_check)
             self._refresh.run()
             return
+        after = result.manifest
         if after.version == before.version:
             if after != before:
                 logger.warning("Ignoring changed update manifest for {}", before.version)
