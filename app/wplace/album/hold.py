@@ -115,13 +115,15 @@ class HouseHold:
         self.pending.remove(response.request)
         if self.timings is not None:
             self.latency_ms = int(self.timings.pop(response.request))
+        return response
+
+    def confirm_progress(self) -> None:
         if self.recoveries and self.interrupted_at is not None:
             if trace := current():
                 trace.emit("hold_recovered", attempts=self.recoveries, duration_ms=milliseconds(self.interrupted_at))
             self.interrupted_at = None
         self.recoveries = 0
         self.last_progress = anyio.current_time()
-        return response
 
 
 @asynccontextmanager

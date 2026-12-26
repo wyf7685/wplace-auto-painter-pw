@@ -229,6 +229,7 @@ class AlbumPage:
                     break
                 state = await _read(response)
                 _log_batch(player, state.me)
+                hold.confirm_progress()
                 assert state.me is not None
                 if trace:
                     trace.transition(

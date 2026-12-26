@@ -119,6 +119,16 @@ class ConfigurationCoordinator(QObject):
 
     def _operate_feedback(self, action: str, path: Path | None = None) -> None:
         assert self.feedback is not None
+        try:
+            result = self._feedback_result(action, path)
+        except Exception as exc:
+            # This worker also loads the album editor. Never strand it or the pending card on a recorder fault.
+            logger.error("Album feedback operation {} failed: {}", action, type(exc).__name__)
+            result = self.feedback.cached_stats(failed=True), tr_lazy("album.feedback.failed"), True
+        self._feedback_done.emit(*result)
+
+    def _feedback_result(self, action: str, path: Path | None) -> tuple[FeedbackStats, LocalizedText | None, bool]:
+        assert self.feedback is not None
         notice = None
         failed = False
         try:
@@ -156,7 +166,7 @@ class ConfigurationCoordinator(QObject):
                 notice = tr_lazy("album.feedback.failed")
             if not stats.enabled and self._preferences.feedback_enabled and not self._persist(feedback_enabled=False):
                 notice = tr_lazy("album.feedback.save_failed")
-        self._feedback_done.emit(stats, notice, failed)
+        return stats, notice, failed
 
     @Slot(object, object, bool)
     def _complete_feedback(self, stats: FeedbackStats, notice: LocalizedText | None, failed: bool) -> None:

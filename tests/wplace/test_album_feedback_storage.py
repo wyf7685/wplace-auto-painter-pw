@@ -1,4 +1,5 @@
 import json
+from io import FileIO
 from pathlib import Path
 from uuid import UUID, uuid4
 from zipfile import ZipFile
@@ -109,6 +110,42 @@ def test_rotation_prunes_oldest_without_losing_shared_counts(tmp_path: Path, mon
     with ZipFile(archive) as package:
         lines = package.read("events.jsonl").splitlines()
         assert [Event.model_validate_json(line) for line in lines] == [third, fourth]
+
+
+@pytest.mark.parametrize("short_write", [True, False])
+def test_resume_after_partial_write_in_same_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, short_write: bool
+) -> None:
+    class InterruptedFile(FileIO):
+        def write(self, data: object, /) -> int:
+            assert isinstance(data, bytes)
+            if self.tell() == 0:
+                return len(data) if super().write(data) == len(data) else 0
+            super().write(data[:10])
+            if short_write:
+                return 10
+            raise OSError("disk full")
+
+    store = FeedbackStore(tmp_path / "feedback")
+    store.initialize()
+    first, last = _event(1), _event(3)
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "FileIO", InterruptedFile)
+        store.append(first)
+        before = store.stats()
+        with pytest.raises(OSError, match="Incomplete feedback write" if short_write else "disk full"):
+            store.append(_event(2))
+    assert store.stats() == before
+    archive = tmp_path / "feedback.zip"
+    store.export(archive)
+    with ZipFile(archive) as package:
+        assert Event.model_validate_json(package.read("events.jsonl")) == first
+    store.append(last)
+    store.close()
+    assert store.stats()["events"] == 2
+    store.export(archive)
+    with ZipFile(archive) as package:
+        assert [Event.model_validate_json(line) for line in package.read("events.jsonl").splitlines()] == [first, last]
 
 
 def test_partial_write_recovery_and_clear_after_corruption(tmp_path: Path) -> None:

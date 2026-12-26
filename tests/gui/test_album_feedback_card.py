@@ -2,6 +2,7 @@ import os
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import Mock
 from uuid import UUID
 from zipfile import ZipFile
 
@@ -23,6 +24,7 @@ from app.gui.widgets import ConfirmDialog
 from app.i18n import lang, tr
 from app.wplace.album.feedback import FeedbackStats
 from app.wplace.album.feedback.model import Event
+from app.wplace.album.feedback.storage import FeedbackStore
 from tests.config.gui.helpers import wait_until
 
 
@@ -185,6 +187,59 @@ def test_export_after_opt_out_while_running_then_clear_when_idle(
     assert not card.export_button.isEnabled()
     assert path.is_file()
     assert not page.is_dirty()
+
+
+@pytest.fixture
+def broken_identity(tmp_path: Path) -> None:
+    files = AlbumFiles(tmp_path)
+    files.save_preferences(AlbumPreferences(feedback_enabled=True))
+    root = files.path.parent / "feedback"
+    root.mkdir()
+    (root / "identity.json").write_bytes(b"[" * 5000 + b"]" * 5000)
+
+
+@pytest.mark.usefixtures("broken_identity")
+def test_invalid_identity_does_not_block_album_load(coordinator: ConfigurationCoordinator) -> None:
+    assert coordinator.page is not None
+    card = coordinator.page.feedback_card
+    assert coordinator.page.save_button.isEnabled()
+    assert not card.toggle.isChecked()
+    assert card.toggle.isEnabled()
+    assert tr("album.feedback.failed") in card.warning.text()
+    assert not coordinator.files.load_preferences().feedback_enabled
+
+
+@pytest.mark.usefixtures("opted_in")
+def test_recording_failure_preserves_export_and_releases_card(
+    coordinator: ConfigurationCoordinator, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    feedback = coordinator.feedback
+    assert feedback is not None
+    assert coordinator.page is not None
+    card = coordinator.page.feedback_card
+    event = Event(event="cycle_finished", run_id=UUID(int=1), cycle_id=UUID(int=2), seq=1, elapsed_ms=1)
+    feedback.record(event, feedback.generation)
+    wait_until(card.export_button.isEnabled)
+    summary = card.summary.text()
+    monkeypatch.setattr(FeedbackStore, "append", Mock(side_effect=OSError("disk full")))
+    for count in (1, 2):
+        feedback.record(event, feedback.generation)
+        wait_until(lambda n=count: tr("album.feedback.dropped", count=n) in card.warning.text())
+        assert card.summary.text() == summary
+        assert card.export_button.isEnabled()
+    path = tmp_path / "existing.zip"
+    monkeypatch.setattr(QFileDialog, "exec", lambda _dialog: 1)
+    monkeypatch.setattr(QFileDialog, "selectedFiles", lambda _dialog: [str(path)])
+    with monkeypatch.context() as patch:
+        patch.setattr(feedback, "export", Mock(side_effect=RuntimeError("export fault")))
+        card.export_button.click()
+        wait_until(lambda: not coordinator.is_busy)
+        assert card.export_button.isEnabled()
+        assert tr("album.feedback.failed") in card.warning.text()
+    card.export_button.click()
+    wait_until(lambda: not coordinator.is_busy)
+    with ZipFile(path) as package:
+        assert Event.model_validate_json(package.read("events.jsonl")) == event
 
 
 def test_feedback_summary_and_errors_retranslate_without_reset(coordinator: ConfigurationCoordinator) -> None:

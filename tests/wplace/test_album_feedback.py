@@ -13,7 +13,7 @@ from app.wplace.album import AlbumConfig
 from app.wplace.album.feedback import Feedback, recording
 from app.wplace.album.feedback.model import Event
 from app.wplace.album.feedback.storage import FeedbackStore
-from app.wplace.album.feedback.trace import current, start_run, trace_cycle
+from app.wplace.album.feedback.trace import Run, current, start_run, trace_cycle
 from app.wplace.album.page import AlbumPage
 from app.wplace.album.purchase import Purchase
 from tests.wplace.test_album_progress import _FakeHoldPage, album_state
@@ -62,6 +62,28 @@ def test_default_no_history_and_revoke_during_cycle(sink: Feedback, tmp_path: Pa
         assert fresh[-1].run_id != events[-1].run_id
     with trace_cycle(config, initial=False, early=False) as cli:
         assert cli is None
+
+
+def test_revoke_at_first_recorded_cycle(sink: Feedback, monkeypatch: pytest.MonkeyPatch) -> None:
+    start = Run.start
+
+    def revoke(run: Run, accounts: int) -> bool:
+        sink.set_enabled(False)
+        return start(run, accounts)
+
+    with recording(sink, "album"):
+        start_run(1)
+        sink.set_enabled(True)
+        with monkeypatch.context() as patch:
+            patch.setattr(Run, "start", revoke)
+            with trace_cycle(AlbumConfig(), initial=False, early=False) as cycle:
+                assert cycle is None
+        assert sink.stats().events == 0
+        sink.set_enabled(True)
+        with trace_cycle(AlbumConfig(), initial=False, early=False) as cycle:
+            assert cycle is not None
+            cycle.begin(album_state(1), 50)
+        assert sink.stats().cycles == 1
 
 
 def test_concurrent_cycles_are_isolated_and_do_not_export_inputs(sink: Feedback, tmp_path: Path) -> None:
@@ -189,6 +211,37 @@ def test_recovered_hold_replays_fever_and_automatic_packs(
     ]
     assert (events[-1].clicks, events[-1].opened, events[-1].placed) == (3, 1, 1)
     assert sink.stats().dropped == 0
+
+
+@pytest.mark.parametrize("fault", ["http", "timeout", "malformed", "no_progress"])
+def test_failed_resume_never_reports_recovery(
+    sink: Feedback, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    sink.set_enabled(True)
+    start = album_state(1, energy=2)
+    browser = _FakeHoldPage([album_state(2, energy=1, clicks=1), album_state(3, energy=0, clicks=1)])
+    browser.monitor.evaluate.side_effect = ["blur", None]
+    response = browser.responses[-1]
+    if fault == "http":
+        response.status = 429
+    elif fault == "timeout":
+        monkeypatch.setattr(response, "body", AsyncMock(side_effect=TimeoutError))
+    elif fault == "malformed":
+        monkeypatch.setattr(response, "body", AsyncMock(return_value=b"{"))
+    page = AlbumPage(cast("Any", browser), context=Mock())
+    monkeypatch.setattr(page, "open", AsyncMock(return_value=start))
+    config = AlbumConfig()
+
+    async def run() -> None:
+        with recording(sink, "album_once"), trace_cycle(config, initial=True, early=False):
+            await page.cycle(config, combined=False, early=False, initial=True)
+
+    with pytest.raises((RuntimeError, TimeoutError, ValueError)):
+        anyio.run(run)
+    kinds = [event.event for event in read_events(sink, tmp_path / "failed.zip")]
+    assert "hold_interrupted" in kinds
+    assert "hold_recovered" not in kinds
+    assert kinds[-1] == "cycle_failed"
 
 
 def test_write_failure_does_not_interrupt_hold(sink: Feedback, monkeypatch: pytest.MonkeyPatch) -> None:

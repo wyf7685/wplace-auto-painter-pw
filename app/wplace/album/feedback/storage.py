@@ -6,8 +6,8 @@ import secrets
 import stat
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from io import FileIO
 from pathlib import Path
-from typing import BinaryIO
 from uuid import UUID, uuid4
 lazy from tempfile import NamedTemporaryFile
 lazy from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
@@ -92,7 +92,7 @@ class FeedbackStore:
         self._root = root.absolute()
         self._identity = self._root / "identity.json"
         self._records = self._root / "records"
-        self._writer: BinaryIO | None = None
+        self._writer: FileIO | None = None
         self._segments: dict[Path, _Counts] = {}
         self._counts: _Counts | None = None
 
@@ -105,7 +105,10 @@ class FeedbackStore:
 
     def _read_identity(self) -> tuple[UUID, bytes]:
         _check_path(self._identity)
-        data = json.loads(self._identity.read_bytes())
+        try:
+            data = json.loads(self._identity.read_bytes())
+        except RecursionError:
+            raise ValueError("Invalid feedback identity") from None
         if not isinstance(data, dict) or not all(isinstance(data.get(k), str) for k in ("installation_id", "secret")):
             raise ValueError("Invalid feedback identity")
         installation = UUID(data["installation_id"])
@@ -154,19 +157,26 @@ class FeedbackStore:
             number = int(path.stem) + 1 if path else 1
             path = self._records / f"{number:06d}.jsonl"
             _check_path(path)
-            self._writer = path.open("xb")
+            self._writer = FileIO(path, "xb")
             self._segments[path] = _Counts()
         elif self._writer is None:
             _check_path(path)
-            self._writer = path.open("ab")
-        self._writer.write(line)
+            # A failed raw write may have left an incomplete line. Never append to that tail.
+            size = self._segments[path].size
+            if path.stat().st_size != size:
+                with path.open("r+b") as stream:
+                    stream.truncate(size)
+            self._writer = FileIO(path, "ab")
+        try:
+            # A single unbuffered write keeps counters at the last confirmed newline.
+            if self._writer.write(line) != len(line):
+                raise OSError("Incomplete feedback write")
+        except OSError:
+            self._close_writer()
+            raise
         self._segments[path].add(event, len(line))
         self._counts.add(event, len(line))
         self._prune()
-
-    def flush(self) -> None:
-        if self._writer is not None:
-            self._writer.flush()
 
     def _close_writer(self) -> None:
         if self._writer is not None:
@@ -198,7 +208,6 @@ class FeedbackStore:
             raise ValueError("Cannot overwrite feedback storage")
         if path.suffix.lower() != ".zip":
             raise ValueError("Feedback output must be a ZIP file")
-        self.flush()
         installation, _ = self._read_identity()
         paths = self._paths()
         with NamedTemporaryFile(dir=path.parent, delete_on_close=False) as temporary:

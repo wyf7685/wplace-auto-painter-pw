@@ -23,7 +23,12 @@ class Feedback:
         self.generation = 0
         self._failed = False
         self._dropped = 0
-        self._last_flush = 0.0
+        self._last_report = 0.0
+        self._counts: dict[str, int] = {}
+
+    def active_generation(self) -> int | None:
+        with self._lock:
+            return self.generation if self.enabled else None
 
     @property
     def enabled(self) -> bool:
@@ -35,22 +40,27 @@ class Feedback:
             return None
         return hmac.digest(secret, f"christmas-album:{account}".encode("ascii"), "sha256")[:16].hex()
 
+    def cached_stats(self, *, failed: bool) -> FeedbackStats:
+        return FeedbackStats(enabled=self.enabled, dropped=self._dropped, failed=failed, **self._counts)
+
     def _snapshot(self) -> FeedbackStats:
         try:
-            counts = self._store.stats()
+            self._counts = self._store.stats()
         except ValueError, OSError:
-            return FeedbackStats(enabled=self.enabled, dropped=self._dropped, failed=True)
-        return FeedbackStats(enabled=self.enabled, dropped=self._dropped, failed=self._failed, **counts)
+            self._failed = True
+        return self.cached_stats(failed=self._failed)
 
     def _configure(self, enabled: bool, clear: bool) -> FeedbackStats:
         self._store.close()
         if clear:
             self._store.clear()
+            self._counts = {}
             self._dropped = 0
         secret = self._store.initialize()[1] if enabled else None
         self._failed = False
         stats = self._snapshot()
-        self._secret = secret
+        with self._lock:
+            self._secret = secret
         return stats.model_copy(update={"enabled": enabled})
 
     def set_enabled(self, enabled: bool) -> FeedbackStats:
@@ -66,7 +76,7 @@ class Feedback:
         except OSError, ValueError:
             if enabled:
                 raise
-            return FeedbackStats(failed=True)
+            return self.cached_stats(failed=True)
 
     def clear(self) -> FeedbackStats:
         with self._lock:
@@ -76,20 +86,12 @@ class Feedback:
             future = self._writer.submit(self._configure, enabled, True)
         return future.result()
 
-    def _flush(self) -> FeedbackStats:
-        self._store.flush()
-        self._last_flush = monotonic()
-        return self._snapshot()
-
     def stats(self) -> FeedbackStats:
-        try:
-            return self._writer.submit(self._flush).result()
-        except OSError, ValueError:
-            return FeedbackStats(enabled=self.enabled, failed=True)
+        return self._writer.submit(self._snapshot).result()
 
     def export(self, path: Path) -> FeedbackStats:
         def save() -> FeedbackStats:
-            stats = self._flush()
+            stats = self._snapshot()
             self._store.export(path)
             return stats
 
@@ -110,17 +112,21 @@ class Feedback:
 
     def _write(self, event: Event) -> None:
         try:
-            self._store.append(event)
-            if (
-                event.event in ("cycle_finished", "cycle_failed", "cycle_cancelled")
-                or monotonic() - self._last_flush >= 1
-            ):
-                self._on_stats(self._flush())
-        except OSError, ValueError, RuntimeError:
-            self.drop()
-            if not self._failed:
+            first_failure = False
+            try:
+                self._store.append(event)
+            except OSError, ValueError, RuntimeError:
+                self.drop()
+                first_failure = not self._failed
                 self._failed = True
-                self._on_stats(FeedbackStats(enabled=self.enabled, dropped=self._dropped, failed=True))
+            now = monotonic()
+            if (
+                first_failure
+                or now - self._last_report >= 1
+                or event.event in ("cycle_finished", "cycle_failed", "cycle_cancelled")
+            ):
+                self._last_report = now
+                self._on_stats(self._snapshot())
         finally:
             self._slots.release()
 

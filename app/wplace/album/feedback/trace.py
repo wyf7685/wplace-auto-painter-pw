@@ -35,10 +35,13 @@ class Run:
         self.accounts = 0
         self.generation = -1
 
-    def start(self, accounts: int) -> None:
+    def start(self, accounts: int) -> bool:
         self.accounts = accounts
-        if self.generation != self.sink.generation and self.sink.enabled:
-            self.generation = self.sink.generation
+        generation = self.sink.active_generation()
+        if generation is None:
+            return False
+        if self.generation != generation:
+            self.generation = generation
             self.id = uuid4()
             try:
                 self.sink.record(
@@ -55,6 +58,7 @@ class Run:
                 )
             except ValueError, OSError:
                 self.sink.drop()
+        return True
 
 
 class Cycle:
@@ -303,10 +307,9 @@ def current() -> Cycle | None:
 @contextmanager
 def trace_cycle(config: AlbumConfig, *, initial: bool, early: bool) -> Generator[Cycle | None]:
     run = _run.get()
-    if run is None or not run.sink.enabled:
+    if run is None or not run.start(run.accounts):
         yield None
         return
-    run.start(run.accounts)
     cycle = Cycle(run, config, initial=initial, early=early)
     with _cycle.set(cycle):
         try:
