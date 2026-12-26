@@ -397,7 +397,9 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
 
         previous = lang.get_language()
         try:
-            updater._finish_notes("0.3.1", UpdateErrorCode.MIGRATION_PENDING.error())
+            updater.fetch_installed_release_notes("0.3.1")
+            assert updater._notes is not None
+            updater._notes._fail(UpdateErrorCode.MIGRATION_PENDING.error())
             lang.set_language("en_US" if previous != "en_US" else "zh_CN")
             dialog.retranslate()
             assert dialog.notes_browser.toPlainText() == tr(
