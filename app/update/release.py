@@ -7,7 +7,7 @@ lazy from app.const import REPOSITORY_API_URL
 lazy from app.version import BuildInfo
 
 lazy from .compatibility import select_update_target, validate_target
-lazy from .errors import UpdateErrorCode
+lazy from .errors import UpdateError, UpdateErrorCode
 lazy from .model import GitHubRelease, UpdateInfo, UpdateManifest, current_platform_key
 
 type ReleaseWorkflow[T] = Generator[str, bytes, T]
@@ -106,6 +106,17 @@ def check_release(local: BuildInfo) -> ReleaseWorkflow[UpdateInfo | None]:
     if release_asset.size != asset_spec.size:
         raise UpdateErrorCode.INVALID_MANIFEST.error()
 
+    data = manifest.update_data
+    data_url = None
+    if data is not None and data.supported and local.commit:
+        remote = next((asset for asset in release.assets if asset.name == data.name), None)
+        if remote is not None and remote.state == "uploaded" and remote.size == data.size:
+            try:
+                data_url = validate_url(remote.browser_download_url)
+            except UpdateError:
+                # Never follow an untrusted optional asset URL, even on a valid release.
+                data_url = None
+
     return UpdateInfo(
         manifest=manifest,
         asset=asset_spec,
@@ -113,6 +124,7 @@ def check_release(local: BuildInfo) -> ReleaseWorkflow[UpdateInfo | None]:
         release_url=release.html_url,
         release_notes=release.body or "",
         latest_version=latest.version,
+        update_data_url=data_url,
     )
 
 

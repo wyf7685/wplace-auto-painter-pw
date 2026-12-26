@@ -221,6 +221,7 @@ class AboutPage(SmoothScrollArea):
 
     def retranslate(self) -> None:
         self._translate_header()
+        self.download_details.retranslate()
         self._translate_application_group()
         self.expand_release_notes_button.setText(tr("update.release_notes.expand"))
         if not self.release_notes_card.isHidden():
@@ -303,9 +304,5 @@ class AboutPage(SmoothScrollArea):
         if self._snapshot.state != "downloading":
             return
         self.download_details.set_progress(progress)
-        percent = progress.percent
-        self.update_progress_bar.setValue(percent)
-        if progress.verifying:
-            self._sync_update_text()
-        else:
-            self._sync_update_content(percent)
+        self.update_progress_bar.setValue(progress.percent)
+        self._sync_update_text()

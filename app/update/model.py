@@ -29,6 +29,8 @@ def is_safe_filename_segment(segment: str) -> bool:
     return not any(ord(ch) < 0x20 for ch in segment)
 
 
+type DownloadPhase = Literal["index", "payload", "full"]
+
 UPDATE_DATA_NAME = "update-data.bin"
 UPDATE_DATA_FORMAT: Final = 1
 MAX_INDEX_SIZE = 4 * 1024 * 1024
@@ -166,12 +168,13 @@ class UpdateInfo:
     release_url: str
     release_notes: str
     latest_version: str
+    update_data_url: str | None = None
 
 
 @dataclass(frozen=True)
 class PreparedUpdate:
     info: UpdateInfo
-    archive_path: Path
+    archive_path: Path | None
     payload_dir: Path
     package_manifest: PackageManifest
 

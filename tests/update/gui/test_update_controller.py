@@ -21,6 +21,7 @@ from app.gui.update.scheduler import AutoUpdateScheduler
 from app.i18n import LocalizedText, lang, tr
 from app.log import logger
 from app.update import (
+    IncrementalErrorCode,
     UpdateCancelled,
     UpdateError,
     UpdateErrorCode,
@@ -90,27 +91,27 @@ def test_download_speed_stall_recovery_and_retry(monkeypatch: pytest.MonkeyPatch
     try:
         updater.download()
         assert events == []
-        updater._report_progress(0, 1000)
+        updater._report_progress("full", 0, 1000)
         assert events == [DownloadProgress(0, 1000)]
-        updater._report_progress(200, 1000)
+        updater._report_progress("full", 200, 1000)
         updater._sample_progress()
         assert events[-1].bytes_per_second == 400
         updater._sample_progress()
         assert events[-1].bytes_per_second == 200
         updater._sample_progress()
         assert events[-1].bytes_per_second == 0
-        updater._report_progress(600, 1000)
+        updater._report_progress("full", 600, 1000)
         updater._sample_progress()
         assert events[-1].bytes_per_second == 200
-        updater._report_progress(1000, 1000)
+        updater._report_progress("full", 1000, 1000)
         assert events[-1].verifying
         assert not updater._progress_timer.isActive()
         updater._finish_operation(update_module._Failed(None))
         updater.download()
         assert events[-1] == DownloadProgress(1000, 1000)
-        updater._report_progress(0, 1000)
+        updater._report_progress("full", 0, 1000)
         assert events[-1] == DownloadProgress(0, 1000)
-        updater._report_progress(25, 1000)
+        updater._report_progress("full", 25, 1000)
         updater._sample_progress()
         assert events[-1].bytes_per_second == 100
     finally:
@@ -241,6 +242,11 @@ def test_error_details_localize_all_codes(language: str) -> None:
             detail = update_module._error_detail(code.error(**context))
             assert isinstance(detail, LocalizedText)
             assert str(detail) == tr(f"update.error.{code.value}", **expected)
+            assert "{" not in str(detail)
+        for code in IncrementalErrorCode:
+            detail = update_module._error_detail(code.error())
+            assert isinstance(detail, LocalizedText)
+            assert str(detail) == tr("update.error.unexpected")
             assert "{" not in str(detail)
         unexpected = update_module._error_detail(RuntimeError("raw English detail https://example.com/file"))
         assert isinstance(unexpected, LocalizedText)
@@ -417,7 +423,7 @@ def test_closing_updater_waits_for_download_and_rejects_new_work() -> None:
     def download() -> update_module._Failed:
         started.set()
         assert updater._closing.wait(5)
-        updater._report_progress(1, 2)
+        updater._report_progress("full", 1, 2)
         try:
             checkpoint()
         except UpdateCancelled:
