@@ -12,7 +12,7 @@ lazy from app.wplace.album import AlbumConfig, is_album_active
 from .config import SaveIntent, SaveResult
 from .config.validation import ValidationIssue
 from .runtime import RunMode, RunRequest
-lazy from .album.persistence import AlbumFiles
+lazy from .album.persistence import AlbumFiles, AlbumPreferences
 lazy from .shell import MainWindow
 lazy from .widgets import ConfirmDialog
 
@@ -35,6 +35,8 @@ class ConfigurationCoordinator(QObject):
         self._saved_accounts: dict[str, str] = {}
         self._missing = False
         self._error: LocalizedText | None = None
+        self._preferences = AlbumPreferences()
+        self._guide_dismissed_local = False
         self._pending: Callable[[bool], None] | None = None
         self._executor: ThreadPoolExecutor | None = None
         if self.page is not None:
@@ -45,6 +47,7 @@ class ConfigurationCoordinator(QObject):
             self.editor.accounts_reloaded.connect(self._accounts_reloaded)
             self.page.reload_requested.connect(self.reload)
             window.mode_changed.connect(self._save_mode)
+            window.album_guide_dismissed.connect(self._dismiss_guide)
             self._lock(True)
             self._executor.submit(self._load, True)
 
@@ -69,11 +72,23 @@ class ConfigurationCoordinator(QObject):
 
     @Slot(str)
     def _save_mode(self, mode: RunMode) -> None:
+        self._preferences = self._preferences.model_copy(
+            update={"run_mode": mode, "guide_dismissed": self._preferences.guide_dismissed or mode != "paint"}
+        )
         if self._executor is not None and not self._closed:
-            self._executor.submit(self.files.save_mode, mode)
+            self._executor.submit(self.files.save_preferences, self._preferences)
+
+    @Slot()
+    def _dismiss_guide(self) -> None:
+        self._guide_dismissed_local = True
+        if self._preferences.guide_dismissed:
+            return
+        self._preferences = self._preferences.model_copy(update={"guide_dismissed": True})
+        if self._executor is not None and not self._closed:
+            self._executor.submit(self.files.save_preferences, self._preferences)
 
     def _load(self, startup: bool) -> None:
-        mode = self.files.load_mode() if startup else None
+        preferences = self.files.load_preferences() if startup else None
         missing = False
         try:
             config = self.files.load()
@@ -83,10 +98,10 @@ class ConfigurationCoordinator(QObject):
         except OSError, ValueError:
             logger.exception("Cannot load album configuration")
             config = None
-        self._loaded.emit(config, mode, missing)
+        self._loaded.emit(config, preferences, missing)
 
     @Slot(object, object, bool)
-    def _apply_load(self, config: AlbumConfig | None, mode: RunMode | None, missing: bool) -> None:
+    def _apply_load(self, config: AlbumConfig | None, preferences: AlbumPreferences | None, missing: bool) -> None:
         if self._closed:
             return
         assert self.page is not None
@@ -100,8 +115,12 @@ class ConfigurationCoordinator(QObject):
             self.page.set_accounts(self.editor.persisted_accounts())
             self.page.load_config(config)
             self._accounts_changed()
-        if mode is not None and is_album_active():
-            self.window.set_mode(mode)
+        if preferences is not None:
+            dismissed = preferences.guide_dismissed or self._guide_dismissed_local
+            self._preferences = preferences.model_copy(update={"guide_dismissed": dismissed})
+            if is_album_active():
+                self.window.set_mode(preferences.run_mode)
+            self.window.set_album_guide_dismissed(dismissed)
         self._lock(False)
 
     @Slot()

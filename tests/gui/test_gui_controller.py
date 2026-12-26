@@ -367,6 +367,49 @@ def test_album_commit_failure_blocks_start_and_keeps_only_album_dirty(
 
 
 @pytest.mark.usefixtures("active_album")
+def test_album_guide_opens_page_switches_mode_and_persists_dismissal(controller: Controller) -> None:
+    window = controller.window
+    page = window.album_editor
+    assert page is not None
+    files = controller.configuration.files
+
+    assert window.stackedWidget.currentWidget() is window.config_page
+    assert window.has_album_guide_banner
+    assert window.has_album_badge
+    assert not page.mode_banner.isHidden()
+
+    assert window._album_guide_open_btn is not None
+    window._album_guide_open_btn.click()
+    assert window.stackedWidget.currentWidget() is window.album_page
+    assert not window.has_album_guide_banner
+    assert not window.has_album_badge
+
+    page.switch_combined_button.click()
+    assert window.run_mode == "combined"
+    assert page.mode_banner.isHidden()
+
+    wait_until(lambda: files.load_preferences().run_mode == "combined" and files.load_preferences().guide_dismissed)
+    assert files.load_preferences().guide_dismissed is True
+
+
+@pytest.mark.usefixtures("active_album")
+def test_album_guide_dismiss_stays_on_config_and_persists(controller: Controller) -> None:
+    window = controller.window
+    files = controller.configuration.files
+
+    assert window.has_album_guide_banner
+    assert window.has_album_badge
+    assert window._album_guide_dismiss_btn is not None
+    window._album_guide_dismiss_btn.click()
+
+    assert window.stackedWidget.currentWidget() is window.config_page
+    assert not window.has_album_guide_banner
+    assert not window.has_album_badge
+    wait_until(lambda: files.load_preferences().guide_dismissed)
+    assert files.load_preferences().run_mode == "paint"
+
+
+@pytest.mark.usefixtures("active_album")
 def test_album_only_draft_blocks_update_until_saved(
     controller: Controller, tmp_path: Path, updater: LocalUpdater, exits: list[str]
 ) -> None:

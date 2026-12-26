@@ -591,7 +591,39 @@ def test_buttons_busy_runtime_load_failed_and_activity_end(page: AlbumPage, monk
     monkeypatch.setattr(album_model, "END", now + timedelta(days=3))
     page._tick()
     assert not page.once_button.isEnabled()
+    assert page.mode_banner.isHidden()
     assert "Starts " in page.activity_label.text()
+
+
+def test_mode_hint_banner_tracks_mode_runtime_busy_and_retranslate(page: AlbumPage) -> None:
+    requests: list[None] = []
+    page.combined_mode_requested.connect(lambda: requests.append(None))
+    assert not page.mode_banner.isHidden()
+    assert page.switch_combined_button.isEnabled()
+
+    page.switch_combined_button.click()
+    assert len(requests) == 1
+
+    page.set_busy(True)
+    assert not page.switch_combined_button.isEnabled()
+    page.switch_combined_button.click()
+    assert len(requests) == 1
+    page.set_busy(False)
+
+    page.set_runtime_active(True)
+    assert page.mode_banner.isHidden()
+    page.set_runtime_active(False)
+    assert not page.mode_banner.isHidden()
+
+    page.set_run_mode("combined")
+    assert page.mode_banner.isHidden()
+    page.set_run_mode("paint")
+    assert not page.mode_banner.isHidden()
+
+    lang.set_language("zh_CN")
+    page.retranslate()
+    assert page.mode_banner.label.text() == tr("album.page.mode_hint.paint")
+    assert page.switch_combined_button.text() == tr("album.page.mode_hint.switch_combined")
 
 
 def test_progress_rows_details_rarity_totals_and_stale(page: AlbumPage) -> None:

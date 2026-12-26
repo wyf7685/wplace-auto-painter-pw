@@ -21,6 +21,7 @@ from app.wplace.album import model as album_model
 from app.wplace.album.config import AlbumConfig
 from app.wplace.album.progress import UserRunSnapshot
 
+from ..runtime import RunMode
 from ..theme import colors, set_label_color
 from ..widgets import NoticeBanner
 from .accounts import AlbumIssue, ParticipationState
@@ -48,6 +49,7 @@ class AlbumPage(QWidget):
     once_requested = Signal()
     reload_requested = Signal()
     save_requested = Signal()
+    combined_mode_requested = Signal()
     changed = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -57,6 +59,7 @@ class AlbumPage(QWidget):
         self._settings = AlbumSettingsDraft()
         self._snapshots: dict[str, UserRunSnapshot] = {}
         self._selected_key: str | None = None
+        self._run_mode: RunMode = "paint"
         self._busy = False
         self._runtime_active = False
         self._load_failed = False
@@ -127,6 +130,15 @@ class AlbumPage(QWidget):
         header_layout.addWidget(self.once_button, alignment=Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.header_card)
 
+        self.mode_banner = NoticeBanner("info", content)
+        self.mode_banner.label.setTextFormat(Qt.TextFormat.PlainText)
+        self.switch_combined_button = PushButton("", self.mode_banner)
+        self.switch_combined_button.setObjectName("albumSwitchCombinedButton")
+        self.switch_combined_button.clicked.connect(self._request_combined_mode)
+        self.mode_banner.row.addWidget(self.switch_combined_button, alignment=Qt.AlignmentFlag.AlignVCenter)
+        self.mode_banner.hide()
+        layout.addWidget(self.mode_banner)
+
         self.runtime_banner = NoticeBanner("warning", content)
         self.runtime_banner.label.setTextFormat(Qt.TextFormat.PlainText)
         self.runtime_banner.hide()
@@ -138,16 +150,16 @@ class AlbumPage(QWidget):
         self.error_label = self.error_banner.label
         layout.addWidget(self.error_banner)
 
+        self.settings_panel = SettingsPanel(self._settings, content)
+        self.settings_panel.changed.connect(self._on_settings_changed)
+        layout.addWidget(self.settings_panel)
+
         self.progress_view = ProgressView(content)
         self.progress_view.account_check_requested.connect(self._on_account_check)
         self.progress_view.all_check_requested.connect(self._on_all_check)
         self.progress_view.unresolved_remove_requested.connect(self._on_remove_unresolved)
         self.progress_view.account_selected.connect(self._select_account)
         layout.addWidget(self.progress_view)
-
-        self.settings_panel = SettingsPanel(self._settings, content)
-        self.settings_panel.changed.connect(self._on_settings_changed)
-        layout.addWidget(self.settings_panel)
         layout.addStretch(1)
 
         self.reload_button.clicked.connect(lambda: self.reload_requested.emit())
@@ -157,6 +169,10 @@ class AlbumPage(QWidget):
     def _request_once(self) -> None:
         if self._can_run_once():
             self.once_requested.emit()
+
+    def _request_combined_mode(self) -> None:
+        if not self._busy and not self._runtime_active and self._activity_active():
+            self.combined_mode_requested.emit()
 
     def _raw_state(self) -> tuple[object, ...]:
         return (self._settings.raw_state(), self._participation.raw_state())
@@ -208,6 +224,9 @@ class AlbumPage(QWidget):
         else:
             self.activity_label.setText(tr("album.page.activity.ended", end=_format_local_time(end)))
         self.once_button.setEnabled(self._can_run_once(current))
+        show_mode_hint = self._run_mode == "paint" and not self._runtime_active and self._activity_active(current)
+        self.mode_banner.setVisible(show_mode_hint)
+        self.switch_combined_button.setEnabled(show_mode_hint and not self._busy)
 
     def _refresh_interaction(self) -> None:
         self.runtime_banner.setVisible(self._runtime_active)
@@ -399,6 +418,12 @@ class AlbumPage(QWidget):
         self.settings_panel.set_issues(())
         self.progress_view.set_issues(())
 
+    def set_run_mode(self, mode: RunMode) -> None:
+        if self._run_mode == mode:
+            return
+        self._run_mode = mode
+        self._refresh_activity()
+
     def set_runtime_active(self, active: bool) -> None:
         active = bool(active)
         if self._runtime_active == active:
@@ -439,6 +464,8 @@ class AlbumPage(QWidget):
         self.reload_button.setText(tr("album.page.action.reload"))
         self.save_button.setText(tr("album.page.action.save"))
         self.once_button.setText(tr("album.page.action.once"))
+        self.mode_banner.label.setText(tr("album.page.mode_hint.paint"))
+        self.switch_combined_button.setText(tr("album.page.mode_hint.switch_combined"))
         self.runtime_banner.label.setText(tr("album.page.runtime.hint"))
         self.settings_panel.retranslate()
         self.progress_view.retranslate()
