@@ -6,6 +6,7 @@ from time import monotonic
 from typing import LiteralString
 
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
+lazy from packaging.version import Version
 
 lazy from app.const import IS_FROZEN
 lazy from app.i18n import LocalizedText, tr_lazy
@@ -23,6 +24,7 @@ lazy from app.update import (
     check_release,
     checkpoint,
     release_notes,
+    release_published,
     safe_update_exception,
 )
 lazy from app.version import UNKNOWN_VERSION, BuildInfo, get_build_info, get_version_display
@@ -96,6 +98,10 @@ class GuiUpdateController(QObject):
         self._thread: threading.Thread | None = None
         self._manager = create_manager(self)
         self._check: Metadata | None = None
+        self._local: BuildInfo | None = None
+        self._refresh: Metadata | None = None
+        self._reading_update = False
+        self._refresh_due = False
         self._notes: Metadata | None = None
         self._download: Download | None = None
         self._ranges: RangeDownload | None = None
@@ -133,6 +139,7 @@ class GuiUpdateController(QObject):
     def close(self) -> None:
         # The instance lock must outlive every worker that can write to data/updates.
         self._closing.set()
+        self.cancel_refresh()
         self._stop_sampling()
         for transfer in (self._check, self._notes, self._download, self._ranges):
             if transfer is not None:
@@ -154,9 +161,74 @@ class GuiUpdateController(QObject):
         if not IS_FROZEN:
             self._set_state("unsupported")
             return
+        if self._state == "available":
+            if self._reading_update:
+                self._refresh_due = True
+            elif self._refresh is None and self._local is not None and not self._busy():
+                self._refresh = Metadata(self._manager, check_release(self._local))
+                self._refresh.completed.connect(self._finish_refresh)
+                self._refresh.run()
+            return
         self._start_operation(
             "update-check", "checking", lambda: self._check_worker(notify_errors), notify_errors=notify_errors
         )
+
+    def cancel_refresh(self) -> None:
+        self._refresh_due = False
+        if self._refresh is not None:
+            request, self._refresh = self._refresh, None
+            request.cancel()
+
+    def set_reading_update(self, reading: bool) -> None:
+        self._reading_update = reading
+        if reading and self._refresh is not None:
+            self.cancel_refresh()
+            self._refresh_due = True
+        elif not reading and self._refresh_due:
+            self._refresh_due = False
+            if self._state == "available":
+                self.check(notify_errors=False)
+
+    @Slot(object)
+    def _finish_refresh(self, result: UpdateInfo | Exception | None) -> None:
+        if self._refresh is None or self.sender() is not self._refresh:
+            return
+        self._refresh = None
+        previous = self._info
+        if isinstance(result, Exception):
+            logger.warning("Background update refresh failed; code={}", _error_code(result))
+            return
+        if result is None or previous is None:
+            self._finish_check(result, False)
+            return
+        before, after = previous.manifest, result.manifest
+        if Version(after.version) < Version(before.version):
+            # A stale latest response must not silently downgrade the advertised target.
+            logger.warning("Update target regressed from {} to {}", before.version, after.version)
+            self._refresh = Metadata(self._manager, release_published(before.tag))
+            self._refresh.completed.connect(self._finish_publication_check)
+            self._refresh.run()
+            return
+        if after.version == before.version:
+            if after != before:
+                logger.warning("Ignoring changed update manifest for {}", before.version)
+                return
+            if result == previous:
+                return
+        self._finish_check(result, False)
+
+    @Slot(object)
+    def _finish_publication_check(self, result: bool | Exception) -> None:
+        if self._refresh is None or self.sender() is not self._refresh:
+            return
+        self._refresh = None
+        if result is False or (
+            isinstance(result, UpdateError)
+            and result.code is UpdateErrorCode.HTTP_STATUS
+            and result.context["status"] == 404
+        ):
+            self._info = None
+            self._set_state("idle")
 
     def download(self) -> None:
         info = self._info
@@ -165,6 +237,7 @@ class GuiUpdateController(QObject):
             return
         if self._busy():
             return
+        self.cancel_refresh()
         transfer = Download(self._manager, info.asset_url)
         ranges = RangeDownload(self._manager) if info.update_data_url is not None else None
         self._download = transfer
@@ -248,6 +321,7 @@ class GuiUpdateController(QObject):
             self._download = None
             self._ranges = None
         if isinstance(result, _CheckReady):
+            self._local = result.local
             self._check = Metadata(self._manager, check_release(result.local))
             self._check.completed.connect(lambda value: self._finish_check(value, result.notify_errors))
             self._check.run()

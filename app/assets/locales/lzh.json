@@ -365,7 +365,7 @@
   "config.fields.theme.help": "擇取程式介面之配色主題。更動於存錄後生效。",
   "config.fields.proxy.label": "代理",
   "config.fields.check_update.label": "檢察更新",
-  "config.fields.check_update.help": "啟行或啟用此項後檢察一回，嗣後每六小時復檢。更動於存錄後生效。",
+  "config.fields.check_update.help": "啟行或啟用此項後檢察一回，嗣後約每小時復檢，至始下載為止。更動於存錄後生效。",
   "config.fields.disable_notifications.label": "停用通告",
   "config.fields.disable_notifications.help": "停用桌面通告（不薦）\n雖停通告，仍按需自啟瀏覽器。",
   "config.users.title": "用戶",

@@ -1,5 +1,6 @@
 import os
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,7 @@ from app.gui.update.scheduler import AutoUpdateScheduler
 from app.i18n import lang, tr
 from app.update import UpdateErrorCode
 from app.update.model import ReleaseAssetSpec, UpdateInfo, UpdateManifest
+from app.version import BuildInfo
 
 
 def _wait_dialog_finished(dialog: ReleaseNotesDialog) -> None:
@@ -354,6 +356,96 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
         assert "data/config.json" in reopened.notes_browser.toPlainText()
     finally:
         controller.close()
+        app.processEvents()
+
+
+def test_refresh_waits_for_notes_and_replaces_only_the_latest_notification(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    app = QApplication.instance() or QApplication([])
+    _patch_controller_env(monkeypatch, tmp_path, version="0.3.6", check_update=False)
+    monkeypatch.setattr(update_module, "IS_FROZEN", True)
+    requests: list[Metadata] = []
+    monkeypatch.setattr(Metadata, "start", lambda job, _url: requests.append(job))
+    updater = GuiUpdateController()
+    updater._local = BuildInfo("0.3.6", "v0.3.6", None, 2)
+    state = GUIState()
+    controller = Controller(
+        gui_state=state,
+        icon=QIcon(),
+        bridge=LogBridge(),
+        runtime=TaskRuntime(),
+        updater=updater,
+        scheduler=AutoUpdateScheduler(updater),
+        tray_available=False,
+        on_exit=lambda _src: None,
+    )
+    asset = ReleaseAssetSpec(name="app.zip", size=1, sha256="a" * 64)
+
+    def candidate(version: str) -> UpdateInfo:
+        manifest = UpdateManifest(
+            schema_version=1,
+            version=version,
+            min_upgrade_version="0.2.0",
+            compatible_releases=[],
+            tag=f"v{version}",
+            commit="b" * 40,
+            updater_protocol=1,
+            assets={"windows-x86_64": asset},
+        )
+        return UpdateInfo(manifest, asset, "", "", f"Notes {version}", version)
+
+    try:
+        controller.start()
+        controller.window.config_editor.finish_pending_operations()
+        app.processEvents()
+        updater._info = candidate("0.3.7")
+        updater._set_state("available")
+        updater.check(notify_errors=False)
+        controller.updates.show_release_notes()
+        dialog = controller.window.release_notes.current
+        assert dialog is not None
+        updater.check(notify_errors=False)
+        updater.check(notify_errors=False)
+        assert len(requests) == 1
+        requests[0].completed.emit(candidate("0.3.8"))
+        assert "0.3.7" in dialog.title_label.text()
+        assert updater.snapshot.version == "0.3.7"
+        _wait_dialog_finished(dialog)
+        assert len(requests) == 2
+        requests[1]._finish(candidate("0.3.8"))
+        notifications = controller.updates.notifications
+        banner = notifications.banner
+        assert banner is not None
+        assert "0.3.8" in banner.titleLabel.text()
+        updater.check(notify_errors=False)
+        requests[-1]._finish(replace(candidate("0.3.8"), latest_version="0.4.0"))
+        assert notifications.banner is banner
+        controller.window.resize(controller.window.width() + 10, controller.window.height())
+        assert "0.4.0" in banner.titleLabel.text()
+        updater.check(notify_errors=False)
+        requests[-1]._finish(candidate("0.4.1"))
+        assert notifications.banner is not None
+        assert notifications.banner is not banner
+        assert "0.4.1" in notifications.banner.titleLabel.text()
+        assert state.cached_release_notes is not None
+        assert state.cached_release_notes.release_notes == "Notes 0.4.1"
+        controller.window.hide()
+        for version in ("0.4.2", "0.4.3"):
+            updater.check(notify_errors=False)
+            requests[-1]._finish(candidate(version))
+        controller.window.show_main_window()
+        app.processEvents()
+        assert notifications.banner is not None
+        assert "0.4.3" in notifications.banner.titleLabel.text()
+        updater.check(notify_errors=False)
+        requests[-1]._finish(None)
+        assert notifications.banner is None
+        assert not controller.window.has_update_badge
+        assert state.cached_release_notes is None
+    finally:
+        controller.close()
+        updater.close()
         app.processEvents()
 
 

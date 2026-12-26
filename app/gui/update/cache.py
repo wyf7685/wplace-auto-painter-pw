@@ -47,16 +47,20 @@ class ReleaseNotesCache:
         )
 
     def remember_update(self, snapshot: UpdateSnapshot) -> None:
-        existing = self._state.cached_release_notes
-        if snapshot.state == "current" and (existing is None or not existing.pending_first_boot):
-            if existing is not None:
-                self._state.cached_release_notes = None
-                self._persist()
+        if snapshot.state == "current":
+            self.forget_update()
             return
+        existing = self._state.cached_release_notes
         if not snapshot.version or snapshot.state not in ACTIONABLE_UPDATE_STATES:
             return
         pending = existing is not None and existing.version == snapshot.version and existing.pending_first_boot
         self._store_update(snapshot, pending_first_boot=pending)
+
+    def forget_update(self) -> None:
+        existing = self._state.cached_release_notes
+        if existing is not None and not existing.pending_first_boot:
+            self._state.cached_release_notes = None
+            self._persist()
 
     def prepare_restart(self, snapshot: UpdateSnapshot) -> None:
         if snapshot.version:

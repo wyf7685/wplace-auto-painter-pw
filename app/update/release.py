@@ -128,6 +128,13 @@ def check_release(local: BuildInfo) -> ReleaseWorkflow[UpdateInfo | None]:
     )
 
 
+def release_published(tag: str) -> ReleaseWorkflow[bool]:
+    release = yield from _release(f"tags/{quote(tag, safe='')}")
+    if release.tag_name != tag:
+        raise UpdateErrorCode.INVALID_MANIFEST.error()
+    return not release.draft and not release.prerelease
+
+
 def release_notes(version: str) -> ReleaseWorkflow[tuple[str, str]]:
     tag = version.strip().removeprefix("v")
     if not tag or tag in {".", ".."}:
