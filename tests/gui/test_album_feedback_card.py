@@ -25,7 +25,7 @@ from app.i18n import lang, tr
 from app.wplace.album.feedback import FeedbackStats
 from app.wplace.album.feedback.model import Event
 from app.wplace.album.feedback.storage import FeedbackStore
-from tests.config.gui.helpers import wait_until
+from tests.config.gui.helpers import read_saved_preferences, wait_until
 
 
 @pytest.fixture
@@ -85,8 +85,8 @@ def test_consent_is_immediate_and_survives_interleaved_writes(
     card.toggle.setChecked(True)
     coordinator.window.album_guide_dismissed.emit()
     coordinator.window.mode_changed.emit("combined")
-    wait_until(lambda: not coordinator.is_busy and coordinator.files.load_mode() == "combined")
-    assert coordinator.files.load_preferences() == AlbumPreferences(
+    wait_until(lambda: not coordinator.is_busy)
+    assert read_saved_preferences(coordinator.files, coordinator._executor) == AlbumPreferences(
         feedback_enabled=True, guide_dismissed=True, run_mode="combined"
     )
     assert feedback.enabled
@@ -119,8 +119,9 @@ def test_failed_consent_write_never_enables_or_restores_recording(
         assert card.warning.text() == tr("album.feedback.save_failed")
         mode = "combined" if enable else "album"
         coordinator.window.mode_changed.emit(mode)
-        wait_until(lambda expected=mode: coordinator.files.load_mode() == expected)
-        assert not coordinator.files.load_preferences().feedback_enabled
+        saved = read_saved_preferences(coordinator.files, coordinator._executor)
+        assert saved.run_mode == mode
+        assert not saved.feedback_enabled
         if enable:
             assert not (coordinator.files.path.parent / "feedback").exists()
             card.toggle.setChecked(True)
@@ -149,8 +150,9 @@ def test_failed_preparation_never_persists_consent(
     assert card.toggle.isEnabled()
     assert not coordinator.files.load_preferences().feedback_enabled
     coordinator.window.mode_changed.emit("combined")
-    wait_until(lambda: coordinator.files.load_mode() == "combined")
-    assert not coordinator.files.load_preferences().feedback_enabled
+    saved = read_saved_preferences(coordinator.files, coordinator._executor)
+    assert saved.run_mode == "combined"
+    assert not saved.feedback_enabled
 
 
 def test_failed_reenable_preserves_previous_records_without_activating(
@@ -293,8 +295,9 @@ def test_restore_and_rollback_failure_still_revokes_in_memory(
     assert coordinator.files.load_preferences().feedback_enabled
     failed_restore.side_effect = None
     coordinator.window.mode_changed.emit("combined")
-    wait_until(lambda: coordinator.files.load_mode() == "combined")
-    assert not coordinator.files.load_preferences().feedback_enabled
+    saved = read_saved_preferences(coordinator.files, coordinator._executor)
+    assert saved.run_mode == "combined"
+    assert not saved.feedback_enabled
 
 
 @pytest.mark.usefixtures("broken_identity")

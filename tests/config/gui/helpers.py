@@ -1,6 +1,7 @@
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from PySide6.QtCore import QEventLoop, Qt, QTimer
@@ -10,6 +11,11 @@ from PySide6.QtWidgets import QApplication
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.persistence import SaveResult
 from app.gui.config.template import TemplatePreview
+
+if TYPE_CHECKING:
+    from concurrent.futures import Executor
+
+    from app.gui.album.persistence import AlbumFiles, AlbumPreferences
 
 
 def make_test_image(path: Path) -> None:
@@ -60,6 +66,14 @@ def wait_until(ready: Callable[[], bool]) -> None:
             QApplication.processEvents(QEventLoop.ProcessEventsFlag.WaitForMoreEvents)
     finally:
         tick.stop()
+
+
+def read_saved_preferences(files: AlbumFiles, executor: Executor | None) -> AlbumPreferences:
+    # Queue the read behind pending writes: polling gui.json can block atomic replacement on Windows.
+    assert executor is not None
+    saved = executor.submit(files.load_preferences)
+    wait_until(saved.done)
+    return saved.result()
 
 
 def reload_users(editor: ConfigEditorWidget) -> None:

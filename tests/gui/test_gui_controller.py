@@ -31,7 +31,7 @@ from app.i18n import lang, tr
 from app.log import logger
 from app.wplace.album import AlbumConfig
 from app.wplace.album.progress import UserRunSnapshot
-from tests.config.gui.helpers import wait_until
+from tests.config.gui.helpers import read_saved_preferences, wait_until
 
 
 class LocalUpdater(GuiUpdateController):
@@ -407,7 +407,6 @@ def test_album_guide_opens_page_switches_mode_and_persists_dismissal(controller:
     window = controller.window
     page = window.album_editor
     assert page is not None
-    files = controller.configuration.files
 
     assert window.stackedWidget.currentWidget() is window.config_page
     assert window.has_album_guide_banner
@@ -424,14 +423,14 @@ def test_album_guide_opens_page_switches_mode_and_persists_dismissal(controller:
     assert window.run_mode == "combined"
     assert page.mode_banner.isHidden()
 
-    wait_until(lambda: files.load_preferences().run_mode == "combined" and files.load_preferences().guide_dismissed)
-    assert files.load_preferences().guide_dismissed is True
+    saved = read_saved_preferences(controller.configuration.files, controller.configuration._executor)
+    assert saved.run_mode == "combined"
+    assert saved.guide_dismissed is True
 
 
 @pytest.mark.usefixtures("active_album")
 def test_album_guide_dismiss_stays_on_config_and_persists(controller: Controller) -> None:
     window = controller.window
-    files = controller.configuration.files
 
     assert window.has_album_guide_banner
     assert window.has_album_badge
@@ -441,8 +440,9 @@ def test_album_guide_dismiss_stays_on_config_and_persists(controller: Controller
     assert window.stackedWidget.currentWidget() is window.config_page
     assert not window.has_album_guide_banner
     assert not window.has_album_badge
-    wait_until(lambda: files.load_preferences().guide_dismissed)
-    assert files.load_preferences().run_mode == "paint"
+    saved = read_saved_preferences(controller.configuration.files, controller.configuration._executor)
+    assert saved.guide_dismissed
+    assert saved.run_mode == "paint"
 
 
 @pytest.mark.usefixtures("active_album")
