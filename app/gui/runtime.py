@@ -161,8 +161,11 @@ class TaskRuntime(QObject):
         state = "stopped"
         try:
             if self.feedback is not None and request.mode != "paint":
-                with recording(self.feedback, request.mode):
+                with recording(self.feedback, request.mode) as run:
                     anyio.run(runner)
+                    # The task group's cancel scope consumes the stop request.
+                    run.failed = failed
+                    run.cancelled = stop_event.is_set()
             else:
                 anyio.run(runner)
             if failed:

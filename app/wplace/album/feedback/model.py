@@ -26,6 +26,10 @@ type Reason = Literal[
     "buy_single_pack",
     "buy_bulk_packs",
     "fever_priority",
+    "energy_available",
+    "pack_available",
+    "sticker_available",
+    "duplicates_available",
     "insufficient_gold",
     "wait_for_energy",
     "target_mice",
@@ -58,6 +62,9 @@ type Reason = Literal[
 ]
 type Kind = Literal[
     "run_started",
+    "run_finished",
+    "run_cancelled",
+    "run_failed",
     "cycle_started",
     "cycle_finished",
     "cycle_cancelled",
@@ -136,6 +143,7 @@ class Resources(Record):
     copies: int
     mice: int
     fever_energy: int
+    fever_state: Literal["inactive", "pending", "active"] | None = None
     fever_remaining_ms: int | None = None
     placed: tuple[Sticker, ...]
     stock: dict[Sticker, int]
@@ -157,6 +165,7 @@ class Resources(Record):
             copies=player.copies,
             mice=player.mice,
             fever_energy=player.fever_energy,
+            fever_state="inactive" if not state.fever else "active" if player.fever_until else "pending",
             fever_remaining_ms=max(0, player.fever_until - state.now) if player.fever_until else None,
             placed=tuple(sorted(player.placed & STICKER_RARITY.keys())),
             stock={key: n for key, n in player.stock.items() if n and key in STICKER_RARITY},
@@ -199,9 +208,13 @@ class Event(Record):
     account_id: str | None = Field(default=None, pattern="^[a-f0-9]{32}$")
     seq: int
     elapsed_ms: int
+    run_elapsed_ms: int | None = None
     event: Kind
     mode: Mode | None = None
     accounts: int | None = None
+    cycles: int | None = None
+    app_commit: str | None = Field(default=None, pattern=r"^[0-9a-f]{40}$")
+    strategy_version: int | None = None
     app_version: str | None = Field(default=None, pattern=r"^(?:[0-9]+\.[0-9]+\.[0-9]+|unknown)$")
     settings: Settings | None = None
     initial: bool | None = None
@@ -210,6 +223,9 @@ class Event(Record):
     recharge_ms: int | None = None
     action: Action | None = None
     reason: Reason | None = None
+    purchase_skipped: (
+        Literal["insufficient_gold", "reserve_for_upgrade", "retain_gold", "capacity_too_expensive"] | None
+    ) = None
     phase: Literal["production", "surplus", "reset"] | None = None
     budget: int | None = None
     item: Item | None = None

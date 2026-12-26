@@ -162,9 +162,13 @@ def test_export_after_opt_out_while_running_then_clear_when_idle(
     assert not card.clear_button.isEnabled()
     assert card.export_button.isEnabled()
     path = tmp_path / "feedback.zip"
+    names: list[str] = []
+    monkeypatch.setattr(QFileDialog, "selectFile", lambda _dialog, name: names.append(name))
     monkeypatch.setattr(QFileDialog, "exec", lambda _dialog: 1)
     monkeypatch.setattr(QFileDialog, "selectedFiles", lambda _dialog: [str(path)])
     card.export_button.click()
+    assert len(names) == 1
+    datetime.strptime(names[0], "album-feedback-%Y%m%d-%H%M%S.zip").astimezone()
     assert not card.export_button.isEnabled()
     assert not card.toggle.isEnabled()
     page.set_runtime_active(False)

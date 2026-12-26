@@ -11,11 +11,13 @@ import pytest
 
 from app.wplace.album import AlbumConfig
 from app.wplace.album.feedback import Feedback, recording
-from app.wplace.album.feedback.model import Event
+from app.wplace.album.feedback import trace as trace_module
+from app.wplace.album.feedback.model import Event, Resources
 from app.wplace.album.feedback.storage import FeedbackStore
 from app.wplace.album.feedback.trace import Run, current, start_run, trace_cycle
+from app.wplace.album.model import START
 from app.wplace.album.page import AlbumPage
-from app.wplace.album.purchase import Purchase
+from app.wplace.album.purchase import Purchase, plan_purchase
 from tests.wplace.test_album_progress import _FakeHoldPage, album_state
 
 
@@ -130,6 +132,11 @@ def test_concurrent_cycles_are_isolated_and_do_not_export_inputs(sink: Feedback,
     assert sink.stats().accounts == 2
     assert sink.stats().cycles == 2
     assert events[0].accounts == 2
+    assert events[-1].event == "run_finished"
+    assert (events[-1].accounts, events[-1].cycles) == (2, 2)
+    times = [e.run_elapsed_ms for e in events if e.run_elapsed_ms is not None]
+    assert len(times) == len(events)
+    assert times == sorted(times)
     assert len({e.run_id for e in events}) == 1
     for account_id in (sink.anonymize(81003456), sink.anonymize(89006789)):
         assert account_id
@@ -174,12 +181,14 @@ def test_unconfirmed_purchase_retains_only_safe_failure_facts(sink: Feedback, tm
     with pytest.raises(RuntimeError, match="sensitive exception"):
         anyio.run(run)
     events = read_events(sink, tmp_path / "fail.zip")
-    assert events[-2].event == "purchase_failed"
-    assert events[-2].received
-    assert events[-2].state is not None
-    assert events[-2].state.gold == 75
-    assert events[-1].reason == "purchase_unconfirmed"
-    assert events[-1].event == "cycle_failed"
+    purchase, cycle, outcome = events[-3:]
+    assert purchase.event == "purchase_failed"
+    assert purchase.received
+    assert purchase.state is not None
+    assert purchase.state.gold == 75
+    assert cycle.reason == "purchase_unconfirmed"
+    assert cycle.event == "cycle_failed"
+    assert outcome.event == "run_failed"
 
 
 def test_recovered_hold_replays_fever_and_automatic_packs(
@@ -209,7 +218,8 @@ def test_recovered_hold_replays_fever_and_automatic_packs(
         "hold_recovered",
         "hold_finished",
     ]
-    assert (events[-1].clicks, events[-1].opened, events[-1].placed) == (3, 1, 1)
+    final = next(e for e in events if e.event == "cycle_finished")
+    assert (final.clicks, final.opened, final.placed) == (3, 1, 1)
     assert sink.stats().dropped == 0
 
 
@@ -241,7 +251,78 @@ def test_failed_resume_never_reports_recovery(
     kinds = [event.event for event in read_events(sink, tmp_path / "failed.zip")]
     assert "hold_interrupted" in kinds
     assert "hold_recovered" not in kinds
-    assert kinds[-1] == "cycle_failed"
+    assert kinds[-2:] == ["cycle_failed", "run_failed"]
+
+
+def test_shared_timeline_and_identity_restart(sink: Feedback, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = 100.0
+    monkeypatch.setattr(trace_module, "monotonic", lambda: clock)
+    monkeypatch.setattr(trace_module, "get_commit_hash", lambda: "a" * 40)
+    sink.set_enabled(True)
+    with recording(sink, "combined"):
+        start_run(3)
+        for _ in range(2):
+            clock += 1
+            with trace_cycle(AlbumConfig(), initial=False, early=False) as cycle:
+                assert cycle is not None
+                clock += 0.5
+                cycle.bind(7)
+                cycle.begin(album_state(1), 50)
+        clock += 1
+    events = read_events(sink, tmp_path / "timeline.zip")
+    assert events[0].app_commit == "a" * 40
+    assert events[0].strategy_version is not None
+    assert [(e.elapsed_ms, e.run_elapsed_ms) for e in events if e.event == "cycle_started"] == [
+        (500, 1500),
+        (500, 3000),
+    ]
+    assert (events[-1].duration_ms, events[-1].accounts, events[-1].cycles) == (4000, 1, 2)
+    monkeypatch.setattr(trace_module, "get_commit_hash", lambda: "private-sentinel")
+    with recording(sink, "album"):
+        start_run(1)
+        sink.set_enabled(False)
+    records = read_events(sink, tmp_path / "revoked.zip")
+    assert records[-1].event == "run_started"
+    assert records[-1].app_commit is None
+
+
+@pytest.mark.parametrize(
+    ("energy", "until", "expected"),
+    [(0, None, "inactive"), (150, None, "pending"), (132, 11000, "active"), (1, 1000, "inactive")],
+)
+def test_fever_state_from_server_deadline(energy: int, until: int | None, expected: str) -> None:
+    state = album_state(1000)
+    assert state.me is not None
+    state.me.fever_energy = energy
+    state.me.fever_until = until
+    resources = Resources.capture(state)
+    assert resources is not None
+    assert resources.fever_state == expected
+
+
+def test_decision_keeps_production_and_skipped_purchase_separate(sink: Feedback, tmp_path: Path) -> None:
+    sink.set_enabled(True)
+    config = AlbumConfig.model_validate({"auto_purchase": {"type": "balanced"}})
+    state = album_state(
+        int(START.timestamp() * 1000),
+        energy=34,
+        gold=67,
+        copies=4,
+        mice=2,
+        upgrades=["tools", "coins", "luck", "recharge", *(["cell"] * 26)],
+    )
+    state.day = 3
+    with recording(sink, "album"), trace_cycle(config, initial=True, early=False) as cycle:
+        assert cycle is not None
+        cycle.begin(state, 330)
+        order = plan_purchase(config, state, "production")
+        cycle.decision(state, "production", order, hold=True, unpack=False, ready=False, trade=False)
+    decision = next(e for e in read_events(sink, tmp_path / "decision.zip") if e.event == "decision")
+    assert (decision.action, decision.reason, decision.purchase_skipped) == (
+        "hold",
+        "energy_available",
+        "insufficient_gold",
+    )
 
 
 def test_write_failure_does_not_interrupt_hold(sink: Feedback, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal, Slot
@@ -101,7 +102,8 @@ class FeedbackCard(SimpleCardWidget):
         dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
         dialog.setNameFilter("ZIP (*.zip)")
         dialog.setDefaultSuffix("zip")
-        dialog.selectFile("album-feedback.zip")
+        now = datetime.now(UTC).astimezone()
+        dialog.selectFile(f"album-feedback-{now:%Y%m%d-%H%M%S}.zip")
         if dialog.exec() and self.export_button.isEnabled():
             self.requested.emit("export", Path(dialog.selectedFiles()[0]))
         dialog.deleteLater()

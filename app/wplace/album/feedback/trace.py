@@ -1,5 +1,6 @@
 """Collect only confirmed album facts; context is inherited by GUI runtime tasks, never CLI runs."""
 
+import re
 from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -12,7 +13,7 @@ lazy from playwright.async_api import Error as PlaywrightError
 lazy from playwright.async_api import TimeoutError as PlaywrightTimeout
 
 from app.exception import TokenExpired
-lazy from app.version import get_app_version
+lazy from app.version import get_app_version, get_commit_hash
 
 from ..progress import STICKER_RARITY
 from .model import Action, Event, Kind, Mode, Pack, Reason, Resources, Settings
@@ -28,12 +29,20 @@ def milliseconds(start: float) -> int:
     return round((monotonic() - start) * 1000)
 
 
+# Bump when the purchase or production policy changes, independently of the wire schema.
+_STRATEGY_VERSION = 1
+
+
 class Run:
     def __init__(self, sink: Feedback, mode: Mode) -> None:
         self.sink = sink
         self.mode = mode
         self.accounts = 0
         self.generation = -1
+        self.participants: set[str] = set()
+        self.cycles = 0
+        self.failed = False
+        self.cancelled = False
 
     def start(self, accounts: int) -> bool:
         self.accounts = accounts
@@ -43,13 +52,20 @@ class Run:
         if self.generation != generation:
             self.generation = generation
             self.id = uuid4()
+            self.started_at = monotonic()
+            self.participants.clear()
+            self.cycles = 0
             try:
+                commit = get_commit_hash()
                 self.sink.record(
                     Event(
                         event="run_started",
                         run_id=self.id,
                         seq=0,
                         elapsed_ms=0,
+                        run_elapsed_ms=0,
+                        app_commit=commit if commit and re.fullmatch(r"[0-9a-f]{40}", commit) else None,
+                        strategy_version=_STRATEGY_VERSION,
                         mode=self.mode,
                         accounts=accounts,
                         app_version=get_app_version(),
@@ -60,10 +76,30 @@ class Run:
                 self.sink.drop()
         return True
 
+    def finish(self) -> None:
+        if self.generation != self.sink.active_generation():
+            return
+        elapsed = milliseconds(self.started_at)
+        self.sink.record(
+            Event(
+                event="run_failed" if self.failed else "run_cancelled" if self.cancelled else "run_finished",
+                run_id=self.id,
+                seq=1,
+                mode=self.mode,
+                accounts=len(self.participants),
+                cycles=self.cycles,
+                elapsed_ms=elapsed,
+                run_elapsed_ms=elapsed,
+                duration_ms=elapsed,
+            ),
+            self.generation,
+        )
+
 
 class Cycle:
     def __init__(self, run: Run, config: AlbumConfig, *, initial: bool, early: bool) -> None:
         self.run = run
+        run.cycles += 1
         self.run_id = run.id
         self.id = uuid4()
         self.generation = run.generation
@@ -94,6 +130,7 @@ class Cycle:
         if not self.run.sink.enabled:
             return
         self.seq += 1
+        now = monotonic()
         try:
             self.run.sink.record(
                 Event(
@@ -102,7 +139,8 @@ class Cycle:
                     cycle_id=self.id,
                     account_id=self.account_id,
                     seq=self.seq,
-                    elapsed_ms=milliseconds(self.start),
+                    elapsed_ms=round((now - self.start) * 1000),
+                    run_elapsed_ms=round((now - self.run.started_at) * 1000),
                     **values,
                 ),
                 self.generation,
@@ -113,6 +151,8 @@ class Cycle:
 
     def bind(self, numeric_id: int) -> None:
         self.account_id = self.run.sink.anonymize(numeric_id)
+        if self.account_id and self.generation == self.run.generation:
+            self.run.participants.add(self.account_id)
 
     def begin(self, state: AlbumResponse, target: int | None) -> None:
         self.last = Resources.capture(state)
@@ -155,33 +195,36 @@ class Cycle:
         player = state.me
         assert player is not None
         budget = max(0, player.gold - (policy.retain_gold if policy else 0) - self.reserve - self.optional_reserve)
-        reason = self.purchase_reason
+        skipped = None
+        reason: Reason
         if order:
+            reason = self.purchase_reason or "upgrade_profitable"
             self.action = "purchase"
             if order.item == "packs":
                 reason = "buy_single_pack" if order.count == 1 else "buy_bulk_packs"
             elif order.item == "mouse":
                 reason = "target_mice"
-            elif reason is None:
-                reason = "upgrade_profitable"
-        elif hold:
-            self.action = "hold"
-            if state.fever:
-                reason = "fever_priority"
-        elif unpack:
-            self.action = "open"
-        elif ready:
-            self.action = "place"
-        elif trade:
-            self.action = "trade"
         else:
-            self.action = "wait"
-            if policy and player.gold <= policy.retain_gold:
-                reason = "retain_gold"
-            elif self.reserve or self.optional_reserve:
-                reason = "reserve_for_upgrade"
-            elif reason is None:
-                reason = "wait_for_energy"
+            if hold:
+                self.action = "hold"
+                reason = "fever_priority" if state.fever else "energy_available"
+            elif unpack:
+                self.action, reason = "open", "pack_available"
+            elif ready:
+                self.action, reason = "place", "sticker_available"
+            elif trade:
+                self.action, reason = "trade", "duplicates_available"
+            else:
+                self.action, reason = "wait", "wait_for_energy"
+            if policy and not state.fever:
+                if policy.retain_gold and player.gold <= policy.retain_gold:
+                    skipped = "retain_gold"
+                elif self.purchase_reason == "capacity_too_expensive":
+                    skipped = "capacity_too_expensive"
+                elif self.reserve or self.optional_reserve:
+                    skipped = "reserve_for_upgrade"
+                elif self.purchase_reason in ("insufficient_gold", "capacity_below_target") or not budget:
+                    skipped = "insufficient_gold"
         self.reserve = self.optional_reserve = 0
         self.purchase_reason = None
         self.started_at = monotonic()
@@ -190,10 +233,18 @@ class Cycle:
         self.received = False
         self.status = None
         self.error = None
-        key = (self.action, phase, order, reason)
+        key = (self.action, phase, order, reason, skipped)
         if self.previous_decision != key:
             self.previous_decision = key
-            self.emit("decision", action=self.action, phase=phase, reason=reason, budget=budget, **self._order_fields())
+            self.emit(
+                "decision",
+                action=self.action,
+                phase=phase,
+                reason=reason,
+                purchase_skipped=skipped,
+                budget=budget,
+                **self._order_fields(),
+            )
 
     def _order_fields(self) -> dict[str, Any]:
         if self.order is None:
@@ -289,9 +340,16 @@ _cycle: ContextVar[Cycle | None] = ContextVar("feedback_cycle", default=None)
 
 
 @contextmanager
-def recording(sink: Feedback, mode: Mode) -> Generator[None]:
-    with _run.set(Run(sink, mode)):
-        yield
+def recording(sink: Feedback, mode: Mode) -> Generator[Run]:
+    run = Run(sink, mode)
+    with _run.set(run):
+        try:
+            yield run
+        except BaseException:
+            run.failed = True
+            raise
+        finally:
+            run.finish()
 
 
 def start_run(accounts: int) -> None:

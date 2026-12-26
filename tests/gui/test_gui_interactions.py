@@ -3,6 +3,7 @@ import threading
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from zipfile import ZipFile
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -21,6 +22,9 @@ from app.gui.config.template.image_selection_canvas import ImageSelectionCanvas
 from app.gui.runtime import RunRequest, TaskRuntime
 from app.gui.shell import AppTrayIcon, MainWindow
 from app.wplace.album import AlbumConfig
+from app.wplace.album.feedback import Feedback
+from app.wplace.album.feedback.model import Event
+from app.wplace.album.feedback.trace import start_run
 from app.wplace.album.progress import UserRunSnapshot
 
 
@@ -349,6 +353,45 @@ def test_runtime_dispatch_and_stale_progress(qt_app: QApplication, monkeypatch: 
     assert received == [("combined" if mode == "combined" else "album", 77, mode == "album_once")]
     assert [value.identifier for value in snapshots] == ["current"]
     assert runtime.state == "stopped"
+
+
+@pytest.mark.parametrize("outcome", ["run_cancelled", "run_failed", "run_finished"])
+def test_combined_run_ends_before_first_cycle(
+    qt_app: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    runtime = TaskRuntime()
+    entered = threading.Event()
+    sink = Feedback(tmp_path / "feedback", lambda _: None)
+    archive = tmp_path / "summary.zip"
+
+    async def combined(*_args: Any, **_kwargs: Any) -> bool:
+        start_run(2)
+        entered.set()
+        if outcome == "run_cancelled":
+            await anyio.sleep_forever()
+        return outcome == "run_finished"
+
+    monkeypatch.setattr(runtime_module, "run_painter", combined)
+    runtime.feedback = sink
+    try:
+        sink.set_enabled(True)
+        assert runtime.start(RunRequest(mode="combined", album=AlbumConfig()))
+        assert entered.wait(3)
+        if outcome == "run_cancelled":
+            runtime.stop()
+        runtime.join(timeout=5)
+        qt_app.processEvents()
+        sink.export(archive)
+    finally:
+        runtime.stop()
+        runtime.join(timeout=5)
+        sink.close()
+    with ZipFile(archive) as package:
+        start, end = [Event.model_validate_json(row) for row in package.read("events.jsonl").splitlines()]
+    assert start.accounts == 2
+    assert end.run_id == start.run_id
+    assert (end.event, end.accounts, end.cycles) == (outcome, 0, 0)
+    assert end.duration_ms == end.run_elapsed_ms
 
 
 def test_tray_actions_follow_runtime_state(qt_app: QApplication) -> None:

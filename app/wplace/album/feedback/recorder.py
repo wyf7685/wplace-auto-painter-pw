@@ -123,7 +123,8 @@ class Feedback:
             if (
                 first_failure
                 or now - self._last_report >= 1
-                or event.event in ("cycle_finished", "cycle_failed", "cycle_cancelled")
+                or event.event
+                in ("cycle_finished", "cycle_failed", "cycle_cancelled", "run_finished", "run_failed", "run_cancelled")
             ):
                 self._last_report = now
                 self._on_stats(self._snapshot())
