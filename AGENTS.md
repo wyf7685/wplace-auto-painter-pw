@@ -1,91 +1,61 @@
 # AGENTS.md
 
-## 范围与命令
+## 范围与验证
 
-Python 3.15，入口 `main.py` → `app/__main__.py`。PySide6 GUI 在 `app/gui/`，Playwright 生命周期在 `app/browser/`，绘制在 `app/wplace/`，更新在 `app/update/`。仅源码运行支持 `--no-gui`；`--version` 不初始化 GUI 或运行时服务。
+- Python 3.15。根目录执行 `uv sync`、`npm ci`、`uv run prek install`；开发用 `uv run poe dev`。先跑相关测试，再跑 `uv run poe check`。避免无关重构与全库格式化。
+- 未经用户明确要求，禁止使用真实账号绘制或购买。站点 DOM、JS、API、坐标或时序变更须有针对性测试或实测依据。`uv run poe check-resolver` 仅匿名探活。
+- 保留本地数据与无关改动。不得提交凭据、浏览器配置、模板、下载块、暂存更新或 `data/`、`logs/`、`.local/`、`build/`、`dist/`、`release/`。提交用 Conventional Commits，中文简述。
+- **限时活动**：圣诞集卡在活动结束后的首个版本从 `master` 完整移除，包含入口、调度分支、配置、界面、脚本、翻译、测试及本条约定。保留用户本地数据和通用绘制能力。
 
-- 未经用户明确要求，禁止使用真实账号绘制或购买。站点 DOM、JS、API、坐标与时序变更须有针对性测试或实测依据。
-- 保留本地数据与无关改动。不得提交凭据、浏览器配置、模板、下载块、暂存更新或 `data/`、`logs/`、`.local/`、`build/`、`dist/`、`release/`。
+## 代码与启动
 
-在仓库根目录运行：
-
-```bash
-uv sync
-npm ci
-uv run prek install
-uv run poe dev
-uv run poe check
-uv run poe build
-uv run poe release package --bundle-dir dist/wplace-auto-painter --platform windows-x86_64 --output-dir release
-```
-
-- 单独检查用 `uv run poe lint` 或 `uv run poe test`；串行调试用 `uv run python -m pytest -q tests`。避免无关重构与全库格式化。
-- `uv run poe check-resolver` 匿名探活，不绘制或购买，报告写入 `data/resolver-check/run-*`。
-
-## 代码约定
-
-- 源码、注释和文档字符串用英文。GUI 文案同步 `zh_CN`、`en_US`、`lzh` 的键和占位符。仅应用户要求更新英文 `README.md`。
-- 包 `__init__.py` 统一用显式 `__all__` 声明公共导出（不用 `X as X` 重导出），入口与汇总包用 `lazy from .<mod>` 延迟导出；跨包优先从顶层公开入口导入，同包内使用相对导入。
-- 保留启动路径、重型三方库及较重/按需标准库（如 `asyncio`、`multiprocessing`、`subprocess`、`concurrent.futures`、`shutil`、`tempfile`、`tarfile`、`zipfile`、`urllib`、`email`）的 `lazy import`；轻量标准库及 Pydantic 模型构建链路直接用普通导入。纯类型用的重型或平台特有符号放 `TYPE_CHECKING`，隔离平台导入以满足 `ty` 全平台检查；依赖变更同步 `pyproject.toml` 与 `uv.lock`。
-- 按职责和功能归属放置组件。位置合理、职责清晰的小模块优于持续膨胀的大模块，不为减少文件数而合并独立组件。
-- 复用现有模型和异常，结构化数据用 Pydantic v2。可能接收凭据（含嵌套输入）的校验入口模型须设置 `hide_input_in_errors=True`，防止校验错误暴露凭据。其他模型不强制设置。
-- 日志用 `app.log.logger`。单用户绘制任务在入口通过 `logger.contextualize(user_id=...)` 建立上下文；`UserContext` 用 `user_logger()` 显式绑定用户，页面事件回调沿用该绑定。保留 traceback 和 `diagnose=False`，转义不可信 markup，禁止泄露凭据。
+- 源码、注释、文档字符串用英文。GUI 文案同步 `zh_CN`、`en_US`、`lzh` 的键和占位符。仅应用户要求更新英文 `README.md`。
+- 按职责拆分模块。同包用相对导入，跨包优先走公开入口。`__init__.py` 用显式 `__all__`，入口及汇总包用 `lazy from`，不用 `X as X`。
+- 启动路径、重型依赖和按需标准库延迟导入；轻量标准库及 Pydantic 模型构建链路直接导入。纯类型重型或平台符号放 `TYPE_CHECKING`，保持 `ty` 全平台通过。依赖变更同步 `pyproject.toml` 和 `uv.lock`。
+- 复用模型和异常，结构化数据用 Pydantic v2。可能接收凭据（含嵌套输入）的入口模型设 `hide_input_in_errors=True`。日志用 `app.log.logger`，保留 traceback 和 `diagnose=False`，转义不可信 markup，禁止泄露凭据或签名 URL。账号任务用 `logger.contextualize(user_id=...)`，页面回调沿用 `UserContext` 绑定的 `user_logger()`。
+- `main.py` → `app/__main__.py`：冻结进程先 `freeze_support()`。`--version` 不初始化运行时；仅源码支持 `--no-gui`。两条路径和 `app/bootstrap.py` 均不引入 Qt。
+- 冻结构建单实例独占 `data/`。`Application.run()` 锁前只创建根目录；长期 `QLockFile` 获取失败不读配置，区分锁冲突与目录错误。锁内初始化日志、迁移、schema 和语言，后台任务与写入结束后释放，异常也须释放。源码开发入口由开发者保证互斥。
 
 ## 配置与模板
 
-- **冻结构建单实例独占 `data/`**。用户端由应用保证进程互斥与目录独占，覆盖启动迁移和运行期间的数据操作。源码运行的 `--no-gui` 与活动期独立集卡脚本仅供开发，开发者负责避免与其他实例并发共享目录。所有入口仍须保护实例内并发、受支持版本迁移及写入失败时的数据一致性；不保证外部修改后的可用性。
-- `GlobalConfig`、`UsersConfig` 分别管理 `global.json`、`users.json`，独立加载、缓存和保存。改模型，不改生成的 `.global.schema.json`、`.users.schema.json`。
-- `app/config_storage.py` 用同目录临时文件原子替换，提交后才更新缓存。全局保存清除日志级别和代理缓存；用户保存与凭据刷新共用 `users_lock`。刷新须核对预期凭据并保留无关字段。
-- v0.3.x 从 `config.json` 只补齐缺失分区。旧图复制成功后再切换引用，保留共享关系、原图和旧配置供回退。仅在启动时、用户配置有效且引用均已迁移后清理孤立 UUID 图片，保护旧配置引用。
-- 新图用规范小写 UUIDv4 作为 `file_id`，不可覆盖；`alias` 只供显示。先校验全部用户和图片，再发布新图、提交用户配置。仅在确认配置未替换时回滚本次创建且归属明确的文件。
-- 模板使用 `bot7685-ext` 字节接口。选区 `(x, y, width, height)` 与模板取交集，无重叠则拒绝；预览、diff 和绘制共用裁剪。末坐标偏移 `(width - 1, height - 1)`；`WplacePixelCoords` 不可变，原点校验不限制内部偏移。
+- `GlobalConfig`、`UsersConfig` 独立加载、缓存和保存。改模型，不改生成的 schema。`app/config/storage.py` 同目录临时文件原子替换后才更新缓存。全局保存清除日志级别和代理缓存；用户保存与凭据刷新共用 `users_lock`，刷新须核对预期凭据并保留无关字段。
+- v0.3.x 从 `config.json` 只补缺失分区。旧图复制成功后再切换引用，保留共享关系、原图和旧配置。仅启动时在用户配置有效、引用迁移完成后清理孤立 UUID 图片，保护旧配置引用。
+- 新图 `file_id` 用小写 UUIDv4，不覆盖；`alias` 仅显示。全部用户和图片校验后再发布新图、提交配置。仅确认配置未替换时回滚本次创建且归属明确的文件。
+- 模板用 `bot7685-ext` 字节接口。预览、diff、绘制共用选区与模板的交集，空交集拒绝。末坐标偏移 `(width - 1, height - 1)`；`WplacePixelCoords` 不可变，原点校验不限制内部偏移。
+- 模型不依赖 GUI。字段用 `Annotated`、`model_proxy()`、`model_field()`；显式 `FieldKind` 优先，重复或无法推导时报路径。`_template_source` 不持久化，`template.file_id` 由导入器维护。文案键 `config.fields.<path>.<label|help|placeholder>`，用户路径以 `users` 开头且省略下标。
+- `ConfigEditSession` 按稳定 key 保留原始草稿和未激活分支，切换、判脏不解析。`draft_default` 仅用于新用户，区分未指定与 `None`。错误按模型路径定位。可空文本空白转 `None`，拒绝空 token 和不安全文件名，保留非空 cookie。容量目标 `None` 不限，零停止购买。
+- 分区独立保存和重载，读取失败只锁对应分区。`all` 只处理脏分区；`start` 校验两区并要求至少一名用户。只写脏分区，先用户后全局，部分成功按 `saved_scopes` 更新基线。运行及停止期间锁定账号增删、标识和凭据；保存时合并最新凭据，后台操作结束后再同步草稿和控件。
 
-## GUI 与保存
+## GUI
 
-- 从 `app.i18n` 导入 `tr` 和 `tr_lazy`。立即展示的文案用 `tr()`；跨语言切换保留或由后台任务传递的可翻译消息用 `tr_lazy()` 创建 `LocalizedText`，展示时调用 `.resolve()`。嵌套字段名也用 `tr_lazy()`；数字和已脱敏的外部错误详情按原值传入。
-- 全局配置提交成功或有效重载后同步语言。常驻组件在 `retranslate()` 中按当前状态重新设置文案，不重载草稿、不重新校验、不重置进度。测试通过 `lang.set_language()` 切换并恢复原语言；配置测试可用 `isolated_lang`。
-- 响应主题变化的组件遵循 `app.gui.theme.ThemeAware` 协议，初始化状态和子控件后调用一次 `bind_theme(self)`，不自行订阅主题信号。仅需重绘时，`_apply_theme` 用 `_theme` 接收参数并调用 `self.update()`。
-- 从 `app.gui.theme` 导入 `colors`。共享色用 `theme.color(colors.TEXT_MUTED)`，局部值用 `theme.choose(light, dark)`，双主题标签用 `set_label_color(label, colors.TEXT_MUTED)`。
-- `app.gui.widgets` 可依赖 `app.gui.theme`，两者均不依赖 GUI 功能包。配置会话、校验和持久化逻辑保持独立于 Qt。
-- 共享模型不依赖 GUI。用 `Annotated` 声明编辑语义，`model_proxy()` 与 `model_field()` 注册模型字段。`_template_source` 是非持久化选择器；`template.file_id` 由导入器维护。
-- 基础类型推导 `FieldKind`，显式声明优先；重复声明或无法推导时报字段路径。覆盖率、类型、路径与选项对齐由 `tests/config/test_field_metadata.py` 验证。字段文案用 `config.fields.<path>.<label|help|placeholder>`，用户路径以 `users` 开头，省略下标。
-- `ConfigEditSession` 按稳定用户 key 保留原始草稿。切换用户、判脏不解析输入；`draft_default` 仅用于新用户，区分未指定与 `None`。错误按模型路径定位，重命名或删除不清除无关问题。
-- 可空文本字段将空白输入转为 `None`。共享模型拒绝空 token 和不安全文件名，保留非空 cookie。购买目标 `None` 表示不限量，零表示停止容量购买；保留未激活分支草稿。
-- 分区可独立保存、重载，读取失败只锁定对应分区。`all` 只处理脏分区；`start` 校验两区并要求至少一名用户，只写脏分区。先提交用户再提交全局，部分成功按 `saved_scopes` 更新基线。
-- 绘制及停止期间锁定账户增删、标识和凭据，此时保存用户配置须合并最新已提交凭据。任务和配置后台操作结束后再同步到草稿与控件。
-- `ConfigurationActions` 串行协调操作，加载或保存时拒绝冲突请求。启动必须通过校验；退出或安装更新时可保存、丢弃或取消。保存失败或取消则中止。`request_save()` 即使拒绝也要发出 `save_finished` 并通知回调，不覆盖进行中的保存状态。
-- Qt 控件可能同步发信号，先更新草稿再改控件。耗时工作移出主线程，worker 只通过信号通知 GUI。`Application` 管理单实例锁、运行时和日志桥；更新就绪表示 GUI 已进入事件循环。
-- GUI 独立于 `GlobalConfig.log_level` 捕获 TRACE 及以上。只传不可变 `LogEntry`，不保留异常或原始 record。先订阅后重放，按跨 sink 重启单调递增的序列去重；清空时以 `LogBridge.latest_sequence()` 排除排队旧消息。
-- 日志按整条过滤和淘汰，按文本块限制历史；清空含隐藏记录，关闭自动滚动时重过滤保留位置。
+- `ConfigurationActions` 串行协调操作。启动须通过校验；退出或安装可保存、丢弃或取消，保存失败或取消即中止。`request_save()` 被拒绝也须发出 `save_finished` 并通知回调，不覆盖在途状态。
+- Qt 可能同步发信号，先更新草稿再改控件。耗时工作移出主线程，worker 仅通过信号通知 GUI。配置会话、校验和持久化独立于 Qt。验证实际界面，状态逻辑可用离屏 Qt。
+- `app.i18n`：即时文案用 `tr()`，后台或跨语言保留的消息及嵌套字段名用 `tr_lazy()`，展示时 `.resolve()`。全局提交成功或有效重载后同步语言。`retranslate()` 不重载草稿、不重新校验、不重置进度。测试切换后恢复原语言。
+- `ThemeAware` 组件初始化完成后调用一次 `bind_theme(self)`，不自行订阅。共享色用 `theme.color(colors.TEXT_MUTED)`，局部用 `theme.choose(light, dark)`，标签用 `set_label_color()`。`widgets` 可依赖 `theme`，两者不依赖功能包。
+- GUI 独立捕获 TRACE 及以上，仅传不可变 `LogEntry`。先订阅后重放，按跨 sink 单调序列去重；清空含隐藏记录，以 `LogBridge.latest_sequence()` 排除排队旧消息。整条过滤和淘汰，按文本块限量，关闭自动滚动时重过滤保留位置。
 
 ## 浏览器与绘制
 
-- 用 AnyIO 编排，`asyncio` 用于事件循环、Playwright 回调、镜像探测及安装子进程。通过 `app/browser/manager.py` 的上下文管理器访问 Playwright。明确资源归属，必要清理用 shield；安装取消或超时须回收进程树和管道，保留取消语义。
-- 每用户错峰启动独立 painter，新上下文首轮限量。单用户失败经 `on_user_failed` 上报，不中断其他用户；全部结束后任一失败则 `run_painter()` 返回 `False`，GUI 进入 `error`。
-- 原子认领颜色，冲突跳过，`finally` 释放。保留选区回退；绘制或购买成功后清除用户信息缓存。受阻时禁止忙等。
-- 异常组取最晚的单调 `RetryableError.retry_at`，先关闭上下文再等待。可恢复错误不计失败；`PaintFinished` 优先于重试，其他 `ShouldQuit` 继续传播。
-- `paint_input_mode` 同步 GUI、分发、翻译与测试。回溯只重复移动，计费与提交只算原始目标。购买在浏览器上下文内发起，不显式设置 `Content-Type`。
-- 保持 `app/wplace/script_data.py`、`scripts/browser/paint_btn.ts`、`app/wplace/resolver/browser.py` 接口校验与 `WplacePage` 消息一致。页面等待绘制入口，面板打开后等待提交桥；每个 payload 只提交一次，以 `submit-success` 判定批次完成。
-- 浏览器脚本在 `scripts/browser/`，入口变更同步 `spec.json`（`init` 或 `evaluate`）。`app/assets/js/` 为生成目录，不手改、不提交。JS 命令由 npm 管理，Poe 编排；`uv run poe verify-browser-scripts` 检查类型、编译并离线测试。直接运行 Python 前用 `uv run poe build-browser-scripts` 生成脚本。
+- AnyIO 编排，通过 `app/browser/manager.py` 上下文管理器访问 Playwright。必要清理用 shield；安装取消或超时回收进程树与管道，保留取消语义。
+- `runner` 错峰启动并汇总，`UserSession` 管理账号上下文和单调截止时间，`Painter.run_cycle()` 执行一轮。新上下文首轮限量。账号失败经 `on_user_failed` 上报，不中断其他账号；任一失败最终返回 `False`，GUI 进入 `error`。
+- 原子认领颜色，冲突跳过，`finally` 释放。保留选区回退，受阻不忙等。异常组取最晚 `RetryableError.retry_at`，先关上下文再等待，不计失败；`PaintFinished` 优先于重试，其他 `ShouldQuit` 上抛。
+- `paint_input_mode` 同步 GUI、分发、翻译和测试。回溯只重复移动，计费与提交只算原始目标。购买从浏览器上下文发起，不显式设置 `Content-Type`。绘制或购买成功后清除用户信息缓存。
+- 保持 `script_data.py`、`paint_btn.ts`、resolver 契约与 `WplacePage` 消息一致。先等绘制入口，面板打开后等提交桥，每个 payload 仅提交一次，以 `submit-success` 判定完成。
+- `scripts/browser/` 入口同步 `spec.json`。`app/assets/js/` 为生成目录，不手改、不提交。直接运行 Python 前用 `uv run poe build-browser-scripts`；脚本改动用 `uv run poe verify-browser-scripts`。
 
-## Resolver 与缓存
+## Resolver
 
-- 不依赖压缩符号名。`resolve_js()` 按 painter、worker、season 顺序返回模块引用及最新数字补丁版本，站点脚本执行前同步写入两个补丁版本标记。
-- 依赖图抓取与模块契约校验复用同一匿名发现页，各限时 30 s，超时先关闭上下文。校验仅动态导入并检查类型，不调用站点函数；解析、源块缺失、导出或类型不符抛 `ResolveFailed`，导入、传输与 HTTP 失败共享冷却元数据，不缓存异常。冷却期跳过发现、下载与校验，到期并发只刷新一次。
-- 分块遇 401/403/429 或 `Retry-After` 立即延期，支持秒数及带时区的 HTTP 日期。普通失败延迟 1 s 重新入队，最多重试 3 次，不阻塞就绪任务。耗尽后网络错误保留末次原因并延期，其他错误传播。取消不重试、不退避。
-- 已完成的 ETag 写入用 shield；元数据失败记录 traceback，不改变下载或取消结果。按发现的块名分别清理元数据和过期脚本，禁止用 ETag key 拼接删除路径。
+- 不依赖压缩符号名。`resolve_js()` 按 painter、worker、season 返回引用及最新数字补丁版本，站点脚本执行前写入两个版本标记。
+- 依赖图抓取和契约校验复用匿名发现页，各限 30 s，超时先关上下文。仅动态导入并检查类型，不调用站点函数。解析、缺块或契约错误抛 `ResolveFailed`；导入、传输和 HTTP 失败共享冷却，不缓存异常。冷却期跳过全部步骤，到期并发只刷新一次。
+- 401/403/429 或 `Retry-After` 立即延期，支持秒数和带时区 HTTP 日期。普通失败延迟 1 s 重新入队，最多重试 3 次，不阻塞就绪任务；耗尽后网络错误保留末次原因并延期，其他错误传播。取消不重试、不退避。
+- 已完成的 ETag 写入用 shield，失败记录 traceback，不改变下载或取消结果。按发现的块名清理元数据和脚本，禁止用 ETag key 拼接删除路径。
 
 ## 更新与发布
 
-- CI 只发布 `master` 可达的 `v<project-version>` 标签。版本源为 `pyproject.toml`；发布与包清单须匹配版本、标签、提交、平台、可执行文件和协议要求。
-- `UPDATER_PROTOCOL` / `build_info.json` 表示客户端能力（2）。`[tool.wplace.update]` 的 `min_upgrade_version` 是直接升级下限，`required_updater_protocol` 是清单要求。v0.3.x 保持 `0.2.0` / `1`；v0.4.0 起至少 `0.3.0` / `2`。错过窗口的协议 1 用户需手动安装 v0.3.x。
-- `build-manifest` 用完整历史和祖先标签的静态声明，逐次选取资产可用、已发布且扩大覆盖范围的最高稳定版本。到 `0.2.0` 的路径断裂则阻止发布。发布工具需 `gh`、`GH_TOKEN`；`publish-release` 另需 `curl`，仅复用草稿，全部资产验证后发布。
-- 仅冻结构建自更新。每次安装一跳，复核目标清单、协议与资产；索引异常不得回退到 latest。检查更新不迁移数据。目标为 v0.4.0 及以上时，在保存或丢弃后、启动 helper 前只读检查配置拆分和 UUIDv4 迁移是否完成。
-- 校验下载大小及 SHA-256。拒绝路径穿越、绝对路径、非法分隔符、链接、不支持的格式及过度膨胀；tar 仅允许目录和普通文件。
-- `app/update_helper.py` 独立构建，仅用标准库。只替换清单管理的顶层条目，保留 `data/`、`logs/` 和非受管文件。激活前备份，启动或就绪失败则回滚。
-
-## 验证与交付
-
-- 代码改动先跑相关测试，再跑 `uv run poe check`；文档改动核对实现与命令。同步调用方、模型、翻译、测试和打包元数据。
-- 更新器用 `tests/update/test_update.py` 覆盖成功、回滚及恶意输入。GUI 验证实际界面，状态逻辑可用离屏 Qt。新增 Qt 特性或图片格式时检查 `build.spec` 的平台裁剪；打包改动验证 `uv run poe build-all` 和产物 `--version`。
-- 提交用 Conventional Commits，中文简述。
+- 仅冻结构建自更新。每次一跳，复核目标清单、协议与资产；升级路径异常不得跳到 latest。检查更新不迁移数据。目标 ≥ v0.4.0 时，保存或丢弃后、启动 helper 前只读检查配置拆分和 UUIDv4 迁移。
+- 静默刷新失败保留目标，确认撤回后清理缓存和提示。阅读说明与下载目标一致，`applying` 锁定全部配置页，失败恢复。GUI 进入事件循环后才报告就绪。
+- 增量匹配平台、版本与完整提交，Linux 主程序须有所有者执行位。区分 `index`、`payload`、`full` 进度。增量不可用仅回退一次到同目标完整包；取消、空间不足或本地写入失败不回退。失败或取消清理本次暂存。
+- 校验大小、SHA-256、受管条目和包清单。拒绝路径穿越、绝对路径、非法分隔符、链接及过度膨胀；tar 仅接受目录和普通文件。`app/update_helper.py` 独立构建，仅用标准库。只替换受管顶层条目，保留 `data/`、`logs/` 和非受管文件。激活前备份，启动或就绪失败回滚。
+- CI 只发布 `master` 可达的 `v<project-version>` 标签。以 `pyproject.toml` 为准，发布与包清单须匹配版本、标签、提交、平台、可执行文件和协议。客户端 `UPDATER_PROTOCOL` 为 2；清单升级下限/协议要求在 v0.3.x 为 `0.2.0`/`1`，v0.4.0 起至少 `0.3.0`/`2`。
+- `uv run poe release` 需 `gh`、`GH_TOKEN`。`build-manifest` 依据完整历史和祖先标签静态声明，逐次选资产可用且扩大覆盖范围的最高已发布稳定版，到 `0.2.0` 路径断裂则阻止发布。增量基线独立判定。`publish-release` 另需 `curl`，仅复用草稿，资产验证后发布。
+- 新增 Qt 特性或图片格式时检查 `build.spec` 平台裁剪；打包改动验证 `uv run poe build-all` 和产物 `--version`。
