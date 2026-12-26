@@ -1,6 +1,5 @@
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
-lazy import asyncio
 
 import anyio
 lazy from playwright.async_api import Error as PlaywrightError
@@ -10,6 +9,7 @@ from app.exception import TokenExpired
 from app.log import logger
 
 from .config import AlbumConfig, Balanced
+from .hold import hold_house
 from .model import ALBUM_SIZE, AlbumResponse, Player
 from .purchase import FINAL_ROUND, Purchase, energy_goal, plan_purchase, threshold
 
@@ -19,8 +19,6 @@ if TYPE_CHECKING:
     from .progress import ProgressTracker
 
 logger = logger.opt(colors=True)
-# Focusing a second account interrupts the first window's native pointer repeat.
-_HOUSE_LOCK = anyio.Lock()
 
 BACKEND = "https://backend.wplace.live"
 ALBUM = f"{BACKEND}/album"
@@ -195,46 +193,23 @@ class AlbumPage:
         return state
 
     async def _hold(self, player: Player) -> AlbumResponse:
-        # The site batches taps for two seconds. Releasing the pointer does not flush the batch.
-        batches: asyncio.Queue[Response] = asyncio.Queue()
-
-        def capture(response: Response) -> None:
-            if response.url == f"{ALBUM}/clicks" and response.request.method == "POST":
-                batches.put_nowait(response)
-
-        async with _HOUSE_LOCK:
-            await self.page.bring_to_front()
-            await self.house.hover()
-            empty = self.page.locator("#map:not(.hot) .mine #energy.empty")
-            self.page.on("response", capture)
-            pressed = True
-            try:
-                await self.page.mouse.down()
-                while True:
-                    with anyio.fail_after(15):
-                        while pressed and batches.empty():
-                            if await empty.is_visible():
-                                with anyio.CancelScope(shield=True):
-                                    await self.page.mouse.up()
-                                pressed = False
-                                break
-                            if not await self.page.evaluate("document.hasFocus()"):
-                                raise RuntimeError("House hold interrupted: window lost focus")
-                            await anyio.sleep(0.2)
-                        state = await _read(await batches.get())
-                    _log_batch(player, state.me)
-                    assert state.me is not None
-                    if self._cycle is not None:
-                        self._cycle.record_opens(player, state)
-                    self._publish(state)
-                    if not state.me.energy and not state.fever:
+        fever = player.fever_energy > 0
+        async with hold_house(self.page, self.house, f"{ALBUM}/clicks") as hold:
+            while True:
+                response = await hold.next_batch(fever=fever)
+                with anyio.fail_after(15):
+                    state = await _read(response)
+                _log_batch(player, state.me)
+                assert state.me is not None
+                if self._cycle is not None:
+                    self._cycle.record_opens(player, state)
+                self._publish(state)
+                player = state.me
+                fever = state.fever
+                if not player.energy and not fever:
+                    await hold.release()
+                    if not hold.pending:
                         return state
-                    player = state.me
-            finally:
-                self.page.remove_listener("response", capture)
-                if pressed:
-                    with anyio.CancelScope(shield=True):
-                        await self.page.mouse.up()
 
     async def _close(self) -> None:
         await self.dialog.locator("#close").click()

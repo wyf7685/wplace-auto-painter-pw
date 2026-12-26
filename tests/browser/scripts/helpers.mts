@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 
 type Entries = {
+  album_hold: typeof import("../../../scripts/browser/album_hold").default;
   chunk_discovery: typeof import("../../../scripts/browser/chunk_discovery").default;
   module_verify: typeof import("../../../scripts/browser/module_verify").default;
   purchase: typeof import("../../../scripts/browser/purchase").default;
