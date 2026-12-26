@@ -23,9 +23,11 @@ export default function observeHouseHold(house: Element) {
       interrupt(event);
     }
   }, options);
-  for (const type of ["pointerup", "pointercancel", "blur"]) {
+  for (const type of ["pointerup", "pointercancel"]) {
     window.addEventListener(type, interrupt, options);
   }
+  // Capturing blur would also interrupt when the house takes focus from another element.
+  window.addEventListener("blur", interrupt, { signal: controller.signal });
 
   return {
     status() {

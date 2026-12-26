@@ -15,6 +15,7 @@ def test_house_monitor_in_open_shadow_tree() -> None:
             try:
                 page = await browser.new_page(offline=True)
                 await page.set_content("""
+                    <button id="entry">Album</button>
                     <div id="christmas-album"></div>
                     <script>
                       document.querySelector('#christmas-album').attachShadow({mode: 'open'}).innerHTML = `
@@ -24,9 +25,16 @@ def test_house_monitor_in_open_shadow_tree() -> None:
                         </div></div>`;
                     </script>
                 """)
-                async with hold_house(page, page.locator(".mine .building"), "about:blank") as hold:
+                await page.locator("#entry").click()
+                house = page.locator(".mine .building")
+                async with hold_house(page, house, "about:blank") as hold:
                     await hold.press()
+                    assert await house.evaluate("house => house.matches(':focus')")
                     assert await hold.status() == ""
+                    await page.evaluate("window.dispatchEvent(new Event('blur'))")
+                    assert await hold.status() == "blur"
+                    await hold.release()
+                    await hold.press()
                     await page.mouse.move(200, 200)
                     assert await hold.status() == "pointermove"
                     await hold.release()
