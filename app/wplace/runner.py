@@ -11,6 +11,7 @@ lazy from app.schemas import UserConfig
 lazy from app.version import get_app_version
 
 lazy from .album import AlbumConfig, is_album_active
+lazy from .album.feedback.trace import start_run
 lazy from .session import UserSession
 
 if TYPE_CHECKING:
@@ -27,6 +28,8 @@ async def setup_paint(
     selected = (
         {user.identifier for user in album.select_users(users)} if album is not None and is_album_active() else set()
     )
+    if selected:
+        start_run(len(selected))
     failed = False
 
     async def run_user(user: UserConfig) -> None:

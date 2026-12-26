@@ -58,6 +58,7 @@ class Controller:
             on_show_release_notes=lambda installed: self.updates.show_release_notes(installed=installed),
         )
         self.configuration = ConfigurationCoordinator(self.window)
+        runtime.feedback = self.configuration.feedback
         self.actions = ConfigurationActions(self.configuration, runtime, updater, self)
         if (album := self.window.album_editor) is not None:
             album.once_requested.connect(self.actions.start_album_once)
@@ -112,6 +113,9 @@ class Controller:
         self.updates.close()
         self.tray.hide()
         try:
+            if self.runtime.feedback is not None:
+                self.runtime.stop()
+                self.runtime.join()
             self.configuration.shutdown()
             self.window.config_editor.shutdown()
         finally:

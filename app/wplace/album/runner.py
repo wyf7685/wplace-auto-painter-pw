@@ -14,6 +14,7 @@ from .config import AlbumConfig
 from .model import END, START
 from .progress import ProgressTracker, UserRunSnapshot
 from .task import run_cycle
+lazy from .feedback.trace import start_run
 
 logger = logger.opt(colors=True)
 
@@ -42,6 +43,7 @@ async def run_album(
         logger.info("Christmas Album is not active (<y>{}</> to <y>{}</>)", START, END)
         return True
     users = config.select_users(UsersConfig.load().users)
+    start_run(len(users))
     failed = False
 
     async def run(user: UserConfig) -> None:

@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from pathlib import Path
 from typing import Literal
 lazy from concurrent.futures import ThreadPoolExecutor
 
@@ -8,6 +9,7 @@ lazy from qfluentwidgets import InfoBar
 from app.i18n import LocalizedText, tr, tr_lazy
 lazy from app.log import logger
 lazy from app.wplace.album import AlbumConfig, is_album_active
+lazy from app.wplace.album.feedback import Feedback, FeedbackStats
 
 from .config import SaveIntent, SaveResult
 from .config.validation import ValidationIssue
@@ -22,6 +24,8 @@ class ConfigurationCoordinator(QObject):
 
     _loaded = Signal(object, object, bool)
     _written = Signal(bool)
+    _feedback_stats = Signal(object)
+    _feedback_done = Signal(object, object, bool)
 
     def __init__(self, window: MainWindow) -> None:
         super().__init__(window)
@@ -35,12 +39,19 @@ class ConfigurationCoordinator(QObject):
         self._saved_accounts: dict[str, str] = {}
         self._missing = False
         self._error: LocalizedText | None = None
+        self.feedback: Feedback | None = None
+        self._feedback_busy = False
+        # Only the serial executor reads or updates this snapshot, including on startup.
         self._preferences = AlbumPreferences()
         self._guide_dismissed_local = False
         self._pending: Callable[[bool], None] | None = None
         self._executor: ThreadPoolExecutor | None = None
         if self.page is not None:
             self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="album-config")
+            self.feedback = Feedback(self.files.path.parent / "feedback", self._feedback_stats.emit)
+            self._feedback_stats.connect(self.page.feedback_card.set_stats)
+            self._feedback_done.connect(self._complete_feedback)
+            self.page.feedback_card.requested.connect(self._request_feedback)
             self._loaded.connect(self._apply_load)
             self._written.connect(self._complete_write)
             self.editor.accounts_changed.connect(self._accounts_changed)
@@ -53,7 +64,7 @@ class ConfigurationCoordinator(QObject):
 
     @property
     def is_busy(self) -> bool:
-        return self._closed or self._busy or self.editor.is_busy
+        return self._closed or self._busy or self._feedback_busy or self.editor.is_busy
 
     def has_unsaved_changes(self) -> bool:
         return self.editor.has_unsaved_changes() or (self.page is not None and self.page.is_dirty())
@@ -63,6 +74,8 @@ class ConfigurationCoordinator(QObject):
         self._pending = None
         if self._executor is not None:
             self._executor.shutdown(wait=True)
+        if self.feedback is not None:
+            self.feedback.close()
 
     def _lock(self, busy: bool) -> None:
         self._busy = busy
@@ -72,23 +85,94 @@ class ConfigurationCoordinator(QObject):
 
     @Slot(str)
     def _save_mode(self, mode: RunMode) -> None:
-        self._preferences = self._preferences.model_copy(
-            update={"run_mode": mode, "guide_dismissed": self._preferences.guide_dismissed or mode != "paint"}
-        )
         if self._executor is not None and not self._closed:
-            self._executor.submit(self.files.save_preferences, self._preferences)
+            self._executor.submit(self._persist, run_mode=mode)
 
     @Slot()
     def _dismiss_guide(self) -> None:
         self._guide_dismissed_local = True
-        if self._preferences.guide_dismissed:
-            return
-        self._preferences = self._preferences.model_copy(update={"guide_dismissed": True})
         if self._executor is not None and not self._closed:
-            self._executor.submit(self.files.save_preferences, self._preferences)
+            self._executor.submit(self._persist, guide_dismissed=True)
+
+    def _persist(self, **changes: RunMode | bool) -> bool:
+        if changes.get("run_mode", "paint") != "paint":
+            changes["guide_dismissed"] = True
+        updated = self._preferences.model_copy(update=changes)
+        if changes.get("feedback_enabled") is False:
+            # A later mode or guide write must not restore revoked consent, even on a failed save.
+            self._preferences = updated
+        try:
+            self.files.save_preferences(updated)
+        except Exception:
+            logger.exception("Cannot save album GUI preferences")
+            return False
+        self._preferences = updated
+        return True
+
+    @Slot(str, object)
+    def _request_feedback(self, action: str, path: Path | None) -> None:
+        if self._closed or self._busy or self._feedback_busy or self._executor is None or self.page is None:
+            return
+        self._feedback_busy = True
+        self.page.feedback_card.begin()
+        self._executor.submit(self._operate_feedback, action, path)
+
+    def _operate_feedback(self, action: str, path: Path | None = None) -> None:
+        assert self.feedback is not None
+        try:
+            result = self._feedback_result(action, path)
+        except Exception as exc:
+            # This worker also loads the album editor. Never strand it or the pending card on a recorder fault.
+            logger.error("Album feedback operation {} failed: {}", action, type(exc).__name__)
+            notice = tr_lazy("album.feedback.failed")
+            if action == "export" and isinstance(exc, OSError | ValueError):
+                notice = tr_lazy("album.feedback.export_failed")
+            elif action == "clear":
+                notice = tr_lazy("album.feedback.clear_failed")
+            if (
+                not self.feedback.enabled
+                and self._preferences.feedback_enabled
+                and not self._persist(feedback_enabled=False)
+            ):
+                notice = tr_lazy("album.feedback.save_failed")
+            result = self.feedback.cached_stats(failed=True), notice, True
+        self._feedback_done.emit(*result)
+
+    def _feedback_result(self, action: str, path: Path | None) -> tuple[FeedbackStats, LocalizedText | None, bool]:
+        assert self.feedback is not None
+        if action == "export":
+            assert path is not None
+            return self.feedback.export(path), tr_lazy("album.feedback.exported"), False
+        if action == "clear":
+            return self.feedback.clear(), tr_lazy("album.feedback.cleared"), False
+        if action == "restore":
+            return self.feedback.set_enabled(self._preferences.feedback_enabled), None, False
+        if action == "disable":
+            # Revocation takes effect even when the preferences file is not writable.
+            stats = self.feedback.set_enabled(False)
+            saved = self._persist(feedback_enabled=False)
+        else:
+            assert action == "enable"
+            stats = self.feedback.set_enabled(True, persist=lambda: self._persist(feedback_enabled=True))
+            saved = stats.enabled
+        if not saved:
+            return stats, tr_lazy("album.feedback.save_failed"), True
+        return stats, None, False
+
+    @Slot(object, object, bool)
+    def _complete_feedback(self, stats: FeedbackStats, notice: LocalizedText | None, failed: bool) -> None:
+        if self._closed:
+            return
+        assert self.page is not None
+        self._feedback_busy = False
+        self.page.feedback_card.finish(stats, notice, failed)
 
     def _load(self, startup: bool) -> None:
-        preferences = self.files.load_preferences() if startup else None
+        preferences = None
+        if startup:
+            self._preferences = self.files.load_preferences()
+            self._operate_feedback("restore")
+            preferences = self._preferences
         missing = False
         try:
             config = self.files.load()
@@ -117,7 +201,6 @@ class ConfigurationCoordinator(QObject):
             self._accounts_changed()
         if preferences is not None:
             dismissed = preferences.guide_dismissed or self._guide_dismissed_local
-            self._preferences = preferences.model_copy(update={"guide_dismissed": dismissed})
             if is_album_active():
                 self.window.set_mode(preferences.run_mode)
             self.window.set_album_guide_dismissed(dismissed)

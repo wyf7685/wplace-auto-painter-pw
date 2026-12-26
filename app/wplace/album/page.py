@@ -1,5 +1,6 @@
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from time import monotonic
+from typing import TYPE_CHECKING, Literal
 
 import anyio
 lazy from playwright.async_api import Error as PlaywrightError
@@ -12,6 +13,7 @@ from .config import AlbumConfig, Balanced
 from .hold import hold_house
 from .model import ALBUM_SIZE, AlbumResponse, Player
 from .purchase import FINAL_ROUND, Purchase, energy_goal, plan_purchase, threshold
+lazy from .feedback.trace import current, milliseconds
 
 if TYPE_CHECKING:
     from playwright.async_api import Locator, Page
@@ -44,6 +46,9 @@ async def _body(response: Response) -> bytes:
 
 
 async def _read(response: Response) -> AlbumResponse:
+    if trace := current():
+        trace.received = True
+        trace.http_status(response.status)
     if response.status == 401:
         raise TokenExpired("Authentication expired during album request")
     if response.status != 200:
@@ -124,12 +129,17 @@ class AlbumPage:
             async with self.page.expect_response(f"{BACKEND}/me", timeout=60_000) as login:
                 await self.page.goto("https://wplace.live/", wait_until="domcontentloaded", timeout=60_000)
             response = await login.value
+            trace = current()
+            if trace:
+                trace.http_status(response.status)
             if response.status == 401:
                 raise TokenExpired("Authentication expired during album login")
             if response.status != 200:
                 raise RuntimeError(f"Login failed: HTTP {response.status}")
             login_body = await _body(response)
-            await self.context.consume_user_info(self.page, login_body.decode(), expected)
+            info = await self.context.consume_user_info(self.page, login_body.decode(), expected)
+            if trace:
+                trace.bind(info.id)
             await self.page.locator('button[aria-label="Christmas Album"]').click()
         state = await _read(await album.value)
         if state.me is not None:
@@ -182,6 +192,8 @@ class AlbumPage:
             raise RuntimeError(f"Unexpected {action} price; expected {order.price} gold")
         logger.info("Buying <c>{} x{}</> for <y>{}</> gold", order.item, order.count, order.price)
         state = await self._click(button, path)
+        if trace := current():
+            trace.pending_snapshot = state
         order.verify(player, state)
         updated = state.me
         assert updated is not None
@@ -200,11 +212,15 @@ class AlbumPage:
 
     async def _hold(self, player: Player) -> AlbumResponse:
         fever = player.fever_energy > 0
+        trace = current()
+        waiting = monotonic() if trace else 0
         async with hold_house(self.page, self.house, f"{ALBUM}/clicks") as hold:
             # Fever can expire while another account owns the mouse.
             expired = not player.energy and await hold.status() == "empty" and not hold.pending
             if not expired:
                 await hold.press()
+                if trace:
+                    trace.start_hold(waiting)
                 if self._cycle is not None:
                     self._cycle.holds += 1
             while not expired:
@@ -213,7 +229,12 @@ class AlbumPage:
                     break
                 state = await _read(response)
                 _log_batch(player, state.me)
+                hold.confirm_progress()
                 assert state.me is not None
+                if trace:
+                    trace.transition(
+                        "click_batch", state, clicks=state.me.clicks - player.clicks, duration_ms=hold.latency_ms
+                    )
                 if self._cycle is not None:
                     self._cycle.record_opens(player, state)
                 self._publish(state)
@@ -222,8 +243,18 @@ class AlbumPage:
                 if not player.energy and not fever:
                     await hold.release()
                     if not hold.pending:
+                        if trace:
+                            trace.finish_hold("exhausted")
                         return state
+        if trace:
+            if expired:
+                trace.emit("hold_finished", reason="fever_expired", wait_ms=milliseconds(waiting))
+            else:
+                trace.finish_hold("fever_expired")
+            trace.action = "login"
         state = await self.open()
+        if trace:
+            trace.transition("state_refreshed", state)
         if state.me is None:
             raise RuntimeError("Album membership lost")
         if state.fever and not state.me.energy:
@@ -270,6 +301,8 @@ class AlbumPage:
             raise RuntimeError("Selected sticker is not in inventory")
         if (trade and player.spare(sticker) < 2) or (not trade and sticker in player.placed):
             raise RuntimeError("Album selection disagrees with inventory")
+        if trace := current():
+            trace.sticker = sticker
         selected = self.dialog.locator(f'button[data-action="{action}"]:enabled')
         state = await self._click(selected, "stickers/trade" if trade else "stickers/place")
         updated = state.me
@@ -288,8 +321,15 @@ class AlbumPage:
 
     async def cycle(self, config: AlbumConfig, *, combined: bool, early: bool, initial: bool) -> AlbumResponse:
         state = await self.open()
+        trace = current()
+        if state.me is None and trace:
+            trace.begin(state, None)
         if state.me is None and config.auto_join:
+            if trace:
+                trace.action = "join"
             state = await self._join()
+            if trace:
+                trace.transition("joined", state)
         if (player := state.me) is None:
             if self.progress is not None:
                 self.progress.not_joined()
@@ -300,6 +340,8 @@ class AlbumPage:
         self._cycle = cycle
         self._publish(state)
         target = threshold(config, player, early=early) if combined else player.target(energy_goal(config, player))
+        if trace and trace.last is None:
+            trace.begin(state, target)
         produce = (
             initial
             or player.energy >= target
@@ -330,15 +372,17 @@ class AlbumPage:
                 produce = True
             hold = state.fever or (produce and player.energy > 0)
             unpack = config.open_packs and player.packs > 0
-            if reset:
-                order = plan_purchase(config, state, "reset")
-            elif hold or unpack or ready or trade:
-                order = plan_purchase(config, state, "production")
-            else:
-                order = plan_purchase(config, state, "surplus")
+            phase: Literal["reset", "production", "surplus"] = (
+                "reset" if reset else "production" if hold or unpack or ready or trade else "surplus"
+            )
+            order = plan_purchase(config, state, phase)
+            if trace := current():
+                trace.decision(state, phase, order, hold=hold, unpack=unpack, ready=ready, trade=trade)
 
             if order is not None:
                 state = await self._buy(player, order)
+                if trace:
+                    trace.transition("purchase", state)
                 cycle.spent += order.price
                 if order.item == "packs":
                     cycle.record_opens(player, state)
@@ -351,6 +395,8 @@ class AlbumPage:
                 state = await self._hold(player)
             elif unpack:
                 state = await self._pack(player)
+                if trace:
+                    trace.transition("pack_opened", state)
                 cycle.opened += 1
                 self._publish(state)
                 await self._close(opening=True)
@@ -359,6 +405,8 @@ class AlbumPage:
                 placed = await self._sticker(player, trade=False)
                 assert placed is not None
                 state = placed
+                if trace:
+                    trace.transition("sticker_placed", state)
                 cycle.pasted += 1
                 self._publish(state)
                 await self._close()
@@ -370,6 +418,8 @@ class AlbumPage:
                     can_trade = False
                     continue
                 state = traded
+                if trace:
+                    trace.transition("sticker_traded", state)
                 cycle.trades += 1
                 self._publish(state)
                 await self._close()
@@ -377,6 +427,16 @@ class AlbumPage:
                 break
         final = state.me
         assert final is not None
+        if trace:
+            trace.summary = {
+                "holds": cycle.holds,
+                "clicks": final.clicks - cycle.initial_clicks,
+                "opened": cycle.opened,
+                "placed": cycle.pasted,
+                "trades": cycle.trades,
+                "spent": cycle.spent,
+                "gold_delta": final.gold - initial_gold,
+            }
         logger.info(
             "Cycle finished: holds=<c>{}</>, taps=<c>{}</>, opened=<c>{}</>, placed=<c>{}</>, trades=<c>{}</>; "
             "spent=<y>{}</>, energy=<y>{}</>, gold=<y>{}</> ({:+d}), packs=<y>{}</>, "

@@ -1,5 +1,6 @@
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from time import monotonic
 from typing import TYPE_CHECKING
 lazy import asyncio
 
@@ -8,6 +9,8 @@ lazy from playwright.async_api import Request, Response
 
 from app.const import assets
 from app.log import logger
+
+lazy from .feedback.trace import current, milliseconds
 
 if TYPE_CHECKING:
     from playwright.async_api import JSHandle, Locator, Page
@@ -27,10 +30,15 @@ class HouseHold:
         self.pressed = False
         self.recoveries = 0
         self.last_progress = 0.0
+        self.timings: dict[Request, float] | None = {} if current() else None
+        self.latency_ms: int | None = None
+        self.interrupted_at: float | None = None
 
     def requested(self, request: Request) -> None:
         if request.url == self.url and request.method == "POST":
             self.pending.add(request)
+            if self.timings is not None:
+                self.timings[request] = monotonic()
 
     def failed(self, request: Request) -> None:
         if request in self.pending:
@@ -38,6 +46,8 @@ class HouseHold:
 
     def received(self, response: Response) -> None:
         if response.request in self.pending:
+            if self.timings is not None:
+                self.timings[response.request] = milliseconds(self.timings[response.request])
             self.responses.put_nowait(response)
 
     async def press(self) -> None:
@@ -82,10 +92,15 @@ class HouseHold:
                     break
                 reason = "no click progress"
             if reason:
+                if (trace := current()) and self.interrupted_at is None:
+                    self.interrupted_at = monotonic()
+                    trace.emit("hold_interrupted", reason=reason, pending=len(self.pending), state=trace.last)
                 await self.release()
                 if self.pending:
                     break
                 if self.recoveries >= _MAX_RECOVERIES:
+                    if trace:
+                        trace.error = "hold_recovery_exhausted"
                     raise RuntimeError(f"House hold interrupted after {self.recoveries} recoveries: {reason}")
                 self.recoveries += 1
                 logger.warning("House hold interrupted ({}); resuming {}/{}", reason, self.recoveries, _MAX_RECOVERIES)
@@ -94,11 +109,21 @@ class HouseHold:
         with anyio.fail_after(15):
             response = await self.responses.get()
         if response is None:
+            if trace := current():
+                trace.error = "network_error"
             raise RuntimeError("Unconfirmed house clicks; check the account before retrying")
         self.pending.remove(response.request)
+        if self.timings is not None:
+            self.latency_ms = int(self.timings.pop(response.request))
+        return response
+
+    def confirm_progress(self) -> None:
+        if self.recoveries and self.interrupted_at is not None:
+            if trace := current():
+                trace.emit("hold_recovered", attempts=self.recoveries, duration_ms=milliseconds(self.interrupted_at))
+            self.interrupted_at = None
         self.recoveries = 0
         self.last_progress = anyio.current_time()
-        return response
 
 
 @asynccontextmanager

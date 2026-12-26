@@ -2,9 +2,11 @@ import asyncio
 import json
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock, Mock
+from zipfile import ZipFile
 
 import anyio
 import pytest
@@ -13,6 +15,8 @@ from app.exception import FetchFailed, TokenExpired
 from app.schemas import UserConfig, WplaceCredentials
 from app.wplace import runner, session
 from app.wplace.album import AlbumConfig, task
+from app.wplace.album.feedback import Feedback, recording
+from app.wplace.album.feedback.model import Event
 from app.wplace.album.page import ALBUM
 from app.wplace.album.progress import UserRunSnapshot
 from app.wplace.page import UserContext
@@ -93,6 +97,31 @@ def test_album_login_carries_rotated_credentials_into_next_profile(login: Simple
         "j": "rotated",
         "cf_clearance": "updated",
     }
+
+
+def test_feedback_uses_verified_identity_despite_renames_and_rotation(login: SimpleNamespace, tmp_path: Path) -> None:
+    path = tmp_path / "feedback.zip"
+    sink = Feedback(tmp_path / "feedback", lambda _: None)
+    try:
+        sink.set_enabled(True)
+        with recording(sink, "combined"):
+            anyio.run(lambda: login.cycle(combined=True))
+            login.user.identifier = "private-alias"
+            anyio.run(lambda: login.cycle(combined=True, initial=False))
+        sink.export(path)
+        expected = sink.anonymize(123)
+    finally:
+        sink.close()
+    with ZipFile(path) as archive:
+        data = archive.read("events.jsonl")
+        for value in (b"rotated", b"private-alias", b"Painter", b"cf_clearance", b"original"):
+            assert value not in data
+    events = [Event.model_validate_json(line) for line in data.splitlines()]
+    cycles = [event for event in events if event.event == "cycle_started"]
+    assert expected is not None
+    assert [event.account_id for event in cycles] == [expected, expected]
+    assert cycles[0].cycle_id != cycles[1].cycle_id
+    assert [event.reason for event in events if event.event == "scheduled"] == ["not_joined", "not_joined"]
 
 
 def test_album_login_respects_concurrent_credentials_edit(login: SimpleNamespace) -> None:
