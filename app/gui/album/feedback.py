@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
+    FluentIcon,
     PushButton,
     SimpleCardWidget,
     StrongBodyLabel,
@@ -39,13 +40,17 @@ class FeedbackCard(SimpleCardWidget):
         layout.setContentsMargins(16, 10, 16, 12)
         layout.setSpacing(8)
         header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(12)
         self.title = StrongBodyLabel(self)
-        header.addWidget(self.title, 1)
+        header.addWidget(self.title, 1, alignment=Qt.AlignmentFlag.AlignVCenter)
         self.toggle = SwitchButton(self)
         self.toggle.setOnText("")
         self.toggle.setOffText("")
+        self.toggle.label.hide()
+        self.toggle.hBox.setSpacing(0)
         self.toggle.checkedChanged.connect(self._toggle)
-        header.addWidget(self.toggle)
+        header.addWidget(self.toggle, 0, alignment=Qt.AlignmentFlag.AlignVCenter)
         layout.addLayout(header)
 
         self.description = CaptionLabel(self)
@@ -62,16 +67,18 @@ class FeedbackCard(SimpleCardWidget):
         set_label_color(self.warning, colors.ERROR_ACCENT)
 
         actions = QHBoxLayout()
-        self.details_button = TransparentPushButton("", self)
+        actions.setContentsMargins(0, 2, 0, 0)
+        actions.setSpacing(8)
+        self.details_button = TransparentPushButton(FluentIcon.INFO, "", self)
         self.details_button.clicked.connect(self._show_details)
-        actions.addWidget(self.details_button)
+        actions.addWidget(self.details_button, alignment=Qt.AlignmentFlag.AlignVCenter)
         actions.addStretch(1)
-        self.clear_button = PushButton("", self)
+        self.clear_button = PushButton(FluentIcon.DELETE, "", self)
         self.clear_button.clicked.connect(self._clear)
-        actions.addWidget(self.clear_button)
-        self.export_button = PushButton("", self)
+        actions.addWidget(self.clear_button, alignment=Qt.AlignmentFlag.AlignVCenter)
+        self.export_button = PushButton(FluentIcon.SAVE_AS, "", self)
         self.export_button.clicked.connect(self._export)
-        actions.addWidget(self.export_button)
+        actions.addWidget(self.export_button, alignment=Qt.AlignmentFlag.AlignVCenter)
         layout.addLayout(actions)
 
     def _show_details(self) -> None:
