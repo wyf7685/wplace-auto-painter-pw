@@ -109,7 +109,7 @@
   "album.page.phase.stopped": "Stopped",
   "album.page.phase.waiting": "Waiting",
   "album.page.policy.balanced": "Balanced",
-  "album.page.policy.balanced.summary": "Balanced buys useful upgrades and capacity early, reserving gold for upcoming unlocks.",
+  "album.page.policy.balanced.summary": "Balanced prioritizes upgrades and capacity, saving for upcoming unlocks. Before placing the first album’s last sticker, it uses all energy and spends gold above your reserve on capacity, even beyond the refill target.",
   "album.page.policy.capacity": "Capacity first",
   "album.page.policy.capacity.summary": "Capacity first aims for the selected refill time or energy cap, then buys packs if enabled.",
   "album.page.policy.none": "None",

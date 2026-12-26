@@ -111,6 +111,12 @@ def plan_purchase(
     available = player.gold - policy.retain_gold
     if available <= 0:
         return None
+    if phase == "reset" and not player.copies and isinstance(policy, Balanced):
+        # Gold resets, but capacity survives. Drain each refill before pricing the next cell.
+        if player.energy:
+            return None
+        price = cell_price(player)
+        return Purchase(item="cell", price=price) if available >= price else None
     remaining = (END - now).total_seconds()
     goal = energy_goal(config, player)
     horizon = now + timedelta(seconds=player.target(goal) * player.recharge_seconds)

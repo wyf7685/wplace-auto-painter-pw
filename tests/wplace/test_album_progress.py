@@ -296,6 +296,61 @@ def test_album_page_completion_resets_book_and_increments_copies(monkeypatch: py
     assert after.packs == 0
 
 
+def test_balanced_drains_each_refill_before_first_album_reset(monkeypatch: pytest.MonkeyPatch) -> None:
+    page = object.__new__(AlbumPage)
+    page.progress = None
+    config = AlbumConfig.model_validate({"auto_purchase": {"type": "balanced"}})
+    initial = album_state(
+        int((START + timedelta(days=1)).timestamp() * 1000),
+        energy=35,
+        gold=632,
+        placed=tuple(s for group in RARITY_STICKERS for s in group if s != "ghost"),
+        stock={"ghost": 1},
+        upgrades=["tools", "luck", "coins", *(["cell"] * 20)],
+        mice=2,
+    )
+    initial.day = 2
+    orders: list[Purchase] = []
+    holds: list[int] = []
+
+    async def open_album() -> AlbumResponse:
+        return initial
+
+    def update(player: Player, **changes: object) -> AlbumResponse:
+        return initial.model_copy(update={"me": player.model_copy(update=changes)})
+
+    async def hold(player: Player) -> AlbumResponse:
+        holds.append(player.energy)
+        return update(player, energy=0, clicks=player.clicks + player.energy, gold=player.gold + 3 * player.energy)
+
+    async def buy(player: Player, order: Purchase) -> AlbumResponse:
+        assert player.energy == 0
+        orders.append(order)
+        if player.copies:
+            assert order.item == "packs"
+            return update(player, gold=player.gold - order.price)
+        assert order.item == "cell"
+        return update(player, energy=15, gold=player.gold - order.price, upgrades=[*player.upgrades, "cell"])
+
+    async def paste(player: Player, *, trade: bool) -> AlbumResponse:
+        assert not trade
+        assert player.energy == 0
+        assert player.gold == 107
+        return update(player, copies=1, placed=set(), stock={}, gold=0, energy=player.capacity)
+
+    monkeypatch.setattr(page, "open", open_album)
+    monkeypatch.setattr(page, "_hold", hold)
+    monkeypatch.setattr(page, "_buy", buy)
+    monkeypatch.setattr(page, "_sticker", paste)
+    result = anyio.run(lambda: page.cycle(config, combined=False, early=False))
+    assert holds == [35, *([15] * 7), 505]
+    assert [order.price for order in orders if order.item == "cell"] == [120, 125, 130, 135, 140, 145, 150]
+    assert orders[7] == Purchase(item="packs", count=10, price=1000)
+    assert result.me is not None
+    assert result.me.copies == 1
+    assert result.me.gold == 15
+
+
 def test_album_page_reports_non_member(monkeypatch: pytest.MonkeyPatch) -> None:
     snapshots: list[UserRunSnapshot] = []
     tracker = ProgressTracker("one", snapshots.append, album=True)

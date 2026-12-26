@@ -109,7 +109,7 @@
   "album.page.phase.stopped": "已停止",
   "album.page.phase.waiting": "等待中",
   "album.page.policy.balanced": "均衡发展",
-  "album.page.policy.balanced.summary": "均衡发展会优先购买有收益的升级与容量，并为即将解锁的项目预留金币。",
+  "album.page.policy.balanced.summary": "优先购买有收益的升级与容量，为即将解锁的项目预留金币。贴上首册最后一张前，会用尽能量，并将超出保留额的金币尽量用于扩容，不受目标恢复时长限制。",
   "album.page.policy.capacity": "优先容量",
   "album.page.policy.capacity.summary": "优先容量先达到指定的恢复时长或能量上限，启用后其余金币用于卡包。",
   "album.page.policy.none": "不购买",

@@ -75,6 +75,20 @@ def test_reserve_upcoming_upgrade_except_before_album_reset() -> None:
     assert plan_purchase(policy("balanced", target_hours=6, retain_gold=30), late, "reset") is None
 
 
+def test_balanced_reset_ignores_capacity_goal_but_preserves_reserve_and_event_limits() -> None:
+    config = policy("balanced", retain_gold=10)
+    fields = {"copies": 0, "upgrades": ["cell"] * 20, "mice": 0}
+    state = snapshot(FINAL_ROUND, gold=130, **fields)
+    assert plan_purchase(config, state, "reset") == Purchase(item="cell", price=120)
+    assert plan_purchase(config, snapshot(FINAL_ROUND, gold=129, **fields), "reset") is None
+    assert plan_purchase(config, snapshot(FINAL_ROUND, energy=1, **fields), "reset") is None
+    assert plan_purchase(config, snapshot(FINAL_ROUND, feverEnergy=1, **fields), "reset") is None
+    assert plan_purchase(config, snapshot(END, **fields), "reset") is None
+    capped = snapshot(copies=0, upgrades=[*CORE, *(["cell"] * 19)])
+    assert plan_purchase(config, capped, "surplus") is None
+    assert plan_purchase(policy("capacity", target_max=400), capped, "reset") is None
+
+
 def test_mice_precede_capacity_but_not_production_or_fever() -> None:
     config = policy("balanced")
     state = snapshot(mice=1)

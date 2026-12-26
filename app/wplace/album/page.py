@@ -8,7 +8,7 @@ lazy from playwright.async_api import Response
 from app.exception import TokenExpired
 from app.log import logger
 
-from .config import AlbumConfig
+from .config import AlbumConfig, Balanced
 from .model import AlbumResponse, Player
 from .purchase import FINAL_ROUND, Purchase, energy_goal, plan_purchase, threshold
 
@@ -291,9 +291,13 @@ class AlbumPage:
                 and any(n and k not in player.placed for k, n in player.stock.items())
             )
             trade = not player.copies and can_trade and any(player.spare(k) >= 2 for k in player.stock)
+            reset = ready and len(player.placed) == 49
+            if reset and isinstance(config.auto_purchase, Balanced):
+                # The last sticker refills energy, so spend even a sub-threshold balance first.
+                produce = True
             hold = state.fever or (produce and player.energy > 0)
             unpack = config.open_packs and player.packs > 0
-            if ready and len(player.placed) == 49:
+            if reset:
                 order = plan_purchase(config, state, "reset")
             elif hold or unpack or ready or trade:
                 order = plan_purchase(config, state, "production")
