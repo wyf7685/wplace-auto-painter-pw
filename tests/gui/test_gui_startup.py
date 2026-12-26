@@ -4,20 +4,18 @@ import sys
 from pathlib import Path
 
 import pytest
+from PySide6.QtCore import QLockFile
 
 from app.const import APP_NAME
+from app.i18n import Lang
 
 ROOT = Path(__file__).resolve().parents[2]
 PROBE = Path(__file__).resolve().with_name("gui_startup_probe.py")
 
 
-@pytest.mark.parametrize("ready_writable", [True, False])
-def test_startup_ready_handshake_and_shutdown(tmp_path: Path, ready_writable: bool) -> None:
-    update = tmp_path / "update"
-    if not ready_writable:
-        update.write_text("not a directory", encoding="utf-8")
-    result = subprocess.run(  # noqa: S603 - Fixed local probe and interpreter, no shell.
-        [sys.executable, str(PROBE), str(tmp_path)],
+def _probe(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603 - Fixed local probe and interpreter, no shell.
+        [sys.executable, str(PROBE), *args, str(tmp_path)],
         cwd=ROOT,
         env=os.environ | {"QT_QPA_PLATFORM": "offscreen", "PYTHONPATH": str(ROOT)},
         capture_output=True,
@@ -25,6 +23,74 @@ def test_startup_ready_handshake_and_shutdown(tmp_path: Path, ready_writable: bo
         timeout=30,
         check=False,
     )
+
+
+def test_frozen_second_instance_skips_runtime_initialization(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    legacy = data / "config.json"
+    legacy.write_text('{"language":"en_US","users":[]}', encoding="utf-8")
+    lock_path = data / f".{APP_NAME}.lock"
+    owner = QLockFile(str(lock_path))
+    assert owner.tryLock(0)
+    try:
+        result = _probe(tmp_path, "--frozen", "--no-gui")
+        assert result.returncode == 0, result.stderr
+        default = Lang()
+        default.set_language(None)
+        assert (tmp_path / "dialog").read_text("utf-8") == default.translate("controller.already_running")
+        assert set(data.iterdir()) == {legacy, lock_path}
+        assert not (tmp_path / "logs").exists()
+        assert not (tmp_path / "update").exists()
+    finally:
+        owner.unlock()
+
+
+def test_startup_failure_releases_lock(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "config.json").write_text("{", encoding="utf-8")
+    result = _probe(tmp_path)
+    assert result.returncode == 1, result.stderr
+    assert not (data / f".{APP_NAME}.lock").exists()
+    assert not (tmp_path / "update").exists()
+    assert not (data / "users.json").exists()
+
+
+def test_invalid_data_directory_reports_lock_error(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    data.write_text("file", encoding="utf-8")
+    result = _probe(tmp_path)
+    assert result.returncode == 1, result.stderr
+    assert str(data) in (tmp_path / "dialog").read_text("utf-8")
+    assert data.read_text("utf-8") == "file"
+
+
+def test_version_skips_runtime_and_qt(tmp_path: Path) -> None:
+    result = _probe(tmp_path, "--version")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith(f"{APP_NAME} ")
+    assert not (tmp_path / "data").exists()
+    assert not (tmp_path / "logs").exists()
+
+
+def test_headless_initializes_runtime_without_qt(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "config.json").write_text('{"language":"en_US","users":[]}', encoding="utf-8")
+    result = _probe(tmp_path, "--no-gui")
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "check").read_text("utf-8") == "en_US"
+    for name in ("global.json", "users.json", ".global.schema.json", ".users.schema.json"):
+        assert (data / name).is_file()
+
+
+@pytest.mark.parametrize("ready_writable", [True, False])
+def test_startup_ready_handshake_and_shutdown(tmp_path: Path, ready_writable: bool) -> None:
+    update = tmp_path / "update"
+    if not ready_writable:
+        update.write_text("not a directory", encoding="utf-8")
+    result = _probe(tmp_path)
     output = result.stdout + result.stderr
     assert result.returncode == (0 if ready_writable else 1), output
     logs = "".join(path.read_text("utf-8") for path in (tmp_path / "logs").glob("*.log"))

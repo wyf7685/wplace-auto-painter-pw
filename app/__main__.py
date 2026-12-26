@@ -8,11 +8,11 @@ lazy import multiprocessing
 
 lazy import anyio
 
-lazy from app.config import GlobalConfig, export_config_schema, load_runtime_config, migrate_legacy_config
-lazy from app.const import APP_NAME, IS_FROZEN, LOGS_DIR, ensure_runtime_directories
+lazy from app.bootstrap import initialize_runtime
+lazy from app.config import load_runtime_config
+lazy from app.const import APP_NAME, IS_FROZEN
 lazy from app.gui import run_gui
-lazy from app.i18n import lang
-lazy from app.log import log_archiving, setup_logging
+lazy from app.log import log_archiving
 lazy from app.version import get_version_display
 lazy from app.wplace import run_painter
 
@@ -43,22 +43,11 @@ def main(startup_marks: list[tuple[str, float]] | None = None) -> None:
         sys.stdout.write(f"{APP_NAME} {get_version_display()}\n")
         return
 
-    ensure_runtime_directories()
-    startup_marks.append(("runtime_directories", perf_counter()))
-    setup_logging(LOGS_DIR)
-    startup_marks.append(("logging", perf_counter()))
-    migrate_legacy_config()
-
-    export_config_schema()
-    startup_marks.append(("config_schema", perf_counter()))
-    lang.set_language(None)
-    with contextlib.suppress(Exception):
-        lang.set_language(GlobalConfig.load().language)
-    startup_marks.append(("language_and_config", perf_counter()))
     sys.argv[1:] = qt_args
 
     with contextlib.suppress(KeyboardInterrupt):
         if args.no_gui and not IS_FROZEN:
+            initialize_runtime(startup_marks)
             load_runtime_config(startup=True)
             with log_archiving():
                 anyio.run(run_painter)

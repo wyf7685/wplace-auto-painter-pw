@@ -272,6 +272,8 @@
   "runtime.state.error": "有誤",
   "runtime.state.unknown": "{state}",
   "controller.already_running": "本器已在運行，請自工作列或系統托盤復啟既有視窗。",
+  "controller.lock_permission": "無權鎖定資料目錄。請察其讀寫之權：{path}",
+  "controller.lock_failed": "資料目錄未能鎖定。請察路徑及磁碟餘量：{path}",
   "controller.config_error.title": "配置有誤",
   "controller.config_error.content": "配置異常：\n{detail}\n\n請於配置頁修訂後復試。",
   "controller.invalid_config.title": "難以啟行",

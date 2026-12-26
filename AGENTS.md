@@ -33,7 +33,7 @@ uv run poe release package --bundle-dir dist/wplace-auto-painter --platform wind
 
 ## 配置与模板
 
-- **单实例独占 `data/`**。GUI 与无头入口不并发共享目录，不保证外部修改后的可用性。仍须保护实例内并发、受支持版本迁移及写入失败时的数据一致性。
+- **冻结构建单实例独占 `data/`**。用户端由应用保证进程互斥与目录独占，覆盖启动迁移和运行期间的数据操作。源码运行的 `--no-gui` 与活动期独立集卡脚本仅供开发，开发者负责避免与其他实例并发共享目录。所有入口仍须保护实例内并发、受支持版本迁移及写入失败时的数据一致性；不保证外部修改后的可用性。
 - `GlobalConfig`、`UsersConfig` 分别管理 `global.json`、`users.json`，独立加载、缓存和保存。改模型，不改生成的 `.global.schema.json`、`.users.schema.json`。
 - `app/config_storage.py` 用同目录临时文件原子替换，提交后才更新缓存。全局保存清除日志级别和代理缓存；用户保存与凭据刷新共用 `users_lock`。刷新须核对预期凭据并保留无关字段。
 - v0.3.x 从 `config.json` 只补齐缺失分区。旧图复制成功后再切换引用，保留共享关系、原图和旧配置供回退。仅在启动时、用户配置有效且引用均已迁移后清理孤立 UUID 图片，保护旧配置引用。

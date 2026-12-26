@@ -272,6 +272,8 @@
   "runtime.state.error": "error",
   "runtime.state.unknown": "{state}",
   "controller.already_running": "The application is already running. Open the existing window from the taskbar or system tray.",
+  "controller.lock_permission": "Permission denied. Check read and write access to the data directory: {path}",
+  "controller.lock_failed": "Could not lock the data directory. Check the path and available disk space: {path}",
   "controller.config_error.title": "Config Error",
   "controller.config_error.content": "Configuration error:\n{detail}\n\nPlease fix the error in Config tab and save before restart.",
   "controller.invalid_config.title": "Cannot Start",

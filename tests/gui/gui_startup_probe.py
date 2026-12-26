@@ -3,7 +3,6 @@ from pathlib import Path
 from typing import override
 
 import pytest
-from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from app import const
 
@@ -20,9 +19,46 @@ def main() -> None:
     const.GLOBAL_SCHEMA_FILE = const.DATA_DIR / ".global.schema.json"
     const.USERS_SCHEMA_FILE = const.DATA_DIR / ".users.schema.json"
 
-    from app.__main__ import main as app_main
+    if "--frozen" in sys.argv:
+        sys.argv.remove("--frozen")
+        const.IS_FROZEN = True
+
+    from app import __main__ as entry
+
+    patch = pytest.MonkeyPatch()
+    if "--version" in sys.argv or ("--no-gui" in sys.argv and not const.IS_FROZEN):
+        if "--no-gui" in sys.argv:
+
+            async def offline_painter() -> bool:
+                from app.i18n import lang
+
+                (root / "check").write_text(lang.get_language(), encoding="utf-8")
+                return True
+
+            patch.setattr(entry, "run_painter", offline_painter)
+        entry.main()
+        assert "PySide6" not in sys.modules
+        assert "app.gui" not in sys.modules
+        return
+
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QWidget
+
     from app.gui import application
     from app.gui.update.controller import GuiUpdateController
+    from app.gui.widgets import show_info_dialog
+
+    def show_message(parent: QWidget | None, title: str, content: str) -> None:
+        def dismiss() -> None:
+            dialog = QApplication.activeModalWidget()
+            if dialog is not None and dialog.isVisible():
+                (root / "dialog").write_text(content, encoding="utf-8")
+                dialog.close()
+
+        QTimer.singleShot(0, dismiss)
+        show_info_dialog(parent, title, content)
+
+    patch.setattr(application, "show_info_dialog", show_message)
 
     class ProbeUpdater(GuiUpdateController):
         def __init__(self) -> None:
@@ -38,12 +74,11 @@ def main() -> None:
         def fetch_installed_release_notes(self, version: str) -> None:
             self.installed_notes_failed.emit(version, "Offline startup probe")
 
-    patch = pytest.MonkeyPatch()
     patch.setattr(application, "GuiUpdateController", ProbeUpdater)
     patch.setattr(QSystemTrayIcon, "isSystemTrayAvailable", staticmethod(lambda: False))
     patch.setattr(ProbeUpdater, "cleanup_old_helpers", staticmethod(lambda: None))
     sys.argv.extend(["--update-ready-file", str(root / "update" / "ready")])
-    app_main()
+    entry.main()
 
 
 if __name__ == "__main__":

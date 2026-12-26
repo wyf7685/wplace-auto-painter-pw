@@ -10,8 +10,9 @@ lazy from PySide6.QtCore import QEvent, QLockFile, QTimer
 lazy from PySide6.QtGui import QColor, QIcon, QPixmap
 lazy from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
+lazy from app.bootstrap import initialize_runtime
 lazy from app.const import APP_NAME, DATA_DIR, assets
-lazy from app.i18n import tr
+lazy from app.i18n import lang, tr
 lazy from app.log import log_archiving, logger
 lazy from app.version import get_version_display
 
@@ -20,7 +21,7 @@ lazy from .logging import LogBridge
 lazy from .runtime import TaskRuntime
 lazy from .shell import MainWindow
 lazy from .state import GUIState, GUIStateStore
-lazy from .theme import apply_configured_theme
+lazy from .theme import apply_configured_theme, apply_theme
 lazy from .update import AutoUpdateScheduler, GuiUpdateController
 lazy from .widgets import show_info_dialog
 
@@ -71,20 +72,34 @@ class Application:
         if self._marks is not None:
             self._marks.append((name, perf_counter()))
 
-    def run(self) -> int:
-        path = DATA_DIR / f".{APP_NAME}.lock"
-        lock = QLockFile(str(path))
-        if not lock.tryLock(0):
-            logger.info(
-                "Skipping GUI startup because another instance holds the application lock; "
-                "lock_file={!s}, ready_file={!s}",
-                path,
-                self._ready_file,
-            )
-            apply_configured_theme()
+    @staticmethod
+    def _lock_failed(error: QLockFile.LockError) -> int:
+        # A rejected instance must not load the owner's configuration, even for the dialog.
+        lang.set_language(None)
+        apply_theme("auto")
+        if error == QLockFile.LockError.LockFailedError:
             show_info_dialog(None, APP_NAME, tr("controller.already_running"))
             return 0
+        if error == QLockFile.LockError.PermissionError:
+            message = tr("controller.lock_permission", path=str(DATA_DIR))
+        else:
+            message = tr("controller.lock_failed", path=str(DATA_DIR))
+        show_info_dialog(None, APP_NAME, message)
+        return 1
+
+    def run(self) -> int:
         try:
+            DATA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        except PermissionError:
+            return self._lock_failed(QLockFile.LockError.PermissionError)
+        except OSError:
+            return self._lock_failed(QLockFile.LockError.UnknownError)
+        lock = QLockFile(str(DATA_DIR / f".{APP_NAME}.lock"))
+        lock.setStaleLockTime(0)
+        if not lock.tryLock(0):
+            return self._lock_failed(lock.error())
+        try:
+            initialize_runtime(self._marks)
             with log_archiving():
                 exit_code = self._run_gui()
         finally:

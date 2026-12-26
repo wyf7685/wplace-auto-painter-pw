@@ -272,6 +272,8 @@
   "runtime.state.error": "错误",
   "runtime.state.unknown": "{state}",
   "controller.already_running": "应用已在运行，请从任务栏或系统托盘中打开现有窗口。",
+  "controller.lock_permission": "没有权限锁定数据目录。请检查目录的读写权限：{path}",
+  "controller.lock_failed": "无法锁定数据目录。请检查目录路径和可用磁盘空间：{path}",
   "controller.config_error.title": "配置错误",
   "controller.config_error.content": "配置异常:\n{detail}\n\n请在配置页修复后再重试。",
   "controller.invalid_config.title": "无法启动",
