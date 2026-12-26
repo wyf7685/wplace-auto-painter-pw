@@ -136,10 +136,12 @@ class FeedbackStore:
                     stream.truncate(counts.size)
         return identity
 
-    def _prune(self) -> None:
+    def _prune(self, incoming: int = 0) -> None:
         assert self._counts is not None
-        while self._counts.size > _TOTAL_BYTES:
+        while self._counts.size + incoming > _TOTAL_BYTES:
             oldest = next(iter(self._segments))
+            if len(self._segments) == 1:
+                self._close_writer()
             _check_path(oldest)
             oldest.unlink()
             del self._segments[oldest]
@@ -149,8 +151,10 @@ class FeedbackStore:
         if self._counts is None:
             raise RuntimeError("Feedback store not initialized")
         line = _line(event)
-        if len(line) > _SEGMENT_BYTES:
+        if len(line) > min(_SEGMENT_BYTES, _TOTAL_BYTES):
             raise ValueError("Oversize feedback event")
+        # A failed eviction must reject the incoming event before it reaches disk.
+        self._prune(len(line))
         path = next(reversed(self._segments), None)
         if path is None or self._segments[path].size + len(line) > _SEGMENT_BYTES:
             self._close_writer()
@@ -176,7 +180,6 @@ class FeedbackStore:
             raise
         self._segments[path].add(event, len(line))
         self._counts.add(event, len(line))
-        self._prune()
 
     def _close_writer(self) -> None:
         if self._writer is not None:

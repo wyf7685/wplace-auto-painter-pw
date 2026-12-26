@@ -8,7 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.version import get_app_version
-from app.wplace.album.feedback import storage
+from app.wplace.album.feedback import Feedback, FeedbackStats, storage
 from app.wplace.album.feedback.model import Event
 from app.wplace.album.feedback.storage import FeedbackStore
 
@@ -110,6 +110,52 @@ def test_rotation_prunes_oldest_without_losing_shared_counts(tmp_path: Path, mon
     with ZipFile(archive) as package:
         lines = package.read("events.jsonl").splitlines()
         assert [Event.model_validate_json(line) for line in lines] == [third, fourth]
+
+
+@pytest.mark.parametrize("segments", [1, 2])
+def test_locked_oldest_rejects_new_events_until_space_is_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, segments: int
+) -> None:
+    root = tmp_path / "feedback"
+    records = root / "records"
+    archive = tmp_path / "snapshot.zip"
+    events = [_event(i) for i in range(segments + 3)]
+    size = len(events[0].model_dump_json(exclude_none=True).encode()) + 1
+    monkeypatch.setattr(storage, "_SEGMENT_BYTES", size)
+    monkeypatch.setattr(storage, "_TOTAL_BYTES", size * segments)
+    reports: list[FeedbackStats] = []
+    sink = Feedback(root, reports.append)
+    unlink = Path.unlink
+
+    def locked(path: Path, *, missing_ok: bool = False) -> None:
+        if path == records / "000001.jsonl":
+            raise PermissionError("segment in use")
+        unlink(path, missing_ok=missing_ok)
+
+    def exported() -> list[Event]:
+        sink.export(archive)
+        with ZipFile(archive) as package:
+            return [Event.model_validate_json(line) for line in package.read("events.jsonl").splitlines()]
+
+    try:
+        sink.set_enabled(True)
+        for event in events[:segments]:
+            sink.record(event, sink.generation)
+        full = sink.stats()
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "unlink", locked)
+            for event in events[segments:-1]:
+                sink.record(event, sink.generation)
+            assert sink.stats() == full.model_copy(update={"failed": True, "dropped": 2})
+            assert sorted(path.stat().st_size for path in records.iterdir()) == [size] * segments
+            assert exported() == events[:segments]
+        sink.record(events[-1], sink.generation)
+        recovered = sink.stats()
+        assert recovered == full.model_copy(update={"dropped": 2})
+        assert reports[-1] == recovered
+        assert exported() == [*events[1:segments], events[-1]]
+    finally:
+        sink.close()
 
 
 @pytest.mark.parametrize("short_write", [True, False])

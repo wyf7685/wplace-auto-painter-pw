@@ -112,16 +112,17 @@ class Feedback:
 
     def _write(self, event: Event) -> None:
         try:
-            first_failure = False
+            was_failed = self._failed
             try:
                 self._store.append(event)
             except OSError, ValueError, RuntimeError:
                 self.drop()
-                first_failure = not self._failed
                 self._failed = True
+            else:
+                self._failed = False
             now = monotonic()
             if (
-                first_failure
+                self._failed != was_failed
                 or now - self._last_report >= 1
                 or event.event
                 in ("cycle_finished", "cycle_failed", "cycle_cancelled", "run_finished", "run_failed", "run_cancelled")
