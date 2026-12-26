@@ -6,6 +6,7 @@ from app.schemas import to_camel_case
 
 START = datetime(2026, 12, 24, 15, tzinfo=UTC)
 END = START + timedelta(days=7)
+ALBUM_SIZE = 50
 
 
 class Player(BaseModel):
@@ -51,6 +52,11 @@ class AlbumResponse(BaseModel):
     day: int | None = Field(default=None, ge=1)
     me: Player | None
     result: object = Field(default=None, repr=False)
+
+    @property
+    def opens(self) -> list[object] | None:
+        value = self.result.get("opens") if isinstance(self.result, dict) else None
+        return value if isinstance(value, list) else None
 
     @property
     def time(self) -> datetime:

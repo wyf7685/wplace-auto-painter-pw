@@ -10,7 +10,7 @@ from app.exception import TokenExpired
 from app.log import logger
 
 from .config import AlbumConfig, Balanced
-from .model import AlbumResponse, Player
+from .model import ALBUM_SIZE, AlbumResponse, Player
 from .purchase import FINAL_ROUND, Purchase, energy_goal, plan_purchase, threshold
 
 if TYPE_CHECKING:
@@ -72,6 +72,19 @@ class _Cycle:
     pasted: int = 0
     trades: int = 0
     spent: int = 0
+
+    def record_opens(self, before: Player, response: AlbumResponse) -> None:
+        opens = response.opens
+        if not opens:
+            return
+        after = response.me
+        assert after is not None
+        # The server can place extra stickers from duplicate trades not listed in opens.
+        completed = after.copies - before.copies
+        gained = completed * ALBUM_SIZE + len(after.placed) - len(before.placed)
+        self.opened += len(opens)
+        self.pasted += gained
+        logger.info("Auto-opened <c>{}</> packs: placed <g>+{}</>, completed <g>+{}</>", len(opens), gained, completed)
 
 
 class AlbumPage:
@@ -173,7 +186,7 @@ class AlbumPage:
             updated.capacity,
             updated.mice,
         )
-        if order.item == "packs" and isinstance(state.result, dict) and state.result.get("opens"):
+        if order.item == "packs" and state.opens:
             await self.page.locator('#dialog[open][data-view="packs"]').wait_for()
             await self.dialog.locator(".opening").wait_for(state="hidden")
         await self._close()
@@ -209,6 +222,8 @@ class AlbumPage:
                         state = await _read(await batches.get())
                     _log_batch(player, state.me)
                     assert state.me is not None
+                    if self._cycle is not None:
+                        self._cycle.record_opens(player, state)
                     self._publish(state)
                     if not state.me.energy and not state.fever:
                         return state
@@ -313,7 +328,7 @@ class AlbumPage:
                 and any(n and k not in player.placed for k, n in player.stock.items())
             )
             trade = not player.copies and can_trade and any(player.spare(k) >= 2 for k in player.stock)
-            reset = ready and len(player.placed) == 49
+            reset = ready and len(player.placed) == ALBUM_SIZE - 1
             if reset and isinstance(config.auto_purchase, Balanced):
                 # The last sticker refills energy, so spend even a sub-threshold balance first.
                 produce = True
@@ -329,6 +344,8 @@ class AlbumPage:
             if order is not None:
                 state = await self._buy(player, order)
                 cycle.spent += order.price
+                if order.item == "packs":
+                    cycle.record_opens(player, state)
                 self._publish(state)
                 if order.item == "cell":
                     produce = True

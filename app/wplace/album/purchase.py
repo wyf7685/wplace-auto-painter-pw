@@ -28,8 +28,8 @@ class Purchase(BaseModel, frozen=True):
             confirmed = after.mice == before.mice + 1
         elif self.item == "packs":
             # The auto-opener can consume purchased packs immediately.
-            opens = response.result.get("opens") if isinstance(response.result, dict) else None
-            confirmed = isinstance(opens, list) and len(opens) + after.packs - before.packs == self.count
+            opens = response.opens
+            confirmed = opens is not None and len(opens) + after.packs - before.packs == self.count
         else:
             confirmed = after.upgrades.count(self.item) == before.upgrades.count(self.item) + 1
         if not confirmed:

@@ -551,6 +551,30 @@ def test_album_hold_emits_each_batch_without_mutating_previous_snapshots(monkeyp
     assert first.energy == 1
 
 
+def test_cycle_counts_automatic_opens_and_placements_across_books(monkeypatch: pytest.MonkeyPatch) -> None:
+    snapshots: list[UserRunSnapshot] = []
+    stamp = int((START + timedelta(days=2)).timestamp() * 1000)
+    stickers = tuple(s for group in RARITY_STICKERS for s in group)
+    initial = album_state(stamp, copies=2, energy=1, placed=stickers[:46])
+    held = album_state(stamp + 1, copies=2, clicks=1, gold=100, placed=stickers[:49])
+    held.result = {"opens": [{"stickers": [{"new": False}, {"new": True}, {"new": False}]}]}
+    bought = album_state(stamp + 2, copies=3, clicks=1, placed=("gift",))
+    bought.result = {"opens": [{"albums": 1}]}
+    page = AlbumPage(cast("Any", _FakeHoldPage([held])), ProgressTracker("one", snapshots.append, album=True))
+    monkeypatch.setattr(page, "open", AsyncMock(return_value=initial))
+    monkeypatch.setattr(page, "_buy", AsyncMock(return_value=bought))
+    order = Purchase(item="packs", price=100)
+    monkeypatch.setattr(
+        page_module, "plan_purchase", lambda _config, state, _phase: order if state.now == held.now else None
+    )
+    anyio.run(lambda: page.cycle(AlbumConfig(), combined=False, early=False, initial=True))
+    after_hold, final = snapshots[-2].album, snapshots[-1].album
+    assert after_hold is not None
+    assert (after_hold.opened, after_hold.pasted, after_hold.trades) == (1, 3, 0)
+    assert final is not None
+    assert (final.opened, final.pasted, final.trades, final.spent) == (2, 5, 0, 100)
+
+
 def test_task_cycle_marks_album_phase_and_publishes_observed_state(monkeypatch: pytest.MonkeyPatch) -> None:
     snapshots: list[UserRunSnapshot] = []
     tracker = ProgressTracker("one", snapshots.append, album=True)
