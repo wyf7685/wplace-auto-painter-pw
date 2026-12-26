@@ -604,6 +604,44 @@ def test_verified_pack_reset_spends_only_price_and_uses_refill(monkeypatch: pyte
     assert (progress.spent, progress.opened, progress.pasted) == (100, 1, 1)
 
 
+def test_balanced_buys_consecutive_cells_before_risking_an_auto_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    stamp = int((START + timedelta(days=1)).timestamp() * 1000)
+    initial = album_state(
+        stamp,
+        copies=1,
+        gold=600,
+        mice=2,
+        upgrades=["tools", "luck", "coins", *(["cell"] * 20)],
+        placed=tuple(s for group in RARITY_STICKERS for s in group if s != "ghost"),
+    )
+    initial.day = 2
+    page = AlbumPage(Mock())
+    monkeypatch.setattr(page, "open", AsyncMock(return_value=initial))
+    prices: list[int] = []
+
+    async def buy(player: Player, order: Purchase) -> AlbumResponse:
+        assert order.item == "cell"
+        prices.append(order.price)
+        updated = player.model_copy(
+            update={
+                "gold": player.gold - order.price,
+                "energy": player.energy + 15,
+                "upgrades": [*player.upgrades, "cell"],
+            }
+        )
+        return initial.model_copy(update={"me": updated})
+
+    async def hold(player: Player) -> AlbumResponse:
+        assert (player.capacity, player.energy, player.gold) == (460, 60, 90)
+        return album_state(stamp + 1, copies=2, clicks=60)
+
+    monkeypatch.setattr(page, "_buy", buy)
+    monkeypatch.setattr(page, "_hold", hold)
+    config = AlbumConfig.model_validate({"auto_purchase": {"type": "balanced"}})
+    anyio.run(lambda: page.cycle(config, combined=False, early=False, initial=True))
+    assert prices == [120, 125, 130, 135]
+
+
 def test_task_cycle_marks_album_phase_and_publishes_observed_state(monkeypatch: pytest.MonkeyPatch) -> None:
     snapshots: list[UserRunSnapshot] = []
     tracker = ProgressTracker("one", snapshots.append, album=True)
