@@ -66,6 +66,9 @@ class Assets:
         self._cache[path] = (mtime, content)
         return content
 
+    def album_hold(self) -> str:
+        return self._read("js", "album_hold.js")
+
     def chunk_discovery(self) -> str:
         return self._read("js", "chunk_discovery.js")
 

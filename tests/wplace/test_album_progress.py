@@ -411,16 +411,11 @@ class _FakeLocator:
         pass
 
 
-class _FakeButton(_FakeLocator):
-    async def is_visible(self) -> bool:
-        return False
-
-
 class _FakeResponse:
     def __init__(self, state: AlbumResponse) -> None:
         self.status = 200
         self.url = "https://backend.wplace.live/album/clicks"
-        self.request = SimpleNamespace(method="POST")
+        self.request = Mock(method="POST", url=self.url)
         self._body = response_body(state)
 
     async def body(self) -> bytes:
@@ -439,69 +434,136 @@ class _FakeMouse:
         self.up_count += 1
 
 
-class _FakeEnergyEmpty(_FakeButton):
-    def __init__(self, page: _FakeHoldPage) -> None:
-        self.page = page
-
-    async def is_visible(self) -> bool:
-        self.page.emit_response()
-        return False
-
-
 class _FakeHoldPage:
     def __init__(self, responses: list[AlbumResponse]) -> None:
         self.responses = [_FakeResponse(state) for state in responses]
         self.mouse = _FakeMouse(self)
-        self.empty = _FakeEnergyEmpty(self)
-        self.response_handler: Any = None
+        self.handlers: dict[str, Any] = {}
+        self.monitor = AsyncMock()
+        self.monitor.evaluate.side_effect = self.evaluate
 
-    def locator(self, selector: str) -> Any:
-        if "#energy.empty" in selector:
-            return self.empty
+    def locator(self, _selector: str) -> _FakeLocator:
         return _FakeLocator()
 
     def on(self, event: str, handler: Any) -> None:
-        assert event == "response"
-        self.response_handler = handler
+        self.handlers[event] = handler
 
     def remove_listener(self, event: str, handler: Any) -> None:
-        assert event == "response"
-        assert handler is self.response_handler
-        self.response_handler = None
+        assert self.handlers.pop(event) == handler
 
-    async def bring_to_front(self) -> None:
-        pass
+    def is_closed(self) -> bool:
+        return False
 
-    async def evaluate(self, script: str) -> bool:
-        assert "hasFocus" in script
-        return True
+    async def evaluate_handle(self, _script: str) -> Any:
+        return self.monitor
+
+    def evaluate(self, script: str) -> str:
+        if "status" in script:
+            self.emit_response()
+        return ""
 
     def emit_response(self) -> None:
-        assert self.responses
-        self.response_handler(self.responses.pop(0))
+        response = self.responses.pop(0)
+        self.handlers["request"](response.request)
+        self.handlers["response"](response)
 
 
-def test_focus_loss_releases_pointer_and_preserves_confirmed_progress() -> None:
-    class InterruptedPage(_FakeHoldPage):
-        async def evaluate(self, script: str) -> bool:
-            assert "hasFocus" in script
-            return False
-
+@pytest.mark.parametrize("reason", ["blur", "pointermove", "pointercancel", "pointerup"])
+def test_interrupted_hold_resumes_without_losing_progress(reason: str) -> None:
     snapshots: list[UserRunSnapshot] = []
     tracker = ProgressTracker("one", snapshots.append, album=True)
     tracker.begin_album()
     base = int(START.timestamp() * 1000)
-    first = album_state(base, energy=3, clicks=0).me
+    first = album_state(base, energy=3).me
     assert first is not None
-    browser = InterruptedPage([album_state(base, energy=2, clicks=1), album_state(base, energy=1, clicks=2)])
+    browser = _FakeHoldPage([album_state(base, energy=2, clicks=1), album_state(base, clicks=3)])
+    browser.monitor.evaluate.side_effect = [reason, None]
     page = AlbumPage(cast("Any", browser), progress=tracker)
     page._cycle = _Cycle(initial_clicks=0, holds=1)
-    with pytest.raises(RuntimeError, match="lost focus"):
-        anyio.run(page._hold, first)
+    anyio.run(page._hold, first)
+    assert browser.mouse.up_count == 2
+    assert not browser.handlers
+    browser.monitor.dispose.assert_awaited_once()
+    assert [s.album.taps for s in snapshots if s.album and s.album.taps] == [1, 3]
+
+
+@pytest.mark.parametrize(("fever", "delay"), [(False, 4), (True, 3)])
+def test_stalled_hold_limits_represses(monkeypatch: pytest.MonkeyPatch, *, fever: bool, delay: int) -> None:
+    browser = _FakeHoldPage([])
+    browser.monitor.evaluate.side_effect = None
+    browser.monitor.evaluate.return_value = ""
+    monkeypatch.setattr(browser, "emit_response", lambda: None)
+    start = album_state(1, energy=int(not fever)).me
+    assert start is not None
+    start.fever_energy = int(fever)
+    now = 0.0
+
+    async def advance(seconds: float) -> None:
+        nonlocal now
+        now = round(now + seconds, 2)
+
+    monkeypatch.setattr(page_module.anyio, "sleep", advance)
+    monkeypatch.setattr(page_module.anyio, "current_time", lambda: now)
+    with pytest.raises(RuntimeError, match="after 3 recoveries"):
+        anyio.run(AlbumPage(cast("Any", browser))._hold, start)
+    assert now == 4 * delay
+    assert browser.mouse.up_count == 4
+    assert not browser.handlers
+
+
+@pytest.mark.parametrize("outcome", ["confirmed", "failed", "tail"])
+def test_interrupted_hold_waits_for_inflight_clicks(outcome: str) -> None:
+    start = album_state(1, energy=2).me
+    assert start is not None
+    browser = _FakeHoldPage([album_state(2, clicks=2)])
+    response = browser.responses[0]
+
+    async def press() -> None:
+        browser.handlers["request"](response.request)
+
+    async def release() -> None:
+        browser.mouse.up_count += 1
+        if outcome == "failed":
+            browser.handlers["requestfailed"](response.request)
+        else:
+            browser.handlers["response"](response)
+
+    browser.mouse.down = AsyncMock(side_effect=press)
+    browser.mouse.up = AsyncMock(side_effect=release)
+    browser.monitor.evaluate.side_effect = ["empty" if outcome == "tail" else "blur", None]
+    page = AlbumPage(cast("Any", browser))
+    if outcome == "failed":
+        with pytest.raises(RuntimeError, match="Unconfirmed house clicks"):
+            anyio.run(page._hold, start)
+    else:
+        result = anyio.run(page._hold, start)
+        assert result.me is not None
+        assert result.me.clicks == 2
+    browser.mouse.down.assert_awaited_once()
     assert browser.mouse.up_count == 1
-    assert browser.response_handler is None
-    assert snapshots[-1].album is not None
-    assert snapshots[-1].album.taps == 1
+    assert not browser.handlers
+
+
+def test_cancelled_hold_releases_mouse_and_removes_observers() -> None:
+    browser = _FakeHoldPage([])
+    start = album_state(1, energy=1).me
+    assert start is not None
+
+    async def interrupt() -> None:
+        with anyio.CancelScope() as scope:
+
+            async def down() -> None:
+                scope.cancel()
+                await anyio.lowlevel.checkpoint()
+
+            browser.mouse.down = AsyncMock(side_effect=down)
+            await AlbumPage(cast("Any", browser))._hold(start)
+        assert scope.cancelled_caught
+
+    anyio.run(interrupt)
+    assert browser.mouse.up_count == 1
+    assert not browser.handlers
+    browser.monitor.dispose.assert_awaited_once()
 
 
 def test_album_hold_emits_each_batch_without_mutating_previous_snapshots(monkeypatch: pytest.MonkeyPatch) -> None:
