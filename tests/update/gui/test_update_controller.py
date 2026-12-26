@@ -154,6 +154,51 @@ def test_regressed_target_requires_confirmed_withdrawal(
         assert available._info is prepared.info
 
 
+@pytest.mark.parametrize("latest", ["0.4.1", "0.4.0"])
+@pytest.mark.parametrize("status", [200, 404, 503])
+def test_latest_regression_preserves_bridge_until_confirmed(
+    available: GuiUpdateController, prepared: PreparedUpdate, monkeypatch: pytest.MonkeyPatch, latest: str, status: int
+) -> None:
+    urls: list[str] = []
+    monkeypatch.setattr(Metadata, "start", lambda _job, url: urls.append(url))
+    before = available.snapshot
+    _refresh(available)._finish(replace(prepared.info, latest_version=latest))
+    assert urls[-1].endswith("/releases/tags/v0.5.0")
+    assert available.snapshot == before
+    probe = available._refresh
+    assert probe is not None
+    if status == 200:
+        probe._finish(True)
+    else:
+        probe._fail(UpdateErrorCode.HTTP_STATUS.error(status=status))
+    assert available.snapshot == (replace(before, latest_version=latest) if status == 404 else before)
+
+
+@pytest.mark.parametrize("download", [False, True])
+@pytest.mark.parametrize("bridge", [False, True])
+def test_publication_probe_cannot_override_download_or_close(
+    available: GuiUpdateController,
+    prepared: PreparedUpdate,
+    monkeypatch: pytest.MonkeyPatch,
+    download: bool,
+    bridge: bool,
+) -> None:
+    previous = available.snapshot
+    _refresh(available)._finish(replace(prepared.info, latest_version="0.4.0") if bridge else None)
+    probe = available._refresh
+    assert probe is not None
+    if download:
+        monkeypatch.setattr(available, "_download_worker", lambda *_args: prepared)
+        available.download()
+    else:
+        available.close()
+    probe.completed.emit(False)
+    assert available.snapshot == (replace(previous, state="downloading") if download else previous)
+    if download:
+        _finish_worker(available)
+        assert available._prepared is prepared
+
+
 @pytest.mark.parametrize("manual_retry", [True, False])
 def test_failed_download_defers_only_automatic_checks_while_reading(
     available: GuiUpdateController, monkeypatch: pytest.MonkeyPatch, prepared: PreparedUpdate, manual_retry: bool

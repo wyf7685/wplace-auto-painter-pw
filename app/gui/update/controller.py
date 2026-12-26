@@ -102,6 +102,7 @@ class GuiUpdateController(QObject):
         self._notify_check_errors = False
         self._local: BuildInfo | None = None
         self._refresh: Metadata | None = None
+        self._pending_bridge: UpdateInfo | None = None
         self._reading_update = False
         self._refresh_due = False
         self._notes: Metadata | None = None
@@ -183,6 +184,7 @@ class GuiUpdateController(QObject):
         self._refresh_due = False
         if self._refresh is not None:
             request, self._refresh = self._refresh, None
+            self._pending_bridge = None
             request.cancel()
 
     def set_reading_update(self, reading: bool) -> None:
@@ -209,9 +211,7 @@ class GuiUpdateController(QObject):
         before = previous.manifest
         # A stale latest response can also point at or below the installed version.
         if result is None or Version(result.manifest.version) < Version(before.version):
-            self._refresh = Metadata(self._manager, release_published(before.tag))
-            self._refresh.completed.connect(self._finish_publication_check)
-            self._refresh.run()
+            self._probe_publication(before.tag)
             return
         after = result.manifest
         if after.version == before.version:
@@ -220,20 +220,34 @@ class GuiUpdateController(QObject):
                 return
             if result == previous:
                 return
+        if Version(result.latest_version) < Version(previous.latest_version):
+            # The direct target remains valid even if the release beyond it was withdrawn.
+            self._pending_bridge = result
+            self._probe_publication(f"v{previous.latest_version}")
+            return
         self._finish_check(result, False)
+
+    def _probe_publication(self, tag: str) -> None:
+        self._refresh = Metadata(self._manager, release_published(tag))
+        self._refresh.completed.connect(self._finish_publication_check)
+        self._refresh.run()
 
     @Slot(object)
     def _finish_publication_check(self, result: bool | Exception) -> None:
         if self._refresh is None or self.sender() is not self._refresh:
             return
         self._refresh = None
+        bridge, self._pending_bridge = self._pending_bridge, None
         if result is False or (
             isinstance(result, UpdateError)
             and result.code is UpdateErrorCode.HTTP_STATUS
             and result.context["status"] == 404
         ):
-            self._info = None
-            self._set_state("idle")
+            if bridge is not None:
+                self._finish_check(bridge, False)
+            else:
+                self._info = None
+                self._set_state("idle")
 
     def download(self) -> None:
         info = self._info
