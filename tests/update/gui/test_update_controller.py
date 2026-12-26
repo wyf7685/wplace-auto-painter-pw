@@ -1,5 +1,7 @@
 import threading
 import weakref
+from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import loguru
@@ -78,6 +80,179 @@ def prepared(tmp_path: Path) -> PreparedUpdate:
     )
     info = UpdateInfo(manifest, asset, "", "", "Bridge notes", "0.5.0")
     return PreparedUpdate(info, tmp_path / asset.name, tmp_path / "payload", package)
+
+
+@pytest.fixture
+def available(monkeypatch: pytest.MonkeyPatch, prepared: PreparedUpdate) -> Iterator[GuiUpdateController]:
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(update_module, "IS_FROZEN", True)
+    monkeypatch.setattr(update_module, "get_build_info", lambda: BuildInfo("0.3.0", "v0.3.0", None, 2))
+    monkeypatch.setattr(Metadata, "start", lambda job, _url: job._finish(prepared.info))
+    updater = GuiUpdateController()
+    updater.check(notify_errors=False)
+    _finish_worker(updater)
+    monkeypatch.setattr(Metadata, "start", lambda _job, _url: None)
+    try:
+        yield updater
+    finally:
+        updater.close()
+        app.processEvents()
+
+
+def _refresh(updater: GuiUpdateController) -> Metadata:
+    updater.check(notify_errors=False)
+    assert updater.state == "available"
+    request = updater._refresh
+    assert request is not None
+    return request
+
+
+def _candidate(info: UpdateInfo, version: str) -> UpdateInfo:
+    manifest = info.manifest.model_copy(update={"version": version, "tag": f"v{version}"})
+    return replace(info, manifest=manifest, release_notes=f"Notes {version}", latest_version=version)
+
+
+def test_refresh_preserves_verified_target_on_failure_or_mutation(
+    available: GuiUpdateController, prepared: PreparedUpdate
+) -> None:
+    info = prepared.info
+    events: list[object] = []
+    available.state_changed.connect(events.append)
+    available.error_occurred.connect(events.append)
+    request = _refresh(available)
+    assert _refresh(available) is request
+    request._fail(UpdateErrorCode.NETWORK_FAILED.error())
+    _refresh(available)._finish(info)
+    changed = info.manifest.model_copy(deep=True)
+    changed.assets["windows-x86_64"].sha256 = "e" * 64
+    _refresh(available)._finish(replace(info, manifest=changed))
+    assert available._info is info
+    assert events == []
+    _refresh(available)._finish(replace(info, latest_version="0.5.1"))
+    assert available.snapshot.latest_version == "0.5.1"
+    assert events == [available.snapshot]
+    _refresh(available)._finish(_candidate(info, "0.5.2"))
+    assert available.snapshot.release_notes == "Notes 0.5.2"
+
+
+@pytest.mark.parametrize("no_update", [True, False])
+@pytest.mark.parametrize("status", [200, 404, 503])
+def test_regressed_target_requires_confirmed_withdrawal(
+    available: GuiUpdateController, prepared: PreparedUpdate, status: int, no_update: bool
+) -> None:
+    _refresh(available)._finish(None if no_update else _candidate(prepared.info, "0.3.9"))
+    probe = available._refresh
+    assert probe is not None
+    if status == 200:
+        probe._finish(True)
+    else:
+        probe._fail(UpdateErrorCode.HTTP_STATUS.error(status=status))
+    if status == 404:
+        assert available.state == "idle"
+        assert available._info is None
+    else:
+        assert available._info is prepared.info
+
+
+@pytest.mark.parametrize("latest", ["0.4.1", "0.4.0"])
+@pytest.mark.parametrize("status", [200, 404, 503])
+def test_latest_regression_preserves_bridge_until_confirmed(
+    available: GuiUpdateController, prepared: PreparedUpdate, monkeypatch: pytest.MonkeyPatch, latest: str, status: int
+) -> None:
+    urls: list[str] = []
+    monkeypatch.setattr(Metadata, "start", lambda _job, url: urls.append(url))
+    before = available.snapshot
+    _refresh(available)._finish(replace(prepared.info, latest_version=latest))
+    assert urls[-1].endswith("/releases/tags/v0.5.0")
+    assert available.snapshot == before
+    probe = available._refresh
+    assert probe is not None
+    if status == 200:
+        probe._finish(True)
+    else:
+        probe._fail(UpdateErrorCode.HTTP_STATUS.error(status=status))
+    assert available.snapshot == (replace(before, latest_version=latest) if status == 404 else before)
+
+
+@pytest.mark.parametrize("download", [False, True])
+@pytest.mark.parametrize("bridge", [False, True])
+def test_publication_probe_cannot_override_download_or_close(
+    available: GuiUpdateController,
+    prepared: PreparedUpdate,
+    monkeypatch: pytest.MonkeyPatch,
+    download: bool,
+    bridge: bool,
+) -> None:
+    previous = available.snapshot
+    _refresh(available)._finish(replace(prepared.info, latest_version="0.4.0") if bridge else None)
+    probe = available._refresh
+    assert probe is not None
+    if download:
+        monkeypatch.setattr(available, "_download_worker", lambda *_args: prepared)
+        available.download()
+    else:
+        available.close()
+    probe.completed.emit(False)
+    assert available.snapshot == (replace(previous, state="downloading") if download else previous)
+    if download:
+        _finish_worker(available)
+        assert available._prepared is prepared
+
+
+@pytest.mark.parametrize("manual_retry", [True, False])
+def test_failed_download_defers_only_automatic_checks_while_reading(
+    available: GuiUpdateController, monkeypatch: pytest.MonkeyPatch, prepared: PreparedUpdate, manual_retry: bool
+) -> None:
+    monkeypatch.setattr(available, "_download_worker", lambda *_args: update_module._Failed(None))
+    available.set_reading_update(True)
+    available.download()
+    _finish_worker(available)
+    assert available.state == "error"
+    available.check(notify_errors=False)
+    available.check(notify_errors=False)
+    assert available.state == "error"
+    assert available._info is prepared.info
+    if manual_retry:
+        available.check(notify_errors=True)
+    else:
+        available.set_reading_update(False)
+    assert available.state == "checking"
+    _finish_worker(available)
+    assert available._check is not None
+    available._check._finish(_candidate(prepared.info, "0.5.2"))
+    assert available.snapshot.version == "0.5.2"
+    available.set_reading_update(False)
+    assert available._refresh is None
+
+
+def test_disabling_auto_check_drops_pending_and_inflight_refresh(available: GuiUpdateController) -> None:
+    timer = AutoUpdateScheduler(available)
+    timer.sync(True)
+    pending = _refresh(available)
+    timer.sync(False)
+    pending.completed.emit(None)
+    assert available.snapshot.version == "0.4.0"
+    timer.sync(True)
+    available.set_reading_update(True)
+    timer.check_if_due()
+    timer.sync(False)
+    available.set_reading_update(False)
+    assert available._refresh is None
+    assert available.snapshot.version == "0.4.0"
+
+
+def test_download_preempts_refresh_and_ignores_late_results(
+    available: GuiUpdateController, prepared: PreparedUpdate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = _refresh(available)
+    monkeypatch.setattr(available, "_download_worker", lambda *_args: prepared)
+    available.download()
+    request.completed.emit(_candidate(prepared.info, "0.5.2"))
+    assert available.state == "downloading"
+    assert available.snapshot.version == "0.4.0"
+    _finish_worker(available)
+    assert available.state == "ready"
+    assert available._prepared is prepared
 
 
 def test_download_speed_stall_recovery_and_retry(monkeypatch: pytest.MonkeyPatch, prepared: PreparedUpdate) -> None:

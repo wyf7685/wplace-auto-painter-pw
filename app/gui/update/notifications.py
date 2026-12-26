@@ -68,8 +68,16 @@ class UpdateNotifications:
         if self._view.has_open_available_notes_dialog:
             self.mark_viewed(version)
             return
-        if version in {self._notified_version, self._pending_version, dismissed}:
+        if version == dismissed:
+            self._pending_version = None
+            self._close_banner()
             return
+        if version == self._notified_version:
+            self._refresh_banner(snapshot)
+            return
+        if version == self._pending_version:
+            return
+        self._close_banner()
         self._pending_version = version
         parent = self._view.window()
         if not parent.isVisible() or parent.isMinimized():
@@ -120,6 +128,8 @@ class UpdateNotifications:
         self.view_button = view_button
 
         def clear_ref() -> None:
+            # InfoBar ignores close and defers deletion. A tray restore must not show it again.
+            bar.hide()
             if self.banner is bar:
                 self.banner = None
                 self.view_button = None
@@ -151,7 +161,21 @@ class UpdateNotifications:
         if bar is not None:
             bar.close()
 
-    def retranslate(self) -> None:
+    def _refresh_banner(self, snapshot: UpdateSnapshot) -> None:
+        if self.banner is not None:
+            title, content = self._message(snapshot)
+            if self.banner.title != title:
+                self.banner.title = title
+                self.banner.titleLabel.setText(title)
+            if self.banner.content != content:
+                self.banner.content = content
+                self.banner.contentLabel.setText(content)
+            self.banner.adjustSize()
+
+    def retranslate(self, snapshot: UpdateSnapshot) -> None:
+        self._refresh_banner(snapshot)
+        if self.view_button is not None:
+            self.view_button.setText(tr("update.release_notes.view"))
         bar = self._error_bar
         detail = self._error_detail
         if bar is not None and detail is not None:

@@ -23,7 +23,7 @@ from app.update.archive import _copy_bounded, extract_archive
 from app.update.compatibility import select_update_target, validate_target
 from app.update.errors import UpdateError, UpdateErrorCode
 from app.update.model import PackageManifest, UpdateInfo, UpdateManifest, expected_executable_name
-from app.update.release import MAX_METADATA_BYTES, check_release, release_notes, validate_url
+from app.update.release import MAX_METADATA_BYTES, check_release, release_notes, release_published, validate_url
 from app.update.service import UpdateService
 from app.update_helper import UpdatePlan, apply_update, wait_for_process_exit
 from app.version import BuildInfo
@@ -246,6 +246,18 @@ def _release_json(version: str, *, host: str = "github.com", manifest_size: int 
             ],
         }
     ).encode()
+
+
+@pytest.mark.parametrize("flag", ["draft", "prerelease", None])
+def test_publication_probe_checks_previous_tag(flag: str | None) -> None:
+    workflow = release_published("v1.1.0")
+    assert next(workflow).endswith("/releases/tags/v1.1.0")
+    data = json.loads(_release_json("1.1.0"))
+    if flag:
+        data[flag] = True
+    with pytest.raises(StopIteration) as done:
+        workflow.send(json.dumps(data).encode())
+    assert done.value.value is (flag is None)
 
 
 @pytest.mark.parametrize("version", ["1.1.0", "v1.1.0"])

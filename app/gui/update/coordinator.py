@@ -28,6 +28,8 @@ class UpdateView(NotificationView, Protocol):
     @property
     def dismissal_changed(self) -> SignalInstance: ...
     @property
+    def reading_update_changed(self) -> SignalInstance: ...
+    @property
     def has_open_installed_notes_dialog(self) -> bool: ...
     def show_main_window(self) -> None: ...
     def set_dismissed_version(self, version: str | None) -> None: ...
@@ -63,6 +65,7 @@ class UpdateCoordinator:
         self._first_boot_pending = False
         self._cache = ReleaseNotesCache(gui_state, on_persist=on_persist_state)
         self._view.dismissal_changed.connect(self._set_dismissed)
+        self._view.reading_update_changed.connect(updater.set_reading_update)
         self._view.set_dismissed_version(self._cache.dismissed_version)
         self._view.shown.connect(self._flush_pending_notifications)
         self._view.obscured.connect(self._defer_notifications)
@@ -112,7 +115,7 @@ class UpdateCoordinator:
         self.notifications.close()
 
     def retranslate(self) -> None:
-        self.notifications.retranslate()
+        self.notifications.retranslate(self._snapshot)
 
     def prepare_restart(self) -> None:
         self._cache.prepare_restart(self._snapshot)
@@ -161,6 +164,8 @@ class UpdateCoordinator:
         self._view.set_dismissed_version(self._cache.dismissed_version)
 
     def _handle_update_state(self, snapshot: UpdateSnapshot) -> None:
+        if self._snapshot.state == "available" and snapshot.state == "idle":
+            self._cache.forget_update()
         self._snapshot = snapshot
         self._view.set_update_state(snapshot)
         self._cache.remember_update(snapshot)

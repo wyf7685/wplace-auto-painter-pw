@@ -48,6 +48,7 @@ class AboutPage(SmoothScrollArea):
         self._on_update = on_update
         self._on_show_release_notes = on_show_release_notes
         self._snapshot = UpdateSnapshot("idle")
+        self._pressed_update: UpdateSnapshot | None = None
         self.setObjectName("AboutPage")
         self.setWidgetResizable(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -170,7 +171,8 @@ class AboutPage(SmoothScrollArea):
         self._progress_box.hide()
         self.update_card.vBoxLayout.addWidget(self._progress_box)
         self._update_card_height = self.update_card.height()
-        self.update_card.clicked.connect(self._on_update)
+        self.update_card.button.pressed.connect(self._remember_update)
+        self.update_card.clicked.connect(self._activate_update)
         releases_card = HyperlinkCard(
             REPOSITORY_RELEASES_URL, "", FluentIcon.CLOUD_DOWNLOAD, "", two_line_content, group
         )
@@ -268,6 +270,14 @@ class AboutPage(SmoothScrollArea):
             empty_placeholder=tr_lazy("update.release_notes.empty"),
         )
         self.release_notes_card.show()
+
+    def _remember_update(self) -> None:
+        self._pressed_update = self._snapshot
+
+    def _activate_update(self) -> None:
+        pressed, self._pressed_update = self._pressed_update, None
+        if pressed is not None and pressed.state == self._snapshot.state and pressed.version == self._snapshot.version:
+            self._on_update()
 
     def _sync_update_text(self) -> None:
         snapshot = self._snapshot

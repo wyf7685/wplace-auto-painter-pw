@@ -365,7 +365,7 @@
   "config.fields.theme.help": "选择应用界面的配色主题。修改在保存后生效。",
   "config.fields.proxy.label": "代理",
   "config.fields.check_update.label": "检查更新",
-  "config.fields.check_update.help": "启动或启用此选项后检查一次，之后每 6 小时检查。修改在保存后生效。",
+  "config.fields.check_update.help": "启动或启用此选项后检查一次，之后约每小时检查一次。下载、等待安装及安装期间暂停检查，失败后恢复。修改在保存后生效。",
   "config.fields.disable_notifications.label": "禁用通知",
   "config.fields.disable_notifications.help": "禁用桌面通知（不推荐）\n禁用后，浏览器仍会按需自动打开",
   "config.users.title": "用户",

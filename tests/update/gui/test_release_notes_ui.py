@@ -122,6 +122,32 @@ def test_release_notes_browser_blocks_local_links_and_paints_quotes() -> None:
         app.processEvents()
 
 
+@pytest.mark.parametrize("initial", [UpdateSnapshot("checking", "0.3.7"), UpdateSnapshot("available", "0.3.6")])
+def test_release_notes_click_keeps_pressed_action_and_target(initial: UpdateSnapshot) -> None:
+    app = QApplication.instance() or QApplication([])
+    host = QWidget()
+    host.resize(960, 680)
+    actions: list[str] = []
+    dialog = ReleaseNotesDialog(host, initial, on_update=lambda: actions.append("download"))
+    try:
+        host.show()
+        dialog.show()
+        app.processEvents()
+        button = dialog.yesButton
+        QTest.mousePress(button, Qt.MouseButton.LeftButton)
+        assert button.isDown()
+        dialog.set_update_state(UpdateSnapshot("available", "0.3.7"))
+        QTest.mouseRelease(button, Qt.MouseButton.LeftButton)
+        assert not actions
+        assert dialog.isVisible()
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        assert actions == ["download"]
+    finally:
+        dialog.deleteLater()
+        host.deleteLater()
+        app.processEvents()
+
+
 def test_release_notes_dialog_sections_progress_and_dismissal() -> None:
     app = QApplication.instance() or QApplication([])
     actions: list[str] = []

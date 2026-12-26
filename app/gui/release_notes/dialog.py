@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from typing import override
+from typing import LiteralString, override
 
 from PySide6.QtCore import Signal
 from qfluentwidgets import MessageBoxBase
@@ -114,6 +114,8 @@ class ReleaseNotesDialog(MessageBoxBase):
         self._configure_footer_layout()
 
         self.yesButton.clicked.disconnect()
+        self._pressed_primary: tuple[str, str] | None = None
+        self.yesButton.pressed.connect(self._remember_primary)
         self.yesButton.clicked.connect(self._on_primary_clicked)
 
         self.set_content(snapshot, installed_mode=installed_mode, on_update=on_update)
@@ -171,19 +173,29 @@ class ReleaseNotesDialog(MessageBoxBase):
         )
         self.notes_browser.verticalScrollBar().setValue(0)
 
+    def _primary_action(self) -> LiteralString:
+        if self._installed_mode or self._on_update is None:
+            return "close"
+        state = self._snapshot.state
+        if state in ACTIONABLE_UPDATE_STATES or (state == "error" and self._snapshot.version):
+            return UPDATE_BUTTON_ACTION_MAP[state]
+        return "close"
+
+    def _remember_primary(self) -> None:
+        self._pressed_primary = self._primary_action(), self._snapshot.version
+
     def _on_primary_clicked(self) -> None:
-        if (
-            self._installed_mode
-            or self._on_update is None
-            or self._snapshot.state not in {"available", "ready", "error"}
-        ):
+        pressed, self._pressed_primary = self._pressed_primary, None
+        action = self._primary_action()
+        if pressed != (action, self._snapshot.version):
+            return
+        if action == "close":
             self.accept()
             return
-        if self._snapshot.state in {"available", "error"}:
+        if self._on_update is not None:
+            if self._snapshot.state == "ready":
+                self.accept()
             self._on_update()
-            return
-        self.accept()
-        self._on_update()
 
     def _clear_section_tabs(self) -> None:
         # QFluentWidgets Pivot.clear() calls global qrouter.remove(), which touches unrelated deleted StackedWidgets.
@@ -317,11 +329,8 @@ class ReleaseNotesDialog(MessageBoxBase):
         is_downloading = not self._installed_mode and snapshot.state == "downloading"
         percent = self.progress_bar.value() if is_downloading else 0
         has_bridge_banner = self._sync_bridge_banner(percent)
-        can_act = (
-            not self._installed_mode
-            and self._on_update is not None
-            and (snapshot.state in ACTIONABLE_UPDATE_STATES or (snapshot.state == "error" and bool(snapshot.version)))
-        )
+        action = self._primary_action()
+        can_act = action != "close"
         self._progress_box.setVisible(is_downloading)
         self.progress_bar.setVisible(is_downloading)
 
@@ -356,7 +365,8 @@ class ReleaseNotesDialog(MessageBoxBase):
 
         self.cancelButton.show()
         self.cancelButton.setText(tr("update.release_notes.later"))
-        action = "verifying" if self.download_details.verifying else UPDATE_BUTTON_ACTION_MAP[snapshot.state]
+        if self.download_details.verifying:
+            action = "verifying"
         action_key = f"update.action.{action}"
         self.yesButton.setText(tr(action_key, version=snapshot.version))
         self.yesButton.setEnabled(snapshot.state in {"available", "ready", "error"})

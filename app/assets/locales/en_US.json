@@ -365,7 +365,7 @@
   "config.fields.theme.help": "Choose the color theme for the application interface. Changes take effect after saving.",
   "config.fields.proxy.label": "Proxy",
   "config.fields.check_update.label": "Check update",
-  "config.fields.check_update.help": "Check after startup or enabling this option, then every 6 hours. Changes take effect after saving.",
+  "config.fields.check_update.help": "Check at startup or when enabled, then about once an hour. Checks pause during download, while waiting to install, and during installation. They resume after a failure. Changes take effect after saving.",
   "config.fields.disable_notifications.label": "Disable notifications",
   "config.fields.disable_notifications.help": "Disable desktop notifications (not recommended)\nThe browser will still open automatically when needed.",
   "config.users.title": "Users",

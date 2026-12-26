@@ -7,6 +7,7 @@ lazy from .release import (
     ReleaseWorkflow,
     check_release,
     release_notes,
+    release_published,
     validate_url,
 )
 lazy from .service import UpdateService
@@ -28,6 +29,7 @@ __all__ = [
     "check_release",
     "checkpoint",
     "release_notes",
+    "release_published",
     "safe_update_exception",
     "validate_url",
 ]

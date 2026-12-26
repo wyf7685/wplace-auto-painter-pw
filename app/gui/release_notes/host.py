@@ -13,11 +13,13 @@ class ReleaseNotesHost:
         on_update: Callable[[], None],
         on_dismissal: Callable[[str, bool], None],
         on_closed: Callable[[], None],
+        on_reading_update: Callable[[bool], None],
     ) -> None:
         self._parent = parent
         self._on_update = on_update
         self._on_dismissal = on_dismissal
         self._on_closed = on_closed
+        self._on_reading_update = on_reading_update
         self._current: ReleaseNotesDialog | None = None
 
     @property
@@ -70,6 +72,7 @@ class ReleaseNotesHost:
         dialog.set_dismissed_version(dismissed_version)
         if not installed and snapshot.state == "downloading" and progress is not None:
             dialog.set_update_progress(progress)
+        self._on_reading_update(not installed)
         if dialog is self._current:
             if self._parent.isVisible():
                 dialog.raise_()
@@ -83,6 +86,7 @@ class ReleaseNotesHost:
             # A closing dialog can finish after its replacement has opened.
             if self._current is dialog:
                 self._current = None
+                self._on_reading_update(False)
                 if (
                     self._parent.isVisible()
                     and not self._parent.isMinimized()

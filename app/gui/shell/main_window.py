@@ -40,6 +40,7 @@ class MainWindow(FluentWindow):
     shown = Signal()
     obscured = Signal()
     dismissal_changed = Signal(str, bool)
+    reading_update_changed = Signal(bool)
     mode_changed = Signal(str)
     album_guide_dismissed = Signal()
 
@@ -79,7 +80,9 @@ class MainWindow(FluentWindow):
         self._album_guide_dismiss_btn: TransparentPushButton | None = None
         self._album_badge: DotInfoBadge | None = None
         self._about_content: AboutPage | None = None
-        self.release_notes = ReleaseNotesHost(self, on_update, self.dismissal_changed.emit, self.shown.emit)
+        self.release_notes = ReleaseNotesHost(
+            self, on_update, self.dismissal_changed.emit, self.shown.emit, self.reading_update_changed.emit
+        )
         self._has_current_release_notes = False
         self._update_state = UpdateSnapshot("idle")
         self._update_progress: DownloadProgress | None = None
