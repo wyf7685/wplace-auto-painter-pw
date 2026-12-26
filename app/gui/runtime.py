@@ -1,5 +1,5 @@
 import threading
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, model_validator
 from PySide6.QtCore import QObject, Signal, Slot
@@ -11,7 +11,11 @@ from app.wplace.album import AlbumConfig
 lazy from app.log import logger
 lazy from app.wplace import run_painter
 lazy from app.wplace.album import run_album
+lazy from app.wplace.album.feedback import recording
 lazy from app.wplace.album.progress import UserRunSnapshot
+
+if TYPE_CHECKING:
+    from app.wplace.album.feedback import Feedback
 
 type RunMode = Literal["paint", "combined", "album"]
 RUN_MODES: tuple[RunMode, ...] = ("paint", "combined", "album")
@@ -54,6 +58,7 @@ class TaskRuntime(QObject):
         self._state: RuntimeState = "stopped"
         self._thread: threading.Thread | None = None
         self._generation = 0
+        self.feedback: Feedback | None = None
         self.request = RunRequest()
         self._progress.connect(self._deliver_progress)
         self._finished.connect(self._finish)
@@ -155,7 +160,11 @@ class TaskRuntime(QObject):
 
         state = "stopped"
         try:
-            anyio.run(runner)
+            if self.feedback is not None and request.mode != "paint":
+                with recording(self.feedback, request.mode):
+                    anyio.run(runner)
+            else:
+                anyio.run(runner)
             if failed:
                 state = "error"
         except Exception:

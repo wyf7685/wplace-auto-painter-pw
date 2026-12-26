@@ -10,6 +10,7 @@ from app.log import logger
 from .config import AlbumConfig
 from .model import END, START, AlbumResponse
 from .purchase import FINAL_ROUND, next_delay, threshold
+lazy from .feedback.trace import trace_cycle
 lazy from .page import AlbumPage
 
 if TYPE_CHECKING:
@@ -74,11 +75,16 @@ async def run_cycle(
     if progress is not None:
         progress.begin_album()
     with anyio.move_on_after((END - now).total_seconds()):
-        async with context.new_page(close_others=False) as page:
-            state = await AlbumPage(page, progress=progress, context=context).cycle(
-                config, combined=combined, initial=initial, early=early
-            )
+        with trace_cycle(config, initial=initial, early=early) as trace:
+            async with context.new_page(close_others=False) as page:
+                state = await AlbumPage(page, progress=progress, context=context).cycle(
+                    config, combined=combined, initial=initial, early=early
+                )
+            if trace:
+                trace.action = "schedule"
             if once or state.me is None:
+                if trace:
+                    trace.emit("scheduled", reason="not_joined" if state.me is None else "once")
                 return None
             clock = time.monotonic()
             if combined:
@@ -86,6 +92,8 @@ async def run_cycle(
             else:
                 delay = next_delay(config, state.me, state.time)
                 if delay is None:
+                    if trace:
+                        trace.emit("scheduled", reason="event_end")
                     return None
                 wake = clock + delay
                 window = AlbumWindow(eligible_at=wake, preferred_at=wake, latest_at=wake)
@@ -95,5 +103,16 @@ async def run_cycle(
                 logger.opt(colors=True).info(
                     "Next album target at <g>{:%Y-%m-%d %H:%M:%S}</> (in <y>{:.0f}s</>)", wake_time.astimezone(), delay
                 )
+            if trace:
+                if window is None:
+                    trace.emit("scheduled", reason="event_end")
+                else:
+                    trace.emit(
+                        "scheduled",
+                        reason="combined" if combined else "refill",
+                        delay_seconds=round(window.preferred_at - clock),
+                        eligible_seconds=round(window.eligible_at - clock),
+                        latest_seconds=round(window.latest_at - clock),
+                    )
             return window
     return None

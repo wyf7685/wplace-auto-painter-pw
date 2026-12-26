@@ -23,8 +23,9 @@ from app.wplace.album.progress import UserRunSnapshot
 
 from ..runtime import RunMode
 from ..theme import colors, set_label_color
-from ..widgets import NoticeBanner
+from ..widgets import NoticeBanner, retranslate_all
 from .accounts import AlbumIssue, ParticipationState
+from .feedback import FeedbackCard
 from .progress import ProgressView, format_duration
 from .settings import AlbumSettingsDraft, SettingsPanel, SettingsParse, purchase_explanation
 
@@ -160,6 +161,9 @@ class AlbumPage(QWidget):
         self.progress_view.unresolved_remove_requested.connect(self._on_remove_unresolved)
         self.progress_view.account_selected.connect(self._select_account)
         layout.addWidget(self.progress_view)
+
+        self.feedback_card = FeedbackCard(content)
+        layout.addWidget(self.feedback_card)
         layout.addStretch(1)
 
         self.reload_button.clicked.connect(lambda: self.reload_requested.emit())
@@ -230,6 +234,7 @@ class AlbumPage(QWidget):
 
     def _refresh_interaction(self) -> None:
         self.runtime_banner.setVisible(self._runtime_active)
+        self.feedback_card.set_interaction(busy=self._busy, running=self._runtime_active)
         self.settings_panel.set_editable(self._settings_editable())
         self.reload_button.setEnabled(not self._busy)
         self.save_button.setEnabled(not self._busy and not self._load_failed)
@@ -472,7 +477,6 @@ class AlbumPage(QWidget):
         self.mode_banner.label.setText(tr("album.page.mode_hint.paint"))
         self.switch_combined_button.setText(tr("album.page.mode_hint.switch_combined"))
         self.runtime_banner.label.setText(tr("album.page.runtime.hint"))
-        self.settings_panel.retranslate()
-        self.progress_view.retranslate()
+        retranslate_all(self.settings_panel, self.progress_view, self.feedback_card)
         self._update_explanation()
         self._refresh_activity()

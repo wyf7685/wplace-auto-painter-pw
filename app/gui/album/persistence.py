@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, StrictBool
 
 from app.config import write_document
 from app.log import logger
@@ -14,6 +14,7 @@ class AlbumPreferences(BaseModel):
 
     run_mode: RunMode = "paint"
     guide_dismissed: bool = False
+    feedback_enabled: StrictBool = False
 
 
 class AlbumFiles:
@@ -40,11 +41,8 @@ class AlbumFiles:
             return AlbumPreferences()
 
     def save_preferences(self, preferences: AlbumPreferences) -> None:
-        try:
-            self.preferences.parent.mkdir(parents=True, exist_ok=True)
-            write_document(self.preferences, preferences.model_dump(mode="json"))
-        except OSError:
-            logger.exception("Cannot save album GUI preferences")
+        self.preferences.parent.mkdir(parents=True, exist_ok=True)
+        write_document(self.preferences, preferences.model_dump(mode="json"))
 
     def load_mode(self) -> RunMode:
         return self.load_preferences().run_mode

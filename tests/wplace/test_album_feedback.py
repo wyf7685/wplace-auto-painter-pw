@@ -1,0 +1,244 @@
+import json
+from collections.abc import Iterator
+from pathlib import Path
+from threading import Event as Gate
+from typing import Any, cast
+from unittest.mock import AsyncMock, Mock
+from zipfile import ZipFile
+
+import anyio
+import pytest
+
+from app.wplace.album import AlbumConfig
+from app.wplace.album.feedback import Feedback, recording
+from app.wplace.album.feedback.model import Event
+from app.wplace.album.feedback.storage import FeedbackStore
+from app.wplace.album.feedback.trace import current, start_run, trace_cycle
+from app.wplace.album.page import AlbumPage
+from app.wplace.album.purchase import Purchase
+from tests.wplace.test_album_progress import _FakeHoldPage, album_state
+
+
+@pytest.fixture
+def sink(tmp_path: Path) -> Iterator[Feedback]:
+    recorder = Feedback(tmp_path / "feedback", lambda _: None)
+    try:
+        yield recorder
+    finally:
+        recorder.close()
+
+
+def read_events(sink: Feedback, path: Path) -> list[Event]:
+    sink.export(path)
+    with ZipFile(path) as package:
+        return [Event.model_validate_json(line) for line in package.read("events.jsonl").splitlines()]
+
+
+def test_default_no_history_and_revoke_during_cycle(sink: Feedback, tmp_path: Path) -> None:
+    config = AlbumConfig()
+    with recording(sink, "album"):
+        start_run(1)
+        with trace_cycle(config, initial=True, early=False) as cycle:
+            assert cycle is None
+        assert not (tmp_path / "feedback").exists()
+        sink.set_enabled(True)
+        with trace_cycle(config, initial=False, early=False) as cycle:
+            assert cycle is not None
+            cycle.bind(124)
+            cycle.begin(album_state(1), 50)
+            sink.set_enabled(False)
+            assert current() is None
+            sink.set_enabled(True)
+            cycle.emit("hold_started")
+        events = read_events(sink, tmp_path / "before.zip")
+        assert [e.event for e in events] == ["run_started", "cycle_started"]
+        sink.clear()
+        with trace_cycle(config, initial=False, early=True) as cycle:
+            assert cycle is not None
+            cycle.bind(124)
+            cycle.begin(album_state(2), 25)
+        fresh = read_events(sink, tmp_path / "after.zip")
+        assert fresh[-1].account_id != events[-1].account_id
+        assert fresh[-1].run_id != events[-1].run_id
+    with trace_cycle(config, initial=False, early=False) as cli:
+        assert cli is None
+
+
+def test_concurrent_cycles_are_isolated_and_do_not_export_inputs(sink: Feedback, tmp_path: Path) -> None:
+    sink.set_enabled(True)
+    private = "private-sentinel"
+    config = AlbumConfig(users=[private])
+    initial = album_state(1, energy=1, gold=53, stock={private: 1}, upgrades=[private, "luck"])
+    final = album_state(2, gold=0, copies=1, placed=(private, "elf"), stock={private: 1, "gift": 1})
+    final.result = {
+        "gold": 3,
+        "cookie": private,
+        "opens": [
+            {
+                "albums": 1,
+                "stickers": [
+                    {"sticker": "elf", "new": True, "token": private},
+                    {"sticker": private},
+                    {"sticker": {"name": private}},
+                ],
+            }
+        ],
+    }
+
+    async def account(user: int) -> None:
+        with trace_cycle(config, initial=True, early=False) as trace:
+            assert trace is not None
+            trace.bind(user)
+            trace.begin(initial, 50)
+            await anyio.lowlevel.checkpoint()
+            assert current() is trace
+            trace.action = "hold"
+            trace.transition("click_batch", final, clicks=1)
+
+    async def run() -> None:
+        with recording(sink, "combined"):
+            start_run(2)
+            async with anyio.create_task_group() as group:
+                for user in (81003456, 89006789):
+                    group.start_soon(account, user)
+
+    anyio.run(run)
+    path = tmp_path / "results.zip"
+    events = read_events(sink, path)
+    assert sink.stats().accounts == 2
+    assert sink.stats().cycles == 2
+    assert events[0].accounts == 2
+    assert len({e.run_id for e in events}) == 1
+    for account_id in (sink.anonymize(81003456), sink.anonymize(89006789)):
+        assert account_id
+        rows = [e for e in events if e.account_id == account_id]
+        assert len({e.cycle_id for e in rows}) == 1
+        assert [e.seq for e in rows] == [1, 2, 3, 4]
+        assert rows[1].opens is not None
+        assert [s.sticker for s in rows[1].opens[0].stickers] == ["elf"]
+        assert rows[2].event == "album_completed"
+        assert rows[2].gold_cleared is None
+        assert rows[2].before is not None
+        assert rows[2].before.gold == 53
+    with ZipFile(path) as package:
+        contents = b"".join(package.read(name) for name in package.namelist())
+        for value in (private, "81003456", "89006789", "cookie", "token"):
+            assert value.encode() not in contents
+    assert sink.stats().dropped == 0
+
+
+def test_unconfirmed_purchase_retains_only_safe_failure_facts(sink: Feedback, tmp_path: Path) -> None:
+    sink.set_enabled(True)
+    initial = album_state(1, gold=200)
+
+    async def run() -> None:
+        with recording(sink, "album_once"), trace_cycle(AlbumConfig(), initial=True, early=False) as trace:
+            assert trace is not None
+            trace.bind(456)
+            trace.begin(initial, 50)
+            trace.decision(
+                initial,
+                "surplus",
+                Purchase(item="packs", price=100),
+                hold=False,
+                unpack=False,
+                ready=False,
+                trade=False,
+            )
+            trace.received = True
+            trace.pending_snapshot = album_state(2, gold=75)
+            raise RuntimeError("sensitive exception")
+
+    with pytest.raises(RuntimeError, match="sensitive exception"):
+        anyio.run(run)
+    events = read_events(sink, tmp_path / "fail.zip")
+    assert events[-2].event == "purchase_failed"
+    assert events[-2].received
+    assert events[-2].state is not None
+    assert events[-2].state.gold == 75
+    assert events[-1].reason == "purchase_unconfirmed"
+    assert events[-1].event == "cycle_failed"
+
+
+def test_recovered_hold_replays_fever_and_automatic_packs(
+    sink: Feedback, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sink.set_enabled(True)
+    start = album_state(1, energy=2, copies=1)
+    active = album_state(2, energy=1, clicks=1, gold=3, copies=1, placed=("gift",))
+    assert active.me is not None
+    active.me.fever_energy = 1
+    active.me.fever_until = 12002
+    active.result = {"gold": 3, "opens": [{"stickers": [{"sticker": "gift", "new": True}], "fever": True}]}
+    browser = _FakeHoldPage([active, album_state(3, clicks=3, gold=9, copies=1, placed=("gift",))])
+    browser.monitor.evaluate.side_effect = ["blur", None]
+    page = AlbumPage(cast("Any", browser), context=Mock())
+    monkeypatch.setattr(page, "open", AsyncMock(return_value=start))
+    config = AlbumConfig()
+    with recording(sink, "album_once"), trace_cycle(config, initial=True, early=False):
+        anyio.run(lambda: page.cycle(config, combined=False, early=False, initial=True))
+    events = read_events(sink, tmp_path / "hold.zip")
+    batches = [event for event in events if event.event == "click_batch"]
+    assert [e.gold_earned for e in batches] == [3, 6]
+    assert [e.event for e in events if e.event.startswith("fever_")] == ["fever_started", "fever_finished"]
+    assert [e.event for e in events if e.event.startswith("hold_")] == [
+        "hold_started",
+        "hold_interrupted",
+        "hold_recovered",
+        "hold_finished",
+    ]
+    assert (events[-1].clicks, events[-1].opened, events[-1].placed) == (3, 1, 1)
+    assert sink.stats().dropped == 0
+
+
+def test_write_failure_does_not_interrupt_hold(sink: Feedback, monkeypatch: pytest.MonkeyPatch) -> None:
+    sink.set_enabled(True)
+    monkeypatch.setattr(FeedbackStore, "append", Mock(side_effect=OSError("disk full")))
+    start = album_state(1, energy=1)
+    browser = _FakeHoldPage([album_state(2, energy=0, clicks=1, gold=3)])
+    page = AlbumPage(cast("Any", browser), context=Mock())
+    monkeypatch.setattr(page, "open", AsyncMock(return_value=start))
+    with recording(sink, "album_once"), trace_cycle(AlbumConfig(), initial=True, early=False):
+        result = anyio.run(lambda: page.cycle(AlbumConfig(), combined=False, early=False, initial=True))
+    assert result.me is not None
+    assert result.me.gold == 3
+    assert sink.stats().failed
+    assert sink.stats().dropped > 0
+
+
+def test_export_is_an_ordered_snapshot_during_writes(
+    sink: Feedback, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    sink.set_enabled(True)
+    started, resume = Gate(), Gate()
+    export = FeedbackStore.export
+
+    def block(store: FeedbackStore, path: Path) -> None:
+        started.set()
+        assert resume.wait(5)
+        export(store, path)
+
+    monkeypatch.setattr(FeedbackStore, "export", block)
+    path = tmp_path / "snapshot.zip"
+    with recording(sink, "album"), trace_cycle(AlbumConfig(), initial=False, early=False) as trace:
+        assert trace is not None
+        trace.bind(99)
+        trace.begin(album_state(1), 50)
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(sink.export, path)
+            assert started.wait(5)
+            try:
+                for _ in range(520):
+                    trace.emit("hold_started")
+            finally:
+                resume.set()
+            assert future.result().events == 2
+    assert sink.stats().dropped >= 8
+    with ZipFile(path) as package:
+        assert json.loads(package.read("manifest.json"))["events"] == 2
+        assert [json.loads(line)["event"] for line in package.read("events.jsonl").splitlines()] == [
+            "run_started",
+            "cycle_started",
+        ]

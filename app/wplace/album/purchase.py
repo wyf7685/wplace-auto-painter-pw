@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from .config import AlbumConfig, Balanced, Capacity, Packs
 from .model import END, START, AlbumResponse, Player
+lazy from .feedback.trace import current
 
 FINAL_ROUND = END - timedelta(minutes=5)
 CELL_ENERGY = 15
@@ -142,11 +143,14 @@ def plan_purchase(
     now = state.time
     if not START <= now < END:
         return None
+    trace = current()
     available = player.gold - policy.retain_gold
     if available <= 0:
         return None
     if phase == "reset" and not player.copies and isinstance(policy, Balanced):
         # Gold resets, but capacity survives. Drain each refill before pricing the next cell.
+        if trace:
+            trace.purchase_reason = "first_album_liquidation"
         if player.energy:
             return None
         price = cell_price(player)
@@ -178,9 +182,13 @@ def plan_purchase(
         if available >= skill.price:
             return skill
         if not reset:
+            if trace:
+                trace.purchase_reason = "insufficient_gold"
             return None
 
     available -= reserve
+    if trace:
+        trace.reserve = reserve
     if (
         isinstance(policy, Balanced)
         and remaining > 86400
@@ -190,8 +198,14 @@ def plan_purchase(
     ):
         budget = available if player.copies else available - optional_reserve
         price = cell_price(player)
+        if trace and not player.copies:
+            trace.optional_reserve = optional_reserve
         if budget >= price and _efficient_cell(player, price):
+            if trace:
+                trace.purchase_reason = "capacity_cost_efficient"
             return Purchase(item="cell", price=price)
+        if trace:
+            trace.purchase_reason = "capacity_too_expensive" if budget >= price else "insufficient_gold"
     if phase == "production":
         return None
     if player.mice < policy.target_mice and remaining >= player.capacity * player.recharge_seconds:
@@ -206,6 +220,8 @@ def plan_purchase(
     else:
         expand = player.capacity < goal and not (isinstance(policy, Balanced) and remaining <= 86400)
     if expand and remaining >= player.capacity * player.recharge_seconds:
+        if trace:
+            trace.purchase_reason = "capacity_below_target"
         price = cell_price(player)
         return Purchase(item="cell", price=price) if available >= price else None
     if isinstance(policy, Capacity) and (not policy.buy_packs_after_target or player.capacity < goal):
