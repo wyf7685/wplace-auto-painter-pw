@@ -218,13 +218,14 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
 
     updater = GuiUpdateController()
     assert updater.state == "unsupported"
+    scheduler = AutoUpdateScheduler(updater)
     controller = Controller(
         gui_state=state,
         icon=QIcon(),
         bridge=LogBridge(),
         runtime=TaskRuntime(),
         updater=updater,
-        scheduler=AutoUpdateScheduler(updater),
+        scheduler=scheduler,
         tray_available=False,
         on_exit=lambda _src: None,
         fetch_installed_notes_on_startup=True,
@@ -232,6 +233,8 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
     try:
         controller.start()
         controller.window.config_editor.finish_pending_operations()
+        # A source-mode check would reset the simulated available update to unsupported.
+        scheduler.stop()
         notes_job = updater._notes
         assert notes_job is not None
         window = controller.window
