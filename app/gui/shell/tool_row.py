@@ -97,7 +97,9 @@ class ToolRowWidget(SimpleCardWidget):
     def retranslate(self) -> None:
         for index, mode in enumerate(RUN_MODES):
             self.mode_selector.setItemText(index, tr(f"album.mode.{mode}"))
-        self.mode_selector.setAccessibleName(tr("album.mode.label"))
+        mode_label = tr("album.mode.label")
+        self.mode_selector.setAccessibleName(mode_label)
+        self.mode_selector.setToolTip(mode_label)
         self.start_btn.setText(tr("main.action.start"))
         self.stop_btn.setText(tr("main.action.stop"))
         self.save_btn.setText(tr("main.action.save_config"))

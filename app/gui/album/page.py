@@ -8,10 +8,8 @@ from pydantic import ValidationError
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (
-    BodyLabel,
-    ElevatedCardWidget,
+    CaptionLabel,
     FluentIcon,
-    PrimaryPushButton,
     PushButton,
     SmoothScrollArea,
     SubtitleLabel,
@@ -94,38 +92,39 @@ class AlbumPage(QWidget):
         content.setStyleSheet("QWidget#AlbumPageContent { background: transparent; }")
         self.scroll_area.setWidget(content)
         layout = QVBoxLayout(content)
-        layout.setContentsMargins(4, 0, 8, 4)
+        layout.setContentsMargins(2, 0, 10, 4)
         layout.setSpacing(10)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
-        self.header_card = ElevatedCardWidget(content)
-        header_layout = QVBoxLayout(self.header_card)
-        header_layout.setContentsMargins(20, 12, 20, 12)
-        header_layout.setSpacing(4)
+        self.header_card = QWidget(content)
+        self.header_card.setObjectName("albumHeader")
+        header_layout = QHBoxLayout(self.header_card)
+        header_layout.setContentsMargins(2, 0, 2, 0)
+        header_layout.setSpacing(12)
+
+        title_col = QVBoxLayout()
+        title_col.setContentsMargins(0, 0, 0, 0)
+        title_col.setSpacing(2)
         self.title_label = SubtitleLabel(self.header_card)
-        header_layout.addWidget(self.title_label)
-        self.activity_label = BodyLabel(self.header_card)
+        title_col.addWidget(self.title_label)
+        self.activity_label = CaptionLabel(self.header_card)
         self.activity_label.setObjectName("albumActivitySummary")
         self.activity_label.setWordWrap(True)
         self.activity_label.setTextFormat(Qt.TextFormat.PlainText)
         self.activity_label.setMinimumWidth(0)
         set_label_color(self.activity_label, colors.TEXT_MUTED)
-        header_layout.addWidget(self.activity_label)
+        title_col.addWidget(self.activity_label)
+        header_layout.addLayout(title_col, 1)
 
-        action_row = QHBoxLayout()
-        action_row.setContentsMargins(0, 2, 0, 0)
-        action_row.setSpacing(8)
-        action_row.addStretch(1)
         self.reload_button = TransparentPushButton(FluentIcon.SYNC, "", self.header_card)
         self.reload_button.setObjectName("albumReloadButton")
         self.save_button = PushButton(FluentIcon.SAVE, "", self.header_card)
         self.save_button.setObjectName("albumSaveButton")
-        self.once_button = PrimaryPushButton(FluentIcon.PLAY, "", self.header_card)
+        self.once_button = PushButton(FluentIcon.PLAY, "", self.header_card)
         self.once_button.setObjectName("albumOnceButton")
-        action_row.addWidget(self.reload_button, alignment=Qt.AlignmentFlag.AlignVCenter)
-        action_row.addWidget(self.save_button, alignment=Qt.AlignmentFlag.AlignVCenter)
-        action_row.addWidget(self.once_button, alignment=Qt.AlignmentFlag.AlignVCenter)
-        header_layout.addLayout(action_row)
+        header_layout.addWidget(self.reload_button, alignment=Qt.AlignmentFlag.AlignVCenter)
+        header_layout.addWidget(self.save_button, alignment=Qt.AlignmentFlag.AlignVCenter)
+        header_layout.addWidget(self.once_button, alignment=Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.header_card)
 
         self.runtime_banner = NoticeBanner("warning", content)

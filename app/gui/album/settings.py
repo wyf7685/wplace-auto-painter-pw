@@ -397,14 +397,10 @@ class SettingsPanel(QWidget):
         root.setSpacing(8)
         cards = QHBoxLayout()
         cards.setContentsMargins(0, 0, 0, 0)
-        cards.setSpacing(14)
-        cards.addWidget(self._build_automation_card(), 1)
-        cards.addWidget(self._build_purchase_card(), 1)
+        cards.setSpacing(12)
+        cards.addWidget(self._build_automation_card(), 1, alignment=Qt.AlignmentFlag.AlignTop)
+        cards.addWidget(self._build_purchase_card(), 1, alignment=Qt.AlignmentFlag.AlignTop)
         root.addLayout(cards)
-        self.feedback_label = ErrorLabel()
-        self.feedback_label.setObjectName("albumSettingsFeedback")
-        set_label_color(self.feedback_label, colors.ERROR_ACCENT)
-        root.addWidget(self.feedback_label)
 
     def _card(self, parent: QWidget, title_key: LiteralString) -> tuple[SimpleCardWidget, QVBoxLayout]:
         card = SimpleCardWidget(parent)
@@ -442,6 +438,8 @@ class SettingsPanel(QWidget):
         switch = SwitchButton(row)
         switch.setOnText("")
         switch.setOffText("")
+        switch.label.hide()
+        switch.hBox.setSpacing(0)
         row_layout.addWidget(label, 1, alignment=Qt.AlignmentFlag.AlignVCenter)
         row_layout.addWidget(switch, 0, alignment=Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(row)
@@ -459,9 +457,9 @@ class SettingsPanel(QWidget):
         row_layout.setContentsMargins(0, 0, 0, 0)
         row_layout.setSpacing(12)
         label = self._label(row, label_key)
-        control.setMinimumWidth(96)
-        row_layout.addWidget(label, 1, alignment=Qt.AlignmentFlag.AlignVCenter)
-        row_layout.addWidget(control, 1, alignment=Qt.AlignmentFlag.AlignVCenter)
+        control.setMinimumWidth(112)
+        row_layout.addWidget(label, 3, alignment=Qt.AlignmentFlag.AlignVCenter)
+        row_layout.addWidget(control, 2, alignment=Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(row)
         return row, label
 
@@ -482,9 +480,9 @@ class SettingsPanel(QWidget):
         self.min_energy_label = self._label(line, "album.page.automation.min_energy")
         self.min_energy_edit = LineEdit(line)
         self.min_energy_edit.setObjectName("albumMinEnergyEdit")
-        self.min_energy_edit.setMinimumWidth(96)
-        line_layout.addWidget(self.min_energy_label, 1, alignment=Qt.AlignmentFlag.AlignVCenter)
-        line_layout.addWidget(self.min_energy_edit, 1, alignment=Qt.AlignmentFlag.AlignVCenter)
+        self.min_energy_edit.setMinimumWidth(112)
+        line_layout.addWidget(self.min_energy_label, 3, alignment=Qt.AlignmentFlag.AlignVCenter)
+        line_layout.addWidget(self.min_energy_edit, 2, alignment=Qt.AlignmentFlag.AlignVCenter)
         min_layout.addWidget(line)
         self.min_energy_hint = CaptionLabel(self.min_energy_row)
         self.min_energy_hint.setWordWrap(True)
@@ -492,7 +490,11 @@ class SettingsPanel(QWidget):
         set_label_color(self.min_energy_hint, colors.TEXT_MUTED)
         min_layout.addWidget(self.min_energy_hint)
         layout.addWidget(self.min_energy_row)
-        layout.addStretch(1)
+
+        self.automation_feedback = ErrorLabel()
+        self.automation_feedback.setObjectName("albumAutomationFeedback")
+        set_label_color(self.automation_feedback, colors.ERROR_ACCENT)
+        layout.addWidget(self.automation_feedback)
 
         self.open_packs_switch.checkedChanged.connect(lambda value: self._set_bool("open_packs", value))
         self.place_stickers_switch.checkedChanged.connect(lambda value: self._set_bool("place_stickers", value))
@@ -549,13 +551,24 @@ class SettingsPanel(QWidget):
             card, layout, "album.page.purchase.buy_packs_after_target"
         )
 
-        self.purchase_explanation = BodyLabel(card)
+        self.purchase_explanation_box = QFrame(card)
+        self.purchase_explanation_box.setObjectName("albumExplanationBox")
+        explanation_layout = QVBoxLayout(self.purchase_explanation_box)
+        explanation_layout.setContentsMargins(12, 9, 12, 9)
+        explanation_layout.setSpacing(0)
+        self.purchase_explanation = CaptionLabel(self.purchase_explanation_box)
         self.purchase_explanation.setObjectName("albumPurchaseExplanation")
         self.purchase_explanation.setWordWrap(True)
         self.purchase_explanation.setTextFormat(Qt.TextFormat.PlainText)
         self.purchase_explanation.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        layout.addWidget(self.purchase_explanation)
-        layout.addStretch(1)
+        set_label_color(self.purchase_explanation, colors.TEXT_MUTED)
+        explanation_layout.addWidget(self.purchase_explanation)
+        layout.addWidget(self.purchase_explanation_box)
+
+        self.purchase_feedback = ErrorLabel()
+        self.purchase_feedback.setObjectName("albumPurchaseFeedback")
+        set_label_color(self.purchase_feedback, colors.ERROR_ACCENT)
+        layout.addWidget(self.purchase_feedback)
 
         self.purchase_mode_combo.currentIndexChanged.connect(self._on_purchase_mode_changed)
         self.capacity_kind_combo.currentIndexChanged.connect(self._on_capacity_kind_changed)
@@ -688,16 +701,30 @@ class SettingsPanel(QWidget):
         invalid_fields = {issue.field for issue in self._issues if issue.field}
         for field, control in self._controls().items():
             set_control_error(control, field in invalid_fields)
-        if self._issues:
-            self.feedback_label.setText("\n".join(issue.message() for issue in self._issues))
-            self.feedback_label.show()
+        automation_issues: list[AlbumIssue] = []
+        purchase_issues: list[AlbumIssue] = []
+        for issue in self._issues:
+            if issue.field == "min_energy":
+                automation_issues.append(issue)
+            else:
+                purchase_issues.append(issue)
+        self._set_feedback(self.automation_feedback, automation_issues)
+        self._set_feedback(self.purchase_feedback, purchase_issues)
+
+    @staticmethod
+    def _set_feedback(label: ErrorLabel, issues: list[AlbumIssue]) -> None:
+        if issues:
+            label.setText("\n".join(issue.message() for issue in issues))
+            label.show()
         else:
-            self.feedback_label.clear()
-            self.feedback_label.hide()
+            label.clear()
+            label.hide()
 
     def set_explanation(self, text: str) -> None:
         self.purchase_explanation.setText(text)
-        self.purchase_explanation.setVisible(bool(text))
+        visible = bool(text)
+        self.purchase_explanation.setVisible(visible)
+        self.purchase_explanation_box.setVisible(visible)
 
     def _set_bool(self, field: str, checked: bool) -> None:
         if self._loading:
@@ -813,3 +840,9 @@ class SettingsPanel(QWidget):
         line = theme.color(colors.DIVIDER_SUBTLE)
         for divider in self._dividers:
             divider.setStyleSheet(f"QFrame#albumSettingsDivider {{ background-color: {line}; border: none; }}")
+        box_bg = theme.color(colors.SURFACE_SUBTLE)
+        box_border = theme.color(colors.BORDER_SUBTLE)
+        self.purchase_explanation_box.setStyleSheet(
+            f"QFrame#albumExplanationBox {{ background-color: {box_bg}; border: 1px solid {box_border}; "
+            "border-radius: 6px; }"
+        )

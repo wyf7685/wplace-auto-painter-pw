@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Literal, LiteralString, override
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
-from PySide6.QtGui import QKeyEvent, QMouseEvent
+from PySide6.QtGui import QKeyEvent, QMouseEvent, QPainter, QPaintEvent
 from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 from qfluentwidgets import (
     BodyLabel,
@@ -21,7 +21,7 @@ from qfluentwidgets import (
 )
 
 from app.i18n import tr
-from app.wplace.album.progress import AlbumProgress, UserRunSnapshot
+from app.wplace.album.progress import RARITY_TOTALS, AlbumProgress, UserRunSnapshot
 from app.wplace.album.task import AlbumWindow
 
 from ..config.forms.feedback import ErrorLabel
@@ -45,7 +45,8 @@ __all__ = [
 ]
 
 STICKER_TOTAL = 50
-_COLUMN_STRETCH = (0, 3, 2, 2, 1, 1, 2, 2)
+_CHECKBOX_COLUMN_WIDTH = 29
+_COLUMN_STRETCH = (0, 6, 5, 3, 2, 2, 3, 5)
 _UPGRADE_KEYS: dict[str, LiteralString] = {
     "tools": "album.page.upgrade.tools",
     "luck": "album.page.upgrade.luck",
@@ -241,6 +242,25 @@ def format_upgrades(upgrades: tuple[str, ...]) -> str:
     return ", ".join(parts)
 
 
+class _ElidedBodyLabel(BodyLabel):
+    """Single-line BodyLabel that elides overflowing text while preserving text()."""
+
+    @override
+    def paintEvent(self, event: QPaintEvent) -> None:
+        painter = QPainter(self)
+        rect = self.contentsRect()
+        elided = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, rect.width())
+        self.style().drawItemText(
+            painter,
+            rect,
+            int(self.alignment() | Qt.AlignmentFlag.AlignVCenter),
+            self.palette(),
+            self.isEnabled(),
+            elided,
+            self.foregroundRole(),
+        )
+
+
 class AccountRow(QFrame):
     clicked = Signal(str)
     check_toggled = Signal(str, bool)
@@ -260,9 +280,10 @@ class AccountRow(QFrame):
         layout.setHorizontalSpacing(10)
         layout.setVerticalSpacing(0)
         self.checkbox = CheckBox(self)
-        self.checkbox.setFixedWidth(20)
+        self.checkbox.setFixedWidth(_CHECKBOX_COLUMN_WIDTH)
         self.checkbox.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        layout.addWidget(self.checkbox, 0, 0, alignment=Qt.AlignmentFlag.AlignVCenter)
+        layout.setColumnMinimumWidth(0, _CHECKBOX_COLUMN_WIDTH)
+        layout.addWidget(self.checkbox, 0, 0, alignment=Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.account_label = self._data_label()
         self.task_label = self._data_label()
         self.energy_label = self._data_label()
@@ -295,7 +316,7 @@ class AccountRow(QFrame):
         bind_theme(self)
 
     def _data_label(self) -> BodyLabel:
-        label = BodyLabel(self)
+        label = _ElidedBodyLabel(self)
         label.setTextFormat(Qt.TextFormat.PlainText)
         label.setMinimumWidth(0)
         label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -358,15 +379,20 @@ class AccountRow(QFrame):
         if theme is None:
             return
         if self._selected:
-            background = theme.color(colors.PILLS["info"].bg)
-            border = theme.accent
+            background = theme.choose("rgba(14, 165, 233, 0.09)", "rgba(56, 189, 248, 0.12)")
+            border = theme.choose("rgba(2, 132, 199, 0.34)", "rgba(56, 189, 248, 0.38)")
+            self.setStyleSheet(
+                f"QFrame#albumAccountRow {{ background-color: {background}; border: 1px solid {border}; "
+                "border-radius: 6px; }"
+            )
         else:
-            background = "transparent"
-            border = "transparent"
-        self.setStyleSheet(
-            f"QFrame#albumAccountRow {{ background-color: {background}; border: 1px solid {border}; "
-            "border-radius: 6px; }"
-        )
+            hover_bg = theme.color(colors.SURFACE_SUBTLE)
+            hover_border = theme.color(colors.BORDER_SUBTLE)
+            self.setStyleSheet(
+                "QFrame#albumAccountRow { background-color: transparent; border: 1px solid transparent; "
+                "border-radius: 6px; }"
+                f"QFrame#albumAccountRow:hover {{ background-color: {hover_bg}; border-color: {hover_border}; }}"
+            )
 
     @override
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
@@ -408,9 +434,10 @@ class AccountDetails(QWidget):
         super().__init__(parent)
         self._values: dict[str, BodyLabel] = {}
         self._static_labels: list[tuple[QLabel, LiteralString]] = []
+        self._section_dividers: list[QFrame] = []
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(12)
+        root.setSpacing(10)
 
         self.placeholder = BodyLabel(self)
         self.placeholder.setObjectName("albumDetailsPlaceholder")
@@ -422,7 +449,7 @@ class AccountDetails(QWidget):
         self.body = QWidget(self)
         body_layout = QVBoxLayout(self.body)
         body_layout.setContentsMargins(0, 0, 0, 0)
-        body_layout.setSpacing(10)
+        body_layout.setSpacing(8)
         root.addWidget(self.body)
 
         identity = QWidget(self.body)
@@ -451,7 +478,7 @@ class AccountDetails(QWidget):
         set_label_color(self.updated_label, colors.TEXT_MUTED)
         body_layout.addWidget(self.updated_label)
 
-        self._add_section(body_layout, "album.page.details.section.resources")
+        self._add_section(body_layout, "album.page.details.section.resources", first=True)
         self._add_stat_grid(
             body_layout,
             columns=4,
@@ -509,12 +536,26 @@ class AccountDetails(QWidget):
         )
 
         self.show_message("")
+        bind_theme(self)
 
-    def _add_section(self, layout: QVBoxLayout, key: LiteralString) -> None:
+    def _add_section(self, layout: QVBoxLayout, key: LiteralString, *, first: bool = False) -> None:
+        if not first:
+            layout.addSpacing(2)
+            divider = QFrame(self.body)
+            divider.setObjectName("albumDetailsSectionDivider")
+            divider.setFixedHeight(1)
+            self._section_dividers.append(divider)
+            layout.addWidget(divider)
         label = StrongBodyLabel(self.body)
         label.setText(tr(key))
         self._static_labels.append((label, key))
         layout.addWidget(label)
+
+    def _apply_theme(self, theme: ThemeContext) -> None:
+        line = theme.color(colors.DIVIDER_SUBTLE)
+        style = f"QFrame#albumDetailsSectionDivider {{ background-color: {line}; border: none; }}"
+        for divider in self._section_dividers:
+            divider.setStyleSheet(style)
 
     def _add_stat_grid(
         self,
@@ -527,7 +568,7 @@ class AccountDetails(QWidget):
         grid = QGridLayout(host)
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(8)
+        grid.setVerticalSpacing(6)
         for index, (name, key) in enumerate(stats):
             cell = QWidget(host)
             cell_layout = QVBoxLayout(cell)
@@ -619,7 +660,10 @@ class AccountDetails(QWidget):
         values["clicks"].setText(str(album.clicks))
         rarity_keys = ("rarity.common", "rarity.rare", "rarity.epic", "rarity.legendary")
         for index, key in enumerate(rarity_keys):
-            values[key].setText(str(album.rarity[index]) if index < len(album.rarity) else tr("album.page.value.none"))
+            if index < len(album.rarity):
+                values[key].setText(f"{album.rarity[index]} / {RARITY_TOTALS[index]}")
+            else:
+                values[key].setText(tr("album.page.value.none"))
         self.upgrades_value.setText(format_upgrades(album.upgrades))
         values["last.holds"].setText(str(album.holds))
         values["last.taps"].setText(str(album.taps))
@@ -696,7 +740,8 @@ class ProgressView(QWidget):
         header_layout.setHorizontalSpacing(10)
         header_layout.setVerticalSpacing(0)
         spacer = QWidget(self._header)
-        spacer.setFixedWidth(20)
+        spacer.setFixedWidth(_CHECKBOX_COLUMN_WIDTH)
+        header_layout.setColumnMinimumWidth(0, _CHECKBOX_COLUMN_WIDTH)
         header_layout.addWidget(spacer, 0, 0)
         column_keys: tuple[LiteralString, ...] = (
             "album.page.accounts.column.account",
@@ -911,8 +956,16 @@ class ProgressView(QWidget):
         self._render_issues()
 
     def _render_issues(self) -> None:
-        if self._issues:
-            self.accounts_feedback.setText("\n".join(issue.message() for issue in self._issues))
+        unresolved = set(self._participation.unresolved)
+        visible_issues = [
+            issue
+            for issue in self._issues
+            if not (
+                issue.key == "album.page.error.missing_account" and dict(issue.params).get("identifier") in unresolved
+            )
+        ]
+        if visible_issues:
+            self.accounts_feedback.setText("\n".join(issue.message() for issue in visible_issues))
             self.accounts_feedback.show()
         else:
             self.accounts_feedback.clear()

@@ -210,8 +210,7 @@ def test_all_vs_specified_accounts_and_renamed_keys(page: AlbumPage) -> None:
     assert "bob-renamed" in page.progress_view.unresolved_rows[0].label.text()
     with pytest.raises(ValueError, match="bob-renamed"):
         page.config()
-    assert not page.progress_view.accounts_feedback.isHidden()
-    assert "bob-renamed" in page.progress_view.accounts_feedback.text()
+    assert page.progress_view.accounts_feedback.isHidden()
     assert not page.progress_view.all_checkbox.isChecked()
 
     page.progress_view.unresolved_rows[0].button.click()
@@ -287,13 +286,15 @@ def test_invalid_min_energy_is_retained_but_does_not_block_other_policies(page: 
     panel.min_energy_edit.setText("0")
     with pytest.raises(ValueError, match="at least 1"):
         page.config()
-    assert not panel.feedback_label.isHidden()
+    assert not panel.automation_feedback.isHidden()
+    assert panel.purchase_feedback.isHidden()
     assert panel.min_energy_edit.isError()
 
     panel.purchase_mode_combo.setCurrentIndex(1)
     assert not panel.min_energy_edit.isEnabled()
     assert panel.min_energy_edit.text() == "0"
-    assert panel.feedback_label.isHidden()
+    assert panel.automation_feedback.isHidden()
+    assert panel.purchase_feedback.isHidden()
     assert not panel.min_energy_edit.isError()
     assert page.config().min_energy == 65
     page.mark_saved()
@@ -429,12 +430,23 @@ def test_invalid_settings_raise_value_error_and_render_inline_feedback(
             params["minimum"] = minimum
         return tr(message_key, **params)
 
+    feedback = (
+        page.settings_panel.automation_feedback
+        if setter == "min_energy_edit"
+        else page.settings_panel.purchase_feedback
+    )
+    other_feedback = (
+        page.settings_panel.purchase_feedback
+        if setter == "min_energy_edit"
+        else page.settings_panel.automation_feedback
+    )
     expected_en = expected()
     with pytest.raises(ValueError, match=re.escape(expected_en)) as exc_info:
         page.config()
     assert str(exc_info.value) == expected_en
-    assert not page.settings_panel.feedback_label.isHidden()
-    assert page.settings_panel.feedback_label.text() == expected_en
+    assert not feedback.isHidden()
+    assert other_feedback.isHidden()
+    assert feedback.text() == expected_en
     assert control.isError()
 
     previous = lang.get_language()
@@ -442,14 +454,15 @@ def test_invalid_settings_raise_value_error_and_render_inline_feedback(
     page.retranslate()
     try:
         assert control.text() == value
-        assert page.settings_panel.feedback_label.text() == expected()
+        assert feedback.text() == expected()
         assert control.isError()
     finally:
         lang.set_language(previous)
         page.retranslate()
 
     control.setText("3" if setter == "target_hours_edit" else "120" if setter == "target_max_edit" else "1")
-    assert page.settings_panel.feedback_label.isHidden()
+    assert feedback.isHidden()
+    assert other_feedback.isHidden()
     assert not control.isError()
     assert page.config() is not None
 
@@ -460,13 +473,15 @@ def test_account_validation_feedback_retranslates_without_losing_drafts(page: Al
     page.settings_panel.trade_duplicates_switch.setChecked(True)
     with pytest.raises(ValueError, match="missing"):
         page.config()
-    assert not page.progress_view.accounts_feedback.isHidden()
-    assert page.progress_view.accounts_feedback.text() == tr("album.page.error.missing_account", identifier="missing")
+    assert len(page.progress_view.unresolved_rows) == 1
+    assert page.progress_view.unresolved_rows[0].label.text() == tr("album.page.accounts.missing", identifier="missing")
+    assert page.progress_view.accounts_feedback.isHidden()
     assert page.settings_panel.trade_duplicates_switch.isChecked()
 
     lang.set_language("zh_CN")
     page.retranslate()
-    assert page.progress_view.accounts_feedback.text() == tr("album.page.error.missing_account", identifier="missing")
+    assert page.progress_view.unresolved_rows[0].label.text() == tr("album.page.accounts.missing", identifier="missing")
+    assert page.progress_view.accounts_feedback.isHidden()
     assert page.settings_panel.trade_duplicates_switch.isChecked()
     assert page.title_label.text() == tr("album.page.title")
     assert page.once_button.text() == tr("album.page.action.once")
@@ -618,10 +633,10 @@ def test_progress_rows_details_rarity_totals_and_stale(page: AlbumPage) -> None:
     assert stat_text(page, "copies") == "1"
     assert stat_text(page, "mice") == "2"
     assert stat_text(page, "clicks") == "120"
-    assert stat_text(page, "rarity.common") == "20"
-    assert stat_text(page, "rarity.rare") == "12"
-    assert stat_text(page, "rarity.epic") == "7"
-    assert stat_text(page, "rarity.legendary") == "3"
+    assert stat_text(page, "rarity.common") == "20 / 20"
+    assert stat_text(page, "rarity.rare") == "12 / 15"
+    assert stat_text(page, "rarity.epic") == "7 / 10"
+    assert stat_text(page, "rarity.legendary") == "3 / 5"
     assert stat_text(page, "upgrades") == "Tools, Capacity cell ×2, Luck"
     assert stat_text(page, "last.holds") == "2"
     assert stat_text(page, "last.taps") == "30"
