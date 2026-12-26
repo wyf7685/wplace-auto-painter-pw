@@ -5,6 +5,7 @@ import pytest
 from app.gui.config.persistence import SaveIntent, SaveResult
 from app.gui.config.validation import ValidationIssue
 from app.gui.configuration_actions import ConfigurationActions, Confirmation
+from app.gui.runtime import RunRequest
 from app.i18n import tr_lazy
 
 FAILURE = SaveResult((ValidationIssue(None, (), tr_lazy("config.save.unexpected_failure")),))
@@ -25,8 +26,15 @@ class Editor:
     def has_unsaved_changes(self) -> bool:
         return self.dirty
 
-    def request_save(self, callback: Callable[[SaveResult], None], *, show_message: bool, scope: SaveIntent) -> None:
-        del show_message
+    def request_start(self, callback: Callable[[SaveResult, RunRequest | None], None], *, once: bool) -> None:
+        assert not once
+        self._request(lambda result: callback(result, RunRequest() if result.success else None), "start")
+
+    def request_save(self, callback: Callable[[SaveResult], None], *, album_only: bool) -> None:
+        assert not album_only
+        self._request(callback, "all")
+
+    def _request(self, callback: Callable[[SaveResult], None], scope: SaveIntent) -> None:
         assert not self.is_busy
         self.requests += 1
         self.scope = scope
@@ -56,7 +64,8 @@ class Scenario:
         self.prompt: Callable[[Confirmation], None] | None = None
         self.actions = ConfigurationActions(self.editor, self, self, self)
 
-    def start(self) -> bool:
+    def start(self, request: RunRequest) -> bool:
+        assert request.mode == "paint"
         self.effects.append("start")
         return True
 

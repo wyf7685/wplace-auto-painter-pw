@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from typing import Final, Literal
 
 type SemanticTone = Literal["neutral", "info", "success", "warning", "error"]
-type BannerKind = Literal["neutral", "warning", "error"]
+type BannerKind = Literal["neutral", "info", "warning", "error"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +71,11 @@ BANNERS: Final[Mapping[BannerKind, BannerPalette]] = {
         fg=TEXT_PRIMARY,
         bg=ColorPair("rgba(0, 0, 0, 0.03)", "rgba(255, 255, 255, 0.045)"),
         border=ColorPair("rgba(0, 0, 0, 0.09)", "rgba(255, 255, 255, 0.10)"),
+    ),
+    "info": BannerPalette(
+        fg=ColorPair("#075985", "#bae6fd"),
+        bg=ColorPair("rgba(14, 165, 233, 0.08)", "rgba(14, 165, 233, 0.14)"),
+        border=ColorPair("rgba(2, 132, 199, 0.28)", "rgba(56, 189, 248, 0.30)"),
     ),
     "warning": BannerPalette(
         fg=ColorPair("#78350f", "#fde68a"),

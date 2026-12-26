@@ -15,7 +15,10 @@ class NoticeBanner(QFrame):
         padding = 9 if kind == "neutral" else 8
         self.row.setContentsMargins(12, padding, 12, padding)
         self.row.setSpacing(10)
-        icon = IconWidget(InfoBarIcon.ERROR if kind == "error" else InfoBarIcon.WARNING, self)
+        icon_type = (
+            InfoBarIcon.ERROR if kind == "error" else InfoBarIcon.INFORMATION if kind == "info" else InfoBarIcon.WARNING
+        )
+        icon = IconWidget(icon_type, self)
         icon.setFixedSize(16, 16)
         self.label = BodyLabel(self)
         self.label.setTextFormat(Qt.TextFormat.PlainText)

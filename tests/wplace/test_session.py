@@ -43,7 +43,9 @@ def test_session_reuses_context_and_counts_cleanup_towards_wait(
         return Wait(wake_at=clock + 60)
 
     async def sleep(delay: float) -> None:
+        nonlocal clock
         actions.append(("sleep", delay))
+        clock += delay
 
     monkeypatch.setattr(session.UserContext, "create", create)
     monkeypatch.setattr(session, "time", SimpleNamespace(monotonic=lambda: clock))
@@ -78,7 +80,7 @@ def test_first_cycle_wait_does_not_start_another_batch(monkeypatch: pytest.Monke
     async def sleep(delay: float) -> None:
         waits.append(delay)
 
-    monkeypatch.setattr(session, "time", SimpleNamespace(monotonic=lambda: 100.0))
+    monkeypatch.setattr(session, "time", SimpleNamespace(monotonic=lambda: 100.0 + sum(waits)))
     monkeypatch.setattr(session.anyio, "sleep", sleep)
     monkeypatch.setattr(worker.painter, "_run_once", cycle)
     anyio.run(worker.run)

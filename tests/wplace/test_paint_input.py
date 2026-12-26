@@ -92,7 +92,9 @@ def test_setup_paint_reports_failure_without_stopping_other_users(monkeypatch: p
         setup_results: list[bool] = []
 
         class SessionStub:
-            def __init__(self, user: Any) -> None:
+            album_failed = False
+
+            def __init__(self, user: Any, _album: Any, **_kwargs: Any) -> None:
                 self.user = user
 
             async def run(self) -> None:
@@ -261,9 +263,11 @@ def test_setup_paint_retries_shared_resolver_block_without_failing_users(monkeyp
         if delay != 30:
             assert not active_contexts
             waits.append(delay)
+            while len(waits) < len(users):
+                await anyio.lowlevel.checkpoint()
         await anyio.lowlevel.checkpoint()
 
-    monkeypatch.setattr(session_module, "time", SimpleNamespace(monotonic=lambda: 100.0))
+    monkeypatch.setattr(session_module, "time", SimpleNamespace(monotonic=lambda: 220.0 if len(waits) == 2 else 100.0))
     monkeypatch.setattr(session_module.UserContext, "create", context)
     monkeypatch.setattr(paint_module.Painter, "_run_once", run_once)
     monkeypatch.setattr(paint_module.anyio, "sleep", sleep)

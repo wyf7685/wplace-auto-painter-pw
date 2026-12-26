@@ -10,9 +10,11 @@ lazy from app.const import APP_NAME, GLOBAL_CONFIG_FILE
 lazy from app.exception import ConfigError
 lazy from app.i18n import lang, tr
 lazy from app.log import logger
+lazy from app.wplace.album.progress import UserRunSnapshot
 
 lazy from .config import SaveResult
 lazy from .configuration_actions import ConfigurationActions, Confirmation
+lazy from .configuration_coordinator import ConfigurationCoordinator
 lazy from .logging import LogBridge
 lazy from .runtime import RuntimeState, TaskRuntime
 lazy from .shell import AppTrayIcon, MainWindow
@@ -43,6 +45,7 @@ class Controller:
         self._tray_available = tray_available
         self._fetch_installed_notes_on_startup = fetch_installed_notes_on_startup
         self._tray_hint_shown = False
+        self._album_failures: set[str] = set()
         self.window = MainWindow(
             icon,
             window_state=gui_state.main_window,
@@ -54,7 +57,13 @@ class Controller:
             on_exit=lambda: self.actions.exit("window"),
             on_show_release_notes=lambda installed: self.updates.show_release_notes(installed=installed),
         )
-        self.actions = ConfigurationActions(self.window.config_editor, runtime, updater, self)
+        self.configuration = ConfigurationCoordinator(self.window)
+        self.actions = ConfigurationActions(self.configuration, runtime, updater, self)
+        if (album := self.window.album_editor) is not None:
+            album.once_requested.connect(self.actions.start_album_once)
+            album.save_requested.connect(self.actions.save_album)
+            runtime.progress.connect(album.set_snapshot)
+            runtime.progress.connect(self._handle_progress)
         self.updates = UpdateCoordinator(
             self.window,
             updater,
@@ -88,7 +97,7 @@ class Controller:
     def _sync_language(self, language: str) -> None:
         if language != lang.get_language():
             lang.set_language(language)
-            retranslate_all(self.window, self.tray, self.updates)
+            retranslate_all(self.window, self.tray, self.updates, self.configuration)
 
     def start(self) -> None:
         apply_configured_theme()
@@ -103,6 +112,7 @@ class Controller:
         self.updates.close()
         self.tray.hide()
         try:
+            self.configuration.shutdown()
             self.window.config_editor.shutdown()
         finally:
             self._scheduler.stop()
@@ -153,13 +163,32 @@ class Controller:
         )
 
     def _handle_runtime_state(self, state: RuntimeState) -> None:
+        if state == "running":
+            self._album_failures.clear()
         self.window.set_runtime_state(state)
         self.tray.set_runtime_state(state)
         if state == "error" and self._window_backgrounded():
             self._show_tray_message(tr("controller.runtime.failed"), QSystemTrayIcon.MessageIcon.Warning, 10000)
 
+    def _handle_progress(self, snapshot: UserRunSnapshot) -> None:
+        if (
+            self.runtime.request.mode == "combined"
+            and snapshot.album_status == "error"
+            and snapshot.phase != "error"
+            and snapshot.identifier not in self._album_failures
+        ):
+            self._album_failures.add(snapshot.identifier)
+            self._notify_failure(tr("album.error.user", identifier=snapshot.identifier))
+
     def _handle_user_failure(self, identifier: str) -> None:
-        message = tr("controller.runtime.user_failed", identifier=identifier)
+        message = (
+            tr("album.error.user", identifier=identifier)
+            if self.runtime.request.mode in ("album", "album_once")
+            else tr("controller.runtime.user_failed", identifier=identifier)
+        )
+        self._notify_failure(message)
+
+    def _notify_failure(self, message: str) -> None:
         if self._window_backgrounded():
             self._show_tray_message(message, QSystemTrayIcon.MessageIcon.Warning, 10000)
             return
@@ -194,6 +223,9 @@ class Controller:
     def show_start_error(self, result: SaveResult) -> None:
         if not self.window.isVisible():
             self.window.show_main_window()
+        if result.issues and result.issues[0].path == ("album",):
+            self.window.goto_album_page()
+            return
         self.window.goto_config_page()
         detail = (
             result.issues[0].message
@@ -210,7 +242,10 @@ class Controller:
             self._show_top_bar(
                 "info", tr("controller.runtime.title"), tr("controller.runtime.already_running"), duration=5000
             )
-        self.window.goto_logs_page()
+        if started and self.runtime.request.mode != "paint":
+            self.window.goto_album_page()
+        else:
+            self.window.goto_logs_page()
 
     def show_busy(self) -> None:
         if not self.window.isVisible():
@@ -219,7 +254,10 @@ class Controller:
 
     def confirm_unsaved(self, callback: Callable[[Confirmation], None]) -> None:
         self.window.show_main_window()
-        self.window.goto_config_page()
+        if self.window.config_editor.has_unsaved_changes():
+            self.window.goto_config_page()
+        else:
+            self.window.goto_album_page()
         dialog = UnsavedChangesDialog(self.window, on_result=callback)
         dialog.open()
 

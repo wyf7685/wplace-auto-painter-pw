@@ -21,6 +21,14 @@ class SaveSnapshot:
     users: list[UserDraft]
 
 
+def _account_identifiers(users: list[UserDraft]) -> dict[str, str]:
+    identifiers: dict[str, str] = {}
+    for user in users:
+        value = user.fields.get(("identifier",))
+        identifiers[user.key] = value.strip() if isinstance(value, str) else ""
+    return identifiers
+
+
 def sync_user_credentials(users: list[UserDraft], latest: dict[str, WplaceCredentials]) -> None:
     for user in users:
         identifier = user.fields[("identifier",)]
@@ -158,6 +166,14 @@ class ConfigEditSession:
             user.key != saved.key or not _same_fields(user.fields, saved.fields)
             for user, saved in zip(self.users, users_before, strict=True)
         )
+
+    def accounts(self) -> dict[str, str]:
+        """Return stable draft keys mapped to normalized current identifiers."""
+        return _account_identifiers(self.users)
+
+    def persisted_accounts(self) -> dict[str, str]:
+        """Return stable draft keys mapped to normalized saved-baseline identifiers."""
+        return _account_identifiers(self._saved_users)
 
     def sync_credentials(self, latest: dict[str, WplaceCredentials]) -> None:
         sync_user_credentials(self.users, latest)
