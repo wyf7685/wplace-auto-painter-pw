@@ -110,7 +110,7 @@
   "album.page.phase.stopped": "Stopped",
   "album.page.phase.waiting": "Waiting",
   "album.page.policy.balanced": "Balanced",
-  "album.page.policy.balanced.summary": "Prioritize upgrades and save for unlocks. Use all energy and spare gold on capacity before finishing the first album. Later, buy extra capacity near completion or before a ten-pack could finish an album, except on the last day. Capacity may exceed the refill target.",
+  "album.page.policy.balanced.summary": "Save for upgrades. On the first album, exceed the refill target if the extra energy produces packs at or below shop cost. Before the last sticker, use all energy and spare gold on capacity. Later, expand near completion or before a ten-pack could finish an album. On the last day, only the first album’s final expansion applies.",
   "album.page.policy.capacity": "Capacity first",
   "album.page.policy.capacity.summary": "Capacity first aims for the selected refill time or energy cap, then buys packs if enabled.",
   "album.page.policy.none": "None",

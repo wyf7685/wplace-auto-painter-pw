@@ -10,6 +10,7 @@ from .config import AlbumConfig, Balanced, Capacity, Packs
 from .model import ALBUM_SIZE, END, START, AlbumResponse, Player
 
 FINAL_ROUND = END - timedelta(minutes=5)
+CELL_ENERGY = 15
 PACK_PRICE = 100
 PACK_SIZE = 3
 BULK_PACKS = 10
@@ -105,14 +106,24 @@ def next_delay(config: AlbumConfig, player: Player, now: datetime) -> float | No
     return min(delay, (FINAL_ROUND - now).total_seconds())
 
 
+def _base_gold(player: Player) -> int:
+    return 1 + sum(key in player.upgrades for key in ("tools", "coins", "bonus"))
+
+
+def _efficient_cell(player: Player, price: int) -> bool:
+    # Value fractional pack progress, ignoring Fever and the permanent capacity gain.
+    taps = 15 if "festive" in player.upgrades else 17 if "luck" in player.upgrades else 20
+    net_cost = price - CELL_ENERGY * _base_gold(player)
+    return net_cost * taps <= PACK_PRICE * CELL_ENERGY
+
+
 def _pays_back(skill: Purchase, player: Player, remaining: float) -> bool:
     # Conservative break-even estimate: ignore future Fever and prestige gains.
     taps = player.energy + int(remaining / player.recharge_seconds)
     if skill.item == "cell":
         return remaining >= player.capacity * player.recharge_seconds
     if skill.item == "recharge":
-        gold = 1 + sum(key in player.upgrades for key in ("tools", "coins", "bonus"))
-        return remaining / player.recharge_seconds * 0.2 * gold >= skill.price
+        return remaining / player.recharge_seconds * 0.2 * _base_gold(player) >= skill.price
     if skill.item in ("luck", "festive"):
         old, new = (20, 17) if skill.item == "luck" else (17, 15)
         return taps * (1 / new - 1 / old) * PACK_PRICE >= skill.price
@@ -155,6 +166,7 @@ def plan_purchase(
     goal = energy_goal(config, player)
     horizon = now + timedelta(seconds=player.target(goal) * player.recharge_seconds)
     reserve = 0
+    optional_reserve = 0
     reset = phase == "reset"
     for skill, day, parent in _SKILLS:
         if skill.item in player.upgrades:
@@ -162,6 +174,9 @@ def plan_purchase(
         if day > state.day:
             if not reset and START + timedelta(days=day - 1) <= horizon:
                 reserve += skill.price
+            elif day == state.day + 1:
+                # Discretionary first-book cells must also leave the next day's unlocks funded.
+                optional_reserve += skill.price
             continue
         if parent and parent not in player.upgrades:
             continue
@@ -191,6 +206,10 @@ def plan_purchase(
     if expand and remaining >= player.capacity * player.recharge_seconds:
         price = cell_price(player)
         return Purchase(item="cell", price=price) if available >= price else None
+    if not player.copies and isinstance(policy, Balanced) and not expand and remaining > 86400:
+        price = cell_price(player)
+        if available - optional_reserve >= price and _efficient_cell(player, price):
+            return Purchase(item="cell", price=price)
     if isinstance(policy, Capacity) and (not policy.buy_packs_after_target or player.capacity < goal):
         return None
     if not player.copies or player.packs:
