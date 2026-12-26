@@ -129,7 +129,9 @@ class MainWindow(FluentWindow):
             self._event_timer.start(min(60_000, int((boundary - now).total_seconds() * 1000) + 1))
 
     def _adjust_nav_expand_width(self) -> None:
-        max_width = max(item.fontMetrics().horizontalAdvance(item.text()) for item in self._navigation_items.values())
+        max_width = max(
+            item.itemWidget.fontMetrics().horizontalAdvance(item.text()) for item in self._navigation_items.values()
+        )
         width = max_width + 80
         self.navigationInterface.setExpandWidth(width)
         panel = self.navigationInterface.panel
