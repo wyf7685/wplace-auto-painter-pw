@@ -1,5 +1,6 @@
 import os
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import override
 
@@ -19,7 +20,7 @@ from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.persistence import SaveResult
 from app.gui.controller import Controller
 from app.gui.logging import LogBridge, LogEntry
-from app.gui.runtime import TaskRuntime
+from app.gui.runtime import RunRequest, TaskRuntime
 from app.gui.shell import ToolRowWidget
 from app.gui.state import GUIState
 from app.gui.theme import apply_configured_theme
@@ -28,6 +29,9 @@ from app.gui.update.scheduler import AutoUpdateScheduler
 from app.gui.widgets import ConfirmDialog, UnsavedChangesDialog
 from app.i18n import lang, tr
 from app.log import logger
+from app.wplace.album import AlbumConfig
+from app.wplace.album.progress import UserRunSnapshot
+from tests.config.gui.helpers import wait_until
 
 
 class LocalUpdater(GuiUpdateController):
@@ -87,12 +91,13 @@ def controller(
         on_exit=exits.append,
     )
     monkeypatch.setattr(controller.tray, "show", lambda: None)
-    monkeypatch.setattr(controller.runtime, "start", lambda: pytest.fail("Unexpected painter start"))
+    monkeypatch.setattr(controller.runtime, "start", lambda _request: pytest.fail("Unexpected painter start"))
     previous_theme = qconfig.themeMode.value
     previous_language = lang.get_language()
     try:
         controller.start()
         controller.window.config_editor.finish_pending_operations()
+        wait_until(lambda: not controller.configuration.is_busy)
         controller.window.config_editor.add_user_btn.click()
         app.processEvents()
         yield controller
@@ -191,13 +196,216 @@ def test_reload_confirmation_blocks_tray_actions(controller: Controller, exits: 
     assert editor.session.has_global_changes()
 
 
+@pytest.fixture
+def active_album(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.gui import configuration_coordinator
+    from app.gui.shell import main_window
+    from app.wplace.album import model
+
+    now = datetime.now(UTC)
+    monkeypatch.setattr(model, "START", now - timedelta(days=1))
+    monkeypatch.setattr(model, "END", now + timedelta(days=6))
+    monkeypatch.setattr(main_window, "END", model.END)
+    monkeypatch.setattr(main_window, "START", model.START)
+    monkeypatch.setattr(main_window, "is_album_active", lambda: True)
+    monkeypatch.setattr(configuration_coordinator, "is_album_active", lambda: True)
+
+
+@pytest.fixture
+def saved_album(active_album: None, tmp_path: Path) -> None:
+    from app.gui.album.persistence import AlbumFiles
+
+    del active_album
+    files = AlbumFiles(tmp_path)
+    files.save_mode("combined")
+    files.save(AlbumConfig(users=["user-1"], min_energy=38))
+
+
+@pytest.mark.usefixtures("saved_album")
+def test_restored_album_tracks_draft_rename_and_discard(
+    controller: Controller, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = controller.window
+    editor = window.config_editor
+    page = window.album_editor
+    assert page is not None
+    assert window.run_mode == "combined"
+    assert page.config() == AlbumConfig(users=["user-1"], min_energy=38)
+    _configure(editor, tmp_path)
+    assert _save_result(editor, editor.save_users_button.click).success
+    page.settings_panel.min_energy_edit.setText("62")
+    editor.user_detail_card.set_value(("identifier",), "changed")
+    assert page.config().users == ["changed"]
+    monkeypatch.setattr(ConfirmDialog, "ask", lambda *_args: True)
+    editor.reload_users_button.click()
+    wait_until(lambda: not controller.configuration.is_busy)
+    assert page.config() == AlbumConfig(users=["user-1"], min_energy=62)
+    assert page.is_dirty()
+    page.reload_button.click()
+    wait_until(lambda: not controller.configuration.is_busy)
+    assert page.config().min_energy == 38
+    assert not page.is_dirty()
+
+
+@pytest.mark.usefixtures("active_album")
+def test_event_end_during_save_does_not_start_either_task(
+    controller: Controller, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.gui import configuration_coordinator
+    from app.gui.shell import main_window
+
+    window = controller.window
+    page = window.album_editor
+    assert page is not None
+    _configure(window.config_editor, tmp_path)
+    window.set_mode("combined")
+    controller.actions.start()
+    monkeypatch.setattr(configuration_coordinator, "is_album_active", lambda: False)
+    monkeypatch.setattr(main_window, "is_album_active", lambda: False)
+    wait_until(lambda: not controller.configuration.is_busy)
+    assert window.run_mode == "paint"
+    assert page.error_label.text() == tr("album.error.inactive")
+    assert all(row.mode_selector.isHidden() for row in window._tool_rows)
+
+
+@pytest.mark.usefixtures("active_album")
+def test_tray_and_one_shot_capture_mode_and_saved_accounts(
+    controller: Controller, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = controller.window
+    page = window.album_editor
+    assert page is not None
+    files = controller.configuration.files
+    assert not files.path.exists()
+    assert not files.preferences.exists()
+    _configure(window.config_editor, tmp_path)
+    page.load_config(AlbumConfig(users=["user-1"]))
+    window.config_editor.user_detail_card.set_value(("identifier",), "renamed")
+    assert page.is_dirty()
+    starts: list[RunRequest] = []
+    monkeypatch.setattr(controller.runtime, "start", lambda request: starts.append(request) or True)
+    window._tool_rows[1].mode_selector.setCurrentIndex(1)
+    assert all(row.mode_selector.currentIndex() == 1 for row in window._tool_rows)
+    controller.tray.start_action.trigger()
+    wait_until(lambda: not controller.configuration.is_busy)
+    assert starts == [RunRequest(mode="combined", album=AlbumConfig(users=["renamed"]))]
+    assert files.load().users == ["renamed"]
+    assert not page.is_dirty()
+    page.settings_panel.min_energy_edit.setText("77")
+    page.once_button.click()
+    wait_until(lambda: not controller.configuration.is_busy)
+    assert starts[-1] == RunRequest(mode="album_once", album=AlbumConfig(users=["renamed"], min_energy=77))
+    assert starts[0].album == AlbumConfig(users=["renamed"])
+    assert window.run_mode == files.load_mode() == "combined"
+    controller.runtime.state_changed.emit("stopping")
+    assert not page.once_button.isEnabled()
+    assert all(not row.mode_selector.isEnabled() for row in window._tool_rows)
+    controller.runtime.state_changed.emit("stopped")
+    assert page.once_button.isEnabled()
+
+
+@pytest.mark.usefixtures("active_album")
+def test_broken_album_isolated_from_paint_and_reload_recovers(
+    controller: Controller, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = controller.window
+    page = window.album_editor
+    assert page is not None
+    files = controller.configuration.files
+    files.path.parent.mkdir(parents=True)
+    files.path.write_bytes(b"{")
+    page.reload_button.click()
+    wait_until(lambda: not controller.configuration.is_busy)
+    assert not page.save_button.isEnabled()
+    assert not page.once_button.isEnabled()
+    _configure(window.config_editor, tmp_path)
+    starts: list[RunRequest] = []
+    monkeypatch.setattr(controller.runtime, "start", lambda request: starts.append(request) or True)
+    window.set_mode("combined")
+    controller.actions.start()
+    assert not starts
+    assert not window.config_editor.users_file.exists()
+    window.set_mode("paint")
+    controller.actions.start()
+    wait_until(lambda: not controller.configuration.is_busy)
+    assert starts == [RunRequest()]
+    assert files.path.read_bytes() == b"{"
+    files.save(AlbumConfig(min_energy=92))
+    page.reload_button.click()
+    wait_until(lambda: not controller.configuration.is_busy)
+    assert page.config().min_energy == 92
+    assert page.save_button.isEnabled()
+
+
+@pytest.mark.usefixtures("active_album")
+def test_album_commit_failure_blocks_start_and_keeps_only_album_dirty(
+    controller: Controller, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = controller.window
+    page = window.album_editor
+    assert page is not None
+    _configure(window.config_editor, tmp_path)
+    page.settings_panel.min_energy_edit.setText("78")
+    files = controller.configuration.files
+
+    def fail(_config: AlbumConfig) -> None:
+        raise OSError("cannot publish")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(files, "save", fail)
+        window.set_mode("album")
+        controller.actions.start()
+        wait_until(lambda: not controller.configuration.is_busy)
+    assert page.is_dirty()
+    assert not window.config_editor.has_unsaved_changes()
+    assert not files.path.exists()
+    assert page.error_label.text() == tr("album.error.write", path=str(files.path))
+    page.save_button.click()
+    wait_until(lambda: not controller.configuration.is_busy)
+    assert files.load().min_energy == 78
+    assert not controller.configuration.has_unsaved_changes()
+
+
+@pytest.mark.usefixtures("active_album")
+def test_album_only_draft_blocks_update_until_saved(
+    controller: Controller, tmp_path: Path, updater: LocalUpdater, exits: list[str]
+) -> None:
+    editor = controller.window.config_editor
+    _configure(editor, tmp_path)
+    assert _save_result(editor, editor.save_users_button.click).success
+    page = controller.window.album_editor
+    assert page is not None
+    page.settings_panel.min_energy_edit.setText("89")
+    updater._set_state("ready")
+    controller.updates.handle_update_action()
+    _dialog().cancel_button.click()
+    assert not exits
+    assert page.is_dirty()
+    controller.updates.handle_update_action()
+    _dialog().save_button.click()
+    wait_until(lambda: not controller.configuration.is_busy)
+    assert exits == ["update_restart"]
+    assert controller.configuration.files.load().min_energy == 89
+
+
+@pytest.mark.usefixtures("active_album")
+def test_combined_failure_preserves_paint_status_and_notifies_once(controller: Controller) -> None:
+    controller.runtime.request = RunRequest(mode="combined", album=AlbumConfig())
+    controller.runtime.state_changed.emit("running")
+    controller.runtime.progress.emit(UserRunSnapshot(identifier="user-1", phase="waiting", album_status="error"))
+    controller.runtime.progress.emit(UserRunSnapshot(identifier="user-1", phase="painting", album_status="error"))
+    (bar,) = controller.window.findChildren(InfoBar)
+    assert bar.contentLabel.text() == tr("album.error.user", identifier="user-1")
+    assert controller.window._tool_rows[0].stop_btn.isEnabled()
+
+
 def test_shutdown_drains_save_without_starting(
     controller: Controller, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     editor = controller.window.config_editor
     _configure(editor, tmp_path)
     starts: list[bool] = []
-    monkeypatch.setattr(controller.runtime, "start", lambda: starts.append(True) or True)
+    monkeypatch.setattr(controller.runtime, "start", lambda _request: starts.append(True) or True)
     controller.actions.start()
     editor.shutdown()
     assert UsersConfig.load().users[0].identifier == "user-1"

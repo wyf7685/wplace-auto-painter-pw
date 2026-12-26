@@ -18,8 +18,10 @@ import app.gui.runtime as runtime_module
 from app.gui.config.forms.adapters import AreaAdapter
 from app.gui.config.template import Area, AreaEditorDialog
 from app.gui.config.template.image_selection_canvas import ImageSelectionCanvas
-from app.gui.runtime import TaskRuntime
+from app.gui.runtime import RunRequest, TaskRuntime
 from app.gui.shell import AppTrayIcon, MainWindow
+from app.wplace.album import AlbumConfig
+from app.wplace.album.progress import UserRunSnapshot
 
 
 @pytest.fixture
@@ -222,7 +224,7 @@ def test_runtime_reports_failed_painter_as_error(
     qt_app: QApplication,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def failed_painter(_on_user_failed: Any = None) -> bool:
+    async def failed_painter(_on_user_failed: Any = None, **_kwargs: Any) -> bool:
         return False
 
     monkeypatch.setattr(runtime_module, "run_painter", failed_painter)
@@ -241,7 +243,7 @@ def test_runtime_emits_user_failure_without_error_state(
     qt_app: QApplication,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def partially_failed_painter(on_user_failed: Any = None) -> bool:
+    async def partially_failed_painter(on_user_failed: Any = None, **_kwargs: Any) -> bool:
         assert on_user_failed is not None
         on_user_failed("failed-user")
         return True
@@ -262,7 +264,7 @@ def test_runtime_emits_user_failure_without_error_state(
 
 
 def test_runtime_stop_reserves_run_until_gui_completion(qt_app: QApplication, monkeypatch: pytest.MonkeyPatch) -> None:
-    async def wait_for_stop(_on_user_failed: Any) -> None:
+    async def wait_for_stop(_on_user_failed: Any, **_kwargs: Any) -> None:
         await anyio.sleep_forever()
 
     monkeypatch.setattr(runtime_module, "run_painter", wait_for_stop)
@@ -281,7 +283,7 @@ def test_runtime_stop_reserves_run_until_gui_completion(qt_app: QApplication, mo
 
 
 def test_runtime_retry_and_restart_from_completion(qt_app: QApplication, monkeypatch: pytest.MonkeyPatch) -> None:
-    async def complete(_on_user_failed: Any) -> bool:
+    async def complete(_on_user_failed: Any, **_kwargs: Any) -> bool:
         return True
 
     def reject_start(_thread: threading.Thread) -> None:
@@ -307,6 +309,46 @@ def test_runtime_retry_and_restart_from_completion(qt_app: QApplication, monkeyp
         qt_app.processEvents()
     assert states == ["error", "running", "stopped", "running", "stopped"]
     assert not runtime.is_running
+
+
+@pytest.mark.parametrize("mode", ["album", "album_once", "combined"])
+def test_runtime_dispatch_and_stale_progress(qt_app: QApplication, monkeypatch: pytest.MonkeyPatch, mode: Any) -> None:
+    runtime = TaskRuntime()
+    snapshots: list[UserRunSnapshot] = []
+    runtime.progress.connect(snapshots.append)
+    received: list[tuple[str, int, bool]] = []
+    entered = threading.Event()
+    release = threading.Event()
+
+    async def album(config: AlbumConfig, *, once: bool, on_progress: Any, **_kwargs: Any) -> bool:
+        entered.set()
+        await anyio.to_thread.run_sync(release.wait, 3)
+        received.append(("album", config.min_energy, once))
+        on_progress(UserRunSnapshot(identifier="current", phase="album"))
+        return True
+
+    async def combined(_failed: Any, *, album: AlbumConfig, on_progress: Any) -> bool:
+        entered.set()
+        await anyio.to_thread.run_sync(release.wait, 3)
+        received.append(("combined", album.min_energy, False))
+        on_progress(UserRunSnapshot(identifier="current", phase="painting"))
+        return True
+
+    monkeypatch.setattr(runtime_module, "run_album", album)
+    monkeypatch.setattr(runtime_module, "run_painter", combined)
+    config = AlbumConfig(min_energy=77)
+    assert runtime.start(RunRequest(mode=mode, album=config))
+    try:
+        assert entered.wait(3)
+        config.min_energy = 1
+        runtime._progress.emit(0, UserRunSnapshot(identifier="stale", phase="finished"))
+    finally:
+        release.set()
+        runtime.join(timeout=5)
+    qt_app.processEvents()
+    assert received == [("combined" if mode == "combined" else "album", 77, mode == "album_once")]
+    assert [value.identifier for value in snapshots] == ["current"]
+    assert runtime.state == "stopped"
 
 
 def test_tray_actions_follow_runtime_state(qt_app: QApplication) -> None:

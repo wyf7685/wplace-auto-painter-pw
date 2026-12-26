@@ -2,7 +2,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, model_validator
 lazy import anyio
 
 from app.log import logger
@@ -14,12 +14,19 @@ lazy from .page import AlbumPage
 
 if TYPE_CHECKING:
     from ..page import UserContext
+    from .progress import ProgressTracker
 
 
 class AlbumWindow(BaseModel, frozen=True):
-    eligible_at: float
-    preferred_at: float
-    latest_at: float
+    eligible_at: float = Field(allow_inf_nan=False)
+    preferred_at: float = Field(allow_inf_nan=False)
+    latest_at: float = Field(allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def check_order(self) -> AlbumWindow:
+        if not self.eligible_at <= self.preferred_at <= self.latest_at:
+            raise ValueError("Album window times must be monotonic")
+        return self
 
     def wake_at(self, paint_at: float) -> float:
         if self.preferred_at <= paint_at <= self.latest_at:
@@ -52,14 +59,22 @@ def refill_window(config: AlbumConfig, state: AlbumResponse, now: float) -> Albu
 
 
 async def run_cycle(
-    context: UserContext, config: AlbumConfig, *, combined: bool, early: bool = False, once: bool = False
+    context: UserContext,
+    config: AlbumConfig,
+    *,
+    combined: bool,
+    early: bool = False,
+    once: bool = False,
+    progress: ProgressTracker | None = None,
 ) -> AlbumWindow | None:
     now = datetime.now(UTC)
     if not START <= now < END:
         return None
+    if progress is not None:
+        progress.begin_album()
     with anyio.move_on_after((END - now).total_seconds()):
         async with context.new_page(close_others=False) as page:
-            state = await AlbumPage(page).cycle(config, combined=combined, early=early)
+            state = await AlbumPage(page, progress=progress).cycle(config, combined=combined, early=early)
             if once or state.me is None:
                 return None
             clock = time.monotonic()

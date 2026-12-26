@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import LiteralString, override
 
 from PySide6.QtCore import Signal, Slot
@@ -15,12 +16,15 @@ lazy from qfluentwidgets.components.navigation.navigation_widget import Navigati
 
 lazy from app.const import APP_NAME
 lazy from app.i18n import tr
+lazy from app.wplace.album import is_album_active
+lazy from app.wplace.album.model import END, START
 
 from ..widgets import FluentWindow
+lazy from ..album import AlbumPage
 lazy from ..config import ConfigEditorWidget
 lazy from ..logging import AnsiLogViewer, LogEntry
 lazy from ..release_notes import ReleaseNotesDialog, ReleaseNotesHost
-lazy from ..runtime import RuntimeState, runtime_active
+lazy from ..runtime import RUN_MODES, RunMode, RuntimeState, runtime_active
 lazy from ..state import MainWindowState
 lazy from ..update import DownloadProgress, UpdateSnapshot
 lazy from ..widgets import retranslate_all
@@ -33,6 +37,7 @@ class MainWindow(FluentWindow):
     shown = Signal()
     obscured = Signal()
     dismissal_changed = Signal(str, bool)
+    mode_changed = Signal(str)
 
     def __init__(
         self,
@@ -61,6 +66,9 @@ class MainWindow(FluentWindow):
         self._on_show_release_notes = on_show_release_notes
 
         self._tool_rows: list[ToolRowWidget] = []
+        self.run_mode: RunMode = "paint"
+        self._running = False
+        self._config_busy = False
         self._about_content: AboutPage | None = None
         self.release_notes = ReleaseNotesHost(self, on_update, self.dismissal_changed.emit, self.shown.emit)
         self._has_current_release_notes = False
@@ -76,6 +84,11 @@ class MainWindow(FluentWindow):
         self.log_viewer = AnsiLogViewer(latest_sequence=latest_log_sequence)
 
         self.config_page = self._build_page(self.config_editor, "ConfigPage")
+        self.album_editor: AlbumPage | None = None
+        self.album_page: QWidget | None = None
+        if datetime.now(UTC) < END:
+            self.album_editor = AlbumPage()
+            self.album_page = self._build_page(self.album_editor, "AlbumPage")
         self.logs_page = self._build_page(self.log_viewer, "LogsPage")
         self.about_page = QWidget(self)
         self.about_page.setObjectName("AboutPage")
@@ -85,9 +98,11 @@ class MainWindow(FluentWindow):
             key: self.addSubInterface(page, icon, " ", position=position)
             for key, page, icon, position in (
                 ("main.nav.config", self.config_page, FluentIcon.SETTING, NavigationItemPosition.TOP),
+                ("main.nav.album", self.album_page, FluentIcon.ALBUM, NavigationItemPosition.TOP),
                 ("main.nav.logs", self.logs_page, FluentIcon.DOCUMENT, NavigationItemPosition.TOP),
                 ("main.nav.about", self.about_page, FluentIcon.INFO, NavigationItemPosition.BOTTOM),
             )
+            if page is not None
         }
         self._translate_navigation()
 
@@ -100,6 +115,18 @@ class MainWindow(FluentWindow):
         self._update_badge.move(26, 3)
         self._update_badge.hide()
         self.switchTo(self.config_page)
+        if self.album_editor is not None:
+            self._event_timer = QTimer(self)
+            self._event_timer.setSingleShot(True)
+            self._event_timer.timeout.connect(self._schedule_event_refresh)
+            self._schedule_event_refresh()
+
+    def _schedule_event_refresh(self) -> None:
+        self._refresh_modes()
+        now = datetime.now(UTC)
+        if now < END:
+            boundary = START if now < START else END
+            self._event_timer.start(min(60_000, int((boundary - now).total_seconds() * 1000) + 1))
 
     def _adjust_nav_expand_width(self) -> None:
         max_width = max(item.fontMetrics().horizontalAdvance(item.text()) for item in self._navigation_items.values())
@@ -136,6 +163,7 @@ class MainWindow(FluentWindow):
         retranslate_all(
             *self._tool_rows,
             self.config_editor,
+            self.album_editor,
             self.log_viewer,
             self._about_content,
             self.release_notes.current,
@@ -160,6 +188,7 @@ class MainWindow(FluentWindow):
             on_exit=self._on_exit,
         )
 
+        tool_row.mode_selector.currentIndexChanged.connect(self._choose_mode)
         self._tool_rows.append(tool_row)
         return tool_row
 
@@ -184,8 +213,41 @@ class MainWindow(FluentWindow):
         if interface is self.about_page:
             self._update_badge.hide()
 
+    @Slot(int)
+    def _choose_mode(self, index: int) -> None:
+        if index < 0 or RUN_MODES[index] == self.run_mode:
+            return
+        if not self._running and not self._config_busy and is_album_active():
+            self.set_mode(RUN_MODES[index])
+            self.mode_changed.emit(self.run_mode)
+        else:
+            self.set_mode(self.run_mode)
+
+    def set_mode(self, mode: RunMode) -> None:
+        self.run_mode = mode
+        for row in self._tool_rows:
+            row.mode_selector.setCurrentIndex(RUN_MODES.index(mode))
+
+    def set_config_busy(self, busy: bool) -> None:
+        self._config_busy = busy
+        self._refresh_modes()
+
+    def _refresh_modes(self) -> None:
+        active = self.album_editor is not None and is_album_active()
+        if not active and not self._running and self.run_mode != "paint":
+            self.set_mode("paint")
+        for row in self._tool_rows:
+            row.mode_selector.setVisible(active or (self._running and self.run_mode != "paint"))
+            row.mode_selector.setEnabled(active and not self._running and not self._config_busy)
+
     def set_runtime_state(self, state: RuntimeState) -> None:
-        self.config_editor.set_runtime_active(runtime_active(state))
+        self._running = runtime_active(state)
+        self.config_editor.set_runtime_active(self._running)
+        if self.album_editor is not None:
+            if state == "running":
+                self.album_editor.clear_snapshots()
+            self.album_editor.set_runtime_active(self._running)
+        self._refresh_modes()
         for tool_row in self._tool_rows:
             tool_row.state_changed.emit(state)
 
@@ -195,6 +257,10 @@ class MainWindow(FluentWindow):
 
     def goto_config_page(self) -> None:
         self.switchTo(self.config_page)
+
+    def goto_album_page(self) -> None:
+        if self.album_page is not None:
+            self.switchTo(self.album_page)
 
     def goto_logs_page(self) -> None:
         self.switchTo(self.logs_page)

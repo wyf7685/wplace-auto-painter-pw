@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 lazy import asyncio
 
@@ -13,6 +14,8 @@ from .purchase import FINAL_ROUND, Purchase, energy_goal, plan_purchase, thresho
 
 if TYPE_CHECKING:
     from playwright.async_api import Locator, Page
+
+    from .progress import ProgressTracker
 
 logger = logger.opt(colors=True)
 # Focusing a second account interrupts the first window's native pointer repeat.
@@ -60,11 +63,38 @@ def _log_batch(player: Player, updated: Player | None) -> None:
         logger.info("Packs earned: <g>+{}</> (available=<y>{}</>)", updated.packs - player.packs, updated.packs)
 
 
+@dataclass
+class _Cycle:
+    initial_clicks: int
+    holds: int = 0
+    opened: int = 0
+    pasted: int = 0
+    trades: int = 0
+    spent: int = 0
+
+
 class AlbumPage:
-    def __init__(self, page: Page) -> None:
+    def __init__(self, page: Page, progress: ProgressTracker | None = None) -> None:
         self.page = page
         self.house = page.locator(".cell.mine .building")
         self.dialog = page.locator("#christmas-album #dialog[open]")
+        self.progress = progress
+        self._cycle: _Cycle | None = None
+
+    def _publish(self, state: AlbumResponse) -> None:
+        progress = self.progress
+        cycle = self._cycle
+        if progress is None or cycle is None or state.me is None:
+            return
+        progress.observe_album(
+            state,
+            holds=cycle.holds,
+            taps=state.me.clicks - cycle.initial_clicks,
+            opened=cycle.opened,
+            pasted=cycle.pasted,
+            trades=cycle.trades,
+            spent=cycle.spent,
+        )
 
     async def open(self) -> AlbumResponse:
         self.page.set_default_timeout(15_000)
@@ -162,6 +192,7 @@ class AlbumPage:
                         state = await _read(await batches.get())
                     _log_batch(player, state.me)
                     assert state.me is not None
+                    self._publish(state)
                     if not state.me.energy and not state.fever:
                         return state
                     player = state.me
@@ -230,14 +261,18 @@ class AlbumPage:
     async def cycle(self, config: AlbumConfig, *, combined: bool, early: bool) -> AlbumResponse:
         state = await self.open()
         if (player := state.me) is None:
+            if self.progress is not None:
+                self.progress.not_joined()
             logger.info("Join <y>Christmas Album</> manually before running this account")
             return state
         initial = player
+        cycle = _Cycle(initial_clicks=player.clicks)
+        self._cycle = cycle
+        self._publish(state)
         target = threshold(config, player, early=early) if combined else player.target(energy_goal(config, player))
         produce = player.energy >= target or (
             (combined or config.auto_purchase is not None) and state.time >= FINAL_ROUND
         )
-        holds = opened = pasted = trades = spent = 0
         can_trade = config.trade_duplicates
         logger.info(
             "Album cycle: energy=<y>{}</> (threshold=<c>{}</>), gold=<y>{}</>, packs=<y>{}</>, "
@@ -267,22 +302,25 @@ class AlbumPage:
 
             if order is not None:
                 state = await self._buy(player, order)
-                spent += order.price
+                cycle.spent += order.price
+                self._publish(state)
                 if order.item == "cell":
                     produce = True
             elif hold:
                 logger.info("Holding house: energy=<y>{}</>, fever=<lm>{}</>", player.energy, state.fever)
+                cycle.holds += 1
                 state = await self._hold(player)
-                holds += 1
             elif unpack:
                 state = await self._pack(player)
-                opened += 1
+                cycle.opened += 1
+                self._publish(state)
                 can_trade = config.trade_duplicates
             elif ready:
                 placed = await self._sticker(player, trade=False)
                 assert placed is not None
                 state = placed
-                pasted += 1
+                cycle.pasted += 1
+                self._publish(state)
                 if state.me and state.me.copies > player.copies:
                     produce = True
             elif trade:
@@ -291,7 +329,8 @@ class AlbumPage:
                     can_trade = False
                     continue
                 state = traded
-                trades += 1
+                cycle.trades += 1
+                self._publish(state)
             else:
                 break
         final = state.me
@@ -300,12 +339,12 @@ class AlbumPage:
             "Cycle finished: holds=<c>{}</>, taps=<c>{}</>, opened=<c>{}</>, placed=<c>{}</>, trades=<c>{}</>; "
             "spent=<y>{}</>, energy=<y>{}</>, gold=<y>{}</> ({:+d}), packs=<y>{}</>, "
             "stickers=<g>{}/50</>, completed=<g>{}</>",
-            holds,
+            cycle.holds,
             final.clicks - initial.clicks,
-            opened,
-            pasted,
-            trades,
-            spent,
+            cycle.opened,
+            cycle.pasted,
+            cycle.trades,
+            cycle.spent,
             final.energy,
             final.gold,
             final.gold - initial.gold,

@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 lazy import anyio
 
@@ -12,8 +13,16 @@ lazy from app.version import get_app_version
 lazy from .album import AlbumConfig, is_album_active
 lazy from .session import UserSession
 
+if TYPE_CHECKING:
+    from .album.progress import UserRunSnapshot
 
-async def setup_paint(on_user_failed: Callable[[str], None] | None = None, *, album: AlbumConfig | None = None) -> bool:
+
+async def setup_paint(
+    on_user_failed: Callable[[str], None] | None = None,
+    *,
+    album: AlbumConfig | None = None,
+    on_progress: Callable[[UserRunSnapshot], None] | None = None,
+) -> bool:
     users = UsersConfig.load().users
     selected = (
         {user.identifier for user in album.select_users(users)} if album is not None and is_album_active() else set()
@@ -25,7 +34,8 @@ async def setup_paint(on_user_failed: Callable[[str], None] | None = None, *, al
         with logger.contextualize(user_id=user.identifier):
             logger.info("Starting paint loop")
             try:
-                session = UserSession(user, album if user.identifier in selected else None)
+                album_config = album if user.identifier in selected else None
+                session = UserSession(user, album_config, on_progress=on_progress)
                 await session.run()
                 if session.album_failed:
                     failed = True
@@ -44,14 +54,19 @@ async def setup_paint(on_user_failed: Callable[[str], None] | None = None, *, al
     return not failed
 
 
-async def run_painter(on_user_failed: Callable[[str], None] | None = None, *, album: AlbumConfig | None = None) -> bool:
+async def run_painter(
+    on_user_failed: Callable[[str], None] | None = None,
+    *,
+    album: AlbumConfig | None = None,
+    on_progress: Callable[[UserRunSnapshot], None] | None = None,
+) -> bool:
     logger.opt(colors=True).info(f"Starting painter loop (version=<c>{get_app_version()}</>)")
     ensure_config_ready()
 
     failed = False
     try:
         async with create_playwright_context():
-            failed = not await setup_paint(on_user_failed, album=album)
+            failed = not await setup_paint(on_user_failed, album=album, on_progress=on_progress)
     except* KeyboardInterrupt:
         logger.info("Received keyboard interrupt, shutting down...")
     except* AppException:

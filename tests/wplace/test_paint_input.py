@@ -94,7 +94,7 @@ def test_setup_paint_reports_failure_without_stopping_other_users(monkeypatch: p
         class SessionStub:
             album_failed = False
 
-            def __init__(self, user: Any, _album: Any) -> None:
+            def __init__(self, user: Any, _album: Any, **_kwargs: Any) -> None:
                 self.user = user
 
             async def run(self) -> None:

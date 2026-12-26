@@ -79,9 +79,15 @@ def test_joint_priority_and_reuse(
         return paints.pop(0)
 
     async def album(
-        context: UserContext, _config: AlbumConfig, *, combined: bool, early: bool
+        context: UserContext,
+        _config: AlbumConfig,
+        *,
+        combined: bool,
+        early: bool,
+        progress: Any = None,
     ) -> task.AlbumWindow | None:
         assert combined
+        assert progress is not None
         events.append(("album", context, early))
         if len(events) == 3:
             return task.AlbumWindow(eligible_at=130, preferred_at=160, latest_at=180)
@@ -187,7 +193,7 @@ def test_only_opportunistic_cycle_lowers_production_threshold(
             },
         }
     )
-    page = object.__new__(AlbumPage)
+    page = AlbumPage(cast("Any", SimpleNamespace(locator=lambda _selector: None)))
     config = AlbumConfig(min_energy=50)
 
     async def open_album() -> AlbumResponse:

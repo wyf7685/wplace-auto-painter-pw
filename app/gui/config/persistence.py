@@ -22,7 +22,7 @@ lazy from .validation import ValidationIssue, validate_globals, validate_users
 
 type Section = Literal["global", "users"]
 SECTIONS: tuple[Section, ...] = get_args(Section.__value__)
-type SaveIntent = Literal["global", "users", "all", "start"]
+type SaveIntent = Literal["global", "users", "all", "start", "album_start"]
 
 __all__ = ["SECTIONS", "SaveIntent", "SaveRequest", "SaveResult", "Section", "save_session"]
 
@@ -35,7 +35,7 @@ class SaveRequest:
 
     @property
     def check(self) -> tuple[Section, ...]:
-        return ("global", "users") if self.intent == "start" else self.write
+        return ("global", "users") if self.intent in ("start", "album_start") else self.write
 
     @classmethod
     def resolve(cls, session: ConfigEditSession, intent: SaveIntent, *, runtime_active: bool = False) -> SaveRequest:
@@ -206,22 +206,30 @@ def save_session(
 
     saved = SaveResult()
     if "users" in request.check:
-        if request.intent == "start" and not snapshot.users:
+        if request.intent in ("start", "album_start") and not snapshot.users:
             issues.append(ValidationIssue(None, (), tr_lazy("config.save.no_users")))
         with users_lock:
             if request.runtime_active:
                 sync_user_credentials(snapshot.users, UsersConfig.committed_credentials(users_file))
-            plan = _build_save_plan(snapshot, templates_dir)
-            if isinstance(plan, SaveResult):
-                return SaveResult((*issues, *plan.issues))
-            if "users" in request.write and not issues:
-                transaction = TemplateTransaction(templates_dir)
-                try:
-                    with transaction.publish(plan.imports, users_file):
-                        plan.config.save(path=users_file)
-                except Exception as exc:
-                    return _save_failure(exc, transaction.rollback_errors, users_file, saved)
-                saved = SaveResult(saved_scopes=frozenset({"users"}))
+            if request.intent == "album_start" and "users" not in request.write:
+                # Album-only starts do not paint, so clean users only need structural validation.
+                validated_users = validate_users(snapshot)
+                if not validated_users.success:
+                    issues.extend(
+                        validated_users.issues or (ValidationIssue(None, (), tr_lazy("config.save.validation_failed")),)
+                    )
+            else:
+                plan = _build_save_plan(snapshot, templates_dir)
+                if isinstance(plan, SaveResult):
+                    return SaveResult((*issues, *plan.issues))
+                if "users" in request.write and not issues:
+                    transaction = TemplateTransaction(templates_dir)
+                    try:
+                        with transaction.publish(plan.imports, users_file):
+                            plan.config.save(path=users_file)
+                    except Exception as exc:
+                        return _save_failure(exc, transaction.rollback_errors, users_file, saved)
+                    saved = SaveResult(saved_scopes=frozenset({"users"}))
 
     if issues:
         return SaveResult(tuple(issues))

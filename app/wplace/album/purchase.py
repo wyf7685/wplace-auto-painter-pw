@@ -2,7 +2,7 @@
 
 import math
 from datetime import datetime, timedelta
-from typing import Literal
+from typing import Literal, Protocol
 
 from pydantic import BaseModel
 
@@ -52,7 +52,15 @@ def cell_price(player: Player) -> int:
     return 20 + 5 * player.upgrades.count("cell")
 
 
-def energy_goal(config: AlbumConfig, player: Player) -> int:
+class EnergyState(Protocol):
+    @property
+    def capacity(self) -> int: ...
+
+    @property
+    def recharge_seconds(self) -> float: ...
+
+
+def energy_goal(config: AlbumConfig, player: EnergyState) -> int:
     policy = config.auto_purchase
     if policy is None or isinstance(policy, Packs):
         return config.min_energy
@@ -63,7 +71,7 @@ def energy_goal(config: AlbumConfig, player: Player) -> int:
     return policy.target_max
 
 
-def threshold(config: AlbumConfig, player: Player, *, early: bool) -> int:
+def threshold(config: AlbumConfig, player: EnergyState, *, early: bool) -> int:
     goal = min(energy_goal(config, player), player.capacity - 5)
     return (goal + 1) // 2 if early else goal
 
