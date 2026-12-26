@@ -7,10 +7,12 @@ from typing import Literal, Protocol
 from pydantic import BaseModel
 
 from .config import AlbumConfig, Balanced, Capacity, Packs
-from .model import END, START, AlbumResponse, Player
+from .model import ALBUM_SIZE, END, START, AlbumResponse, Player
 
 FINAL_ROUND = END - timedelta(minutes=5)
 PACK_PRICE = 100
+PACK_SIZE = 3
+BULK_PACKS = 10
 
 
 class Purchase(BaseModel, frozen=True):
@@ -22,18 +24,36 @@ class Purchase(BaseModel, frozen=True):
         after = response.me
         if after is None:
             raise RuntimeError("Missing player after purchase")
+        if self.item == "packs" and after.copies > before.copies:
+            self._verify_reset(before, after, response.opens)
+            return
         if before.gold - after.gold != self.price:
             raise RuntimeError(f"Unexpected gold balance after buying {self.item}")
         if self.item == "mouse":
             confirmed = after.mice == before.mice + 1
         elif self.item == "packs":
             # The auto-opener can consume purchased packs immediately.
-            opens = response.result.get("opens") if isinstance(response.result, dict) else None
-            confirmed = isinstance(opens, list) and len(opens) + after.packs - before.packs == self.count
+            opens = response.opens
+            confirmed = opens is not None and len(opens) + after.packs - before.packs == self.count
         else:
             confirmed = after.upgrades.count(self.item) == before.upgrades.count(self.item) + 1
         if not confirmed:
             raise RuntimeError(f"Unconfirmed {self.item} purchase; check the account before retrying")
+
+    def _verify_reset(self, before: Player, after: Player, opens: list[object] | None) -> None:
+        # Completion clears gold in the purchase response. Require independent delivery and reset evidence.
+        if before.gold < self.price or after.gold != 0:
+            raise RuntimeError("Unexpected gold balance after album reset")
+        if not opens or len(opens) != self.count or after.packs != before.packs:
+            raise RuntimeError("Unconfirmed pack delivery during album reset")
+        completed = 0
+        for pack in opens:
+            albums = pack.get("albums", 0) if isinstance(pack, dict) else None
+            if type(albums) is not int or albums < 0:
+                raise RuntimeError("Invalid album completion count")
+            completed += albums
+        if completed != after.copies - before.copies:
+            raise RuntimeError("Unconfirmed album reset during pack purchase")
 
 
 # Priority, unlock day and prerequisite are independent: a locked skill never blocks today's purchases.
@@ -99,6 +119,20 @@ def _pays_back(skill: Purchase, player: Player, remaining: float) -> bool:
     return taps >= skill.price
 
 
+def _protect_balance(player: Player, available: int, remaining: float, *, buying: bool) -> Purchase | None:
+    # A pack can finish the book before we get another chance to spend. Buy consecutive cells
+    # before consuming their energy. Keep the ten-pack budget when only a bulk order poses a risk.
+    if not player.copies or remaining <= 86400 or remaining < player.capacity * player.recharge_seconds:
+        return None
+    missing = ALBUM_SIZE - len(player.placed)
+    if missing > PACK_SIZE:
+        if not buying or missing > PACK_SIZE * BULK_PACKS:
+            return None
+        available -= PACK_PRICE * BULK_PACKS
+    price = cell_price(player)
+    return Purchase(item="cell", price=price) if available >= price else None
+
+
 def plan_purchase(
     config: AlbumConfig, state: AlbumResponse, phase: Literal["production", "reset", "surplus"]
 ) -> Purchase | None:
@@ -138,9 +172,11 @@ def plan_purchase(
         if not reset:
             return None
 
-    if phase == "production":
-        return None
     available -= reserve
+    if phase == "production":
+        if isinstance(policy, Balanced):
+            return _protect_balance(player, available, remaining, buying=False)
+        return None
     if player.mice < policy.target_mice and remaining >= player.capacity * player.recharge_seconds:
         price = 50 + 100 * player.mice
         if available >= price:
@@ -157,7 +193,13 @@ def plan_purchase(
         return Purchase(item="cell", price=price) if available >= price else None
     if isinstance(policy, Capacity) and (not policy.buy_packs_after_target or player.capacity < goal):
         return None
-    if not player.copies or player.packs or available < PACK_PRICE:
+    if not player.copies or player.packs:
         return None
-    count = 10 if available >= 10 * PACK_PRICE else 1
+    if isinstance(policy, Balanced):
+        protection = _protect_balance(player, available, remaining, buying=True)
+        if protection is not None:
+            return protection
+    if available < PACK_PRICE:
+        return None
+    count = BULK_PACKS if available >= BULK_PACKS * PACK_PRICE else 1
     return Purchase(item="packs", price=count * PACK_PRICE, count=count)

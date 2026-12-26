@@ -124,6 +124,26 @@ def test_shop_requires_completed_album_and_respects_budget_and_targets() -> None
     )
 
 
+def test_later_books_expand_before_production_or_bulk_purchases() -> None:
+    config = policy("balanced", retain_gold=50)
+    upgrades = [*CORE, *(["cell"] * 19)]
+    stickers = [str(i) for i in range(49)]
+    cell = Purchase(item="cell", price=120)
+    single = Purchase(item="packs", price=100)
+    ten = Purchase(item="packs", price=1000, count=10)
+    near = snapshot(upgrades=upgrades, gold=170, placed=stickers[:47], energy=15)
+    assert plan_purchase(config, near, "production") == cell
+    assert plan_purchase(config, snapshot(upgrades=upgrades, gold=169, placed=stickers), "surplus") == single
+    assert plan_purchase(config, snapshot(upgrades=upgrades, gold=600, placed=stickers[:46]), "surplus") == single
+    assert plan_purchase(config, snapshot(upgrades=upgrades, gold=1170, placed=stickers[:20]), "surplus") == cell
+    assert plan_purchase(config, snapshot(upgrades=upgrades, gold=1169, placed=stickers[:20]), "surplus") == ten
+    assert plan_purchase(config, snapshot(upgrades=upgrades, gold=1170, placed=stickers[:19]), "surplus") == ten
+    last = snapshot(END - timedelta(days=1), upgrades=upgrades, gold=600, placed=stickers)
+    assert plan_purchase(config, last, "surplus") == single
+    assert plan_purchase(policy("packs"), near, "surplus") == single
+    assert plan_purchase(policy("capacity", target_max=400), near, "surplus") == single
+
+
 def test_final_day_and_last_wakeup() -> None:
     config = policy("balanced")
     state = snapshot(END - timedelta(days=1))
@@ -134,6 +154,26 @@ def test_final_day_and_last_wakeup() -> None:
     late = snapshot(FINAL_ROUND, upgrades=["tools", "cell", "luck", "coins"])
     assert plan_purchase(config, late, "production") is None
     assert plan_purchase(config, snapshot(END), "surplus") is None
+
+
+@pytest.mark.parametrize("count", [1, 10])
+def test_pack_reset_requires_matching_completion_and_delivery(count: int) -> None:
+    order = Purchase(item="packs", count=count, price=100 * count)
+    before = snapshot(gold=order.price + 500).me
+    assert before is not None
+    response = snapshot(gold=0, copies=2)
+    opens = [{} for _ in range(count - 1)] + [{"albums": 1}]
+    response.result = {"opens": opens}
+    order.verify(before, response)
+    for invalid in (opens[:-1], [{}] * count, [*opens[:-1], {"albums": 2}], [*opens[:-1], {"albums": True}]):
+        response.result = {"opens": invalid}
+        with pytest.raises(RuntimeError):
+            order.verify(before, response)
+    for gold, copies in [(0, 1), (10, 2)]:
+        response = snapshot(gold=gold, copies=copies)
+        response.result = {"opens": opens}
+        with pytest.raises(RuntimeError, match="gold balance"):
+            order.verify(before, response)
 
 
 def test_purchase_verifies_debit_and_delivery() -> None:

@@ -40,6 +40,7 @@ class UserSession:
         paint_retry = False
         initial_window = task.AlbumWindow(eligible_at=0, preferred_at=0, latest_at=0) if self.album else None
         window = initial_window
+        initial_album = True
         while True:
             if window and not task.active():
                 window = None
@@ -94,7 +95,10 @@ class UserSession:
                         "Starting album cycle (reuse=<c>{}</>, early=<c>{}</>)", not first, early
                     )
                     try:
-                        window = await task.run_cycle(context, self.album, combined=True, early=early, progress=tracker)
+                        window = await task.run_cycle(
+                            context, self.album, combined=True, initial=initial_album, early=early, progress=tracker
+                        )
+                        initial_album = False
                     except Exception as exc:
                         if any(isinstance(error, ShouldQuit) for error in flatten_exception_group(exc)):
                             tracker.error(album=True)

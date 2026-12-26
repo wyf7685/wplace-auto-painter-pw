@@ -199,7 +199,9 @@ def test_album_page_cycle_publishes_incremental_progress(monkeypatch: pytest.Mon
     monkeypatch.setattr(page, "_buy", buy)
     monkeypatch.setattr(page_module, "plan_purchase", plan_purchase)
 
-    result = anyio.run(lambda: page.cycle(AlbumConfig(trade_duplicates=True), combined=False, early=False))
+    result = anyio.run(
+        lambda: page.cycle(AlbumConfig(trade_duplicates=True), combined=False, early=False, initial=True)
+    )
 
     assert result is purchased
     assert plan_phases == ["production", "production", "production", "surplus", "surplus"]
@@ -280,7 +282,7 @@ def test_album_page_completion_resets_book_and_increments_copies(monkeypatch: py
     monkeypatch.setattr(page, "_sticker", paste)
     monkeypatch.setattr(page_module, "plan_purchase", plan_purchase)
 
-    result = anyio.run(lambda: page.cycle(AlbumConfig(), combined=False, early=False))
+    result = anyio.run(lambda: page.cycle(AlbumConfig(), combined=False, early=False, initial=True))
 
     assert result is completed
     assert phases == ["reset", "surplus"]
@@ -343,7 +345,7 @@ def test_balanced_drains_each_refill_before_first_album_reset(monkeypatch: pytes
     monkeypatch.setattr(page, "_hold", hold)
     monkeypatch.setattr(page, "_buy", buy)
     monkeypatch.setattr(page, "_sticker", paste)
-    result = anyio.run(lambda: page.cycle(config, combined=False, early=False))
+    result = anyio.run(lambda: page.cycle(config, combined=False, early=False, initial=False))
     assert holds == [35, *([15] * 7), 505]
     assert [order.price for order in orders if order.item == "cell"] == [120, 125, 130, 135, 140, 145, 150]
     assert orders[7] == Purchase(item="packs", count=10, price=1000)
@@ -366,7 +368,7 @@ def test_album_page_reports_non_member(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(page, "open", open_album)
 
-    result = anyio.run(lambda: page.cycle(AlbumConfig(), combined=False, early=False))
+    result = anyio.run(lambda: page.cycle(AlbumConfig(), combined=False, early=False, initial=True))
 
     assert result is empty
     assert snapshots[-1].phase == "album"
@@ -391,7 +393,7 @@ def test_auto_join_submits_at_most_once(monkeypatch: pytest.MonkeyPatch, outcome
     monkeypatch.setattr(page, "_click", submit)
 
     async def run() -> AlbumResponse:
-        return await page.cycle(AlbumConfig(auto_join=True), combined=False, early=False)
+        return await page.cycle(AlbumConfig(auto_join=True), combined=False, early=False, initial=True)
 
     if outcome == "unconfirmed":
         with pytest.raises(RuntimeError, match="Lost join response"):
@@ -549,6 +551,97 @@ def test_album_hold_emits_each_batch_without_mutating_previous_snapshots(monkeyp
     assert first.energy == 1
 
 
+def test_cycle_counts_automatic_opens_and_placements_across_books(monkeypatch: pytest.MonkeyPatch) -> None:
+    snapshots: list[UserRunSnapshot] = []
+    stamp = int((START + timedelta(days=2)).timestamp() * 1000)
+    stickers = tuple(s for group in RARITY_STICKERS for s in group)
+    initial = album_state(stamp, copies=2, energy=1, placed=stickers[:46])
+    held = album_state(stamp + 1, copies=2, clicks=1, gold=100, placed=stickers[:49])
+    held.result = {"opens": [{"stickers": [{"new": False}, {"new": True}, {"new": False}]}]}
+    bought = album_state(stamp + 2, copies=3, clicks=1, placed=("gift",))
+    bought.result = {"opens": [{"albums": 1}]}
+    page = AlbumPage(cast("Any", _FakeHoldPage([held])), ProgressTracker("one", snapshots.append, album=True))
+    monkeypatch.setattr(page, "open", AsyncMock(return_value=initial))
+    monkeypatch.setattr(page, "_buy", AsyncMock(return_value=bought))
+    order = Purchase(item="packs", price=100)
+    monkeypatch.setattr(
+        page_module, "plan_purchase", lambda _config, state, _phase: order if state.now == held.now else None
+    )
+    anyio.run(lambda: page.cycle(AlbumConfig(), combined=False, early=False, initial=True))
+    after_hold, final = snapshots[-2].album, snapshots[-1].album
+    assert after_hold is not None
+    assert (after_hold.opened, after_hold.pasted, after_hold.trades) == (1, 3, 0)
+    assert final is not None
+    assert (final.opened, final.pasted, final.trades, final.spent) == (2, 5, 0, 100)
+
+
+def test_verified_pack_reset_spends_only_price_and_uses_refill(monkeypatch: pytest.MonkeyPatch) -> None:
+    snapshots: list[UserRunSnapshot] = []
+    stamp = int((START + timedelta(days=2)).timestamp() * 1000)
+    stickers = tuple(s for group in RARITY_STICKERS for s in group)
+    initial = album_state(
+        stamp, copies=1, gold=600, placed=stickers[:-1], mice=2, upgrades=["tools", "luck", "cell", "coins", "recharge"]
+    )
+    initial.day = 3
+    bought = album_state(stamp + 1, copies=2, energy=115)
+    bought.result = {"opens": [{"albums": 1}]}
+    drained = album_state(stamp + 2, copies=2, clicks=115, gold=345)
+    page = AlbumPage(Mock(), ProgressTracker("one", snapshots.append, album=True))
+    monkeypatch.setattr(page, "open", AsyncMock(return_value=initial))
+    monkeypatch.setattr(page, "_hold", AsyncMock(return_value=drained))
+
+    async def buy(player: Player, order: Purchase) -> AlbumResponse:
+        assert order.item == "packs"
+        order.verify(player, bought)
+        return bought
+
+    monkeypatch.setattr(page, "_buy", buy)
+    config = AlbumConfig.model_validate({"auto_purchase": {"type": "packs"}})
+    result = anyio.run(lambda: page.cycle(config, combined=False, early=False, initial=False))
+    assert result is drained
+    progress = snapshots[-1].album
+    assert progress is not None
+    assert (progress.spent, progress.opened, progress.pasted) == (100, 1, 1)
+
+
+def test_balanced_buys_consecutive_cells_before_risking_an_auto_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    stamp = int((START + timedelta(days=1)).timestamp() * 1000)
+    initial = album_state(
+        stamp,
+        copies=1,
+        gold=600,
+        mice=2,
+        upgrades=["tools", "luck", "coins", *(["cell"] * 20)],
+        placed=tuple(s for group in RARITY_STICKERS for s in group if s != "ghost"),
+    )
+    initial.day = 2
+    page = AlbumPage(Mock())
+    monkeypatch.setattr(page, "open", AsyncMock(return_value=initial))
+    prices: list[int] = []
+
+    async def buy(player: Player, order: Purchase) -> AlbumResponse:
+        assert order.item == "cell"
+        prices.append(order.price)
+        updated = player.model_copy(
+            update={
+                "gold": player.gold - order.price,
+                "energy": player.energy + 15,
+                "upgrades": [*player.upgrades, "cell"],
+            }
+        )
+        return initial.model_copy(update={"me": updated})
+
+    async def hold(player: Player) -> AlbumResponse:
+        assert (player.capacity, player.energy, player.gold) == (460, 60, 90)
+        return album_state(stamp + 1, copies=2, clicks=60)
+
+    monkeypatch.setattr(page, "_buy", buy)
+    monkeypatch.setattr(page, "_hold", hold)
+    config = AlbumConfig.model_validate({"auto_purchase": {"type": "balanced"}})
+    anyio.run(lambda: page.cycle(config, combined=False, early=False, initial=True))
+    assert prices == [120, 125, 130, 135]
+
+
 def test_task_cycle_marks_album_phase_and_publishes_observed_state(monkeypatch: pytest.MonkeyPatch) -> None:
     snapshots: list[UserRunSnapshot] = []
     tracker = ProgressTracker("one", snapshots.append, album=True)
@@ -566,7 +659,10 @@ def test_task_cycle_marks_album_phase_and_publishes_observed_state(monkeypatch: 
 
     context = SimpleNamespace(new_page=new_page)
 
-    async def cycle(self: AlbumPage, _config: AlbumConfig, *, combined: bool, early: bool) -> AlbumResponse:
+    async def cycle(
+        self: AlbumPage, _config: AlbumConfig, *, combined: bool, early: bool, initial: bool
+    ) -> AlbumResponse:
+        assert initial
         assert self.progress is tracker
         assert combined is True
         assert early is False
@@ -576,7 +672,9 @@ def test_task_cycle_marks_album_phase_and_publishes_observed_state(monkeypatch: 
     monkeypatch.setattr(AlbumPage, "cycle", cycle)
 
     window = anyio.run(
-        lambda: task.run_cycle(cast("Any", context), AlbumConfig(min_energy=10), combined=True, progress=tracker)
+        lambda: task.run_cycle(
+            cast("Any", context), AlbumConfig(min_energy=10), combined=True, initial=True, progress=tracker
+        )
     )
 
     assert window == AlbumWindow(eligible_at=100, preferred_at=400, latest_at=5500)
@@ -614,12 +712,14 @@ def test_standalone_album_emits_waiting_error_and_calls_user_failed(
         _config: AlbumConfig,
         *,
         combined: bool,
+        initial: bool,
         once: bool,
         progress: ProgressTracker,
     ) -> AlbumWindow | None:
         nonlocal calls
         assert combined is False
         assert once is False
+        assert initial is (calls == 0)
         assert isinstance(progress, ProgressTracker)
         progress.begin_album()
         calls += 1
@@ -685,11 +785,13 @@ def test_standalone_album_preserves_not_joined_and_finishes_once(monkeypatch: py
         _config: AlbumConfig,
         *,
         combined: bool,
+        initial: bool,
         once: bool,
         progress: ProgressTracker,
     ) -> None:
         assert combined is False
         assert once is True
+        assert initial
         progress.begin_album()
         progress.not_joined()
 
@@ -831,10 +933,12 @@ def test_combined_session_schedules_album_window_and_preserves_progress(
         _config: AlbumConfig,
         *,
         combined: bool,
+        initial: bool,
         early: bool,
         progress: ProgressTracker,
     ) -> AlbumWindow | None:
         nonlocal albums
+        assert initial is (albums == 0)
         assert combined is True
         assert early is False
         progress.begin_album()
@@ -925,9 +1029,11 @@ def test_combined_first_paint_continue_hides_initial_album_placeholder(
         _config: AlbumConfig,
         *,
         combined: bool,
+        initial: bool,
         early: bool,
         progress: ProgressTracker,
     ) -> None:
+        assert initial
         assert combined is True
         assert early is False
         progress.begin_album()
@@ -985,9 +1091,11 @@ def test_combined_album_failure_publishes_error_and_keeps_painting(
         _config: AlbumConfig,
         *,
         combined: bool,
+        initial: bool,
         early: bool,
         progress: ProgressTracker,
     ) -> None:
+        assert initial
         assert combined is True
         assert early is False
         progress.begin_album()
@@ -1048,9 +1156,11 @@ def test_setup_paint_reports_album_failure_only_through_progress(
         _config: AlbumConfig,
         *,
         combined: bool,
+        initial: bool,
         early: bool,
         progress: ProgressTracker,
     ) -> None:
+        assert initial
         assert combined is True
         assert early is False
         progress.begin_album()
@@ -1102,10 +1212,12 @@ def test_combined_non_member_keeps_painting(monkeypatch: pytest.MonkeyPatch) -> 
         _config: AlbumConfig,
         *,
         combined: bool,
+        initial: bool,
         early: bool,
         progress: ProgressTracker,
     ) -> None:
         nonlocal albums
+        assert initial is (albums == 0)
         assert combined is True
         assert early is False
         progress.begin_album()
