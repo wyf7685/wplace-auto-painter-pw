@@ -248,6 +248,42 @@ def test_restored_album_tracks_draft_rename_and_discard(
 
 
 @pytest.mark.usefixtures("active_album")
+def test_deleted_album_account_does_not_follow_identifier_typing(
+    controller: Controller, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    editor = controller.window.config_editor
+    page = controller.window.album_editor
+    assert page is not None
+    editor.user_detail_card.set_value(("identifier",), "a")
+    editor.add_user_btn.click()
+    editor.user_detail_card.set_value(("identifier",), "bob")
+    page.load_config(AlbumConfig(users=["a"]))
+    editor.select_user("user-1")
+    monkeypatch.setattr(ConfirmDialog, "ask", staticmethod(lambda *_args, **_kwargs: True))
+    editor.remove_user_btn.click()
+    editor.select_user("user-2")
+    control = editor.user_detail_card.adapters[("identifier",)].control
+    QTest.keyClick(control, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+    QTest.keyClicks(control, "a")
+    assert editor.accounts() == {"user-2": "a"}
+    assert not page.progress_view.rows["user-2"].checkbox.isChecked()
+    QTest.keyClicks(control, "lex")
+    assert editor.accounts() == {"user-2": "alex"}
+    assert not page.progress_view.rows["user-2"].checkbox.isChecked()
+    assert page.progress_view.unresolved_rows[0].label.text() == tr("album.page.accounts.missing", identifier="a")
+    with pytest.raises(ValueError, match="a") as error:
+        page.config()
+    assert str(error.value) == tr("album.page.error.missing_account", identifier="a")
+
+    editor.user_detail_card.set_value(("identifier",), "a")
+    page.progress_view.rows["user-2"].checkbox.click()
+    assert not page.progress_view.unresolved_rows
+    assert page.config().users == ["a"]
+    editor.user_detail_card.set_value(("identifier",), "alex")
+    assert page.config().users == ["alex"]
+
+
+@pytest.mark.usefixtures("active_album")
 def test_event_end_during_save_does_not_start_either_task(
     controller: Controller, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -435,11 +471,25 @@ def test_album_only_draft_blocks_update_until_saved(
 def test_combined_failure_preserves_paint_status_and_notifies_once(controller: Controller) -> None:
     controller.runtime.request = RunRequest(mode="combined", album=AlbumConfig())
     controller.runtime.state_changed.emit("running")
-    controller.runtime.progress.emit(UserRunSnapshot(identifier="user-1", phase="waiting", album_status="error"))
-    controller.runtime.progress.emit(UserRunSnapshot(identifier="user-1", phase="painting", album_status="error"))
+    failure = UserRunSnapshot(identifier="user-1", phase="error", album_status="error", isolated_album_failure=True)
+    controller.runtime.progress.emit(failure)
+    assert len(controller.window.findChildren(InfoBar)) == 1
+    controller.runtime.progress.emit(failure.model_copy(update={"phase": "waiting"}))
+    controller.runtime.progress.emit(failure.model_copy(update={"phase": "painting"}))
+    controller.runtime.progress.emit(failure)
     (bar,) = controller.window.findChildren(InfoBar)
     assert bar.contentLabel.text() == tr("album.error.user", identifier="user-1")
     assert controller.window._tool_rows[0].stop_btn.isEnabled()
+
+
+@pytest.mark.usefixtures("active_album")
+def test_combined_auth_failure_notifies_only_for_account(controller: Controller) -> None:
+    controller.runtime.request = RunRequest(mode="combined", album=AlbumConfig())
+    controller.runtime.state_changed.emit("running")
+    controller.runtime.progress.emit(UserRunSnapshot(identifier="user-1", phase="error", album_status="error"))
+    controller.runtime.user_failed.emit("user-1")
+    (bar,) = controller.window.findChildren(InfoBar)
+    assert bar.contentLabel.text() == tr("controller.runtime.user_failed", identifier="user-1")
 
 
 def test_shutdown_drains_save_without_starting(

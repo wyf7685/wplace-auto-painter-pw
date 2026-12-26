@@ -16,12 +16,14 @@ from .purchase import FINAL_ROUND, Purchase, energy_goal, plan_purchase, thresho
 if TYPE_CHECKING:
     from playwright.async_api import Locator, Page
 
+    from ..page import UserContext
     from .progress import ProgressTracker
 
 logger = logger.opt(colors=True)
 
 BACKEND = "https://backend.wplace.live"
 ALBUM = f"{BACKEND}/album"
+_BODY_TIMEOUT = 15
 
 
 def _received(before: Player, after: Player) -> str:
@@ -36,13 +38,18 @@ def _received(before: Player, after: Player) -> str:
     return ", ".join(items) or "no inventory gain"
 
 
+async def _body(response: Response) -> bytes:
+    with anyio.fail_after(_BODY_TIMEOUT):
+        return await response.body()
+
+
 async def _read(response: Response) -> AlbumResponse:
     if response.status == 401:
         raise TokenExpired("Authentication expired during album request")
     if response.status != 200:
         path = response.url.partition("?")[0].removeprefix(ALBUM)
         raise RuntimeError(f"Album {path} failed: HTTP {response.status}")
-    return AlbumResponse.model_validate_json(await response.body())
+    return AlbumResponse.model_validate_json(await _body(response))
 
 
 def _log_batch(player: Player, updated: Player | None) -> None:
@@ -86,8 +93,9 @@ class _Cycle:
 
 
 class AlbumPage:
-    def __init__(self, page: Page, progress: ProgressTracker | None = None) -> None:
+    def __init__(self, page: Page, progress: ProgressTracker | None = None, *, context: UserContext) -> None:
         self.page = page
+        self.context = context
         self.house = page.locator(".cell.mine .building")
         self.dialog = page.locator("#christmas-album #dialog[open]")
         self.progress = progress
@@ -109,6 +117,7 @@ class AlbumPage:
         )
 
     async def open(self) -> AlbumResponse:
+        expected = self.context.user.credentials
         self.page.set_default_timeout(15_000)
         # A saved map position inside the village can load the album before the menu click.
         async with self.page.expect_response(f"{ALBUM}/me", timeout=90_000) as album:
@@ -119,7 +128,8 @@ class AlbumPage:
                 raise TokenExpired("Authentication expired during album login")
             if response.status != 200:
                 raise RuntimeError(f"Login failed: HTTP {response.status}")
-            await response.body()
+            login_body = await _body(response)
+            await self.context.consume_user_info(self.page, login_body.decode(), expected)
             await self.page.locator('button[aria-label="Christmas Album"]').click()
         state = await _read(await album.value)
         if state.me is not None:
@@ -141,7 +151,7 @@ class AlbumPage:
         logger.info("Joining <g>Christmas Album</> with automatic village placement")
         try:
             state = await self._click(self.page.locator("#christmas-album #choose #any"), "join")
-        except PlaywrightError, RuntimeError, ValueError:
+        except PlaywrightError, RuntimeError, TimeoutError, ValueError:
             # The server may have built the village even if the response was lost.
             logger.warning("Checking album membership after an unconfirmed join")
             state = await self.open()
@@ -184,21 +194,24 @@ class AlbumPage:
             updated.capacity,
             updated.mice,
         )
-        if order.item == "packs" and state.opens:
-            if updated.copies > player.copies:
-                logger.info("Album reset cleared <y>{}</> remaining gold", player.gold - order.price)
-            await self.page.locator('#dialog[open][data-view="packs"]').wait_for()
-            await self.dialog.locator(".opening").wait_for(state="hidden")
-        await self._close()
+        if order.item == "packs" and state.opens and updated.copies > player.copies:
+            logger.info("Album reset cleared <y>{}</> remaining gold", player.gold - order.price)
         return state
 
     async def _hold(self, player: Player) -> AlbumResponse:
         fever = player.fever_energy > 0
         async with hold_house(self.page, self.house, f"{ALBUM}/clicks") as hold:
-            while True:
-                response = await hold.next_batch(fever=fever)
-                with anyio.fail_after(15):
-                    state = await _read(response)
+            # Fever can expire while another account owns the mouse.
+            expired = not player.energy and await hold.status() == "empty" and not hold.pending
+            if not expired:
+                await hold.press()
+                if self._cycle is not None:
+                    self._cycle.holds += 1
+            while not expired:
+                response = await hold.next_batch(fever=fever, fever_only=fever and not player.energy)
+                if response is None:
+                    break
+                state = await _read(response)
                 _log_batch(player, state.me)
                 assert state.me is not None
                 if self._cycle is not None:
@@ -210,8 +223,18 @@ class AlbumPage:
                     await hold.release()
                     if not hold.pending:
                         return state
+        state = await self.open()
+        if state.me is None:
+            raise RuntimeError("Album membership lost")
+        if state.fever and not state.me.energy:
+            raise RuntimeError("House is empty despite active fever")
+        self._publish(state)
+        return state
 
-    async def _close(self) -> None:
+    async def _close(self, *, opening: bool = False) -> None:
+        if opening:
+            await self.page.locator('#dialog[open][data-view="packs"]').wait_for()
+            await self.dialog.locator(".opening").wait_for(state="hidden")
         await self.dialog.locator("#close").click()
         await self.dialog.wait_for(state="hidden")
 
@@ -225,9 +248,6 @@ class AlbumPage:
             state.me.packs,
             "; Fever active" if state.fever else "",
         )
-        await self.page.locator('#dialog[open][data-view="packs"]').wait_for()
-        await self.dialog.locator(".opening").wait_for(state="hidden")
-        await self._close()
         return state
 
     async def _sticker(self, player: Player, *, trade: bool) -> AlbumResponse | None:
@@ -264,7 +284,6 @@ class AlbumPage:
             raise RuntimeError("Sticker not placed")
         else:
             logger.info("Placed <c>{}</>: <g>{}/50</> stickers", sticker, len(updated.placed))
-        await self._close()
         return state
 
     async def cycle(self, config: AlbumConfig, *, combined: bool, early: bool, initial: bool) -> AlbumResponse:
@@ -324,16 +343,17 @@ class AlbumPage:
                 if order.item == "packs":
                     cycle.record_opens(player, state)
                 self._publish(state)
+                await self._close(opening=order.item == "packs" and bool(state.opens))
                 if order.item == "cell" or (state.me and state.me.copies > player.copies):
                     produce = True
             elif hold:
                 logger.info("Holding house: energy=<y>{}</>, fever=<lm>{}</>", player.energy, state.fever)
-                cycle.holds += 1
                 state = await self._hold(player)
             elif unpack:
                 state = await self._pack(player)
                 cycle.opened += 1
                 self._publish(state)
+                await self._close(opening=True)
                 can_trade = config.trade_duplicates
             elif ready:
                 placed = await self._sticker(player, trade=False)
@@ -341,6 +361,7 @@ class AlbumPage:
                 state = placed
                 cycle.pasted += 1
                 self._publish(state)
+                await self._close()
                 if state.me and state.me.copies > player.copies:
                     produce = True
             elif trade:
@@ -351,6 +372,7 @@ class AlbumPage:
                 state = traded
                 cycle.trades += 1
                 self._publish(state)
+                await self._close()
             else:
                 break
         final = state.me

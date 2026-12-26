@@ -157,8 +157,12 @@ def plan_purchase(
     reserve = 0
     optional_reserve = 0
     reset = phase == "reset"
+    skip_first_cell = isinstance(policy, Capacity) and "cell" not in player.upgrades and player.capacity >= goal
     for skill, day, parent in _SKILLS:
         if skill.item in player.upgrades:
+            continue
+        # Don't reserve gold for recharge when its prerequisite won't be bought.
+        if skip_first_cell and (skill.item == "cell" or parent == "cell"):
             continue
         if day > state.day:
             if not reset and START + timedelta(days=day - 1) <= horizon:

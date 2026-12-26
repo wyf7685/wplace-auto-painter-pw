@@ -27,6 +27,8 @@ lazy from .page import WplacePage
 if TYPE_CHECKING:
     from playwright._impl._api_structures import Cookie
 
+    from app.schemas import WplaceCredentials
+
 _USER_INFO_URL = "https://backend.wplace.live/me"
 
 
@@ -196,8 +198,10 @@ class UserContext:
             resp = await page.goto(_USER_INFO_URL, wait_until="networkidle")
             if not resp:
                 raise FetchFailed("Failed to fetch user info")
-            text = await resp.text()
-            cookies = await page.context.cookies(_USER_INFO_URL)
+            return await self.consume_user_info(page, await resp.text(), expected)
+
+    async def consume_user_info(self, page: Page, text: str, expected: WplaceCredentials) -> WplaceUserInfo:
+        cookies = await page.context.cookies(_USER_INFO_URL)
 
         clearance = self._check_clearance(cookies)
         try:

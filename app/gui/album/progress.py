@@ -877,7 +877,7 @@ class ProgressView(QWidget):
         none_text = tr("album.page.value.none")
         for key, row in self.rows.items():
             identifier = self._accounts[key]
-            snapshot = self._snapshots.get(identifier)
+            snapshot = self._snapshots.get(key)
             display_name = identifier or tr("album.page.account.unnamed")
             task = render_task(snapshot, stale=stale)
             if snapshot is None:
@@ -930,7 +930,7 @@ class ProgressView(QWidget):
             self.details.show_message(tr("album.page.details.select_account"))
             return
         identifier = self._accounts[self._selected_key]
-        snapshot = self._snapshots.get(identifier)
+        snapshot = self._snapshots.get(self._selected_key)
         if snapshot is None:
             self.details.show_message(tr("album.page.details.waiting"))
             return
@@ -939,7 +939,7 @@ class ProgressView(QWidget):
     def update_clock(self, now: float | None = None) -> None:
         self._now = time.monotonic() if now is None else now
         for key, row in self.rows.items():
-            snapshot = self._snapshots.get(self._accounts.get(key, ""))
+            snapshot = self._snapshots.get(key)
             if snapshot is None:
                 continue
             row.update_times(
@@ -947,7 +947,7 @@ class ProgressView(QWidget):
                 render_album_schedule(album_schedule(snapshot, self._now), self._now),
             )
         if self._selected_key is not None and self._selected_key in self._accounts:
-            snapshot = self._snapshots.get(self._accounts[self._selected_key])
+            snapshot = self._snapshots.get(self._selected_key)
             if snapshot is not None:
                 self.details.update_times(snapshot, self._now)
 

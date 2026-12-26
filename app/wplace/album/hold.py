@@ -54,15 +54,26 @@ class HouseHold:
                 await self.page.mouse.up()
                 self.pressed = False
 
-    async def next_batch(self, *, fever: bool) -> Response:
+    async def status(self) -> str:
+        with anyio.fail_after(15):
+            return await self.monitor.evaluate("monitor => monitor.status()")
+
+    async def next_batch(self, *, fever: bool, fever_only: bool) -> Response | None:
         # Taps are flushed every two seconds. A lost repeat timer and a slow POST
         # need different handling: never press again while a write is unconfirmed.
         stall = 3 if fever else 4
         while self.responses.empty():
-            with anyio.fail_after(15):
-                reason = await self.monitor.evaluate("monitor => monitor.status()")
+            reason = await self.status()
             if reason == "empty":
                 await self.release()
+                if fever_only and not self.pending:
+                    # Expiry may race the press. Allow a final two-second flush
+                    # before concluding that the site accepted no taps.
+                    deadline = anyio.current_time() + stall
+                    while not self.pending:
+                        if anyio.current_time() >= deadline:
+                            return None
+                        await anyio.sleep(0.2)
                 break
             if not self.pressed and not reason:
                 reason = "released"
@@ -93,13 +104,12 @@ class HouseHold:
 @asynccontextmanager
 async def hold_house(page: Page, house: Locator, url: str) -> AsyncGenerator[HouseHold]:
     async with _HOUSE_LOCK:
-        monitor = await page.evaluate_handle(assets.album_hold())
+        monitor = await house.evaluate_handle(assets.album_hold())
         hold = HouseHold(page, house, monitor, url)
         page.on("request", hold.requested)
         page.on("requestfailed", hold.failed)
         page.on("response", hold.received)
         try:
-            await hold.press()
             yield hold
         finally:
             page.remove_listener("request", hold.requested)

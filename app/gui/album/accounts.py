@@ -35,6 +35,7 @@ class ParticipationState:
         self._accounts: dict[str, str] = {}
         self._all = True
         self._refs: list[_AccountRef] = []
+        self._awaiting_accounts = False
 
     @property
     def mode(self) -> ParticipationMode:
@@ -64,6 +65,9 @@ class ParticipationState:
 
     def load(self, users: list[str] | None) -> None:
         self._refs = []
+        # The album can arrive before the first account list. Resolve it once,
+        # never against subsequent keystrokes in the identifier editor.
+        self._awaiting_accounts = users is not None and not self._accounts
         if users is None:
             self._all = True
             return
@@ -75,29 +79,18 @@ class ParticipationState:
 
     def set_accounts(self, accounts: Mapping[str, str]) -> None:
         """Update the stable key map while preserving selected keys across renames."""
-        new_accounts = {str(key): str(identifier) for key, identifier in accounts.items()}
-        old_accounts = self._accounts
-        self._accounts = new_accounts
-        if self._all:
-            self._refs = []
+        if self._awaiting_accounts and accounts:
+            self.rebind(accounts)
             return
-        index = self._identifier_index()
-        refs: list[_AccountRef] = []
-        for kind, value in self._refs:
-            if kind == "key":
-                if value in new_accounts:
-                    refs.append(("key", value))
-                    continue
-                identifier = old_accounts.get(value, value)
-                key = index.get(identifier)
-                refs.append(("key", key) if key is not None else ("id", identifier))
-            else:
-                key = index.get(value)
-                refs.append(("key", key) if key is not None else ("id", value))
-        self._refs = refs
+        new_accounts = {str(key): str(identifier) for key, identifier in accounts.items()}
+        for index, (kind, value) in enumerate(self._refs):
+            if kind == "key" and value not in new_accounts:
+                self._refs[index] = ("id", self._accounts[value])
+        self._accounts = new_accounts
 
     def rebind(self, accounts: Mapping[str, str]) -> None:
         """Remap explicit selections by identifier after stable draft keys are rebuilt."""
+        self._awaiting_accounts = False
         new_accounts = {str(key): str(identifier) for key, identifier in accounts.items()}
         old_accounts = self._accounts
         self._accounts = new_accounts
@@ -126,6 +119,10 @@ class ParticipationState:
             return
         if selected:
             if not any(kind == "key" and value == key for kind, value in self._refs):
+                for index, ref in enumerate(self._refs):
+                    if ref == ("id", self._accounts[key]):
+                        self._refs[index] = ("key", key)
+                        return
                 self._refs.append(("key", key))
         else:
             self._refs = [ref for ref in self._refs if not (ref[0] == "key" and ref[1] == key)]

@@ -147,6 +147,46 @@ def test_mice_precede_capacity_but_not_production_or_fever() -> None:
     assert plan_purchase(config, snapshot(), "surplus") == Purchase(item="cell", price=25)
 
 
+@pytest.mark.parametrize("target", [{"target_max": 100}, {"target_hours": 1}])
+def test_capacity_met_without_first_cell(target: dict[str, int]) -> None:
+    config = policy("capacity", **target)
+    upgrades = ["tools", "luck", "coins", "bonus", "festive"]
+    first = snapshot(copies=0, upgrades=upgrades, gold=20)
+    assert plan_purchase(config, first, "production") is None
+    assert plan_purchase(config, first, "surplus") is None
+    assert plan_purchase(config, first, "reset") is None
+    later = snapshot(upgrades=upgrades, gold=125)
+    assert plan_purchase(config, later, "production") is None
+    assert plan_purchase(config, later, "surplus") == Purchase(item="packs", price=100)
+
+
+def test_capacity_skips_only_unreachable_skills_and_reserves() -> None:
+    config = policy("capacity", target_max=100)
+    state = snapshot(upgrades=["tools", "luck"])
+    assert plan_purchase(config, state, "production") == Purchase(item="coins", price=65)
+    before_unlock = snapshot(START + timedelta(hours=47), upgrades=["tools", "luck", "coins"], gold=100)
+    assert plan_purchase(config, before_unlock, "surplus") == Purchase(item="packs", price=100)
+    expanded = snapshot(upgrades=["tools", "luck", "cell"])
+    assert plan_purchase(config, expanded, "production") == Purchase(item="recharge", price=125)
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        policy("capacity", target_max=101),
+        policy("capacity", target_hours=1.51),
+        policy("balanced", target_hours=1),
+        policy("packs"),
+    ],
+)
+def test_first_cell_remains_a_production_upgrade(config: AlbumConfig) -> None:
+    state = snapshot(upgrades=["tools", "luck"], gold=20)
+    cell = Purchase(item="cell", price=20)
+    assert plan_purchase(config, state, "production") == cell
+    assert plan_purchase(config, state, "surplus") == cell
+    assert plan_purchase(config, state, "reset") == cell
+
+
 def test_capacity_tracks_prestige_and_is_capped_for_scheduling() -> None:
     config = policy("balanced", target_hours=4)
     player = snapshot(copies=5).me

@@ -796,6 +796,31 @@ def test_purchase_explanation_tracks_policy_draft_and_selected_snapshot(page: Al
     assert "Select an account" in panel.purchase_explanation.text()
 
 
+def test_stale_snapshot_follows_only_its_original_draft_key(page: AlbumPage) -> None:
+    page.set_accounts({"u1": "alice", "u2": "bob"})
+    page.load_config(AlbumConfig(auto_purchase=Balanced(type="balanced", target_hours=3.0)))
+    page.set_runtime_active(True)
+    page.set_snapshot(make_snapshot("alice", album=make_album(), paint_at=time.monotonic() + 120))
+    page.set_runtime_active(False)
+    page.set_accounts({"u1": "renamed", "u2": "bob"})
+    page.set_accounts({"u1": "renamed", "u2": "alice"})
+    view = page.progress_view
+    view.update_clock()
+    assert view.rows["u1"].energy_label.text() == "95 / 235"
+    assert view.details.name_label.text() == "renamed"
+    assert "235" in page.settings_panel.purchase_explanation.text()
+    view.rows["u2"].clicked.emit("u2")
+    assert view.rows["u2"].energy_label.text() == tr("album.page.value.none")
+    assert view.rows["u2"].paint_label.text() == tr("album.page.value.none")
+    assert view.details.placeholder.text() == tr("album.page.details.waiting")
+    assert view.details.body.isHidden()
+    assert "Waiting for an account snapshot" in page.settings_panel.purchase_explanation.text()
+
+    page.rebind_accounts({"u1": "alice"})
+    assert view.rows["u1"].task_label.text() == tr("album.page.task.pending")
+    assert "Waiting for an account snapshot" in page.settings_panel.purchase_explanation.text()
+
+
 def test_retranslate_and_layout_scroll(page: AlbumPage, qt_app: QApplication) -> None:
     page.set_accounts({"u1": "alice", "u2": "bob"})
     page.load_config(AlbumConfig(users=["alice"], auto_purchase=Balanced(type="balanced", target_hours=3.0)))

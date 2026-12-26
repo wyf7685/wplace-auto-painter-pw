@@ -1,0 +1,149 @@
+import asyncio
+import json
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from typing import cast
+from unittest.mock import AsyncMock, Mock
+
+import anyio
+import pytest
+
+from app.exception import FetchFailed, TokenExpired
+from app.schemas import UserConfig, WplaceCredentials
+from app.wplace import runner, session
+from app.wplace.album import AlbumConfig, task
+from app.wplace.album.page import ALBUM
+from app.wplace.album.progress import UserRunSnapshot
+from app.wplace.page import UserContext
+from app.wplace.page import context as context_module
+from app.wplace.paint import Wait
+
+
+@pytest.fixture
+def login(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    info = {
+        "charges": {"cooldownMs": 2000, "count": 30, "max": 100},
+        "droplets": 0,
+        "extraColorsBitmap": 0,
+        "flagsBitmap": "",
+        "id": 123,
+        "level": 1,
+        "name": "Painter",
+        "pixelsPainted": 0,
+        "timeoutUntil": "2026-01-01T00:00:00Z",
+    }
+    user = SimpleNamespace(identifier="one", credentials=WplaceCredentials.model_validate({"token": "original"}))
+    response = SimpleNamespace(status=200, body=AsyncMock(return_value=json.dumps(info).encode()))
+    album = SimpleNamespace(status=200, body=AsyncMock(return_value=b'{"now": 0, "me": null}'))
+    save = Mock(return_value=True)
+    click = AsyncMock()
+    setup = AsyncMock()
+    rotated = [
+        {"name": "j", "value": "rotated"},
+        {"name": "cf_clearance", "domain": ".wplace.live", "path": "/", "value": "updated"},
+    ]
+
+    @asynccontextmanager
+    async def expect(url: str, **_kwargs: object) -> AsyncGenerator[SimpleNamespace]:
+        value = asyncio.get_running_loop().create_future()
+        value.set_result(album if url == f"{ALBUM}/me" else response)
+        yield SimpleNamespace(value=value)
+
+    @asynccontextmanager
+    async def launch(**_kwargs: object) -> AsyncGenerator[SimpleNamespace]:
+        browser = SimpleNamespace(
+            cookies=AsyncMock(side_effect=[[], rotated]), add_cookies=setup, add_init_script=AsyncMock(), pages=[]
+        )
+        page = SimpleNamespace(
+            context=browser,
+            locator=lambda _selector: SimpleNamespace(click=click),
+            set_default_timeout=Mock(),
+            expect_response=expect,
+            goto=AsyncMock(),
+            close=AsyncMock(),
+        )
+        browser.new_page = AsyncMock(return_value=page)
+        yield browser
+
+    monkeypatch.setattr(task, "datetime", SimpleNamespace(now=lambda _zone: task.START))
+    monkeypatch.setattr(context_module, "get_persistent_context", launch)
+    monkeypatch.setattr(UserContext, "notify_open_browser", AsyncMock())
+    monkeypatch.setattr(context_module.UsersConfig, "update_credentials", save)
+
+    async def cycle(*, combined: bool, initial: bool = True) -> None:
+        async with UserContext.create(cast("UserConfig", user)) as context:
+            await task.run_cycle(context, AlbumConfig(), combined=combined, initial=initial)
+
+    return SimpleNamespace(user=user, response=response, save=save, click=click, setup=setup, cycle=cycle)
+
+
+@pytest.mark.parametrize("combined", [False, True])
+def test_album_login_carries_rotated_credentials_into_next_profile(login: SimpleNamespace, *, combined: bool) -> None:
+    original = login.user.credentials
+
+    async def run() -> None:
+        await login.cycle(combined=combined)
+        await login.cycle(combined=combined, initial=False)
+
+    anyio.run(run)
+    login.save.assert_called_once_with("one", login.user.credentials, expected=original)
+    assert login.click.await_count == 2
+    assert {c["name"]: c["value"] for c in login.setup.await_args.args[0]} == {
+        "j": "rotated",
+        "cf_clearance": "updated",
+    }
+
+
+def test_album_login_respects_concurrent_credentials_edit(login: SimpleNamespace) -> None:
+    original = login.user.credentials
+    login.save.return_value = False
+    anyio.run(lambda: login.cycle(combined=True))
+    assert login.save.call_args.kwargs["expected"] is original
+    assert login.user.credentials is original
+
+
+@pytest.mark.parametrize("combined", [False, True])
+@pytest.mark.parametrize(
+    ("status", "body", "error"),
+    [(401, "", TokenExpired), (200, '{"status":401}', TokenExpired), (200, "{}", FetchFailed), (503, "", RuntimeError)],
+)
+def test_album_login_failure_never_writes_or_opens_album(
+    login: SimpleNamespace, status: int, body: str, error: type[Exception], *, combined: bool
+) -> None:
+    original = login.user.credentials
+    login.response.status = status
+    login.response.body.return_value = body.encode()
+    with pytest.raises(error):
+        anyio.run(lambda: login.cycle(combined=combined))
+    login.save.assert_not_called()
+    login.click.assert_not_awaited()
+    assert login.user.credentials is original
+
+
+@pytest.mark.parametrize("finished", [True, False])
+@pytest.mark.parametrize("fatal", [True, False])
+def test_combined_failure_route_is_known_at_first_error(
+    monkeypatch: pytest.MonkeyPatch, *, finished: bool, fatal: bool
+) -> None:
+    snapshots: list[UserRunSnapshot] = []
+    failures: list[str] = []
+    user = SimpleNamespace(identifier="one")
+    paints = AsyncMock(side_effect=["finished"] if finished else [Wait(wake_at=2), "finished"])
+    clock = SimpleNamespace(now=1.0)
+
+    async def sleep(delay: float) -> None:
+        clock.now += delay
+
+    monkeypatch.setattr(runner.UsersConfig, "load", lambda: SimpleNamespace(users=[user]))
+    monkeypatch.setattr(runner, "is_album_active", lambda: True)
+    monkeypatch.setattr(task, "active", lambda: True)
+    monkeypatch.setattr(session, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(session.anyio, "sleep", sleep)
+    monkeypatch.setattr(session.Painter, "run_cycle", paints)
+    monkeypatch.setattr(task, "run_cycle", AsyncMock(side_effect=TokenExpired() if fatal else TimeoutError()))
+    assert not anyio.run(lambda: runner.setup_paint(failures.append, album=AlbumConfig(), on_progress=snapshots.append))
+    first_error = next(s for s in snapshots if s.phase == "error")
+    assert first_error.isolated_album_failure is not fatal
+    assert failures == (["one"] if fatal else [])
+    assert paints.await_count == (1 if finished or fatal else 2)

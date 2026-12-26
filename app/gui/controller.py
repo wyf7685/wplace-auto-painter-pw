@@ -173,8 +173,7 @@ class Controller:
     def _handle_progress(self, snapshot: UserRunSnapshot) -> None:
         if (
             self.runtime.request.mode == "combined"
-            and snapshot.album_status == "error"
-            and snapshot.phase != "error"
+            and snapshot.isolated_album_failure
             and snapshot.identifier not in self._album_failures
         ):
             self._album_failures.add(snapshot.identifier)

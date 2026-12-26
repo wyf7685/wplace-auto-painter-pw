@@ -1,4 +1,5 @@
-export default function observeHouseHold() {
+export default function observeHouseHold(house: Element) {
+  const root = house.getRootNode() as Document | ShadowRoot;
   const controller = new AbortController();
   const options = { capture: true, signal: controller.signal };
   let origin: { x: number; y: number } | undefined;
@@ -9,7 +10,9 @@ export default function observeHouseHold() {
   }
 
   window.addEventListener("pointerdown", (event) => {
-    if (event.button === 0 && event.target instanceof Element && event.target.closest(".mine .building")) {
+    if (event.button === 0 && event.composedPath().some(
+      node => node instanceof Element && node.matches(".mine .building") && node.getRootNode() === root,
+    )) {
       origin = { x: event.clientX, y: event.clientY };
       interrupted = "";
     }
@@ -26,7 +29,7 @@ export default function observeHouseHold() {
 
   return {
     status() {
-      const empty = document.querySelector("#map:not(.hot) .mine #energy.empty");
+      const empty = root.querySelector("#map:not(.hot) .mine #energy.empty");
       if (empty?.getClientRects().length) return "empty";
       return interrupted;
     },

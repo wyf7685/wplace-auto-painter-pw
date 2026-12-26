@@ -1,6 +1,7 @@
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import Mock
 
 import anyio
 import pytest
@@ -205,7 +206,7 @@ def test_initial_and_opportunistic_production_thresholds(
             },
         }
     )
-    page = AlbumPage(cast("Any", SimpleNamespace(locator=lambda _selector: None)))
+    page = AlbumPage(Mock(), context=Mock())
     config = AlbumConfig(min_energy=50)
 
     async def open_album() -> AlbumResponse:

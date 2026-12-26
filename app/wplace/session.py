@@ -106,7 +106,7 @@ class UserSession:
                         # A timed-out purchase may have committed. Drop this task and the suspect context.
                         logger.exception("Album stopped for this account; restart to read fresh server state")
                         self.album_failed = True
-                        tracker.error(album=True)
+                        tracker.isolated_album_error()
                         window = None
                         break
                     if window is None:

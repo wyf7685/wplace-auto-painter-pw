@@ -197,6 +197,7 @@ def test_album_page_cycle_publishes_incremental_progress(monkeypatch: pytest.Mon
     monkeypatch.setattr(page, "_pack", pack)
     monkeypatch.setattr(page, "_sticker", sticker)
     monkeypatch.setattr(page, "_buy", buy)
+    monkeypatch.setattr(page, "_close", AsyncMock())
     monkeypatch.setattr(page_module, "plan_purchase", plan_purchase)
 
     result = anyio.run(
@@ -280,6 +281,7 @@ def test_album_page_completion_resets_book_and_increments_copies(monkeypatch: py
 
     monkeypatch.setattr(page, "open", open_album)
     monkeypatch.setattr(page, "_sticker", paste)
+    monkeypatch.setattr(page, "_close", AsyncMock())
     monkeypatch.setattr(page_module, "plan_purchase", plan_purchase)
 
     result = anyio.run(lambda: page.cycle(AlbumConfig(), combined=False, early=False, initial=True))
@@ -344,6 +346,7 @@ def test_balanced_drains_each_refill_before_first_album_reset(monkeypatch: pytes
     monkeypatch.setattr(page, "open", open_album)
     monkeypatch.setattr(page, "_hold", hold)
     monkeypatch.setattr(page, "_buy", buy)
+    monkeypatch.setattr(page, "_close", AsyncMock())
     monkeypatch.setattr(page, "_sticker", paste)
     result = anyio.run(lambda: page.cycle(config, combined=False, early=False, initial=False))
     assert holds == [35, *([15] * 7), 505]
@@ -383,7 +386,7 @@ def test_auto_join_submits_at_most_once(monkeypatch: pytest.MonkeyPatch, outcome
     browser = Mock()
     browser.locator.return_value.locator.return_value.click = AsyncMock()
     browser.locator.return_value.wait_for = AsyncMock()
-    page = AlbumPage(browser)
+    page = AlbumPage(browser, context=Mock())
     initial = member if outcome == "member" else empty
     refreshed = empty if outcome == "unconfirmed" else member
     monkeypatch.setattr(page, "open", AsyncMock(side_effect=[initial, refreshed]))
@@ -406,7 +409,63 @@ def test_auto_join_submits_at_most_once(monkeypatch: pytest.MonkeyPatch, outcome
         submit.assert_awaited_once_with(browser.locator.return_value, "join")
 
 
+@pytest.mark.parametrize("operation", ["login", "album", "pack", "join", "unconfirmed"])
+def test_album_response_body_timeout(monkeypatch: pytest.MonkeyPatch, operation: str) -> None:
+    member = album_state(int(START.timestamp() * 1000))
+    browser = Mock()
+    browser.goto = AsyncMock()
+    button = browser.locator.return_value
+    button.locator.return_value = button
+    button.click = AsyncMock()
+    page = AlbumPage(browser, context=Mock(consume_user_info=AsyncMock()))
+    monkeypatch.setattr(page_module, "_BODY_TIMEOUT", 0)
+
+    async def stalled() -> bytes:
+        await anyio.lowlevel.checkpoint()
+        raise AssertionError("Body read was not cancelled")
+
+    body = AsyncMock(side_effect=stalled)
+
+    @asynccontextmanager
+    async def expect(url: object, **_kwargs: object) -> AsyncGenerator[SimpleNamespace]:
+        response = Mock(status=200, body=body)
+        if operation == "album" and url == f"{page_module.BACKEND}/me":
+            response.body = AsyncMock(return_value=b"{}")
+        pending = SimpleNamespace()
+        yield pending
+        pending.value = AsyncMock(return_value=response)()
+
+    browser.expect_response.side_effect = expect
+    if operation in ("login", "album"):
+        with pytest.raises(TimeoutError):
+            anyio.run(page.open)
+        assert button.click.await_count == int(operation == "album")
+    elif operation == "pack":
+        assert member.me is not None
+        with pytest.raises(TimeoutError):
+            anyio.run(page._pack, member.me)
+        button.click.assert_awaited_once()
+    else:
+        refreshed = member if operation == "join" else member.model_copy(update={"me": None})
+        load = AsyncMock(return_value=refreshed)
+        monkeypatch.setattr(page, "open", load)
+        if operation == "join":
+            assert anyio.run(page._join) is member
+        else:
+            with pytest.raises(TimeoutError):
+                anyio.run(page._join)
+        load.assert_awaited_once()
+        assert button.click.await_count == 2  # Settle and submit once each.
+    body.assert_awaited_once()
+
+
 class _FakeLocator:
+    def __init__(self, monitor: AsyncMock) -> None:
+        self.monitor = monitor
+
+    async def evaluate_handle(self, _script: str) -> AsyncMock:
+        return self.monitor
+
     async def hover(self) -> None:
         pass
 
@@ -443,7 +502,7 @@ class _FakeHoldPage:
         self.monitor.evaluate.side_effect = self.evaluate
 
     def locator(self, _selector: str) -> _FakeLocator:
-        return _FakeLocator()
+        return _FakeLocator(self.monitor)
 
     def on(self, event: str, handler: Any) -> None:
         self.handlers[event] = handler
@@ -453,9 +512,6 @@ class _FakeHoldPage:
 
     def is_closed(self) -> bool:
         return False
-
-    async def evaluate_handle(self, _script: str) -> Any:
-        return self.monitor
 
     def evaluate(self, script: str) -> str:
         if "status" in script:
@@ -478,8 +534,8 @@ def test_interrupted_hold_resumes_without_losing_progress(reason: str) -> None:
     assert first is not None
     browser = _FakeHoldPage([album_state(base, energy=2, clicks=1), album_state(base, clicks=3)])
     browser.monitor.evaluate.side_effect = [reason, None]
-    page = AlbumPage(cast("Any", browser), progress=tracker)
-    page._cycle = _Cycle(initial_clicks=0, holds=1)
+    page = AlbumPage(cast("Any", browser), progress=tracker, context=Mock())
+    page._cycle = _Cycle(initial_clicks=0)
     anyio.run(page._hold, first)
     assert browser.mouse.up_count == 2
     assert not browser.handlers
@@ -505,7 +561,7 @@ def test_stalled_hold_limits_represses(monkeypatch: pytest.MonkeyPatch, *, fever
     monkeypatch.setattr(page_module.anyio, "sleep", advance)
     monkeypatch.setattr(page_module.anyio, "current_time", lambda: now)
     with pytest.raises(RuntimeError, match="after 3 recoveries"):
-        anyio.run(AlbumPage(cast("Any", browser))._hold, start)
+        anyio.run(AlbumPage(cast("Any", browser), context=Mock())._hold, start)
     assert now == 4 * delay
     assert browser.mouse.up_count == 4
     assert not browser.handlers
@@ -531,7 +587,7 @@ def test_interrupted_hold_waits_for_inflight_clicks(outcome: str) -> None:
     browser.mouse.down = AsyncMock(side_effect=press)
     browser.mouse.up = AsyncMock(side_effect=release)
     browser.monitor.evaluate.side_effect = ["empty" if outcome == "tail" else "blur", None]
-    page = AlbumPage(cast("Any", browser))
+    page = AlbumPage(cast("Any", browser), context=Mock())
     if outcome == "failed":
         with pytest.raises(RuntimeError, match="Unconfirmed house clicks"):
             anyio.run(page._hold, start)
@@ -541,6 +597,59 @@ def test_interrupted_hold_waits_for_inflight_clicks(outcome: str) -> None:
         assert result.me.clicks == 2
     browser.mouse.down.assert_awaited_once()
     assert browser.mouse.up_count == 1
+    assert not browser.handlers
+
+
+@pytest.mark.parametrize("outcome", ["queued", "race", "tail", "failed"])
+def test_zero_energy_fever_expiry(monkeypatch: pytest.MonkeyPatch, outcome: str) -> None:
+    stamp = int(START.timestamp() * 1000)
+    initial = album_state(stamp)
+    assert initial.me is not None
+    initial.me.fever_energy = 3
+    initial.me.fever_until = stamp + 1
+    refreshed = album_state(stamp + 2, gold=5)
+    browser = _FakeHoldPage([album_state(stamp + 2, clicks=1)])
+    browser.mouse.down = AsyncMock()
+    browser.monitor.evaluate.side_effect = ["empty", None] if outcome == "queued" else ["", "empty", None]
+    snapshots: list[UserRunSnapshot] = []
+    page = AlbumPage(cast("Any", browser), ProgressTracker("one", snapshots.append, album=True), context=Mock())
+    load = AsyncMock(side_effect=[initial, refreshed])
+    monkeypatch.setattr(page, "open", load)
+    now = 0.0
+
+    async def advance(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+        if outcome in ("tail", "failed") and now >= 2:
+            response = browser.responses.pop()
+            browser.handlers["request"](response.request)
+            if outcome == "failed":
+                browser.handlers["requestfailed"](response.request)
+            else:
+                browser.handlers["response"](response)
+
+    monkeypatch.setattr(page_module.anyio, "sleep", advance)
+    monkeypatch.setattr(page_module.anyio, "current_time", lambda: now)
+
+    async def run() -> AlbumResponse:
+        return await page.cycle(AlbumConfig(), combined=False, early=False, initial=True)
+
+    if outcome == "failed":
+        with pytest.raises(RuntimeError, match="Unconfirmed house clicks"):
+            anyio.run(run)
+    else:
+        result = anyio.run(run)
+        progress = snapshots[-1].album
+        assert progress is not None
+        if outcome == "tail":
+            assert progress.taps == 1
+        else:
+            assert result is refreshed
+            assert progress.gold == 5
+            assert progress.taps == 0
+            assert progress.holds == int(outcome != "queued")
+    assert load.await_count == (1 if outcome in ("tail", "failed") else 2)
+    assert browser.mouse.down.await_count == browser.mouse.up_count == int(outcome != "queued")
     assert not browser.handlers
 
 
@@ -557,7 +666,7 @@ def test_cancelled_hold_releases_mouse_and_removes_observers() -> None:
                 await anyio.lowlevel.checkpoint()
 
             browser.mouse.down = AsyncMock(side_effect=down)
-            await AlbumPage(cast("Any", browser))._hold(start)
+            await AlbumPage(cast("Any", browser), context=Mock())._hold(start)
         assert scope.cancelled_caught
 
     anyio.run(interrupt)
@@ -578,8 +687,8 @@ def test_album_hold_emits_each_batch_without_mutating_previous_snapshots(monkeyp
             album_state(base + 2, energy=0, clicks=2),
         ]
     )
-    page = AlbumPage(cast("Any", fake_page), progress=tracker)
-    page._cycle = _Cycle(initial_clicks=0, holds=1)
+    page = AlbumPage(cast("Any", fake_page), progress=tracker, context=Mock())
+    page._cycle = _Cycle(initial_clicks=0)
     player = Player(
         energy=2,
         gold=0,
@@ -622,9 +731,12 @@ def test_cycle_counts_automatic_opens_and_placements_across_books(monkeypatch: p
     held.result = {"opens": [{"stickers": [{"new": False}, {"new": True}, {"new": False}]}]}
     bought = album_state(stamp + 2, copies=3, clicks=1, placed=("gift",))
     bought.result = {"opens": [{"albums": 1}]}
-    page = AlbumPage(cast("Any", _FakeHoldPage([held])), ProgressTracker("one", snapshots.append, album=True))
+    page = AlbumPage(
+        cast("Any", _FakeHoldPage([held])), ProgressTracker("one", snapshots.append, album=True), context=Mock()
+    )
     monkeypatch.setattr(page, "open", AsyncMock(return_value=initial))
     monkeypatch.setattr(page, "_buy", AsyncMock(return_value=bought))
+    monkeypatch.setattr(page, "_close", AsyncMock())
     order = Purchase(item="packs", price=100)
     monkeypatch.setattr(
         page_module, "plan_purchase", lambda _config, state, _phase: order if state.now == held.now else None
@@ -648,7 +760,7 @@ def test_verified_pack_reset_spends_only_price_and_uses_refill(monkeypatch: pyte
     bought = album_state(stamp + 1, copies=2, energy=115)
     bought.result = {"opens": [{"albums": 1}]}
     drained = album_state(stamp + 2, copies=2, clicks=115, gold=345)
-    page = AlbumPage(Mock(), ProgressTracker("one", snapshots.append, album=True))
+    page = AlbumPage(Mock(), ProgressTracker("one", snapshots.append, album=True), context=Mock())
     monkeypatch.setattr(page, "open", AsyncMock(return_value=initial))
     monkeypatch.setattr(page, "_hold", AsyncMock(return_value=drained))
 
@@ -658,6 +770,7 @@ def test_verified_pack_reset_spends_only_price_and_uses_refill(monkeypatch: pyte
         return bought
 
     monkeypatch.setattr(page, "_buy", buy)
+    monkeypatch.setattr(page, "_close", AsyncMock())
     config = AlbumConfig.model_validate({"auto_purchase": {"type": "packs"}})
     result = anyio.run(lambda: page.cycle(config, combined=False, early=False, initial=False))
     assert result is drained
@@ -677,7 +790,7 @@ def test_balanced_respects_pack_cost_with_one_sticker_left(monkeypatch: pytest.M
         placed=tuple(s for group in RARITY_STICKERS for s in group if s != "ghost"),
     )
     initial.day = 2
-    page = AlbumPage(Mock())
+    page = AlbumPage(Mock(), context=Mock())
     monkeypatch.setattr(page, "open", AsyncMock(return_value=initial))
     prices: list[int] = []
 
@@ -698,10 +811,82 @@ def test_balanced_respects_pack_cost_with_one_sticker_left(monkeypatch: pytest.M
         return album_state(stamp + 1, copies=2, clicks=45)
 
     monkeypatch.setattr(page, "_buy", buy)
+    monkeypatch.setattr(page, "_close", AsyncMock())
     monkeypatch.setattr(page, "_hold", hold)
     config = AlbumConfig.model_validate({"auto_purchase": {"type": "balanced"}})
     anyio.run(lambda: page.cycle(config, combined=False, early=False, initial=True))
     assert prices == [120, 125, 130]
+
+
+@pytest.mark.parametrize("operation", ["pack", "paste", "trade", "buy"])
+@pytest.mark.parametrize("cancel", [False, True])
+def test_verified_operation_survives_dialog_failure(
+    monkeypatch: pytest.MonkeyPatch, operation: str, *, cancel: bool
+) -> None:
+    stamp = int(START.timestamp() * 1000)
+    before = album_state(stamp, gold=100)
+    after = album_state(stamp + 1, gold=100)
+    assert before.me is not None
+    assert after.me is not None
+    if operation == "pack":
+        before.me.packs = 1
+    elif operation == "paste":
+        before.me.stock = {"ball": 1}
+        after.me.placed = {"ball"}
+    elif operation == "trade":
+        before.me.stock = {"ball": 2}
+        before.me.placed = after.me.placed = {"ball"}
+    else:
+        before.me.copies = after.me.copies = 1
+        after.me.gold = 0
+        after.me.placed = {"ball"}
+        after.result = {"opens": [{}]}
+    snapshots: list[UserRunSnapshot] = []
+    browser = Mock()
+    button = browser.locator.return_value
+    button.first = button.locator.return_value = button
+    button.click = AsyncMock()
+    button.wait_for = AsyncMock()
+    button.count = AsyncMock(return_value=1)
+    button.get_attribute = AsyncMock(return_value="exchange:ball" if operation == "trade" else "paste:ball")
+    button.is_enabled = AsyncMock(return_value=True)
+    button.inner_text = AsyncMock(return_value="100")
+    page = AlbumPage(browser, ProgressTracker("one", snapshots.append, album=True), context=Mock())
+    monkeypatch.setattr(page, "open", AsyncMock(return_value=before))
+    submit = AsyncMock(return_value=after)
+    monkeypatch.setattr(page, "_click", submit)
+    order = Purchase(item="packs", price=100) if operation == "buy" else None
+    monkeypatch.setattr(page_module, "plan_purchase", Mock(return_value=order))
+
+    async def run() -> None:
+        with anyio.CancelScope() as scope:
+
+            async def close(*, opening: bool = False) -> None:
+                assert opening == (operation in ("pack", "buy"))
+                if cancel:
+                    scope.cancel()
+                    await anyio.lowlevel.checkpoint()
+                raise TimeoutError
+
+            monkeypatch.setattr(page, "_close", close)
+            await page.cycle(AlbumConfig(trade_duplicates=True), combined=False, early=False, initial=True)
+        assert scope.cancelled_caught
+
+    if cancel:
+        anyio.run(run)
+    else:
+        with pytest.raises(TimeoutError):
+            anyio.run(run)
+    submit.assert_awaited_once()
+    progress = snapshots[-1].album
+    assert progress is not None
+    assert progress.observed_at == after.time
+    assert (progress.opened, progress.pasted, progress.trades, progress.spent) == {
+        "pack": (1, 0, 0, 0),
+        "paste": (0, 1, 0, 0),
+        "trade": (0, 0, 1, 0),
+        "buy": (1, 1, 0, 100),
+    }[operation]
 
 
 def test_task_cycle_marks_album_phase_and_publishes_observed_state(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -101,6 +101,7 @@ class UserRunSnapshot(BaseModel, frozen=True):
     album_window: AlbumWindow | None = None
     album: AlbumProgress | None = None
     album_status: AlbumStatus = "inactive"
+    isolated_album_failure: bool = False
     paint_retry: bool = False
 
 
@@ -154,6 +155,7 @@ class ProgressTracker:
         self._album_window: AlbumWindow | None = None
         self._album: AlbumProgress | None = None
         self._album_status: AlbumStatus = "pending" if album else "inactive"
+        self._isolated_album_failure = False
         self._paint_retry = False
 
     def snapshot(self) -> UserRunSnapshot:
@@ -164,6 +166,7 @@ class ProgressTracker:
             album_window=self._album_window,
             album=self._album,
             album_status=self._album_status,
+            isolated_album_failure=self._isolated_album_failure,
             paint_retry=self._paint_retry,
         )
 
@@ -244,6 +247,11 @@ class ProgressTracker:
         if self._album_status in {"pending", "active"}:
             self._album_status = "finished"
         self._emit()
+
+    def isolated_album_error(self) -> None:
+        # This failure has no account-level user_failed notification, even if painting is already done.
+        self._isolated_album_failure = True
+        self.error(album=True)
 
     def error(self, *, album: bool = False) -> None:
         self._phase = "error"

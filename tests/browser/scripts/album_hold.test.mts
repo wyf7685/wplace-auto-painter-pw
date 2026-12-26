@@ -3,8 +3,14 @@ import test from "node:test";
 import { evaluate } from "./helpers.mts";
 
 class House extends EventTarget {
-  closest(selector: string) {
-    return selector === ".mine .building" ? this : null;
+  matches(selector: string) {
+    return selector === ".mine .building";
+  }
+  getRootNode() {
+    return this;
+  }
+  querySelector() {
+    return null;
   }
 }
 
@@ -13,9 +19,8 @@ function fixture() {
   const observe = evaluate("album_hold", {
     window,
     Element: House,
-    document: { querySelector: () => null },
   });
-  const monitor = observe();
+  const monitor = observe(window as unknown as Element);
   function send(type: string, x = 10, y = 20) {
     window.dispatchEvent(Object.assign(new Event(type), { clientX: x, clientY: y, button: 0 }));
   }

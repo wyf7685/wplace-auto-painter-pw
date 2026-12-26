@@ -256,9 +256,8 @@ class AlbumPage(QWidget):
         if self._settings_parse.config is None:
             self.settings_panel.set_explanation(tr("album.page.explanation.invalid"))
             return
-        selected_identifier = self._accounts.get(self._selected_key) if self._selected_key is not None else None
-        has_account = selected_identifier is not None
-        snapshot = self._snapshots.get(selected_identifier) if selected_identifier is not None else None
+        has_account = self._selected_key in self._accounts
+        snapshot = self._snapshots.get(self._selected_key) if self._selected_key is not None else None
         album = snapshot.album if snapshot is not None else None
         lines = purchase_explanation(
             self._settings_parse.config,
@@ -282,14 +281,12 @@ class AlbumPage(QWidget):
         self.changed.emit()
 
     def _on_participation_edit(self, before: tuple[object, ...]) -> None:
-        if self._participation.raw_state() == before:
-            self._refresh_progress()
-            return
         if self._validation_visible:
             self._show_validation_from_cache()
-        self._update_explanation()
         self._refresh_progress()
-        self.changed.emit()
+        if self._participation.raw_state() != before:
+            self._update_explanation()
+            self.changed.emit()
 
     def _on_account_check(self, key: str, checked: bool) -> None:
         if self._participation_locked():
@@ -332,6 +329,8 @@ class AlbumPage(QWidget):
 
     def set_accounts(self, accounts: dict[str, str]) -> None:
         new_accounts = {str(key): str(identifier) for key, identifier in accounts.items()}
+        for key in self._snapshots.keys() - new_accounts.keys():
+            del self._snapshots[key]
         self._accounts = new_accounts
         self._participation.set_accounts(new_accounts)
         self._ensure_selected_key()
@@ -345,6 +344,8 @@ class AlbumPage(QWidget):
         old_selected = self._selected_key
         old_identifier = old_accounts.get(old_selected) if old_selected is not None else None
         new_accounts = {str(key): str(identifier) for key, identifier in accounts.items()}
+        # A users reload can reuse a draft key for an unrelated account.
+        self._snapshots.clear()
         self._participation.rebind(new_accounts)
         self._accounts = new_accounts
         if old_identifier is not None:
@@ -450,7 +451,11 @@ class AlbumPage(QWidget):
         self.error_banner.setVisible(bool(message))
 
     def set_snapshot(self, snapshot: UserRunSnapshot) -> None:
-        self._snapshots[snapshot.identifier] = snapshot
+        # Runtime identifiers are locked during a run, but editable afterwards.
+        key = next((key for key, name in self._accounts.items() if name == snapshot.identifier), None)
+        if key is None:
+            return
+        self._snapshots[key] = snapshot
         self._refresh_progress()
         self._update_explanation()
 
