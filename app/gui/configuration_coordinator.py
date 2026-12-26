@@ -98,13 +98,13 @@ class ConfigurationCoordinator(QObject):
         if changes.get("run_mode", "paint") != "paint":
             changes["guide_dismissed"] = True
         updated = self._preferences.model_copy(update=changes)
+        if changes.get("feedback_enabled") is False:
+            # A later mode or guide write must not restore revoked consent, even on a failed save.
+            self._preferences = updated
         try:
             self.files.save_preferences(updated)
-        except OSError:
+        except Exception:
             logger.exception("Cannot save album GUI preferences")
-            # Never let a later mode/guide write restore revoked consent or grant a failed opt-in.
-            if changes.get("feedback_enabled") is False:
-                self._preferences = updated
             return False
         self._preferences = updated
         return True
@@ -124,49 +124,40 @@ class ConfigurationCoordinator(QObject):
         except Exception as exc:
             # This worker also loads the album editor. Never strand it or the pending card on a recorder fault.
             logger.error("Album feedback operation {} failed: {}", action, type(exc).__name__)
-            result = self.feedback.cached_stats(failed=True), tr_lazy("album.feedback.failed"), True
+            notice = tr_lazy("album.feedback.failed")
+            if action == "export" and isinstance(exc, OSError | ValueError):
+                notice = tr_lazy("album.feedback.export_failed")
+            elif action == "clear":
+                notice = tr_lazy("album.feedback.clear_failed")
+            if (
+                not self.feedback.enabled
+                and self._preferences.feedback_enabled
+                and not self._persist(feedback_enabled=False)
+            ):
+                notice = tr_lazy("album.feedback.save_failed")
+            result = self.feedback.cached_stats(failed=True), notice, True
         self._feedback_done.emit(*result)
 
     def _feedback_result(self, action: str, path: Path | None) -> tuple[FeedbackStats, LocalizedText | None, bool]:
         assert self.feedback is not None
-        notice = None
-        failed = False
-        try:
-            if action == "export":
-                assert path is not None
-                stats = self.feedback.export(path)
-                notice = tr_lazy("album.feedback.exported")
-            elif action == "clear":
-                stats = self.feedback.clear()
-                notice = tr_lazy("album.feedback.cleared")
-            elif action == "restore":
-                stats = self.feedback.set_enabled(self._preferences.feedback_enabled)
-            elif action == "disable":
-                # Revocation takes effect even when the preferences file is not writable.
-                stats = self.feedback.set_enabled(False)
-                if not self._persist(feedback_enabled=False):
-                    failed = True
-                    notice = tr_lazy("album.feedback.save_failed")
-            else:
-                assert action == "enable"
-                if self._persist(feedback_enabled=True):
-                    stats = self.feedback.set_enabled(True)
-                else:
-                    stats = self.feedback.set_enabled(False)
-                    failed = True
-                    notice = tr_lazy("album.feedback.save_failed")
-        except OSError, ValueError:
-            failed = True
-            stats = self.feedback.stats()
-            if action == "export":
-                notice = tr_lazy("album.feedback.export_failed")
-            elif action == "clear":
-                notice = tr_lazy("album.feedback.clear_failed")
-            else:
-                notice = tr_lazy("album.feedback.failed")
-            if not stats.enabled and self._preferences.feedback_enabled and not self._persist(feedback_enabled=False):
-                notice = tr_lazy("album.feedback.save_failed")
-        return stats, notice, failed
+        if action == "export":
+            assert path is not None
+            return self.feedback.export(path), tr_lazy("album.feedback.exported"), False
+        if action == "clear":
+            return self.feedback.clear(), tr_lazy("album.feedback.cleared"), False
+        if action == "restore":
+            return self.feedback.set_enabled(self._preferences.feedback_enabled), None, False
+        if action == "disable":
+            # Revocation takes effect even when the preferences file is not writable.
+            stats = self.feedback.set_enabled(False)
+            saved = self._persist(feedback_enabled=False)
+        else:
+            assert action == "enable"
+            stats = self.feedback.set_enabled(True, persist=lambda: self._persist(feedback_enabled=True))
+            saved = stats.enabled
+        if not saved:
+            return stats, tr_lazy("album.feedback.save_failed"), True
+        return stats, None, False
 
     @Slot(object, object, bool)
     def _complete_feedback(self, stats: FeedbackStats, notice: LocalizedText | None, failed: bool) -> None:

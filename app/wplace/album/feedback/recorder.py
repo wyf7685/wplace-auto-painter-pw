@@ -50,41 +50,52 @@ class Feedback:
             self._failed = True
         return self.cached_stats(failed=self._failed)
 
-    def _configure(self, enabled: bool, clear: bool) -> FeedbackStats:
+    def _prepare(self, enabled: bool, clear: bool) -> tuple[FeedbackStats, bytes | None]:
         self._store.close()
         if clear:
             self._store.clear()
             self._counts = {}
             self._dropped = 0
         secret = self._store.initialize()[1] if enabled else None
+        self._counts = self._store.stats()
         self._failed = False
-        stats = self._snapshot()
+        return self.cached_stats(failed=False), secret
+
+    def _configure(
+        self, enabled: bool, *, clear: bool = False, persist: Callable[[], bool] | None = None
+    ) -> FeedbackStats:
+        with self._lock:
+            self._secret = None
+            self.generation += 1
+            future = self._writer.submit(self._prepare, enabled, clear)
+        stats, secret = future.result()
+        if enabled and persist is not None:
+            # Persist on the caller's serial preferences worker, never under the recorder lock.
+            saved = False
+            try:
+                saved = persist()
+            finally:
+                if not saved:
+                    self._writer.submit(self._store.discard_preparation).result()
+            if not saved:
+                return stats
         with self._lock:
             self._secret = secret
         return stats.model_copy(update={"enabled": enabled})
 
-    def set_enabled(self, enabled: bool) -> FeedbackStats:
+    def set_enabled(self, enabled: bool, *, persist: Callable[[], bool] | None = None) -> FeedbackStats:
         if not enabled and not self.enabled and not self._failed:
             # Startup already runs on the configuration worker. No writer thread until consent.
             return self._snapshot()
-        with self._lock:
-            self._secret = None
-            self.generation += 1
-            future = self._writer.submit(self._configure, enabled, False)
         try:
-            return future.result()
+            return self._configure(enabled, persist=persist)
         except OSError, ValueError:
             if enabled:
                 raise
             return self.cached_stats(failed=True)
 
     def clear(self) -> FeedbackStats:
-        with self._lock:
-            enabled = self.enabled
-            self._secret = None
-            self.generation += 1
-            future = self._writer.submit(self._configure, enabled, True)
-        return future.result()
+        return self._configure(self.enabled, clear=True)
 
     def stats(self) -> FeedbackStats:
         return self._writer.submit(self._snapshot).result()

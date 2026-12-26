@@ -128,6 +128,68 @@ def test_failed_consent_write_never_enables_or_restores_recording(
             assert feedback.enabled
 
 
+@pytest.mark.parametrize("fault", [OSError, ValueError, RuntimeError])
+def test_failed_preparation_never_persists_consent(
+    coordinator: ConfigurationCoordinator, monkeypatch: pytest.MonkeyPatch, fault: type[Exception]
+) -> None:
+    assert coordinator.page is not None
+    assert coordinator.feedback is not None
+    card = coordinator.page.feedback_card
+    monkeypatch.setattr(ConfirmDialog, "ask", lambda *_args: True)
+    with monkeypatch.context() as patch:
+        patch.setattr(FeedbackStore, "initialize", Mock(side_effect=fault("storage unavailable")))
+        patch.setattr(FeedbackStore, "stats", Mock(side_effect=RuntimeError("stats unavailable")))
+        save = Mock(side_effect=OSError("read-only preferences"))
+        patch.setattr(coordinator.files, "save_preferences", save)
+        card.toggle.setChecked(True)
+        wait_until(lambda: not coordinator.is_busy)
+        save.assert_not_called()
+    assert not coordinator.feedback.enabled
+    assert not card.toggle.isChecked()
+    assert card.toggle.isEnabled()
+    assert not coordinator.files.load_preferences().feedback_enabled
+    coordinator.window.mode_changed.emit("combined")
+    wait_until(lambda: coordinator.files.load_mode() == "combined")
+    assert not coordinator.files.load_preferences().feedback_enabled
+
+
+def test_failed_reenable_preserves_previous_records_without_activating(
+    coordinator: ConfigurationCoordinator, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    assert coordinator.page is not None
+    feedback = coordinator.feedback
+    assert feedback is not None
+    card = coordinator.page.feedback_card
+    monkeypatch.setattr(ConfirmDialog, "ask", lambda *_args: True)
+    card.toggle.setChecked(True)
+    wait_until(lambda: not coordinator.is_busy)
+    event = Event(event="cycle_finished", run_id=UUID(int=1), cycle_id=UUID(int=2), seq=1, elapsed_ms=1)
+    feedback.record(event, feedback.generation)
+    card.toggle.setChecked(False)
+    wait_until(lambda: not coordinator.is_busy)
+    identity = coordinator.files.path.parent / "feedback" / "identity.json"
+    previous = identity.read_bytes()
+    observed: list[bool] = []
+
+    def reject(_preferences: AlbumPreferences) -> None:
+        observed.append(feedback.enabled)
+        feedback.record(event, feedback.generation)
+        raise OSError("read-only preferences")
+
+    monkeypatch.setattr(coordinator.files, "save_preferences", reject)
+    card.toggle.setChecked(True)
+    wait_until(lambda: not coordinator.is_busy)
+    assert observed == [False]
+    assert not feedback.enabled
+    assert not card.toggle.isChecked()
+    assert not coordinator.files.load_preferences().feedback_enabled
+    assert identity.read_bytes() == previous
+    archive = tmp_path / "history.zip"
+    feedback.export(archive)
+    with ZipFile(archive) as package:
+        assert Event.model_validate_json(package.read("events.jsonl")) == event
+
+
 @pytest.fixture
 def opted_in(tmp_path: Path) -> None:
     AlbumFiles(tmp_path).save_preferences(AlbumPreferences(feedback_enabled=True))
@@ -200,6 +262,39 @@ def broken_identity(tmp_path: Path) -> None:
     root = files.path.parent / "feedback"
     root.mkdir()
     (root / "identity.json").write_bytes(b"[" * 5000 + b"]" * 5000)
+
+
+@pytest.fixture
+def failed_restore(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Mock:
+    AlbumFiles(tmp_path).save_preferences(AlbumPreferences(feedback_enabled=True))
+    monkeypatch.setattr(FeedbackStore, "initialize", Mock(side_effect=RuntimeError("initialization failed")))
+    monkeypatch.setattr(FeedbackStore, "stats", Mock(side_effect=RuntimeError("stats failed")))
+    save = Mock(side_effect=OSError("read-only preferences"))
+    original = AlbumFiles.save_preferences
+
+    def persist(files: AlbumFiles, preferences: AlbumPreferences) -> None:
+        save()
+        original(files, preferences)
+
+    monkeypatch.setattr(AlbumFiles, "save_preferences", persist)
+    return save
+
+
+def test_restore_and_rollback_failure_still_revokes_in_memory(
+    failed_restore: Mock, coordinator: ConfigurationCoordinator
+) -> None:
+    assert coordinator.feedback is not None
+    assert not coordinator.feedback.enabled
+    assert coordinator.page is not None
+    card = coordinator.page.feedback_card
+    assert not card.toggle.isChecked()
+    assert card.toggle.isEnabled()
+    assert card.warning.text().splitlines() == [tr("album.feedback.save_failed"), tr("album.feedback.failed")]
+    assert coordinator.files.load_preferences().feedback_enabled
+    failed_restore.side_effect = None
+    coordinator.window.mode_changed.emit("combined")
+    wait_until(lambda: coordinator.files.load_mode() == "combined")
+    assert not coordinator.files.load_preferences().feedback_enabled
 
 
 @pytest.mark.usefixtures("broken_identity")

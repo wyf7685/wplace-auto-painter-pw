@@ -95,6 +95,7 @@ class FeedbackStore:
         self._writer: FileIO | None = None
         self._segments: dict[Path, _Counts] = {}
         self._counts: _Counts | None = None
+        self._created_identity: UUID | None = None
 
     def _paths(self) -> list[Path]:
         _check_path(self._records)
@@ -125,6 +126,7 @@ class FeedbackStore:
         if not paths and not self._identity.exists():
             identity = uuid4(), secrets.token_bytes(32)
             write_document(self._identity, {"installation_id": str(identity[0]), "secret": identity[1].hex()})
+            self._created_identity = identity[0]
         else:
             identity = self._read_identity()
         self._segments = {path: _scan(path) for path in paths}
@@ -135,6 +137,18 @@ class FeedbackStore:
                 with path.open("r+b") as stream:
                     stream.truncate(counts.size)
         return identity
+
+    def discard_preparation(self) -> None:
+        """Remove only the empty identity created for this failed opt-in."""
+        created = self._created_identity
+        self.close()
+        if created is None or self._paths() or self._read_identity()[0] != created:
+            return
+        self._identity.unlink()
+        if not any(self._records.iterdir()):
+            self._records.rmdir()
+        if not any(self._root.iterdir()):
+            self._root.rmdir()
 
     def _prune(self, incoming: int = 0) -> None:
         assert self._counts is not None
@@ -187,6 +201,7 @@ class FeedbackStore:
             writer.close()
 
     def close(self) -> None:
+        self._created_identity = None
         self._counts = None
         self._segments.clear()
         self._close_writer()
