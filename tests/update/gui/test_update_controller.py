@@ -2,6 +2,7 @@ import threading
 import weakref
 from collections.abc import Iterator
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import loguru
@@ -11,6 +12,7 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 import app.gui.config.editor.widget as editor_module
+import app.gui.shell.main_window as main_window
 import app.gui.update.controller as update_module
 import app.update.service as service_module
 from app.config import GlobalConfig
@@ -133,6 +135,50 @@ def test_refresh_preserves_verified_target_on_failure_or_mutation(
     assert events == [available.snapshot]
     _refresh(available)._finish(_candidate(info, "0.5.2"))
     assert available.snapshot.release_notes == "Notes 0.5.2"
+
+
+@pytest.mark.parametrize("failure", [UpdateErrorCode.HTTP_STATUS, UpdateErrorCode.INVALID_MANIFEST])
+@pytest.mark.parametrize("publication", ["published", "prerelease", "missing", "unavailable", "invalid"])
+def test_failed_bridge_refresh_rechecks_previous_tag(
+    available: GuiUpdateController,
+    prepared: PreparedUpdate,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: UpdateErrorCode,
+    publication: str,
+) -> None:
+    urls: list[str] = []
+    events: list[object] = []
+    monkeypatch.setattr(Metadata, "start", lambda _job, url: urls.append(url))
+    available.state_changed.connect(events.append)
+    available.error_occurred.connect(events.append)
+    request = _refresh(available)
+    request._fail(failure.error(status=404) if failure is UpdateErrorCode.HTTP_STATUS else failure.error())
+    probe = available._refresh
+    assert probe is not None
+    assert urls[-1].endswith("/releases/tags/v0.4.0")
+    assert available._info is prepared.info
+    assert not events
+    if publication in {"published", "prerelease"}:
+        prerelease = b"true" if publication == "prerelease" else b"false"
+        with pytest.raises(StopIteration) as completed:
+            probe._workflow.send(
+                b'{"tag_name":"v0.4.0","html_url":"https://example.com/release","draft":false,"assets":[],"prerelease":'
+                + prerelease
+                + b"}"
+            )
+        probe._finish(completed.value.value)
+    elif publication == "invalid":
+        probe._fail(UpdateErrorCode.INVALID_MANIFEST.error())
+    else:
+        probe._fail(UpdateErrorCode.HTTP_STATUS.error(status=404 if publication == "missing" else 503))
+    assert available._refresh is None
+    if publication in {"missing", "prerelease"}:
+        assert available.state == "idle"
+        assert available._info is None
+        assert events == [available.snapshot]
+    else:
+        assert available._info is prepared.info
+        assert not events
 
 
 @pytest.mark.parametrize("no_update", [True, False])
@@ -569,6 +615,7 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
         assert notes_cancelled.is_set()
 
     monkeypatch.setattr(UpdateService, "launch_helper", launch)
+    monkeypatch.setattr(main_window, "END", datetime.max.replace(tzinfo=UTC))
     updater = GuiUpdateController()
     exits: list[tuple[str, threading.Thread]] = []
     errors: list[object] = []
@@ -585,8 +632,11 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
     updater.error_occurred.connect(errors.append)
     window = controller.window
     editor = window.config_editor
+    album = window.album_editor
     try:
         editor.finish_pending_operations()
+        assert album is not None
+        assert album.isEnabled()
         window.switchTo(window.about_page)
         page = window._about_content
         assert page is not None
@@ -605,9 +655,14 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
                 monkeypatch.setattr(updater._notes, "cancel", notes_cancelled.set)
             controller.updates.handle_update_action()
             assert not editor.isEnabled()
+            assert not album.isEnabled()
             assert not page.update_card.button.isEnabled()
             if attempt == 0:
                 assert entered.wait(timeout=5)
+                window.goto_album_page()
+                app.processEvents()
+                assert not album.isEnabled()
+                window.switchTo(window.about_page)
                 controller.actions.exit("tray")
                 updater.install()
                 updater.download()
@@ -619,6 +674,7 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
                 assert [str(error) for error in errors] == [tr("update.error.migration_pending")]
                 assert not exits
                 assert editor.isEnabled()
+                assert album.isEnabled()
                 assert page.update_card.button.isEnabled()
         _finish_worker(updater)
         assert len(attempts) == 2

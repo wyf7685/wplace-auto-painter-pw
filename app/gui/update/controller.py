@@ -40,6 +40,14 @@ def _error_code(exc: Exception) -> str:
     return UpdateErrorCode.UNEXPECTED.value
 
 
+def _is_not_found(result: object) -> bool:
+    return (
+        isinstance(result, UpdateError)
+        and result.code is UpdateErrorCode.HTTP_STATUS
+        and result.context["status"] == 404
+    )
+
+
 def _error_key(error: UpdateError) -> LiteralString:
     return f"update.error.{error.code.value}"
 
@@ -203,12 +211,17 @@ class GuiUpdateController(QObject):
             return
         self._refresh = None
         previous = self._info
-        if isinstance(result, Exception):
-            logger.warning("Background update refresh failed; code={}", _error_code(result))
-            return
         if previous is None:
             return
         before = previous.manifest
+        if isinstance(result, Exception):
+            logger.warning("Background update refresh failed; code={}", _error_code(result))
+            # A withdrawn bridge can fail resolution before check_release returns a target.
+            if _is_not_found(result) or (
+                isinstance(result, UpdateError) and result.code is UpdateErrorCode.INVALID_MANIFEST
+            ):
+                self._probe_publication(before.tag)
+            return
         # A stale latest response can also point at or below the installed version.
         if result is None or Version(result.manifest.version) < Version(before.version):
             self._probe_publication(before.tag)
@@ -238,11 +251,7 @@ class GuiUpdateController(QObject):
             return
         self._refresh = None
         bridge, self._pending_bridge = self._pending_bridge, None
-        if result is False or (
-            isinstance(result, UpdateError)
-            and result.code is UpdateErrorCode.HTTP_STATUS
-            and result.context["status"] == 404
-        ):
+        if result is False or _is_not_found(result):
             if bridge is not None:
                 self._finish_check(bridge, False)
             else:

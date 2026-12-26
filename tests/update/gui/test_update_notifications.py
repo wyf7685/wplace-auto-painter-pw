@@ -362,8 +362,9 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
         app.processEvents()
 
 
+@pytest.mark.parametrize("bridge_withdrawn", [False, True])
 def test_refresh_waits_for_notes_and_replaces_only_the_latest_notification(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bridge_withdrawn: bool
 ) -> None:
     app = QApplication.instance() or QApplication([])
     _patch_controller_env(monkeypatch, tmp_path, version="0.3.6", check_update=False)
@@ -442,7 +443,20 @@ def test_refresh_waits_for_notes_and_replaces_only_the_latest_notification(
         assert notifications.banner is not None
         assert "0.4.3" in notifications.banner.titleLabel.text()
         updater.check(notify_errors=False)
-        requests[-1]._finish(None)
+        if bridge_withdrawn:
+            requests[-1]._finish(replace(candidate("0.4.3"), latest_version="0.5.0"))
+            banner = notifications.banner
+            cached = state.cached_release_notes
+            updater.check(notify_errors=False)
+            requests[-1]._fail(UpdateErrorCode.HTTP_STATUS.error(status=404))
+            requests[-1]._fail(UpdateErrorCode.HTTP_STATUS.error(status=503))
+            assert notifications.banner is banner
+            assert controller.window.has_update_badge
+            assert state.cached_release_notes is cached
+            updater.check(notify_errors=False)
+            requests[-1]._fail(UpdateErrorCode.INVALID_MANIFEST.error())
+        else:
+            requests[-1]._finish(None)
         assert notifications.banner is not None
         assert controller.window.has_update_badge
         assert state.cached_release_notes is not None

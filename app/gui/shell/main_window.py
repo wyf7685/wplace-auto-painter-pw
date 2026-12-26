@@ -410,6 +410,8 @@ class MainWindow(FluentWindow):
         # Prevent new drafts after the user has approved saving or discarding changes.
         if state == "applying" or self._update_state.state == "applying":
             self.config_page.setEnabled(state != "applying")
+            if self.album_page is not None:
+                self.album_page.setEnabled(state != "applying")
         self._update_state = snapshot
         self._update_progress = None
         if self._about_content is not None:
