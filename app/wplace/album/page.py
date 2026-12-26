@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING
 lazy import asyncio
 
 import anyio
+lazy from playwright.async_api import Error as PlaywrightError
 lazy from playwright.async_api import Response
 
 from app.exception import TokenExpired
@@ -122,6 +123,22 @@ class AlbumPage:
         state = await _read(await pending.value)
         if state.me is None:
             raise RuntimeError("Album membership lost")
+        return state
+
+    async def _join(self) -> AlbumResponse:
+        await self.dialog.locator('button[data-action="settle"]').click()
+        logger.info("Joining <g>Christmas Album</> with automatic village placement")
+        try:
+            state = await self._click(self.page.locator("#christmas-album #choose #any"), "join")
+        except PlaywrightError, RuntimeError, ValueError:
+            # The server may have built the village even if the response was lost.
+            logger.warning("Checking album membership after an unconfirmed join")
+            state = await self.open()
+            if state.me is None:
+                raise
+        else:
+            await self.house.wait_for()
+        logger.success("Joined <g>Christmas Album</>")
         return state
 
     async def _buy(self, player: Player, order: Purchase) -> AlbumResponse:
@@ -260,6 +277,8 @@ class AlbumPage:
 
     async def cycle(self, config: AlbumConfig, *, combined: bool, early: bool) -> AlbumResponse:
         state = await self.open()
+        if state.me is None and config.auto_join:
+            state = await self._join()
         if (player := state.me) is None:
             if self.progress is not None:
                 self.progress.not_joined()

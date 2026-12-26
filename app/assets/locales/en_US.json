@@ -50,6 +50,7 @@
   "album.page.automation.min_energy": "Minimum production energy",
   "album.page.automation.min_energy.hint": "Production waits until energy reaches this value.",
   "album.page.automation.min_energy.overridden": "The selected purchase policy sets the energy goal; this value is kept for policies that use it.",
+  "album.page.automation.auto_join": "Auto-pick a spot and join",
   "album.page.automation.open_packs": "Open packs",
   "album.page.automation.place_stickers": "Place stickers",
   "album.page.automation.title": "Automation",

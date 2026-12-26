@@ -44,6 +44,7 @@ class AlbumConfig(BaseModel):
 
     users: list[str] | None = Field(default=None, min_length=1)
     min_energy: int = Field(default=50, ge=1)
+    auto_join: bool = False
     open_packs: bool = True
     place_stickers: bool = True
     trade_duplicates: bool = False

@@ -50,6 +50,7 @@
   "album.page.automation.min_energy": "最低生产能量",
   "album.page.automation.min_energy.hint": "能量达到该值后才开始生产。",
   "album.page.automation.min_energy.overridden": "当前购买策略会决定能量目标；此值保留给不使用策略目标的模式。",
+  "album.page.automation.auto_join": "自动选址并加入活动",
   "album.page.automation.open_packs": "自动开启卡包",
   "album.page.automation.place_stickers": "自动贴卡",
   "album.page.automation.title": "自动化",

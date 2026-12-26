@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from math import inf, isfinite
 from types import SimpleNamespace
 from typing import Any, Literal, cast
+from unittest.mock import AsyncMock, Mock
 
 import anyio
 import pytest
@@ -371,6 +372,36 @@ def test_album_page_reports_non_member(monkeypatch: pytest.MonkeyPatch) -> None:
     assert snapshots[-1].phase == "album"
     assert snapshots[-1].album_status == "not_joined"
     assert snapshots[-1].album is None
+
+
+@pytest.mark.parametrize("outcome", ["member", "joined", "recovered", "unconfirmed"])
+def test_auto_join_submits_at_most_once(monkeypatch: pytest.MonkeyPatch, outcome: str) -> None:
+    member = album_state(int(START.timestamp() * 1000), gold=25)
+    empty = member.model_copy(update={"me": None})
+    browser = Mock()
+    browser.locator.return_value.locator.return_value.click = AsyncMock()
+    browser.locator.return_value.wait_for = AsyncMock()
+    page = AlbumPage(browser)
+    initial = member if outcome == "member" else empty
+    refreshed = empty if outcome == "unconfirmed" else member
+    monkeypatch.setattr(page, "open", AsyncMock(side_effect=[initial, refreshed]))
+    submit = AsyncMock(return_value=member)
+    if outcome in ("recovered", "unconfirmed"):
+        submit.side_effect = RuntimeError("Lost join response")
+    monkeypatch.setattr(page, "_click", submit)
+
+    async def run() -> AlbumResponse:
+        return await page.cycle(AlbumConfig(auto_join=True), combined=False, early=False)
+
+    if outcome == "unconfirmed":
+        with pytest.raises(RuntimeError, match="Lost join response"):
+            anyio.run(run)
+    else:
+        assert anyio.run(run) is member
+    if outcome == "member":
+        submit.assert_not_awaited()
+    else:
+        submit.assert_awaited_once_with(browser.locator.return_value, "join")
 
 
 class _FakeLocator:

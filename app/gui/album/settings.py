@@ -81,6 +81,7 @@ class AlbumSettingsDraft:
     def __init__(self) -> None:
         self.min_energy = "50"
         self._last_valid_min_energy = 50
+        self.auto_join = False
         self.open_packs = True
         self.place_stickers = True
         self.trade_duplicates = False
@@ -93,6 +94,7 @@ class AlbumSettingsDraft:
     def load_config(self, config: AlbumConfig) -> None:
         self._last_valid_min_energy = config.min_energy
         self.min_energy = str(config.min_energy)
+        self.auto_join = config.auto_join
         self.open_packs = config.open_packs
         self.place_stickers = config.place_stickers
         self.trade_duplicates = config.trade_duplicates
@@ -152,6 +154,7 @@ class AlbumSettingsDraft:
         return (
             self.mode,
             self.min_energy,
+            self.auto_join,
             self.open_packs,
             self.place_stickers,
             self.trade_duplicates,
@@ -222,6 +225,7 @@ class AlbumSettingsDraft:
         try:
             config = AlbumConfig(
                 min_energy=min_energy,
+                auto_join=self.auto_join,
                 open_packs=self.open_packs,
                 place_stickers=self.place_stickers,
                 trade_duplicates=self.trade_duplicates,
@@ -465,6 +469,7 @@ class SettingsPanel(QWidget):
 
     def _build_automation_card(self) -> SimpleCardWidget:
         card, layout = self._card(self, "album.page.automation.title")
+        _, _, self.auto_join_switch = self._switch_row(card, layout, "album.page.automation.auto_join")
         _, _, self.open_packs_switch = self._switch_row(card, layout, "album.page.automation.open_packs")
         _, _, self.place_stickers_switch = self._switch_row(card, layout, "album.page.automation.place_stickers")
         _, _, self.trade_duplicates_switch = self._switch_row(card, layout, "album.page.automation.trade_duplicates")
@@ -496,6 +501,7 @@ class SettingsPanel(QWidget):
         set_label_color(self.automation_feedback, colors.ERROR_ACCENT)
         layout.addWidget(self.automation_feedback)
 
+        self.auto_join_switch.checkedChanged.connect(lambda value: self._set_bool("auto_join", value))
         self.open_packs_switch.checkedChanged.connect(lambda value: self._set_bool("open_packs", value))
         self.place_stickers_switch.checkedChanged.connect(lambda value: self._set_bool("place_stickers", value))
         self.trade_duplicates_switch.checkedChanged.connect(lambda value: self._set_bool("trade_duplicates", value))
@@ -587,6 +593,7 @@ class SettingsPanel(QWidget):
             "purchase.target_mice": self.target_mice_edit,
             "purchase.retain_gold": self.retain_gold_edit,
             "purchase.buy_packs_after_target": self.buy_packs_switch,
+            "auto_join": self.auto_join_switch,
             "open_packs": self.open_packs_switch,
             "place_stickers": self.place_stickers_switch,
             "trade_duplicates": self.trade_duplicates_switch,
@@ -601,6 +608,7 @@ class SettingsPanel(QWidget):
         self._loading = True
         try:
             self._set_text(self.min_energy_edit, self.draft.min_energy)
+            self._set_switch(self.auto_join_switch, self.draft.auto_join)
             self._set_switch(self.open_packs_switch, self.draft.open_packs)
             self._set_switch(self.place_stickers_switch, self.draft.place_stickers)
             self._set_switch(self.trade_duplicates_switch, self.draft.trade_duplicates)
@@ -674,6 +682,7 @@ class SettingsPanel(QWidget):
         self.min_energy_hint.setText(tr(hint_key))
 
         for control in (
+            self.auto_join_switch,
             self.open_packs_switch,
             self.place_stickers_switch,
             self.trade_duplicates_switch,

@@ -122,7 +122,7 @@ def test_load_config_round_trips_all_purchase_modes_and_tracks_dirty(page: Album
     page.set_accounts({"user-1": "alice", "user-2": "bob"})
     configs = [
         AlbumConfig(),
-        AlbumConfig(min_energy=70, open_packs=False, place_stickers=False, trade_duplicates=True),
+        AlbumConfig(min_energy=70, auto_join=True, open_packs=False, place_stickers=False, trade_duplicates=True),
         AlbumConfig(users=["bob"], auto_purchase=Balanced(type="balanced", target_hours=3.0)),
         AlbumConfig(
             users=["alice"],
@@ -319,11 +319,13 @@ def test_purchase_modes_keep_branch_drafts_and_dynamic_fields(page: AlbumPage) -
     page.load_config(AlbumConfig(users=["alice"]))
     panel = page.settings_panel
     panel.min_energy_edit.setText("65")
+    panel.auto_join_switch.setChecked(True)
     panel.open_packs_switch.setChecked(False)
     panel.place_stickers_switch.setChecked(False)
     panel.trade_duplicates_switch.setChecked(True)
     config = page.config()
     assert config.min_energy == 65
+    assert config.auto_join is True
     assert config.open_packs is False
     assert config.place_stickers is False
     assert config.trade_duplicates is True
