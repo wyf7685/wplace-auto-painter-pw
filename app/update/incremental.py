@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 lazy import zlib
 
+from app.const import APP_NAME
+
 from .cancellation import checkpoint
 from .container import FileEntry, PlatformIndex, Segment, UpdateDataIndex
 from .errors import IncrementalErrorCode
@@ -41,10 +43,17 @@ def validate_managed_entries(platform: PlatformIndex, package_manifest: PackageM
 
 def select_plan(index: UpdateDataIndex, platform_key: str, version: str, commit: str) -> IncrementalPlan:
     platform = index.platforms.get(platform_key)
-    if platform is not None:
-        for base in platform.baselines:
-            if base.version == version and base.commit == commit:
-                return IncrementalPlan(platform, platform.segments[: base.segment_count])
+    if platform is None:
+        raise IncrementalErrorCode.BASELINE_UNAVAILABLE.error()
+    for base in platform.baselines:
+        if base.version != version or base.commit != commit:
+            continue
+        if platform_key.startswith("linux-"):
+            # Staging creates a new file even when reusing the installed executable's bytes.
+            mode = next((entry.mode for entry in platform.files if entry.path == APP_NAME), None)
+            if mode is None or not mode & stat.S_IXUSR:
+                raise IncrementalErrorCode.PACKAGE_MISMATCH.error()
+        return IncrementalPlan(platform, platform.segments[: base.segment_count])
     raise IncrementalErrorCode.BASELINE_UNAVAILABLE.error()
 
 

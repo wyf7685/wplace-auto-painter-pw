@@ -32,6 +32,7 @@ from app.update.model import (
 )
 from app.update.service import UpdateService
 from app.version import BuildInfo
+from tests.release.helpers import write_test_archive
 
 PLATFORM = current_platform_key()
 EXECUTABLE = expected_executable_name()
@@ -160,7 +161,7 @@ def _build_index(
             "path": path,
             "size": len(data),
             "sha256": _sha256(data),
-            "mode": (modes or {}).get(path),
+            "mode": (modes or {}).get(path, 0o755 if path == APP_NAME else None),
         }
         if entry_overrides and path in entry_overrides:
             values.update(entry_overrides[path])
@@ -491,6 +492,7 @@ def test_prepare_incremental_preserves_target_modes(tmp_path: Path, monkeypatch:
 
     assert not chunks.iterated
     if os.name != "nt":
+        assert stat.S_IMODE((prepared.payload_dir / EXECUTABLE).stat().st_mode) == 0o755
         assert stat.S_IMODE((prepared.payload_dir / "_internal/keep.txt").stat().st_mode) == 0o755
         assert stat.S_IMODE((prepared.payload_dir / "_internal/app.py").stat().st_mode) == 0o640
         for name in ("empty.txt", "local-empty.txt"):
@@ -498,6 +500,61 @@ def test_prepare_incremental_preserves_target_modes(tmp_path: Path, monkeypatch:
             assert stat.S_IMODE(path.stat().st_mode) == 0
             path.chmod(0o400)
     assert _tree_files(prepared.payload_dir) == target_files
+
+
+@pytest.mark.parametrize("mode", [None, 0, 0o644, 0o655, 0o700, 0o755])
+@pytest.mark.parametrize("reuse", [False, True])
+def test_linux_incremental_requires_owner_execute_permission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: int | None, *, reuse: bool
+) -> None:
+    platform = "linux-x86_64"
+    monkeypatch.setattr(service, "current_platform_key", lambda: platform)
+    monkeypatch.setattr(service, "expected_executable_name", lambda: APP_NAME)
+    package = _package_manifest().model_copy(
+        update={"executable": APP_NAME, "managed_entries": [APP_NAME, "_internal", "package-manifest.json"]}
+    )
+    files = {
+        APP_NAME: b"target",
+        "_internal/runtime": b"runtime",
+        "package-manifest.json": package.model_dump_json().encode(),
+    }
+    local = {APP_NAME: files[APP_NAME]} if reuse else {}
+    index, payload = _build_index(
+        files,
+        [[name for name in files if name not in local]],
+        platform=platform,
+        entry_overrides={APP_NAME: {"mode": mode}},
+    )
+    scenario = _configure(
+        tmp_path,
+        monkeypatch,
+        target_files=files,
+        local_files=local,
+        local_modes={APP_NAME: 0o755},
+        index=index,
+        payload=payload,
+    )
+    archive = tmp_path / "pkg.tar.gz"
+    write_test_archive(archive, files, modes={APP_NAME: 0o755})
+    data = archive.read_bytes()
+    asset = ReleaseAssetSpec(name=archive.name, size=len(data), sha256=_sha256(data))
+    scenario.info.manifest.assets[platform] = asset
+    info = replace(scenario.info, asset=asset, asset_url=f"https://github.com/{archive.name}")
+    full = LazyChunks(data)
+    ranges = FakeRange(scenario)
+    prepared = UpdateService().prepare(info, full, lambda *_: None, fetch_range=ranges)
+
+    if mode in (0o700, 0o755):
+        assert full.calls == 0
+        assert prepared.archive_path is None
+    else:
+        assert full.calls == 1
+        assert prepared.archive_path is not None
+        assert len(ranges.calls) == 1
+    assert _tree_files(prepared.payload_dir) == files
+    assert _update_roots(scenario) == [prepared.payload_dir.parent.parent]
+    if os.name != "nt":
+        assert (prepared.payload_dir / APP_NAME).stat().st_mode & stat.S_IXUSR
 
 
 @pytest.mark.parametrize(

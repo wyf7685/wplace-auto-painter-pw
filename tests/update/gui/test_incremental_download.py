@@ -5,7 +5,6 @@ import re
 import sys
 import threading
 import time
-import zipfile
 from collections.abc import Callable, Generator, Iterable, Iterator
 from dataclasses import dataclass, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -23,7 +22,6 @@ import app.gui.update.controller as controller_module
 import app.gui.update.network as network_module
 import app.update.service as service
 from app.config import GlobalConfig
-from app.const import APP_NAME
 from app.gui.release_notes.dialog import ReleaseNotesDialog
 from app.gui.shell import AboutPage
 from app.gui.update.controller import GuiUpdateController
@@ -47,6 +45,7 @@ from app.update.service import UpdateService
 from app.version import BuildInfo
 from scripts.release.inventory import inventory_archive
 from scripts.release.update_data import UpdateDataBaseline, generate_update_data
+from tests.release.helpers import write_test_archive
 
 _DATA = bytes(range(100))
 _ASSET = bytes((index * 13 + 7) % 256 for index in range(300))
@@ -240,16 +239,16 @@ def test_release_to_qt_staging(
     random_bytes = random.Random(17).randbytes
     unchanged = random_bytes(3 * 1024 * 1024)
     new_exe = random_bytes(1024 * 1024 + 513)
-    source = tmp_path / "old.zip"
-    target = tmp_path / "app.zip"
+    suffix = ".tar.gz" if platform.startswith("linux-") else ".zip"
+    source = tmp_path / f"old{suffix}"
+    target = tmp_path / f"app{suffix}"
     for path in (source, target):
-        with zipfile.ZipFile(path, "w") as bundle:
-            bundle.writestr(f"{APP_NAME}/_internal/runtime", unchanged)
-            bundle.writestr(f"{APP_NAME}/{executable}", new_exe if path == target else b"old")
-            if path == target:
-                bundle.writestr(f"{APP_NAME}/package-manifest.json", package.model_dump_json())
-            else:
-                bundle.writestr(f"{APP_NAME}/_internal/obsolete", b"removed")
+        files = {"_internal/runtime": unchanged, executable: new_exe if path == target else b"old"}
+        if path == target:
+            files["package-manifest.json"] = package.model_dump_json().encode()
+        else:
+            files["_internal/obsolete"] = b"removed"
+        write_test_archive(path, files, modes={executable: 0o755})
     install = tmp_path / "installed"
     baseline = UpdateDataIndex(
         format=1,
