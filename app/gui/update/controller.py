@@ -97,12 +97,15 @@ class GuiUpdateController(QObject):
         self._closing = threading.Event()
         self._thread: threading.Thread | None = None
         self._manager = create_manager(self)
+        # Metadata is a QObject descendant. Its callbacks must not keep this parent alive.
         self._check: Metadata | None = None
+        self._notify_check_errors = False
         self._local: BuildInfo | None = None
         self._refresh: Metadata | None = None
         self._reading_update = False
         self._refresh_due = False
         self._notes: Metadata | None = None
+        self._notes_version = ""
         self._download: Download | None = None
         self._ranges: RangeDownload | None = None
         self._downloaded = 0
@@ -141,10 +144,11 @@ class GuiUpdateController(QObject):
         self._closing.set()
         self.cancel_refresh()
         self._stop_sampling()
-        for transfer in (self._check, self._notes, self._download, self._ranges):
+        transfers = self._check, self._notes, self._download, self._ranges
+        self._check = self._notes = self._download = self._ranges = None
+        for transfer in transfers:
             if transfer is not None:
                 transfer.cancel()
-        self._check = self._notes = self._download = self._ranges = None
         if self._thread is not None:
             self._thread.join()
         self._discard_staged()
@@ -259,8 +263,8 @@ class GuiUpdateController(QObject):
             return
 
         if self._notes is not None:
-            self._notes.cancel()
-            self._notes = None
+            notes, self._notes = self._notes, None
+            notes.cancel()
         self._start_operation("update-install", "applying", lambda: self._install_worker(prepared))
 
     def _install_worker(self, prepared: PreparedUpdate) -> _Failed | None:
@@ -323,8 +327,9 @@ class GuiUpdateController(QObject):
             self._ranges = None
         if isinstance(result, _CheckReady):
             self._local = result.local
+            self._notify_check_errors = result.notify_errors
             self._check = Metadata(self._manager, check_release(result.local))
-            self._check.completed.connect(lambda value: self._finish_check(value, result.notify_errors))
+            self._check.completed.connect(self._receive_check)
             self._check.run()
         elif isinstance(result, PreparedUpdate):
             self._prepared = result
@@ -354,8 +359,14 @@ class GuiUpdateController(QObject):
             )
             return _Failed(_error_detail(exc) if notify_errors else None)
 
-    def _finish_check(self, result: UpdateInfo | Exception | None, notify_errors: bool) -> None:
+    @Slot(object)
+    def _receive_check(self, result: UpdateInfo | Exception | None) -> None:
+        if self._check is None or self.sender() is not self._check:
+            return
         self._check = None
+        self._finish_check(result, self._notify_check_errors)
+
+    def _finish_check(self, result: UpdateInfo | Exception | None, notify_errors: bool) -> None:
         if isinstance(result, Exception):
             logger.opt(exception=safe_update_exception(result)).error(
                 "GUI update check failed; code={}", _error_code(result)
@@ -444,12 +455,17 @@ class GuiUpdateController(QObject):
     def fetch_installed_release_notes(self, version: str) -> None:
         if self._closing.is_set() or self._state == "applying" or not version or self._notes is not None:
             return
+        self._notes_version = version
         self._notes = Metadata(self._manager, release_notes(version))
-        self._notes.completed.connect(lambda result: self._finish_notes(version, result))
+        self._notes.completed.connect(self._finish_notes)
         self._notes.run()
 
-    def _finish_notes(self, version: str, result: tuple[str, str] | Exception) -> None:
+    @Slot(object)
+    def _finish_notes(self, result: tuple[str, str] | Exception) -> None:
+        if self._notes is None or self.sender() is not self._notes:
+            return
         self._notes = None
+        version = self._notes_version
         if isinstance(result, Exception):
             logger.opt(exception=safe_update_exception(result)).warning(
                 "Failed to fetch installed version release notes; code={}, version={}",

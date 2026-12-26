@@ -1,10 +1,12 @@
 import threading
+import weakref
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 
 import loguru
 import pytest
+from PySide6.QtCore import QEvent
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
@@ -247,6 +249,45 @@ def test_download_speed_stall_recovery_and_retry(monkeypatch: pytest.MonkeyPatch
     finally:
         updater.close()
         app.processEvents()
+
+
+@pytest.mark.parametrize("notes", [False, True], ids=["check", "notes"])
+@pytest.mark.parametrize("cancel", [False, True], ids=["complete", "cancel"])
+def test_metadata_does_not_retain_controller_until_deferred_delete(
+    monkeypatch: pytest.MonkeyPatch, notes: bool, cancel: bool
+) -> None:
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(Metadata, "start", lambda _job, _url: None)
+    updater = GuiUpdateController()
+    loaded: list[str] = []
+    updater.installed_notes_loaded.connect(lambda version, *_: loaded.append(version))
+    if notes:
+        updater.fetch_installed_release_notes("0.3.5")
+        job = updater._notes
+    else:
+        updater._finish_operation(update_module._CheckReady(BuildInfo("0.3.5", "v0.3.5", None, 2), False))
+        job = updater._check
+    assert job is not None
+    result = ("notes", "url") if notes else None
+    if cancel:
+        previous = updater.snapshot
+        updater.close()
+        job.completed.emit(result)
+        assert updater.snapshot == previous
+        assert not loaded
+    else:
+        job._finish(result)
+        if notes:
+            assert loaded == ["0.3.5"]
+        else:
+            assert updater.state == "current"
+        updater.close()
+
+    # Releasing the last controller reference inside its child's destructor can crash Qt.
+    owner = weakref.ref(updater)
+    del job, updater
+    assert owner() is None
+    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 def test_incompatible_check_localizes_only_manual_errors(monkeypatch: pytest.MonkeyPatch) -> None:
