@@ -5,7 +5,7 @@ from threading import Event
 from typing import Any
 
 import pytest
-from PySide6.QtCore import QThreadPool
+from PySide6.QtCore import QThreadPool, QTimer
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication, QFileDialog
 from qfluentwidgets import InfoBar
@@ -14,7 +14,7 @@ from app.config import load_shared_template
 from app.config.shared_template import SharedTemplate
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.forms.adapters import SourceAdapter
-from app.gui.config.template import ShareDialog, share_dialog
+from app.gui.config.template import ShareDialog, preview, share_dialog
 from app.gui.widgets import ConfirmDialog
 from app.i18n import tr
 from tests.config.gui.helpers import (
@@ -58,6 +58,7 @@ def _share(tmp_path: Path, **options: object) -> Path:
     ("options", "expected"),
     [
         ({}, "#aaaaaa"),
+        ({"hasPlaced": True}, "#aaaaaa"),
         ({"colorPaletteMode": "all"}, "#aaaaaa"),
         ({"colorPaletteMode": "free"}, "#d2d2d2"),
         ({"colorPaletteMode": "template", "templateColorIdxs": [0, 1, 1, 64]}, "#000000"),
@@ -94,8 +95,12 @@ def test_unlocked_share_preview_and_save(
         bar.isVisible() and bar.content == tr("config.share.unlocked") for bar in editor.window().findChildren(InfoBar)
     )
     assert wait_preview_image(form.preview).pixelColor(0, 0).name() == "#aaaaaa"
+    staged = Path(str(form.value(("_template_source",))))
+    assert staged.is_file()
     path.unlink()
     assert save_users(editor).success
+    wait_until(lambda: not staged.exists())
+    assert not source.original_paths
     saved = json.loads(editor.users_file.read_text(encoding="utf-8"))["users"][0]
     assert saved.get("selected_area") is None
     template = saved["template"]
@@ -117,6 +122,42 @@ def test_invalid_share_preserves_draft(
     assert isinstance(source, SourceAdapter)
     source.action_button.click()
     assert editor.session.users[0].fields == before
+
+
+def test_unplaced_share_preserves_draft(config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path) -> None:
+    _, editor = config_editor
+    fill_valid_user(editor, tmp_path)
+    before = editor.session.users[0].fields.copy()
+    editor.user_detail_card._import_share(_share(tmp_path, hasPlaced=False))
+    assert editor.session.users[0].fields == before
+    assert any(bar.content == tr("config.share.unplaced") for bar in editor.window().findChildren(InfoBar))
+
+
+def test_share_result_is_discarded_after_rebinding(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, editor = config_editor
+    fill_valid_user(editor, tmp_path)
+    first = editor.session.users[0]
+    second = editor.session.add_user()
+    editor.select_user(first.key)
+    before = [user.fields.copy() for user in editor.session.users]
+    path = _share(tmp_path)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_args: (str(path), ""))
+    source = editor.user_detail_card.adapters[("_template_source",)]
+    assert isinstance(source, SourceAdapter)
+    execute = ShareDialog.exec
+
+    def exec_with_rebind(dialog: ShareDialog) -> int:
+        QTimer.singleShot(0, lambda: editor.select_user(second.key))
+        return execute(dialog)
+
+    monkeypatch.setattr(ShareDialog, "exec", exec_with_rebind)
+    source.action_button.click()
+    assert editor.session.selected_key == second.key
+    assert [user.fields for user in editor.session.users] == before
+    assert not source.original_paths
+    assert not editor.is_busy
 
 
 def test_clear_restores_saved_template_and_unsaved_edits(
@@ -195,12 +236,79 @@ def test_saved_share_becomes_next_undo_baseline(
     assert not editor.has_unsaved_changes()
     form.set_value(("template", "alias"), "discarded")
     form._import_share(_share(tmp_path))
+    staged = Path(str(form.value(("_template_source",))))
+    assert staged.is_file()
     monkeypatch.setattr(ConfirmDialog, "ask", staticmethod(lambda *_args, **_kwargs: True))
     reload_users(editor)
+    wait_until(lambda: not staged.exists())
     editor.select_user(editor.session.users[0].key)
     form._import_share(_share(tmp_path))
     form.set_value(("_template_source",), "")
     assert form.value(("template", "alias")) == "saved"
+
+
+def test_staged_images_follow_live_accounts(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, editor = config_editor
+    form = editor.user_detail_card
+    original = fill_valid_user(editor, tmp_path)
+    first = editor.session.users[0]
+    source = form.adapters[("_template_source",)]
+    assert isinstance(source, SourceAdapter)
+    share = _share(tmp_path)
+    form._import_share(share)
+    old = Path(str(form.value(("_template_source",))))
+    assert old.is_file()
+    form._import_share(share)
+    current = Path(str(form.value(("_template_source",))))
+    wait_until(lambda: not old.exists())
+    assert set(source.original_paths) == {str(current)}
+    editor.add_user_btn.click()
+    form._import_share(share)
+    other = Path(str(form.value(("_template_source",))))
+    assert other.is_file()
+    form.set_value(("_template_source",), str(original))
+    wait_until(lambda: not other.exists())
+    assert current.is_file()
+    assert set(source.original_paths) == {str(current)}
+    editor.select_user(first.key)
+    assert source.line_edit.text() == str(share)
+    monkeypatch.setattr(ConfirmDialog, "ask", staticmethod(lambda *_args, **_kwargs: True))
+    editor.remove_user_btn.click()
+    wait_until(lambda: not current.exists())
+    assert not source.original_paths
+    assert original.is_file()
+    assert share.is_file()
+
+
+def test_clear_waits_for_active_preview(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, editor = config_editor
+    form = editor.user_detail_card
+    form._import_share(_share(tmp_path))
+    staged = Path(str(form.value(("_template_source",))))
+    started, resume = Event(), Event()
+    read_image = preview.read_image
+
+    def pause_read(path: Path) -> bytes:
+        if path == staged:
+            started.set()
+            assert resume.wait(5)
+        return read_image(path)
+
+    monkeypatch.setattr(preview, "read_image", pause_read)
+    source = form.adapters[("_template_source",)]
+    assert isinstance(source, SourceAdapter)
+    try:
+        wait_until(started.is_set)
+        source.clear_button.click()
+        assert staged.is_file()
+    finally:
+        resume.set()
+    wait_until(lambda: not staged.exists())
+    assert not source.original_paths
 
 
 @pytest.mark.parametrize("phase", ["queued", "converting", "writing", "delivering"])

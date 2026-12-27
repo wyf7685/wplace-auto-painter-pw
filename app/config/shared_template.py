@@ -8,6 +8,7 @@ lazy import base64
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 lazy from bot7685_ext.wplace import quantize_template, template_dimensions
 
+from app.schemas import to_camel_case
 from app.schemas.coords import WPLACE_TILE_SIZE, WplaceAbsCoords, WplacePixelCoords
 
 _MAX_BYTES = 48 * 1024 * 1024
@@ -37,9 +38,9 @@ class _Bounds(BaseModel):
 
 
 class _Image(BaseModel):
-    model_config = ConfigDict(strict=True)
+    model_config = ConfigDict(strict=True, alias_generator=to_camel_case)
 
-    data_url: str = Field(alias="dataUrl")
+    data_url: str
     width: int = Field(gt=0)
     height: int = Field(gt=0)
 
@@ -56,27 +57,32 @@ class _Image(BaseModel):
 
 
 class _Share(BaseModel):
-    model_config = ConfigDict(strict=True, hide_input_in_errors=True)
+    model_config = ConfigDict(strict=True, hide_input_in_errors=True, alias_generator=to_camel_case)
 
     id: str = Field(min_length=1)
-    schema_version: Literal["1"] = Field(alias="schemaVersion")
+    schema_version: Literal["1"]
     name: str
     canvas: None = None
+    has_placed: bool = True
     bounds: _Bounds
     image: _Image
-    metric: Literal["lab", "ciede2000", "compuphase"] = Field(default="lab", alias="colorMetric")
+    color_metric: Literal["lab", "ciede2000", "compuphase"] = "lab"
     dithering: bool = False
-    legacy: Literal[False] = Field(default=False, alias="useLegacyColors")
-    palette: Literal["all", "free", "template", "unlocked"] = Field(default="all", alias="colorPaletteMode")
-    color_ids: list[object] | None = Field(default=None, alias="templateColorIdxs")
+    use_legacy_colors: Literal[False] = False
+    color_palette_mode: Literal["all", "free", "template", "unlocked"] = "all"
+    template_color_idxs: list[object] | None = None
 
     def allowed_ids(self) -> list[int] | None:
-        if self.palette == "free":
+        if self.color_palette_mode == "free":
             return list(range(1, 32))
-        if self.palette == "template" and self.color_ids:
-            return [i for i in self.color_ids if type(i) is int and 1 <= i <= 63] or None
+        if self.color_palette_mode == "template" and self.template_color_idxs:
+            return [i for i in self.template_color_idxs if type(i) is int and 1 <= i <= 63] or None
         # Unlocks belong to the active painter, never to the shared target image.
         return None
+
+
+class UnplacedTemplateError(ValueError):
+    """The exported bounds describe a preview, not a confirmed map location."""
 
 
 class SharedTemplate(BaseModel, frozen=True):
@@ -97,12 +103,19 @@ def load_shared_template(path: Path) -> SharedTemplate:
         share = _Share.model_validate_json(stream.read(size_bytes))
     if not share.name.strip() or share.id.startswith("personal-hq:"):
         raise ValueError("Invalid map template")
+    if not share.has_placed:
+        raise UnplacedTemplateError("Place the template on the map before exporting it")
     coords, size = share.bounds.region()
     png = quantize_template(
         share.image.decode(),
         size=size,
-        color_metric=share.metric,
+        color_metric=share.color_metric,
         dithering=share.dithering,
         allowed_color_ids=share.allowed_ids(),
     )
-    return SharedTemplate(name=share.name.strip(), coords=coords, png=png, unlocked=share.palette == "unlocked")
+    return SharedTemplate(
+        name=share.name.strip(),
+        coords=coords,
+        png=png,
+        unlocked=share.color_palette_mode == "unlocked",
+    )

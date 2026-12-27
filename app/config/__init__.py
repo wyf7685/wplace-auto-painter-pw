@@ -10,7 +10,7 @@ lazy from .model import (
     read_users_document,
     users_lock,
 )
-lazy from .shared_template import load_shared_template
+lazy from .shared_template import UnplacedTemplateError, load_shared_template
 lazy from .storage import migrate_legacy_config, write_document, write_temp_bytes
 lazy from .templates import TemplatePlan, TemplateSaveError, TemplateTransaction, image_dimensions, read_image
 
@@ -20,6 +20,7 @@ __all__ = [
     "TemplateSaveError",
     "TemplateTransaction",
     "ThemeMode",
+    "UnplacedTemplateError",
     "UsersConfig",
     "ensure_config_ready",
     "export_config_schema",

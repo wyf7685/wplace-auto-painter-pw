@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import cast, override
+from typing import TYPE_CHECKING, cast, override
 lazy from tempfile import TemporaryDirectory
 
 from pydantic_core import PydanticCustomError
@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QFileDialog, QWidget
 from qfluentwidgets import InfoBar, InfoBarPosition, LineEdit, TextEdit
 
 from app.i18n import tr, tr_lazy
+from app.log import logger
 from app.schemas.fields import FieldPath, RawValue
 from app.schemas.template import TemplateConfig, validate_area_box
 
@@ -19,17 +20,22 @@ from .adapters import SourceAdapter
 from .form import ConfigForm
 lazy from ..template import ShareDialog
 
+if TYPE_CHECKING:
+    from ..editor.operations import EditorOperations
+
 
 class UserDetailCard(ConfigForm):
     """User-specific actions around an otherwise declarative form."""
 
-    def __init__(self, templates_dir: Path, parent: QWidget | None = None) -> None:
+    def __init__(self, templates_dir: Path, operations: EditorOperations, parent: QWidget | None = None) -> None:
         super().__init__(USER_FIELD_GROUPS, parent)
+        self._operations = operations
         self._templates_dir = templates_dir
         self._file_id = ""
         self._share_restore: dict[FieldPath, RawValue] = {}
         self._staging: TemporaryDirectory[str] | None = None
         self.preview = TemplatePreview(self)
+        self.preview.load_finished.connect(self.release_unused_images)
         self._group_layouts[FieldGroup.TEMPLATE].addRow(self.preview)
         self.field_changed.connect(self._preview_changed)
         self.action_requested.connect(self._handle_action)
@@ -51,6 +57,26 @@ class UserDetailCard(ConfigForm):
         self._share_restore = user.share_restore
         super().bind(user.fields)
         self._refresh_preview()
+
+    def release_unused_images(self) -> None:
+        paths = cast("SourceAdapter", self.adapters[("_template_source",)]).original_paths
+        if not paths or self._operations.worker_active:
+            return
+        # Only files handed off by ShareDialog belong to us. A queued preview may still read its old source.
+        unused = set(paths)
+        for user in self._operations.session.users:
+            source = user.fields.get(("_template_source",))
+            if isinstance(source, str):
+                unused.discard(source)
+        if self.preview.loading_path is not None:
+            unused.discard(str(self.preview.loading_path))
+        for source in unused:
+            try:
+                Path(source).unlink(missing_ok=True)
+            except OSError:
+                logger.exception("Cannot remove unused shared template")
+            else:
+                del paths[source]
 
     def _image_path(self) -> Path | None:
         source = str(self.value(("_template_source",)) or "").strip()
@@ -101,20 +127,32 @@ class UserDetailCard(ConfigForm):
         if path == ("_template_source",):
             self._pick_template_source()
         elif path == ("selected_area",):
-            self._open_area_editor()
+            self._operations.run_modal(self._open_area_editor)
+
+    def _current_user(self) -> UserDraft | None:
+        session = self._operations.session
+        if self._operations.closing or session.selected_key is None:
+            return None
+        return session.get_user(session.selected_key)
 
     def _pick_template_source(self) -> None:
-        file_path, _ = QFileDialog.getOpenFileName(
-            self, tr("config.template_dialog.title"), "", tr("config.template_dialog.filter")
+        user = self._current_user()
+        file_path = self._operations.run_modal(
+            lambda: QFileDialog.getOpenFileName(
+                self, tr("config.template_dialog.title"), "", tr("config.template_dialog.filter")
+            )[0]
         )
-        if file_path:
+        if file_path and user is not None and user is self._current_user():
             if Path(file_path).suffix.lower() == ".wplace":
                 self._import_share(Path(file_path))
             else:
                 self.set_value(("_template_source",), file_path)
 
     def _import_share(self, path: Path) -> None:
-        # Other account drafts may still refer to previously converted images.
+        if user := self._current_user():
+            self._operations.run_modal(lambda: self._convert_share(path, user))
+
+    def _convert_share(self, path: Path, user: UserDraft) -> None:
         if self._staging is None:
             try:
                 self._staging = TemporaryDirectory(prefix="wplace-share-", ignore_cleanup_errors=True)
@@ -131,7 +169,7 @@ class UserDetailCard(ConfigForm):
                 InfoBar.warning(
                     tr("config.template_dialog.title"), tr(dialog.error), duration=6000, parent=self.window()
                 )
-            if not accepted or not (source := dialog.take_source()):
+            if not accepted or user is not self._current_user() or not (source := dialog.take_source()):
                 return
             adapter = cast("SourceAdapter", self.adapters[("_template_source",)])
             adapter.original_paths[source] = str(path)
@@ -155,6 +193,9 @@ class UserDetailCard(ConfigForm):
             dialog.deleteLater()
 
     def _open_area_editor(self) -> None:
+        user = self._current_user()
+        if user is None:
+            return
         try:
             selected_area = self._selected_area()
         except ValueError, TypeError:
@@ -172,7 +213,7 @@ class UserDetailCard(ConfigForm):
         path = self._image_path()
         image_path = str(path) if path is not None and path.is_file() else None
         dialog = AreaEditorDialog(self.window(), image_path=image_path, selected_area=selected_area)
-        if dialog.exec() == int(dialog.DialogCode.Accepted):
+        if dialog.exec() == int(dialog.DialogCode.Accepted) and user is self._current_user():
             area = dialog.result_area
             if dialog.result_image_path and dialog.result_image_path != image_path:
                 self.set_value(("_template_source",), dialog.result_image_path)

@@ -122,7 +122,7 @@ class ConfigEditorWidget(QWidget):
         self.editing_host.addWidget(self._sidebar)
 
         self.global_form = ConfigForm(GLOBAL_FIELD_GROUPS)
-        self.user_detail_card = UserDetailCard(self.templates_dir)
+        self.user_detail_card = UserDetailCard(self.templates_dir, self._operations)
         self.global_form.field_changed.connect(lambda path, value: self._field_changed(None, path, value))
         self.user_detail_card.field_changed.connect(self._user_field_changed)
         self.global_form.field_blurred.connect(lambda path: self._validate_field(None, path))
@@ -177,7 +177,7 @@ class ConfigEditorWidget(QWidget):
         if self.is_busy:
             return
         dirty = self.session.has_global_changes() if section == "global" else self.session.has_users_changes()
-        if dirty and not self._operations.confirm(
+        if dirty and not self._operations.run_modal(
             lambda: ConfirmDialog.ask(
                 self.window(),
                 tr(f"config.reload.{section}"),
@@ -215,6 +215,7 @@ class ConfigEditorWidget(QWidget):
             self.select_user(self.session.selected_key)
         else:
             self.select_globals()
+        self.user_detail_card.release_unused_images()
         if users_loaded:
             if not loader.startup:
                 self.accounts_reloaded.emit()
@@ -266,6 +267,8 @@ class ConfigEditorWidget(QWidget):
                 self.user_detail_card.adapters[path].set_value(current.fields[path])
                 return
             self._field_changed(self.session.selected_key, path, value)
+            if path == ("_template_source",):
+                self.user_detail_card.release_unused_images()
 
     def _field_changed(self, key: str | None, path: FieldPath, value: RawValue) -> None:
         previous = None
@@ -297,7 +300,7 @@ class ConfigEditorWidget(QWidget):
         if key is None:
             return
         identifier = self.session.get_user(key).fields[("identifier",)]
-        if not self._operations.confirm(
+        if not self._operations.run_modal(
             lambda: ConfirmDialog.ask(
                 self.window(),
                 tr("config.user.remove_confirm.title"),
@@ -307,6 +310,7 @@ class ConfigEditorWidget(QWidget):
         ):
             return
         self.session.remove_user(key)
+        self.user_detail_card.release_unused_images()
         self._issue_tracker.remove_user(self.session, key)
         if self.session.selected_key is not None:
             self.select_user(self.session.selected_key)
@@ -346,7 +350,7 @@ class ConfigEditorWidget(QWidget):
         self._sidebar.set_mutations_enabled(
             can_add=editable, can_remove=editable and self.session.selected_key is not None
         )
-        # A modal confirmation blocks competing requests but does not start a worker.
+        # Modal actions block competing requests without starting a save worker.
         working = self._operations.worker_active
         self._header.set_actions_enabled(
             saving=working,
@@ -419,6 +423,7 @@ class ConfigEditorWidget(QWidget):
             self.global_form.bind(self.session.globals)
         if "users" in result.saved_scopes and self.session.selected_key is not None:
             self.user_detail_card.bind_user(self.session.get_user(self.session.selected_key))
+        self.user_detail_card.release_unused_images()
         self._issue_tracker.replace_sections(request.check, result.issues)
         if "global" in result.saved_scopes:
             self._refresh_after_global_change(self.global_config_saved.emit, language)

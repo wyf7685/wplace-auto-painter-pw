@@ -59,6 +59,8 @@ class _LoadPreview(QRunnable):
 class TemplatePreview(QWidget):
     """Only load expanded previews; discard results from superseded drafts."""
 
+    load_finished = Signal()
+
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
         layout = QVBoxLayout(self)
@@ -87,7 +89,7 @@ class TemplatePreview(QWidget):
         layout.addWidget(self._well)
 
         self._generation = 0
-        self._running = False
+        self.loading_path: Path | None = None
         self._pending = False
         self._path: Path | None = None
         self._area: Area | None = None
@@ -145,17 +147,18 @@ class TemplatePreview(QWidget):
     def _load(self) -> None:
         if self._path is None:
             return
-        if self._running:
+        if self.loading_path is not None:
             self._pending = True
             return
-        self._running = True
+        self.loading_path = self._path
         task = _LoadPreview(self._generation, self._path, self._area)
         task.signals.ready.connect(self._display, Qt.ConnectionType.QueuedConnection)
         QThreadPool.globalInstance().start(task)
 
     @Slot(int, object, str)
     def _display(self, generation: int, image: QImage | None, error_key: LiteralString) -> None:
-        self._running = False
+        self.loading_path = None
+        self.load_finished.emit()
         if self._pending:
             self._pending = False
             self._load()

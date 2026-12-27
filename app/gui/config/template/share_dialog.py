@@ -7,7 +7,7 @@ from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal, Slot
 from PySide6.QtWidgets import QWidget
 from qfluentwidgets import BodyLabel, MessageBoxBase
 
-from app.config import load_shared_template
+from app.config import UnplacedTemplateError, load_shared_template
 from app.i18n import tr
 from app.log import logger
 from app.schemas.coords import WplacePixelCoords
@@ -78,6 +78,8 @@ class _Convert(QRunnable):
         except OSError:
             logger.exception("Cannot stage shared template")
             self.signals.failed.emit("config.template.read_failed")
+        except UnplacedTemplateError:
+            self.signals.failed.emit("config.share.unplaced")
         except ValueError:
             self.signals.failed.emit("config.share.invalid")
         except Exception:
