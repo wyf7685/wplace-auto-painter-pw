@@ -239,7 +239,7 @@ class ConfigEditorWidget(QWidget):
         self.session.selected_key = key
         self._sidebar.set_global_selected(False)
         self._refresh_users()
-        self.user_detail_card.bind(user.fields)
+        self.user_detail_card.bind_user(user)
         self.details.setCurrentWidget(self.user_detail_card)
         self._show_current_issues()
         self._refresh_status()
@@ -418,7 +418,7 @@ class ConfigEditorWidget(QWidget):
         if "global" in result.saved_scopes:
             self.global_form.bind(self.session.globals)
         if "users" in result.saved_scopes and self.session.selected_key is not None:
-            self.user_detail_card.bind(self.session.get_user(self.session.selected_key).fields)
+            self.user_detail_card.bind_user(self.session.get_user(self.session.selected_key))
         self._issue_tracker.replace_sections(request.check, result.issues)
         if "global" in result.saved_scopes:
             self._refresh_after_global_change(self.global_config_saved.emit, language)

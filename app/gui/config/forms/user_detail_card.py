@@ -1,4 +1,3 @@
-from collections.abc import Mapping
 from pathlib import Path
 from typing import cast, override
 lazy from tempfile import TemporaryDirectory
@@ -13,6 +12,7 @@ from app.schemas.fields import FieldPath, RawValue
 from app.schemas.template import TemplateConfig, validate_area_box
 
 from ..fields import USER_FIELD_GROUPS, FieldGroup
+from ..session import UserDraft
 from ..template import Area, AreaEditorDialog, TemplatePreview
 from ..validation import area_error_message
 from .adapters import SourceAdapter
@@ -27,6 +27,7 @@ class UserDetailCard(ConfigForm):
         super().__init__(USER_FIELD_GROUPS, parent)
         self._templates_dir = templates_dir
         self._file_id = ""
+        self._share_restore: dict[FieldPath, RawValue] = {}
         self._staging: TemporaryDirectory[str] | None = None
         self.preview = TemplatePreview(self)
         self._group_layouts[FieldGroup.TEMPLATE].addRow(self.preview)
@@ -44,11 +45,11 @@ class UserDetailCard(ConfigForm):
                 control = cast("LineEdit | TextEdit", adapter.control)
                 control.setReadOnly(locked)
 
-    @override
-    def bind(self, values: Mapping[FieldPath, RawValue]) -> None:
-        raw_id = values.get(("template", "file_id"))
+    def bind_user(self, user: UserDraft) -> None:
+        raw_id = user.fields.get(("template", "file_id"))
         self._file_id = raw_id if isinstance(raw_id, str) else ""
-        super().bind(values)
+        self._share_restore = user.share_restore
+        super().bind(user.fields)
         self._refresh_preview()
 
     def _image_path(self) -> Path | None:
@@ -69,11 +70,17 @@ class UserDetailCard(ConfigForm):
         return cast("Area", tuple(parsed)) if isinstance(parsed, list) else None
 
     def _preview_changed(self, path: FieldPath, value: RawValue) -> None:
+        # A manual edit takes ownership even if the user later retypes the imported value.
+        self._share_restore.pop(path, None)
+        if path == ("_template_source",):
+            restore = self._share_restore.copy()
+            self._share_restore.clear()
+            for field, previous in restore.items():
+                self.set_value(field, previous)
+            source = str(value or "").strip()
+            if source and not str(self.value(("template", "alias")) or "").strip():
+                self.set_value(("template", "alias"), Path(source).stem)
         if path in {("_template_source",), ("selected_area",)}:
-            if path == ("_template_source",) and not str(self.value(("template", "alias")) or "").strip():
-                source = str(value or "").strip()
-                if source:
-                    self.set_value(("template", "alias"), Path(source).stem)
             self._refresh_preview()
 
     def _refresh_preview(self) -> None:
@@ -124,14 +131,24 @@ class UserDetailCard(ConfigForm):
                 InfoBar.warning(
                     tr("config.template_dialog.title"), tr(dialog.error), duration=6000, parent=self.window()
                 )
-            if not accepted or not dialog.source:
+            if not accepted or not (source := dialog.take_source()):
                 return
             adapter = cast("SourceAdapter", self.adapters[("_template_source",)])
-            adapter.original_paths[dialog.source] = str(path)
-            self.set_value(("template", "alias"), dialog.name)
-            self.set_value(("template", "coords"), dialog.coords)
-            self.set_value(("selected_area",), "")
-            self.set_value(("_template_source",), dialog.source)
+            adapter.original_paths[source] = str(path)
+            updates: dict[FieldPath, RawValue] = {
+                ("template", "alias"): dialog.name,
+                ("template", "coords"): dialog.coords,
+                ("selected_area",): "",
+            }
+            # Detach undo state while set_value emits synchronous field changes.
+            restore = self._share_restore.copy()
+            self._share_restore.clear()
+            for field, value in updates.items():
+                if field not in restore:
+                    restore[field] = self.value(field)
+                self.set_value(field, value)
+            self.set_value(("_template_source",), source)
+            self._share_restore.update(restore)
             if dialog.unlocked:
                 InfoBar.info(tr("config.share.title"), tr("config.share.unlocked"), duration=8000, parent=self.window())
         finally:
@@ -157,7 +174,7 @@ class UserDetailCard(ConfigForm):
         dialog = AreaEditorDialog(self.window(), image_path=image_path, selected_area=selected_area)
         if dialog.exec() == int(dialog.DialogCode.Accepted):
             area = dialog.result_area
-            self.set_value(("selected_area",), "" if area is None else ",".join(str(item) for item in area))
             if dialog.result_image_path and dialog.result_image_path != image_path:
                 self.set_value(("_template_source",), dialog.result_image_path)
+            self.set_value(("selected_area",), "" if area is None else ",".join(str(item) for item in area))
         dialog.deleteLater()

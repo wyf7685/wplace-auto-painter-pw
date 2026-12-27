@@ -1,17 +1,30 @@
 import base64
 import json
 from pathlib import Path
+from threading import Event
+from typing import Any
 
 import pytest
+from PySide6.QtCore import QThreadPool
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication, QFileDialog
 from qfluentwidgets import InfoBar
 
 from app.config import load_shared_template
+from app.config.shared_template import SharedTemplate
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.forms.adapters import SourceAdapter
+from app.gui.config.template import ShareDialog, share_dialog
+from app.gui.widgets import ConfirmDialog
 from app.i18n import tr
-from tests.config.gui.helpers import fill_valid_user, save_users, wait_preview_image
+from tests.config.gui.helpers import (
+    fill_valid_user,
+    make_test_image,
+    reload_users,
+    save_users,
+    wait_preview_image,
+    wait_until,
+)
 
 
 def _share(tmp_path: Path, **options: object) -> Path:
@@ -104,3 +117,147 @@ def test_invalid_share_preserves_draft(
     assert isinstance(source, SourceAdapter)
     source.action_button.click()
     assert editor.session.users[0].fields == before
+
+
+def test_clear_restores_saved_template_and_unsaved_edits(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path
+) -> None:
+    _, editor = config_editor
+    fill_valid_user(editor, tmp_path)
+    form = editor.user_detail_card
+    form.set_value(("selected_area",), "1,2,3,4")
+    assert save_users(editor).success
+    before = editor.session.users[0].fields.copy()
+    source = form.adapters[("_template_source",)]
+    assert isinstance(source, SourceAdapter)
+    form._import_share(_share(tmp_path))
+    source.clear_button.click()
+    assert editor.session.users[0].fields == before
+    assert not editor.has_unsaved_changes()
+    assert wait_preview_image(form.preview).pixelColor(0, 0).name() == "#ff0000"
+
+    form.set_value(("template", "alias"), "Pending alias")
+    form.set_value(("template", "coords"), "2,3,4,5")
+    form.set_value(("selected_area",), "2,3,4,5")
+    draft = editor.session.users[0].fields.copy()
+    form._import_share(_share(tmp_path, name="first"))
+    form._import_share(_share(tmp_path, name="second"))
+    form._import_share(_share(tmp_path, schemaVersion="invalid"))
+    assert form.value(("template", "alias")) == "second"
+    source.clear_button.click()
+    assert editor.session.users[0].fields == draft
+    assert save_users(editor).success
+    saved = json.loads(editor.users_file.read_text(encoding="utf-8"))["users"][0]
+    assert saved["template"]["file_id"] == before[("template", "file_id")]
+    assert saved["template"]["coords"] == {"tlx": 2, "tly": 3, "pxx": 4, "pxy": 5}
+    assert saved["selected_area"] == [2, 3, 4, 5]
+
+
+def test_share_undo_is_per_account_and_preserves_manual_fields(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path
+) -> None:
+    _, editor = config_editor
+    form = editor.user_detail_card
+    fill_valid_user(editor, tmp_path)
+    first = editor.session.users[0]
+    form._import_share(_share(tmp_path))
+    form.set_value(("template", "coords"), "8,7,6,5")
+    second = editor.session.add_user()
+    editor.select_user(second.key)
+    form.set_value(("template", "coords"), "4,3,2,1")
+    form._import_share(_share(tmp_path))
+    form.set_value(("template", "alias"), "Manual")
+    form.set_value(("selected_area",), "1,1,2,2")
+    editor.select_user(first.key)
+    replacement = tmp_path / "replacement.png"
+    make_test_image(replacement)
+    form.set_value(("_template_source",), str(replacement))
+    assert form.value(("template", "coords")) == "8,7,6,5"
+    assert form.value(("template", "alias")) == "source"
+    editor.select_user(second.key)
+    form.set_value(("_template_source",), "")
+    assert form.value(("template", "coords")) == "4,3,2,1"
+    assert form.value(("template", "alias")) == "Manual"
+    assert form.value(("selected_area",)) == "1,1,2,2"
+
+
+def test_saved_share_becomes_next_undo_baseline(
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, editor = config_editor
+    fill_valid_user(editor, tmp_path)
+    form = editor.user_detail_card
+    form._import_share(_share(tmp_path, name="saved"))
+    assert save_users(editor).success
+    form._import_share(_share(tmp_path, name="replacement"))
+    form.set_value(("_template_source",), "")
+    assert form.value(("template", "alias")) == "saved"
+    assert not editor.has_unsaved_changes()
+    form.set_value(("template", "alias"), "discarded")
+    form._import_share(_share(tmp_path))
+    monkeypatch.setattr(ConfirmDialog, "ask", staticmethod(lambda *_args, **_kwargs: True))
+    reload_users(editor)
+    editor.select_user(editor.session.users[0].key)
+    form._import_share(_share(tmp_path))
+    form.set_value(("_template_source",), "")
+    assert form.value(("template", "alias")) == "saved"
+
+
+@pytest.mark.parametrize("phase", ["queued", "converting", "writing", "delivering"])
+def test_cancelled_share_leaves_no_staged_image(
+    config_editor: tuple[QApplication, ConfigEditorWidget], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, phase: str
+) -> None:
+    app, editor = config_editor
+    source = _share(tmp_path)
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    started, resume = Event(), Event()
+    pool = QThreadPool()
+    pool.setMaxThreadCount(1)
+    monkeypatch.setattr(QThreadPool, "globalInstance", lambda: pool)
+    converted, writes = [], []
+    original_open = Path.open
+
+    def pause() -> None:
+        started.set()
+        assert resume.wait(5)
+
+    def load(path: Path) -> SharedTemplate:
+        converted.append(path)
+        if phase == "converting":
+            pause()
+        return load_shared_template(path)
+
+    def open_file(path: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        stream = original_open(path, mode, *args, **kwargs)
+        if path.parent == staging and mode == "xb":
+            writes.append(path)
+            if phase == "writing":
+                pause()
+        return stream
+
+    monkeypatch.setattr(share_dialog, "load_shared_template", load)
+    monkeypatch.setattr(Path, "open", open_file)
+    if phase == "queued":
+        pool.start(pause)
+    dialog = ShareDialog(editor, source, staging)
+    dialog.show()
+    try:
+        if phase == "delivering":
+            # Wait without pumping Qt so the worker result is still queued.
+            assert pool.waitForDone(5000)
+            assert len(list(staging.iterdir())) == 1
+        else:
+            assert started.wait(5)
+        dialog.cancelButton.click()
+    finally:
+        resume.set()
+    assert pool.waitForDone(5000)
+    wait_until(lambda: not dialog.isVisible())
+    app.processEvents()
+    assert dialog.result() == dialog.DialogCode.Rejected
+    assert dialog.take_source() is None
+    assert not list(staging.iterdir())
+    assert bool(converted) == (phase != "queued")
+    assert bool(writes) == (phase in {"writing", "delivering"})
+    dialog.deleteLater()
