@@ -13,6 +13,7 @@ from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QIcon, QImage, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
+from qfluentwidgets import NavigationDisplayMode
 
 import app.gui.config.editor.widget as editor_module
 import app.gui.runtime as runtime_module
@@ -21,6 +22,7 @@ from app.gui.config.template import Area, AreaEditorDialog
 from app.gui.config.template.image_selection_canvas import ImageSelectionCanvas
 from app.gui.runtime import RunRequest, TaskRuntime
 from app.gui.shell import AppTrayIcon, MainWindow
+from app.gui.state import GUIStateStore
 from app.wplace.album import AlbumConfig
 from app.wplace.album.feedback import Feedback
 from app.wplace.album.feedback.model import Event
@@ -185,16 +187,25 @@ def test_empty_image_preview_opens_file_picker_from_config_editor(
         qt_app.processEvents()
 
 
-def test_main_window_loads_saved_geometry_only_once(
+@pytest.mark.parametrize("expanded", [False, True])
+def test_main_window_restores_geometry_and_sidebar_only_once(
     qt_app: QApplication,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    expanded: bool,
 ) -> None:
+    store = GUIStateStore(tmp_path / "gui_state.json")
+    state = store.load()
+    state.main_window.size = (1120, 740)
+    state.main_window.sidebar_expanded = expanded
+    store.save(state)
+    state = store.load()
     monkeypatch.setattr(editor_module, "GLOBAL_CONFIG_FILE", tmp_path / "global.json")
     monkeypatch.setattr(editor_module, "USERS_CONFIG_FILE", tmp_path / "users.json")
     monkeypatch.setattr(editor_module, "TEMPLATES_DIR", tmp_path / "templates")
     window = MainWindow(
         QIcon(),
+        window_state=state.main_window,
         latest_log_sequence=lambda: 0,
         on_start=lambda: None,
         on_stop=lambda: None,
@@ -202,20 +213,27 @@ def test_main_window_loads_saved_geometry_only_once(
         on_update=lambda: None,
         on_exit=lambda: None,
     )
-    load_count = 0
-
-    def load_properties() -> None:
-        nonlocal load_count
-        load_count += 1
-
-    monkeypatch.setattr(window, "_load_window_properties", load_properties)
     try:
         window.show_main_window()
+        qt_app.processEvents()
+        panel = window.navigationInterface.panel
+        assert window.width() == 1120
+        assert panel.displayMode == (NavigationDisplayMode.EXPAND if expanded else NavigationDisplayMode.COMPACT)
+
+        window.navigationInterface.toggle()
+        window.update_state()
+        assert state.main_window.sidebar_expanded is not expanded
+        panel.expandAni.setCurrentTime(panel.expandAni.duration())
+        window.resize(1200, 760)
         window.hide()
         window.show_main_window()
         qt_app.processEvents()
 
-        assert load_count == 1
+        assert window.width() == 1200
+        assert panel.displayMode == (NavigationDisplayMode.COMPACT if expanded else NavigationDisplayMode.EXPAND)
+        window.update_state()
+        store.save(state)
+        assert store.load().main_window.sidebar_expanded is not expanded
     finally:
         window.config_editor.finish_pending_operations()
         window.allow_exit()

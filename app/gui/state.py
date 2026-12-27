@@ -10,6 +10,7 @@ lazy from app.log import logger
 class MainWindowState(BaseModel):
     top_left: tuple[int, int] | None = None
     size: tuple[int, int] | None = None
+    sidebar_expanded: bool = False
 
 
 class CachedReleaseNotes(BaseModel):

@@ -473,10 +473,14 @@ class MainWindow(FluentWindow):
         return handled
 
     def show_main_window(self) -> None:
-        if not self._window_properties_loaded:
+        first_show = not self._window_properties_loaded
+        if first_show:
             self._load_window_properties()
             self._window_properties_loaded = True
         self.show()
+        # The initial resize event can collapse the panel on narrower windows.
+        if first_show and self._window_state.sidebar_expanded:
+            self.navigationInterface.expand(useAni=False)
         self.raise_()
         self.activateWindow()
 
@@ -490,6 +494,15 @@ class MainWindow(FluentWindow):
         point = self.pos()
         self._window_state.top_left = (point.x(), point.y())
         self._window_state.size = (self.width(), self.height())
+        panel = self.navigationInterface.panel
+        if panel.expandAni.state() == QAbstractAnimation.State.Running:
+            # The display mode stays expanded until the collapse animation finishes.
+            self._window_state.sidebar_expanded = bool(panel.expandAni.property("expand"))
+        else:
+            self._window_state.sidebar_expanded = panel.displayMode in (
+                NavigationDisplayMode.EXPAND,
+                NavigationDisplayMode.MENU,
+            )
 
     @override
     def closeEvent(self, event: QCloseEvent) -> None:

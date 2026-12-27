@@ -21,6 +21,7 @@ def test_legacy_geometry_and_pending_notes_survive_session_boundary(tmp_path: Pa
     restored = store.load()
     assert restored.main_window.top_left == (-800, 42)
     assert restored.main_window.size == (960, 720)
+    assert not restored.main_window.sidebar_expanded
     assert restored.dismissed_update_version == "2.0"
     assert restored.cached_release_notes is not None
     assert restored.cached_release_notes.pending_first_boot
