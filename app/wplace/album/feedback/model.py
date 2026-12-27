@@ -7,7 +7,7 @@ from uuid import UUID
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from ..config import AlbumConfig, Balanced, Capacity, Packs
-from ..model import START, AlbumResponse
+from ..model import START, AlbumResponse, PurchasePhase
 from ..progress import STICKER_RARITY
 
 UPGRADES = ("tools", "luck", "cell", "recharge", "coins", "bonus", "festive")
@@ -23,6 +23,7 @@ type Reason = Literal[
     "reserve_for_upgrade",
     "retain_gold",
     "first_album_liquidation",
+    "liquidation",
     "buy_single_pack",
     "buy_bulk_packs",
     "fever_priority",
@@ -226,7 +227,7 @@ class Event(Record):
     purchase_skipped: (
         Literal["insufficient_gold", "reserve_for_upgrade", "retain_gold", "capacity_too_expensive"] | None
     ) = None
-    phase: Literal["production", "surplus", "reset"] | None = None
+    phase: PurchasePhase | None = None
     budget: int | None = None
     item: Item | None = None
     count: int | None = None

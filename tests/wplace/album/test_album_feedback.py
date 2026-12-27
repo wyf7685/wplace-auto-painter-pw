@@ -16,8 +16,9 @@ from app.wplace.album.feedback import trace as trace_module
 from app.wplace.album.feedback.model import Event, Resources
 from app.wplace.album.feedback.storage import FeedbackStore
 from app.wplace.album.feedback.trace import Run, current, start_run, trace_cycle
-from app.wplace.album.model import START
+from app.wplace.album.model import START, AlbumResponse, Player
 from app.wplace.album.page import AlbumPage
+from app.wplace.album.progress import STICKER_RARITY
 from app.wplace.album.purchase import Purchase, plan_purchase
 from tests.wplace.album.test_album_progress import _FakeHoldPage, album_state
 
@@ -209,6 +210,79 @@ def test_unconfirmed_purchase_retains_only_safe_failure_facts(
     assert cycle.reason == "purchase_unconfirmed"
     assert cycle.event == "cycle_failed"
     assert outcome.event == "run_failed"
+
+
+@pytest.mark.parametrize("tail", ["reset", "fever", "purchase", "failed"])
+def test_liquidation_drains_tail_before_buying(
+    sink: Feedback, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tail: str
+) -> None:
+    sink.set_enabled(True)
+    config = AlbumConfig.model_validate({"auto_purchase": {"type": "balanced", "retain_gold": 50}})
+    stamp = int(START.timestamp() * 1000) + 71 * 3_600_000
+    placed = tuple(STICKER_RARITY)[:47]
+
+    def snapshot(clicks: int, gold: int, copies: int = 4) -> AlbumResponse:
+        state = album_state(
+            stamp + clicks,
+            energy=4 - clicks,
+            clicks=clicks,
+            copies=copies,
+            gold=gold,
+            mice=2,
+            placed=placed if copies == 4 else (),
+            upgrades=["tools", "luck", "coins", "recharge", *(["cell"] * 40)],
+        )
+        state.day = 3
+        return state
+
+    initial = snapshot(0, 1046)
+    trigger = snapshot(1, 1050)
+    late = snapshot(2, 0, 5) if tail == "reset" else snapshot(2, 1054)
+    if tail == "fever":
+        assert late.me is not None
+        late.me.fever_energy = 2
+    final = snapshot(4, 8, 5)
+    browser = _FakeHoldPage([trigger, late, final])
+    page = AlbumPage(cast("Any", browser), context=Mock())
+    monkeypatch.setattr(page, "open", AsyncMock(return_value=initial))
+    monkeypatch.setattr(page, "_close", AsyncMock())
+
+    async def flush(seconds: float) -> None:
+        assert seconds >= 2
+        assert browser.mouse.up_count == 1
+        if tail == "failed":
+            request = browser.responses.pop(0).request
+            browser.handlers["request"](request)
+            browser.handlers["requestfailed"](request)
+        else:
+            browser.emit_response()
+
+    async def buy(player: Player, order: Purchase) -> AlbumResponse:
+        assert tail == "purchase"
+        assert player.clicks == 2
+        assert order == Purchase(item="packs", price=1000, count=10)
+        result = snapshot(2, 0, 5)
+        result.result = {"opens": [{"albums": 1}]}
+        order.verify(player, result)
+        return result
+
+    monkeypatch.setattr(anyio, "sleep", flush)
+    monkeypatch.setattr(page, "_buy", buy)
+    with recording(sink, "album_once"), trace_cycle(config, initial=True, early=False):
+        if tail == "failed":
+            with pytest.raises(RuntimeError, match="Unconfirmed house clicks"):
+                anyio.run(lambda: page.cycle(config, combined=False, early=False, initial=True))
+            return
+        result = anyio.run(lambda: page.cycle(config, combined=False, early=False, initial=True))
+    assert result == final
+    events = read_events(sink, tmp_path / "liquidation.zip")
+    assert [e.reason for e in events if e.event == "hold_finished"] == ["liquidation", "exhausted"]
+    assert not any(e.event == "hold_interrupted" for e in events)
+    orders = [e for e in events if e.event == "decision" and e.action == "purchase"]
+    assert [e.phase for e in orders] == (["liquidation"] if tail == "purchase" else [])
+    if tail == "fever":
+        assert any(e.reason == "fever_priority" for e in events)
+    assert sink.stats().dropped == 0
 
 
 def test_recovered_hold_replays_fever_and_automatic_packs(
