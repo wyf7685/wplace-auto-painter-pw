@@ -749,16 +749,24 @@ def test_cycle_counts_automatic_opens_and_placements_across_books(monkeypatch: p
     assert (final.opened, final.pasted, final.trades, final.spent) == (2, 5, 0, 100)
 
 
-def test_verified_pack_reset_spends_only_price_and_uses_refill(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("gold", "price", "opened"), [(600, 100, 1), (1560, 1000, 1), (1560, 1000, 9)])
+def test_verified_pack_reset_spends_only_price_and_uses_refill(
+    monkeypatch: pytest.MonkeyPatch, gold: int, price: int, opened: int
+) -> None:
     snapshots: list[UserRunSnapshot] = []
     stamp = int((START + timedelta(days=2)).timestamp() * 1000)
     stickers = tuple(s for group in RARITY_STICKERS for s in group)
     initial = album_state(
-        stamp, copies=1, gold=600, placed=stickers[:-1], mice=2, upgrades=["tools", "luck", "cell", "coins", "recharge"]
+        stamp,
+        copies=1,
+        gold=gold,
+        placed=stickers[:-1],
+        mice=2,
+        upgrades=["tools", "luck", "cell", "coins", "recharge"],
     )
     initial.day = 3
     bought = album_state(stamp + 1, copies=2, energy=115)
-    bought.result = {"opens": [{"albums": 1}]}
+    bought.result = {"opens": [{} for _ in range(opened - 1)] + [{"albums": 1}]}
     drained = album_state(stamp + 2, copies=2, clicks=115, gold=345)
     page = AlbumPage(Mock(), ProgressTracker("one", snapshots.append, album=True), context=Mock())
     monkeypatch.setattr(page, "open", AsyncMock(return_value=initial))
@@ -776,7 +784,7 @@ def test_verified_pack_reset_spends_only_price_and_uses_refill(monkeypatch: pyte
     assert result is drained
     progress = snapshots[-1].album
     assert progress is not None
-    assert (progress.spent, progress.opened, progress.pasted) == (100, 1, 1)
+    assert (progress.spent, progress.opened, progress.pasted) == (price, opened, 1)
 
 
 def test_balanced_respects_pack_cost_with_one_sticker_left(monkeypatch: pytest.MonkeyPatch) -> None:

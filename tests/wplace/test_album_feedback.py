@@ -156,7 +156,10 @@ def test_concurrent_cycles_are_isolated_and_do_not_export_inputs(sink: Feedback,
     assert sink.stats().dropped == 0
 
 
-def test_unconfirmed_purchase_retains_only_safe_failure_facts(sink: Feedback, tmp_path: Path) -> None:
+@pytest.mark.parametrize("reported", [None, 0, 2])
+def test_unconfirmed_purchase_retains_only_safe_failure_facts(
+    sink: Feedback, tmp_path: Path, reported: int | None
+) -> None:
     sink.set_enabled(True)
     initial = album_state(1, gold=200)
 
@@ -176,6 +179,9 @@ def test_unconfirmed_purchase_retains_only_safe_failure_facts(sink: Feedback, tm
             )
             trace.received = True
             trace.pending_snapshot = album_state(2, gold=75)
+            if reported is not None:
+                pack = {"albums": 1, "fever": True, "stickers": [{"sticker": "elf", "new": True}, "private-sentinel"]}
+                trace.pending_snapshot.result = {"opens": [pack, "private-sentinel"] if reported else []}
             raise RuntimeError("sensitive exception")
 
     with pytest.raises(RuntimeError, match="sensitive exception"):
@@ -186,6 +192,19 @@ def test_unconfirmed_purchase_retains_only_safe_failure_facts(sink: Feedback, tm
     assert purchase.received
     assert purchase.state is not None
     assert purchase.state.gold == 75
+    assert purchase.opened == reported
+    if reported:
+        assert purchase.opens is not None
+        (pack,) = purchase.opens
+        assert pack.albums == 1
+        assert pack.fever is True
+        (drop,) = pack.stickers
+        assert drop.sticker == "elf"
+        assert drop.new is True
+    else:
+        assert purchase.opens == (() if reported == 0 else None)
+    with ZipFile(tmp_path / "fail.zip") as package:
+        assert b"private-sentinel" not in package.read("events.jsonl")
     assert cycle.reason == "purchase_unconfirmed"
     assert cycle.event == "cycle_failed"
     assert outcome.event == "run_failed"

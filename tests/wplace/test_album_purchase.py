@@ -279,10 +279,14 @@ def test_pack_reset_requires_matching_completion_and_delivery(count: int) -> Non
     opens = [{} for _ in range(count - 1)] + [{"albums": 1}]
     response.result = {"opens": opens}
     order.verify(before, response)
-    for invalid in (opens[:-1], [{}] * count, [*opens[:-1], {"albums": 2}], [*opens[:-1], {"albums": True}]):
+    for invalid in ([], [*opens, {}], opens[:-1], [{}] * count, [{"albums": 2}], [{"albums": True}], [None]):
         response.result = {"opens": invalid}
         with pytest.raises(RuntimeError):
             order.verify(before, response)
+    response = snapshot(gold=0, copies=2, packs=1)
+    response.result = {"opens": opens}
+    with pytest.raises(RuntimeError, match="pack delivery"):
+        order.verify(before, response)
     for gold, copies in [(0, 1), (10, 2)]:
         response = snapshot(gold=gold, copies=copies)
         response.result = {"opens": opens}

@@ -1,7 +1,7 @@
 """Collect only confirmed album facts; context is inherited by GUI runtime tasks, never CLI runs."""
 
 import re
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from time import monotonic
@@ -23,6 +23,10 @@ if TYPE_CHECKING:
     from ..model import AlbumResponse
     from ..purchase import Purchase
     from .recorder import Feedback
+
+
+def _capture_opens(opens: Sequence[object]) -> tuple[Pack, ...]:
+    return tuple(Pack.capture(pack) for pack in opens if isinstance(pack, dict))
 
 
 def milliseconds(start: float) -> int:
@@ -263,7 +267,7 @@ class Cycle:
         opens = state.opens
         if kind == "pack_opened" and not opens:
             opens = [result] if result else [{"stickers": state.result}]
-        packs = tuple(Pack.capture(p) for p in opens if isinstance(p, dict)) if opens else None
+        packs = _capture_opens(opens) if opens else None
         reported = result.get("gold") if kind == "click_batch" else None
         delta = after.gold - before.gold if before else None
         sticker = self.sticker
@@ -315,14 +319,18 @@ class Cycle:
         else:
             reason = "error"
         if self.order:
-            observed = Resources.capture(self.pending_snapshot) if self.pending_snapshot else None
+            snapshot = self.pending_snapshot
+            opens = snapshot.opens if snapshot else None
             self.emit(
                 "purchase_failed",
                 reason=reason,
                 received=self.received,
                 status=self.status,
-                state=observed,
+                state=Resources.capture(snapshot) if snapshot else None,
                 before=self.last,
+                # Keep the reported length even when malformed entries are filtered out.
+                opened=len(opens) if opens is not None else None,
+                opens=_capture_opens(opens) if opens is not None else None,
                 **self._order_fields(),
             )
         self.finish_hold(reason)

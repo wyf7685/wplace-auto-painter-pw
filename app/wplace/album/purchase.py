@@ -45,7 +45,8 @@ class Purchase(BaseModel, frozen=True):
         # Completion clears gold in the purchase response. Require independent delivery and reset evidence.
         if before.gold < self.price or after.gold != 0:
             raise RuntimeError("Unexpected gold balance after album reset")
-        if not opens or len(opens) != self.count or after.packs != before.packs:
+        # A reset may end a bulk purchase before every requested pack opens.
+        if not opens or len(opens) > self.count or after.packs != before.packs:
             raise RuntimeError("Unconfirmed pack delivery during album reset")
         completed = 0
         for pack in opens:
