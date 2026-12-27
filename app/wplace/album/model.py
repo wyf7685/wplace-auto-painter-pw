@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -7,6 +8,8 @@ from app.schemas import to_camel_case
 START = datetime(2026, 12, 24, 15, tzinfo=UTC)
 END = START + timedelta(days=7)
 ALBUM_SIZE = 50
+
+type PurchasePhase = Literal["production", "surplus", "reset", "liquidation"]
 
 
 class Player(BaseModel):

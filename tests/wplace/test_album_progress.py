@@ -16,6 +16,7 @@ from app.config import UsersConfig
 from app.wplace import session
 from app.wplace.album import AlbumConfig, task
 from app.wplace.album import runner as album_runner
+from app.wplace.album.config import Balanced
 from app.wplace.album.model import START, AlbumResponse, Player
 from app.wplace.album.page import AlbumPage, _Cycle
 from app.wplace.album.progress import (
@@ -787,6 +788,53 @@ def test_verified_pack_reset_spends_only_price_and_uses_refill(
     assert (progress.spent, progress.opened, progress.pasted) == (price, opened, 1)
 
 
+@pytest.mark.parametrize(("placed", "minimum"), [(40, 1500), (44, 1500), (45, 1000), (47, 1000), (48, 500), (49, 500)])
+def test_liquidation_uses_spendable_gold_and_stays_in_one_book(placed: int, minimum: int) -> None:
+    config = AlbumConfig.model_validate({"auto_purchase": {"type": "balanced", "retain_gold": 50}})
+    policy = config.auto_purchase
+    assert isinstance(policy, Balanced)
+    cycle = _Cycle(initial_clicks=0, balanced=policy)
+    state = album_state(
+        int(START.timestamp() * 1000), copies=1, gold=minimum + 49, placed=tuple(STICKER_RARITY)[:placed]
+    )
+    state.day = 1
+    assert state.me is not None
+    assert not cycle.liquidating(state)
+    state.me.gold += 1
+    state.me.copies = 0
+    assert not cycle.liquidating(state)
+    state.me.copies = 1
+    assert cycle.liquidating(state)
+    state.me.gold = 150
+    assert cycle.liquidating(state)
+    state.me.copies += 1
+    assert not cycle.liquidating(state)
+    state.me.gold = minimum + 50
+    assert cycle.liquidating(state)
+    state.me.gold = 149
+    assert not cycle.liquidating(state)
+    state.me.gold = 150
+    assert not cycle.liquidating(state)
+
+
+@pytest.mark.parametrize("kind", [None, "packs", "capacity", "balanced"])
+def test_hold_does_not_pause_outside_late_balanced_books(kind: str | None, monkeypatch: pytest.MonkeyPatch) -> None:
+    options = {"type": kind, "target_max": 400} if kind == "capacity" else {"type": kind}
+    config = AlbumConfig.model_validate({"auto_purchase": options if kind else None})
+    stamp = int(START.timestamp() * 1000)
+    placed = tuple(STICKER_RARITY)[: 39 if kind == "balanced" else 49]
+    initial = album_state(stamp, energy=2, copies=1)
+    batch = album_state(stamp, energy=1, gold=2000, clicks=1, copies=1, placed=placed)
+    batch.day = 1
+    final = album_state(stamp, clicks=2, copies=2)
+    browser = _FakeHoldPage([batch, final])
+    page = AlbumPage(cast("Any", browser), context=Mock())
+    monkeypatch.setattr(page, "open", AsyncMock(return_value=initial))
+    result = anyio.run(lambda: page.cycle(config, combined=False, early=False, initial=True))
+    assert result == final
+    assert browser.mouse.up_count == 1
+
+
 def test_balanced_respects_pack_cost_with_one_sticker_left(monkeypatch: pytest.MonkeyPatch) -> None:
     stamp = int((START + timedelta(days=1)).timestamp() * 1000)
     initial = album_state(
@@ -803,8 +851,11 @@ def test_balanced_respects_pack_cost_with_one_sticker_left(monkeypatch: pytest.M
     prices: list[int] = []
 
     async def buy(player: Player, order: Purchase) -> AlbumResponse:
-        assert order.item == "cell"
         prices.append(order.price)
+        if order.item == "packs":
+            assert player.energy == 45
+            return initial.model_copy(update={"me": player.model_copy(update={"gold": player.gold - order.price})})
+        assert order.item == "cell"
         updated = player.model_copy(
             update={
                 "gold": player.gold - order.price,
@@ -815,7 +866,7 @@ def test_balanced_respects_pack_cost_with_one_sticker_left(monkeypatch: pytest.M
         return initial.model_copy(update={"me": updated})
 
     async def hold(player: Player) -> AlbumResponse:
-        assert (player.capacity, player.energy, player.gold) == (445, 45, 225)
+        assert (player.capacity, player.energy, player.gold) == (445, 45, 25)
         return album_state(stamp + 1, copies=2, clicks=45)
 
     monkeypatch.setattr(page, "_buy", buy)
@@ -823,7 +874,7 @@ def test_balanced_respects_pack_cost_with_one_sticker_left(monkeypatch: pytest.M
     monkeypatch.setattr(page, "_hold", hold)
     config = AlbumConfig.model_validate({"auto_purchase": {"type": "balanced"}})
     anyio.run(lambda: page.cycle(config, combined=False, early=False, initial=True))
-    assert prices == [120, 125, 130]
+    assert prices == [120, 125, 130, 100, 100]
 
 
 @pytest.mark.parametrize("operation", ["pack", "paste", "trade", "buy"])

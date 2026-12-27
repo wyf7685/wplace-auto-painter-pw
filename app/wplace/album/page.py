@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from time import monotonic
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 import anyio
 lazy from playwright.async_api import Error as PlaywrightError
@@ -11,8 +11,8 @@ from app.log import logger
 
 from .config import AlbumConfig, Balanced
 from .hold import hold_house
-from .model import ALBUM_SIZE, AlbumResponse, Player
-from .purchase import FINAL_ROUND, Purchase, energy_goal, plan_purchase, threshold
+from .model import ALBUM_SIZE, AlbumResponse, Player, PurchasePhase
+from .purchase import FINAL_ROUND, Purchase, energy_goal, plan_purchase, should_liquidate, threshold
 lazy from .feedback.trace import current, milliseconds
 
 if TYPE_CHECKING:
@@ -82,6 +82,20 @@ class _Cycle:
     pasted: int = 0
     trades: int = 0
     spent: int = 0
+    balanced: Balanced | None = None
+    liquidating_book: int | None = None
+
+    def liquidating(self, state: AlbumResponse) -> bool:
+        player = state.me
+        if not self.balanced or not player:
+            return False
+        active = self.liquidating_book == player.copies
+        if should_liquidate(self.balanced, state, active=active):
+            self.liquidating_book = player.copies
+            return True
+        if not active or not state.fever:
+            self.liquidating_book = None
+        return False
 
     def record_opens(self, before: Player, response: AlbumResponse) -> None:
         opens = response.opens
@@ -223,8 +237,12 @@ class AlbumPage:
                     trace.start_hold(waiting)
                 if self._cycle is not None:
                     self._cycle.holds += 1
+            draining = False
             while not expired:
-                response = await hold.next_batch(fever=fever, fever_only=fever and not player.energy)
+                if draining:
+                    response = await hold.receive_batch()
+                else:
+                    response = await hold.next_batch(fever=fever, fever_only=fever and not player.energy)
                 if response is None:
                     break
                 state = await _read(response)
@@ -240,7 +258,22 @@ class AlbumPage:
                 self._publish(state)
                 player = state.me
                 fever = state.fever
-                if not player.energy and not fever:
+                if not draining and player.energy and self._cycle and self._cycle.liquidating(state):
+                    logger.info(
+                        "Pausing house hold for liquidation: stickers=<g>{}/50</>, gold=<y>{}</>",
+                        len(player.placed),
+                        player.gold,
+                    )
+                    await hold.release()
+                    draining = True
+                    # Mouse-up does not flush the site's two-second tap buffer.
+                    await anyio.sleep(2.2)
+                if draining:
+                    if not hold.pending:
+                        if trace:
+                            trace.finish_hold("liquidation")
+                        return state
+                elif not player.energy and not fever:
                     await hold.release()
                     if not hold.pending:
                         if trace:
@@ -336,7 +369,8 @@ class AlbumPage:
             logger.info("Join <y>Christmas Album</> manually before running this account")
             return state
         initial_gold = player.gold
-        cycle = _Cycle(initial_clicks=player.clicks)
+        policy = config.auto_purchase
+        cycle = _Cycle(initial_clicks=player.clicks, balanced=policy if isinstance(policy, Balanced) else None)
         self._cycle = cycle
         self._publish(state)
         target = threshold(config, player, early=early) if combined else player.target(energy_goal(config, player))
@@ -372,9 +406,13 @@ class AlbumPage:
                 produce = True
             hold = state.fever or (produce and player.energy > 0)
             unpack = config.open_packs and player.packs > 0
-            phase: Literal["reset", "production", "surplus"] = (
-                "reset" if reset else "production" if hold or unpack or ready or trade else "surplus"
-            )
+            phase: PurchasePhase
+            if reset:
+                phase = "reset"
+            elif cycle.liquidating(state):
+                phase = "liquidation"
+            else:
+                phase = "production" if hold or unpack or ready or trade else "surplus"
             order = plan_purchase(config, state, phase)
             if trace := current():
                 trace.decision(state, phase, order, hold=hold, unpack=unpack, ready=ready, trade=trade)

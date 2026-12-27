@@ -106,6 +106,9 @@ class HouseHold:
                 logger.warning("House hold interrupted ({}); resuming {}/{}", reason, self.recoveries, _MAX_RECOVERIES)
                 await self.press()
             await anyio.sleep(0.2)
+        return await self.receive_batch()
+
+    async def receive_batch(self) -> Response:
         with anyio.fail_after(15):
             response = await self.responses.get()
         if response is None:

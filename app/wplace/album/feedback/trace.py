@@ -20,7 +20,7 @@ from .model import Action, Event, Kind, Mode, Pack, Reason, Resources, Settings
 
 if TYPE_CHECKING:
     from ..config import AlbumConfig
-    from ..model import AlbumResponse
+    from ..model import AlbumResponse, PurchasePhase
     from ..purchase import Purchase
     from .recorder import Feedback
 
@@ -34,7 +34,7 @@ def milliseconds(start: float) -> int:
 
 
 # Bump when the purchase or production policy changes, independently of the wire schema.
-_STRATEGY_VERSION = 1
+_STRATEGY_VERSION = 2
 
 
 class Run:
@@ -187,7 +187,7 @@ class Cycle:
     def decision(
         self,
         state: AlbumResponse,
-        phase: str,
+        phase: PurchasePhase,
         order: Purchase | None,
         *,
         hold: bool,

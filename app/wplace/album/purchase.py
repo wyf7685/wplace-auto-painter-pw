@@ -2,12 +2,12 @@
 
 import math
 from datetime import datetime, timedelta
-from typing import Literal, Protocol
+from typing import Protocol
 
 from pydantic import BaseModel
 
 from .config import AlbumConfig, Balanced, Capacity, Packs
-from .model import END, START, AlbumResponse, Player
+from .model import END, START, AlbumResponse, Player, PurchasePhase
 lazy from .feedback.trace import current
 
 FINAL_ROUND = END - timedelta(minutes=5)
@@ -135,9 +135,23 @@ def _pays_back(skill: Purchase, player: Player, remaining: float) -> bool:
     return taps >= skill.price
 
 
-def plan_purchase(
-    config: AlbumConfig, state: AlbumResponse, phase: Literal["production", "reset", "surplus"]
-) -> Purchase | None:
+def should_liquidate(policy: Balanced, state: AlbumResponse, *, active: bool) -> bool:
+    player = state.me
+    if not player or not player.copies or player.packs or state.day is None or state.fever:
+        return False
+    placed = len(player.placed)
+    if placed < 40 or not START <= state.time < END:
+        return False
+    # Once the shop is open, spend down to the last affordable pack in this book.
+    available = player.gold - policy.retain_gold
+    if active:
+        return available >= PACK_PRICE
+    if placed >= 48:
+        return available >= 500
+    return available >= (1000 if placed >= 45 else 1500)
+
+
+def plan_purchase(config: AlbumConfig, state: AlbumResponse, phase: PurchasePhase) -> Purchase | None:
     policy, player = config.auto_purchase, state.me
     if policy is None or player is None or state.fever or state.day is None:
         return None
@@ -161,7 +175,7 @@ def plan_purchase(
     horizon = now + timedelta(seconds=player.target(goal) * player.recharge_seconds)
     reserve = 0
     optional_reserve = 0
-    reset = phase == "reset"
+    reset = phase in ("reset", "liquidation")
     skip_first_cell = isinstance(policy, Capacity) and "cell" not in player.upgrades and player.capacity >= goal
     for skill, day, parent in _SKILLS:
         if skill.item in player.upgrades:
