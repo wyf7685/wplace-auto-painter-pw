@@ -1,5 +1,5 @@
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from app.schemas.fields import FieldPath, RawValue
 lazy from app.schemas import WplaceCredentials
@@ -13,6 +13,7 @@ _MISSING = sentinel("missing")
 class UserDraft:
     key: str
     fields: dict[FieldPath, RawValue]
+    share_restore: dict[FieldPath, RawValue] = field(default_factory=dict, compare=False, repr=False)
 
 
 @dataclass(slots=True)
@@ -149,7 +150,7 @@ class ConfigEditSession:
     def snapshot(self, sections: tuple[str, ...] = ("global", "users")) -> SaveSnapshot:
         return SaveSnapshot(
             deepcopy(self.globals) if "global" in sections else {},
-            deepcopy(self.users) if "users" in sections else [],
+            [UserDraft(user.key, deepcopy(user.fields)) for user in self.users] if "users" in sections else [],
         )
 
     def has_unsaved_changes(self) -> bool:
@@ -188,6 +189,7 @@ class ConfigEditSession:
             for name in ("token", "cf_clearance"):
                 user.fields[("credentials", name)] = saved.fields[("credentials", name)]
             user.fields[("_template_source",)] = ""
+            user.share_restore.clear()
             saved.fields[("_template_source",)] = ""
         self._saved_users = snapshot.users
 

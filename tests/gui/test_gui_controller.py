@@ -18,6 +18,7 @@ import app.gui.config.editor.widget as editor_module
 from app.config import GlobalConfig, UsersConfig
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.persistence import SaveResult
+from app.gui.config.template import ShareDialog
 from app.gui.controller import Controller
 from app.gui.logging import LogBridge, LogEntry
 from app.gui.runtime import RunRequest, TaskRuntime
@@ -194,6 +195,42 @@ def test_reload_confirmation_blocks_tray_actions(controller: Controller, exits: 
     assert not exits
     assert [result.error for result in results] == [tr("config.save.busy")]
     assert editor.session.has_global_changes()
+
+
+def test_share_import_blocks_tray_actions(
+    controller: Controller, exits: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    editor = controller.window.config_editor
+    _configure(editor, tmp_path)
+    first = editor.session.users[0]
+    editor.add_user_btn.click()
+    editor.select_user(first.key)
+    path = tmp_path / "broken.wplace"
+    path.write_text("{}", encoding="utf-8")
+    results: list[SaveResult] = []
+    blocked: list[bool] = []
+    monkeypatch.setattr(controller, "show_busy", lambda: blocked.append(True))
+
+    def interrupt() -> None:
+        controller.actions.start()
+        controller.actions.exit("tray")
+        controller.actions.save()
+        editor.reload_from_disk("users")
+        editor.request_save(results.append, show_message=False)
+
+    execute = ShareDialog.exec
+
+    def exec_with_interrupt(dialog: ShareDialog) -> int:
+        QTimer.singleShot(0, interrupt)
+        return execute(dialog)
+
+    monkeypatch.setattr(ShareDialog, "exec", exec_with_interrupt)
+    editor.user_detail_card._import_share(path)
+    assert blocked == [True, True, True]
+    assert [result.error for result in results] == [tr("config.save.busy")]
+    assert not exits
+    assert not editor.is_busy
+    assert editor.session.selected_key == first.key
 
 
 @pytest.fixture

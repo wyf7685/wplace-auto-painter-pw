@@ -57,13 +57,13 @@ wheels = [
 
 [[package]]
 name = "bot7685-ext"
-version = "0.6.0"
+version = "0.6.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/f1/d8/1d64924cc8bf73b7d2bf7afd46cf63e9e0e94692d72bcb30920a91e5002f/bot7685_ext-0.6.0.tar.gz", hash = "sha256:114b70ff803bb0014e7766ab6240b52a7133c2775731100c97eab8cb23cf7b5b", size = 75128, upload-time = "2026-09-16T18:23:24.015Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/67/61/1b900b66ac44eebe7538fabc0886846edfe96dd28907375d42a42912ef39/bot7685_ext-0.6.1.tar.gz", hash = "sha256:f67a0827817217c9dad5455db914594d10c38f55eb694f1e51d92244f239b8f4", size = 79772, upload-time = "2026-12-27T04:25:07.651Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d2/80/4ac8cdb56373898a10b7f690d9b7d95449d431c6652756981cf57fa14aa4/bot7685_ext-0.6.0-cp312-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:51871b9c650bd0f2e584e91f27172b066c89257a48f86d124b8f5a312e163f31", size = 660882, upload-time = "2026-09-16T18:23:20.29Z" },
-    { url = "https://files.pythonhosted.org/packages/5e/a7/a24a3f2ecad81e5f8a6858ea4557e5ea404ab25885c3fed92c809d8e294f/bot7685_ext-0.6.0-cp312-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:f2da1d69ce712a70786a00943ff6450072e5b8b80c38e8c143a7985b961814fd", size = 657066, upload-time = "2026-09-16T18:23:21.956Z" },
-    { url = "https://files.pythonhosted.org/packages/0c/03/aa82351523ca6b22a0d75789557839e1ac8fc48135b8c3107fa9a5d2938f/bot7685_ext-0.6.0-cp312-abi3-win_amd64.whl", hash = "sha256:866bf706c3dc458c8ffc6a56ec042beb36145d347c8c4c28c60be74584eeaffd", size = 464953, upload-time = "2026-09-16T18:23:22.962Z" },
+    { url = "https://files.pythonhosted.org/packages/5d/c8/db4513fb272844b153bc880d602775d9bc7d66dc3418ee26ffa70940c511/bot7685_ext-0.6.1-cp312-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:23db4aa2929f3ff1950009ea4fe3daae66faec9049642574a97c704c183b3dd6", size = 677467, upload-time = "2026-12-27T04:25:04.165Z" },
+    { url = "https://files.pythonhosted.org/packages/d3/26/ebdcbc8f360b41bff96af5af3bdb714f7f3878bbd372d9e3c0bedb58af30/bot7685_ext-0.6.1-cp312-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:482038d53f2fbde06410f13fccd99bdd55a19de4244492b3461031082c467916", size = 703240, upload-time = "2026-12-27T04:25:05.311Z" },
+    { url = "https://files.pythonhosted.org/packages/4a/54/ef84efb90b67dfd24ba4e0bd3cfbf5edadfcb32bea6c9a3e15a683306a54/bot7685_ext-0.6.1-cp312-abi3-win_amd64.whl", hash = "sha256:261c248a899ef772cc08dcd41a758ce92cf2bd8595312f3d7624769ea7f886d7", size = 502047, upload-time = "2026-12-27T04:25:06.415Z" },
 ]
 
 [[package]]
@@ -3358,7 +3358,7 @@ test = [
 requires-dist = [
     { name = "anyio", specifier = ">=4.16.0" },
     { name = "ayafileio", specifier = ">=2.0.7" },
-    { name = "bot7685-ext", specifier = "==0.6.0" },
+    { name = "bot7685-ext", specifier = "==0.6.1" },
     { name = "httpx2", extras = ["socks"], specifier = ">=2.17.0" },
     { name = "loguru", specifier = ">=0.8.0" },
     { name = "lru-dict", specifier = ">=1.4.1" },

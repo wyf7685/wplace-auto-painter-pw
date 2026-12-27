@@ -32,7 +32,7 @@ class EditorOperations(QObject):
         self.load_errors: dict[Section, LocalizedText] = {}
         self.runtime_active = False
         self._sync_pending = False
-        self._confirming = False
+        self._modal_active = False
         self._closing = False
         self._worker: ConfigLoadThread | ConfigSaveThread | None = None
         self._callback: Callable[[SaveResult], None] | None = None
@@ -44,22 +44,22 @@ class EditorOperations(QObject):
 
     @property
     def busy(self) -> bool:
-        return self._closing or self._confirming or self.worker_active
+        return self._closing or self._modal_active or self.worker_active
 
     @property
     def closing(self) -> bool:
         return self._closing
 
-    def confirm(self, prompt: Callable[[], bool]) -> bool:
+    def run_modal[T](self, action: Callable[[], T]) -> T | None:
         if self.busy:
-            return False
-        self._confirming = True
+            return None
+        self._modal_active = True
         try:
-            accepted = prompt()
+            result = action()
         finally:
-            self._confirming = False
+            self._modal_active = False
             self._sync_credentials()
-        return accepted and not self._closing
+        return None if self._closing else result
 
     @Slot()
     def shutdown(self) -> None:
