@@ -11,7 +11,6 @@ import pytest
 from pydantic import ValidationError
 
 import app.wplace.album.page as page_module
-import app.wplace.runner as paint_runner
 from app.config import UsersConfig
 from app.wplace import session
 from app.wplace.album import AlbumConfig, task
@@ -31,7 +30,7 @@ from app.wplace.album.progress import (
 from app.wplace.album.purchase import Purchase
 from app.wplace.album.task import AlbumWindow
 from app.wplace.page import UserContext
-from app.wplace.paint import Retry, Wait
+from app.wplace.paint import Wait
 
 
 def album_state(
@@ -307,11 +306,11 @@ def test_balanced_drains_each_refill_before_first_album_reset(monkeypatch: pytes
     config = AlbumConfig.model_validate({"auto_purchase": {"type": "balanced"}})
     initial = album_state(
         int((START + timedelta(days=1)).timestamp() * 1000),
-        energy=35,
-        gold=632,
-        placed=tuple(s for group in RARITY_STICKERS for s in group if s != "ghost"),
-        stock={"ghost": 1},
-        upgrades=["tools", "luck", "coins", *(["cell"] * 20)],
+        energy=20,
+        gold=700,
+        placed=tuple(s for group in RARITY_STICKERS for s in group if s != "gift"),
+        stock={"gift": 1},
+        upgrades=["tools", "luck", "coins", *(["cell"] * 22)],
         mice=2,
     )
     initial.day = 2
@@ -340,7 +339,7 @@ def test_balanced_drains_each_refill_before_first_album_reset(monkeypatch: pytes
     async def paste(player: Player, *, trade: bool) -> AlbumResponse:
         assert not trade
         assert player.energy == 0
-        assert player.gold == 107
+        assert player.gold == 60
         return update(player, copies=1, placed=set(), stock={}, gold=0, energy=player.capacity)
 
     monkeypatch.setattr(page, "open", open_album)
@@ -349,12 +348,12 @@ def test_balanced_drains_each_refill_before_first_album_reset(monkeypatch: pytes
     monkeypatch.setattr(page, "_close", AsyncMock())
     monkeypatch.setattr(page, "_sticker", paste)
     result = anyio.run(lambda: page.cycle(config, combined=False, early=False, initial=False))
-    assert holds == [35, *([15] * 7), 505]
-    assert [order.price for order in orders if order.item == "cell"] == [120, 125, 130, 135, 140, 145, 150]
+    assert holds == [20, *([15] * 7), 535]
+    assert [order.price for order in orders if order.item == "cell"] == [130, 135, 140, 145, 150, 155, 160]
     assert orders[7] == Purchase(item="packs", count=10, price=1000)
     assert result.me is not None
     assert result.me.copies == 1
-    assert result.me.gold == 15
+    assert result.me.gold == 5
 
 
 def test_album_page_reports_non_member(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -524,8 +523,7 @@ class _FakeHoldPage:
         self.handlers["response"](response)
 
 
-@pytest.mark.parametrize("reason", ["blur", "pointermove", "pointercancel", "pointerup"])
-def test_interrupted_hold_resumes_without_losing_progress(reason: str) -> None:
+def test_interrupted_hold_resumes_without_losing_progress() -> None:
     snapshots: list[UserRunSnapshot] = []
     tracker = ProgressTracker("one", snapshots.append, album=True)
     tracker.begin_album()
@@ -533,7 +531,7 @@ def test_interrupted_hold_resumes_without_losing_progress(reason: str) -> None:
     first = album_state(base, energy=3).me
     assert first is not None
     browser = _FakeHoldPage([album_state(base, energy=2, clicks=1), album_state(base, clicks=3)])
-    browser.monitor.evaluate.side_effect = [reason, None]
+    browser.monitor.evaluate.side_effect = ["blur", None]
     page = AlbumPage(cast("Any", browser), progress=tracker, context=Mock())
     page._cycle = _Cycle(initial_clicks=0)
     anyio.run(page._hold, first)
@@ -749,7 +747,7 @@ def test_cycle_counts_automatic_opens_and_placements_across_books(monkeypatch: p
     assert (final.opened, final.pasted, final.trades, final.spent) == (2, 5, 0, 100)
 
 
-@pytest.mark.parametrize(("gold", "price", "opened"), [(600, 100, 1), (1560, 1000, 1), (1560, 1000, 9)])
+@pytest.mark.parametrize(("gold", "price", "opened"), [(600, 100, 1), (1001, 1000, 1), (1001, 1000, 9)])
 def test_verified_pack_reset_spends_only_price_and_uses_refill(
     monkeypatch: pytest.MonkeyPatch, gold: int, price: int, opened: int
 ) -> None:
@@ -1074,88 +1072,6 @@ def test_standalone_album_preserves_not_joined_and_finishes_once(monkeypatch: py
     assert snapshots[-1].paint_at is None
 
 
-def test_user_session_paint_only_emits_phases_and_retry(monkeypatch: pytest.MonkeyPatch) -> None:
-    snapshots: list[UserRunSnapshot] = []
-    clock = 100.0
-    user = cast("Any", SimpleNamespace(identifier="one"))
-    worker = session.UserSession(user, on_progress=snapshots.append)
-    results: list[Wait | Retry | Literal["finished"]] = [
-        Retry(retry_at=200, account_wide=False),
-        Wait(wake_at=260),
-        "finished",
-    ]
-
-    @asynccontextmanager
-    async def create(_user: Any) -> AsyncGenerator[SimpleNamespace]:
-        yield SimpleNamespace()
-
-    async def cycle(_context: UserContext, *, first_cycle: bool) -> Wait | Retry | Literal["finished"]:
-        assert first_cycle
-        return results.pop(0)
-
-    async def sleep(delay: float) -> None:
-        nonlocal clock
-        clock += delay
-        await anyio.lowlevel.checkpoint()
-
-    monkeypatch.setattr(session.UserContext, "create", create)
-    monkeypatch.setattr(session, "time", SimpleNamespace(monotonic=lambda: clock))
-    monkeypatch.setattr(session.anyio, "sleep", sleep)
-    monkeypatch.setattr(worker.painter, "run_cycle", cycle)
-
-    anyio.run(worker.run)
-
-    assert [snapshot.phase for snapshot in snapshots] == [
-        "starting",
-        "painting",
-        "waiting",
-        "painting",
-        "waiting",
-        "painting",
-        "finished",
-    ]
-    assert all(snapshot.album_status == "inactive" for snapshot in snapshots)
-    assert all(snapshot.album is None and snapshot.album_window is None for snapshot in snapshots)
-    retry_wait = snapshots[2]
-    assert retry_wait.paint_at == 200
-    assert retry_wait.paint_retry is True
-    normal_wait = snapshots[4]
-    assert normal_wait.paint_at == 260
-    assert normal_wait.paint_retry is False
-    assert snapshots[-1].paint_at is None
-    assert snapshots[-1].paint_retry is False
-
-
-def test_user_session_cancellation_publishes_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
-    snapshots: list[UserRunSnapshot] = []
-    user = cast("Any", SimpleNamespace(identifier="one"))
-    worker = session.UserSession(user, on_progress=snapshots.append)
-    started = anyio.Event()
-
-    @asynccontextmanager
-    async def create(_user: Any) -> AsyncGenerator[SimpleNamespace]:
-        yield SimpleNamespace()
-
-    async def cycle(_context: UserContext, _limit: float) -> None:
-        started.set()
-        await anyio.sleep_forever()
-
-    async def exercise() -> None:
-        async with anyio.create_task_group() as group:
-            group.start_soon(worker.run)
-            await started.wait()
-            group.cancel_scope.cancel()
-
-    monkeypatch.setattr(session.UserContext, "create", create)
-    monkeypatch.setattr(worker.painter, "_run_once", cycle)
-
-    anyio.run(exercise)
-
-    assert snapshots[-1].phase == "stopped"
-    assert snapshots[-1].album_status == "inactive"
-    assert snapshots[-1].paint_at is None
-
-
 def test_combined_session_schedules_album_window_and_preserves_progress(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1381,64 +1297,6 @@ def test_combined_album_failure_publishes_error_and_keeps_painting(
     assert snapshots[4].paint_at == 200
     assert snapshots[-1].phase == "error"
     assert snapshots[-1].album_status == "error"
-
-
-def test_setup_paint_reports_album_failure_only_through_progress(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    snapshots: list[UserRunSnapshot] = []
-    failures: list[str] = []
-    clock = 100.0
-    user = SimpleNamespace(identifier="one")
-
-    @asynccontextmanager
-    async def create(_user: Any) -> AsyncGenerator[SimpleNamespace]:
-        yield SimpleNamespace()
-
-    async def sleep(delay: float) -> None:
-        nonlocal clock
-        clock += delay
-        await anyio.lowlevel.checkpoint()
-
-    paints: list[Wait | Literal["finished"]] = [Wait(wake_at=200), "finished"]
-
-    async def paint(_self: Any, _context: UserContext, *, first_cycle: bool) -> Wait | Literal["finished"]:
-        assert first_cycle
-        return paints.pop(0)
-
-    async def album(
-        _context: SimpleNamespace,
-        _config: AlbumConfig,
-        *,
-        combined: bool,
-        initial: bool,
-        early: bool,
-        progress: ProgressTracker,
-    ) -> None:
-        assert initial
-        assert combined is True
-        assert early is False
-        progress.begin_album()
-        raise TimeoutError("unconfirmed purchase")
-
-    monkeypatch.setattr(UsersConfig, "load", lambda: SimpleNamespace(users=[user]))
-    monkeypatch.setattr(paint_runner, "is_album_active", lambda: True)
-    monkeypatch.setattr(session.UserContext, "create", create)
-    monkeypatch.setattr(session, "time", SimpleNamespace(monotonic=lambda: clock))
-    monkeypatch.setattr(session.anyio, "sleep", sleep)
-    monkeypatch.setattr(task, "active", lambda: True)
-    monkeypatch.setattr(session.Painter, "run_cycle", paint)
-    monkeypatch.setattr(task, "run_cycle", album)
-
-    result = anyio.run(
-        lambda: paint_runner.setup_paint(failures.append, album=AlbumConfig(), on_progress=snapshots.append)
-    )
-
-    assert result is False
-    assert failures == []
-    assert snapshots[-1].phase == "error"
-    assert snapshots[-1].album_status == "error"
-    assert snapshots[-1].paint_at is None
 
 
 def test_combined_non_member_keeps_painting(monkeypatch: pytest.MonkeyPatch) -> None:

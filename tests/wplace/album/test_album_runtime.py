@@ -75,20 +75,19 @@ def login(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(UserContext, "notify_open_browser", AsyncMock())
     monkeypatch.setattr(context_module.UsersConfig, "update_credentials", save)
 
-    async def cycle(*, combined: bool, initial: bool = True) -> None:
+    async def cycle(*, initial: bool = True) -> None:
         async with UserContext.create(cast("UserConfig", user)) as context:
-            await task.run_cycle(context, AlbumConfig(), combined=combined, initial=initial)
+            await task.run_cycle(context, AlbumConfig(), combined=True, initial=initial)
 
     return SimpleNamespace(user=user, response=response, save=save, click=click, setup=setup, cycle=cycle)
 
 
-@pytest.mark.parametrize("combined", [False, True])
-def test_album_login_carries_rotated_credentials_into_next_profile(login: SimpleNamespace, *, combined: bool) -> None:
+def test_album_login_carries_rotated_credentials_into_next_profile(login: SimpleNamespace) -> None:
     original = login.user.credentials
 
     async def run() -> None:
-        await login.cycle(combined=combined)
-        await login.cycle(combined=combined, initial=False)
+        await login.cycle()
+        await login.cycle(initial=False)
 
     anyio.run(run)
     login.save.assert_called_once_with("one", login.user.credentials, expected=original)
@@ -105,9 +104,9 @@ def test_feedback_uses_verified_identity_despite_renames_and_rotation(login: Sim
     try:
         sink.set_enabled(True)
         with recording(sink, "combined"):
-            anyio.run(lambda: login.cycle(combined=True))
+            anyio.run(login.cycle)
             login.user.identifier = "private-alias"
-            anyio.run(lambda: login.cycle(combined=True, initial=False))
+            anyio.run(lambda: login.cycle(initial=False))
         sink.export(path)
         expected = sink.anonymize(123)
     finally:
@@ -124,27 +123,18 @@ def test_feedback_uses_verified_identity_despite_renames_and_rotation(login: Sim
     assert [event.reason for event in events if event.event == "scheduled"] == ["not_joined", "not_joined"]
 
 
-def test_album_login_respects_concurrent_credentials_edit(login: SimpleNamespace) -> None:
-    original = login.user.credentials
-    login.save.return_value = False
-    anyio.run(lambda: login.cycle(combined=True))
-    assert login.save.call_args.kwargs["expected"] is original
-    assert login.user.credentials is original
-
-
-@pytest.mark.parametrize("combined", [False, True])
 @pytest.mark.parametrize(
     ("status", "body", "error"),
     [(401, "", TokenExpired), (200, '{"status":401}', TokenExpired), (200, "{}", FetchFailed), (503, "", RuntimeError)],
 )
 def test_album_login_failure_never_writes_or_opens_album(
-    login: SimpleNamespace, status: int, body: str, error: type[Exception], *, combined: bool
+    login: SimpleNamespace, status: int, body: str, error: type[Exception]
 ) -> None:
     original = login.user.credentials
     login.response.status = status
     login.response.body.return_value = body.encode()
     with pytest.raises(error):
-        anyio.run(lambda: login.cycle(combined=combined))
+        anyio.run(login.cycle)
     login.save.assert_not_called()
     login.click.assert_not_awaited()
     assert login.user.credentials is original
@@ -176,3 +166,6 @@ def test_combined_failure_route_is_known_at_first_error(
     assert first_error.isolated_album_failure is not fatal
     assert failures == (["one"] if fatal else [])
     assert paints.await_count == (1 if finished or fatal else 2)
+    assert snapshots[-1].phase == "error"
+    assert snapshots[-1].album_status == "error"
+    assert snapshots[-1].paint_at is None

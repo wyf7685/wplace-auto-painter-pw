@@ -148,7 +148,11 @@ def test_refresh_only_publishes_committed_cookies(browser: SimpleNamespace, comm
     anyio.run(run)
     updated = WplaceCredentials.model_validate({"token": "changed", "cf_clearance": "profile-secret"})
     browser.save.assert_called_once_with(user.identifier, updated, expected=original)
-    assert user.credentials == (updated if committed else original)
+    if committed:
+        assert user.credentials == updated
+    else:
+        assert browser.save.call_args.kwargs["expected"] is original
+        assert user.credentials is original
     outcome = "saved" if committed else "skipped: user removed or credentials changed"
     assert f"cf_clearance writeback {outcome}" in str(browser.log.mock_calls)
 

@@ -66,7 +66,7 @@ def _write_template(directory: Path, width: int, height: int) -> TemplateConfig:
     assert image.save(str(directory / "fixture.png"))
     return TemplateConfig(
         file_id="fixture",
-        coords=WplacePixelCoords(tlx=1718, tly=854, pxx=998, pxy=999),
+        coords=WplacePixelCoords(tlx=10, tly=20, pxx=998, pxy=999),
     )
 
 
@@ -90,8 +90,8 @@ def test_selected_area_intersects_template_bounds(
     assert cropped.crop_area == expected
     start, end = cropped.get_coords()
     x, y, width, height = expected
-    assert start.to_abs() == (1_718_998 + x, 854_999 + y)
-    assert end.to_abs() == (1_718_998 + x + width - 1, 854_999 + y + height - 1)
+    assert start.to_abs() == (10_998 + x, 20_999 + y)
+    assert end.to_abs() == (10_998 + x + width - 1, 20_999 + y + height - 1)
 
 
 @pytest.mark.parametrize("selected", [(8, 0, 1, 1), (0, 6, 1, 1), (20, 20, 3, 4)])
@@ -113,21 +113,21 @@ def test_oversized_selected_area_diff_uses_template_extent(
     template_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    template = _write_template(template_dir, 708, 700)
-    template.coords = WplacePixelCoords(tlx=1718, tly=854, pxx=944, pxy=175)
-    cropped = template.crop((0, 0, 1472, 2300))
+    template = _write_template(template_dir, 100, 80)
+    template.coords = WplacePixelCoords(tlx=10, tly=20, pxx=950, pxy=100)
+    cropped = template.crop((0, 0, 200, 300))
     monkeypatch.setattr(diff_module, "download_preview", _blank_preview)
 
     async def calculate() -> None:
         entries = await diff_module.calc_template_diff(cropped, include_pixels=True)
         assert [(entry.name, entry.count, entry.total, entry.pixels) for entry in entries] == [
-            ("White", 1, 1, [(707, 699)])
+            ("White", 1, 1, [(99, 79)])
         ]
 
     anyio.run(calculate)
     assert cropped.get_coords() == (
-        WplacePixelCoords(tlx=1718, tly=854, pxx=944, pxy=175),
-        WplacePixelCoords(tlx=1719, tly=854, pxx=651, pxy=874),
+        WplacePixelCoords(tlx=10, tly=20, pxx=950, pxy=100),
+        WplacePixelCoords(tlx=11, tly=20, pxx=49, pxy=179),
     )
 
 
@@ -146,4 +146,4 @@ def test_clipped_selected_area_diff_keeps_crop_relative_pixels(
         ]
 
     anyio.run(calculate)
-    assert cropped.get_coords()[0].offset(1, 1) == WplacePixelCoords(tlx=1719, tly=855, pxx=5, pxy=4)
+    assert cropped.get_coords()[0].offset(1, 1) == WplacePixelCoords(tlx=11, tly=21, pxx=5, pxy=4)
