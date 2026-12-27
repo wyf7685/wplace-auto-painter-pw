@@ -145,6 +145,7 @@ class SourceAdapter(LineEditAdapter):
     def __init__(self, spec: FieldSpec, parent: QWidget | None = None) -> None:
         super().__init__(spec, parent)
         self.line_edit.setReadOnly(True)
+        self.original_paths: dict[str, str] = {}
         self.action_button = self._add_action(FluentIcon.FOLDER)
         self.clear_button = PushButton()
         self._translate_buttons()
@@ -157,6 +158,11 @@ class SourceAdapter(LineEditAdapter):
     def retranslate(self) -> None:
         super().retranslate()
         self._translate_buttons()
+
+    @override
+    def _apply_value(self, value: RawValue, /) -> None:
+        source = display_text(value)
+        self.line_edit.setText(self.original_paths.get(source, source))
 
     def _translate_buttons(self) -> None:
         self.action_button.setText(tr("config.template_source.browse"))

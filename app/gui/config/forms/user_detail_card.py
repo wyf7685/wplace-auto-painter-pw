@@ -1,6 +1,7 @@
 from collections.abc import Mapping
 from pathlib import Path
 from typing import cast, override
+lazy from tempfile import TemporaryDirectory
 
 from pydantic_core import PydanticCustomError
 from PySide6.QtCore import Qt
@@ -14,7 +15,9 @@ from app.schemas.template import TemplateConfig, validate_area_box
 from ..fields import USER_FIELD_GROUPS, FieldGroup
 from ..template import Area, AreaEditorDialog, TemplatePreview
 from ..validation import area_error_message
+from .adapters import SourceAdapter
 from .form import ConfigForm
+lazy from ..template import ShareDialog
 
 
 class UserDetailCard(ConfigForm):
@@ -24,6 +27,7 @@ class UserDetailCard(ConfigForm):
         super().__init__(USER_FIELD_GROUPS, parent)
         self._templates_dir = templates_dir
         self._file_id = ""
+        self._staging: TemporaryDirectory[str] | None = None
         self.preview = TemplatePreview(self)
         self._group_layouts[FieldGroup.TEMPLATE].addRow(self.preview)
         self.field_changed.connect(self._preview_changed)
@@ -97,7 +101,41 @@ class UserDetailCard(ConfigForm):
             self, tr("config.template_dialog.title"), "", tr("config.template_dialog.filter")
         )
         if file_path:
-            self.set_value(("_template_source",), file_path)
+            if Path(file_path).suffix.lower() == ".wplace":
+                self._import_share(Path(file_path))
+            else:
+                self.set_value(("_template_source",), file_path)
+
+    def _import_share(self, path: Path) -> None:
+        # Other account drafts may still refer to previously converted images.
+        if self._staging is None:
+            try:
+                self._staging = TemporaryDirectory(prefix="wplace-share-", ignore_cleanup_errors=True)
+            except OSError:
+                InfoBar.warning(
+                    tr("config.template_dialog.title"), tr("config.template.read_failed"), parent=self.window()
+                )
+                return
+            self.destroyed.connect(self._staging.cleanup)
+        dialog = ShareDialog(self.window(), path, Path(self._staging.name))
+        try:
+            accepted = dialog.exec() == int(dialog.DialogCode.Accepted)
+            if dialog.error:
+                InfoBar.warning(
+                    tr("config.template_dialog.title"), tr(dialog.error), duration=6000, parent=self.window()
+                )
+            if not accepted or not dialog.source:
+                return
+            adapter = cast("SourceAdapter", self.adapters[("_template_source",)])
+            adapter.original_paths[dialog.source] = str(path)
+            self.set_value(("template", "alias"), dialog.name)
+            self.set_value(("template", "coords"), dialog.coords)
+            self.set_value(("selected_area",), "")
+            self.set_value(("_template_source",), dialog.source)
+            if dialog.unlocked:
+                InfoBar.info(tr("config.share.title"), tr("config.share.unlocked"), duration=8000, parent=self.window())
+        finally:
+            dialog.deleteLater()
 
     def _open_area_editor(self) -> None:
         try:
