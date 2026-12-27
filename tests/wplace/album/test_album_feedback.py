@@ -1,5 +1,6 @@
 import json
 from collections.abc import Iterator
+from datetime import timedelta
 from pathlib import Path
 from threading import Event as Gate
 from typing import Any, cast
@@ -19,7 +20,7 @@ from app.wplace.album.model import START, AlbumResponse, Player
 from app.wplace.album.page import AlbumPage
 from app.wplace.album.progress import STICKER_RARITY
 from app.wplace.album.purchase import Purchase, plan_purchase
-from tests.wplace.test_album_progress import _FakeHoldPage, album_state
+from tests.wplace.album.test_album_progress import _FakeHoldPage, album_state
 
 
 @pytest.fixture
@@ -397,17 +398,17 @@ def test_decision_keeps_production_and_skipped_purchase_separate(sink: Feedback,
     sink.set_enabled(True)
     config = AlbumConfig.model_validate({"auto_purchase": {"type": "balanced"}})
     state = album_state(
-        int(START.timestamp() * 1000),
-        energy=34,
-        gold=67,
-        copies=4,
+        int((START + timedelta(days=2)).timestamp() * 1000),
+        energy=10,
+        gold=25,
+        copies=1,
         mice=2,
-        upgrades=["tools", "coins", "luck", "recharge", *(["cell"] * 26)],
+        upgrades=["tools", "luck", "coins", "recharge", *(["cell"] * 12)],
     )
     state.day = 3
     with recording(sink, "album"), trace_cycle(config, initial=True, early=False) as cycle:
         assert cycle is not None
-        cycle.begin(state, 330)
+        cycle.begin(state, 240)
         order = plan_purchase(config, state, "production")
         cycle.decision(state, "production", order, hold=True, unpack=False, ready=False, trade=False)
     decision = next(e for e in read_events(sink, tmp_path / "decision.zip") if e.event == "decision")

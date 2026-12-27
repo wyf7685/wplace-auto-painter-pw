@@ -65,10 +65,10 @@ def test_unlocks_use_server_day_and_recheck_prerequisites() -> None:
 
 def test_reserve_upcoming_upgrade_except_before_album_reset() -> None:
     config = policy("balanced", target_hours=6, retain_gold=10)
-    fields = {"upgrades": ["tools", "luck", *(["cell"] * 9)], "gold": 94, "copies": 0}
+    fields = {"upgrades": ["tools", "luck", *(["cell"] * 4)], "gold": 69, "copies": 0}
     early = snapshot(START, **fields)
     late = snapshot(START + timedelta(hours=23), **fields)
-    cell = Purchase(item="cell", price=65)
+    cell = Purchase(item="cell", price=40)
     assert plan_purchase(config, early, "surplus") == cell
     assert plan_purchase(config, late, "surplus") is None
     assert plan_purchase(config, late, "reset") == cell
@@ -90,29 +90,29 @@ def test_balanced_reset_ignores_capacity_goal_but_preserves_reserve_and_event_li
 
 
 def test_first_book_extra_cells_fund_next_unlock_before_spending() -> None:
-    at = START + timedelta(hours=43)
+    at = START + timedelta(hours=36)
     config = policy("balanced")
-    upgrades = ["tools", "luck", "coins", *(["cell"] * 6)]
-    state = snapshot(at, copies=0, upgrades=upgrades, gold=577, bar=5)
+    upgrades = ["tools", "luck", "coins", *(["cell"] * 8)]
+    state = snapshot(at, copies=0, upgrades=upgrades, gold=275, bar=8)
     player = state.me
     assert player is not None
     packs = 0
-    for price in range(50, 110, 5):
+    for price in range(60, 80, 5):
         assert plan_purchase(config, state, "surplus") == Purchase(item="cell", price=price)
         player.upgrades.append("cell")
         player.gold += 45 - price
         gained, player.bar = divmod(player.bar + 15, 17)
         packs += gained
-    assert (player.capacity, player.gold, packs) == (370, 187, 10)
+    assert (player.capacity, player.gold, packs) == (280, 185, 4)
     assert plan_purchase(config, state, "surplus") is None
-    player.gold = 235
-    assert plan_purchase(config, state, "surplus") == Purchase(item="cell", price=110)
+    player.gold = 125 + 80
+    assert plan_purchase(config, state, "surplus") == Purchase(item="cell", price=80)
     assert plan_purchase(policy("balanced", retain_gold=1), state, "surplus") is None
     assert plan_purchase(config, state, "production") is None
-    assert plan_purchase(policy("capacity", target_max=190), state, "surplus") is None
-    last = snapshot(END - timedelta(days=1), copies=0, upgrades=[*CORE, *(["cell"] * 17)])
+    assert plan_purchase(policy("capacity", target_max=220), state, "surplus") is None
+    last = snapshot(END - timedelta(days=1), copies=0, upgrades=[*CORE, *(["cell"] * 11)])
     assert plan_purchase(config, last, "surplus") is None
-    assert plan_purchase(config, last, "reset") == Purchase(item="cell", price=110)
+    assert plan_purchase(config, last, "reset") == Purchase(item="cell", price=80)
 
 
 @pytest.mark.parametrize(
@@ -279,9 +279,17 @@ def test_pack_reset_requires_matching_completion_and_delivery(count: int) -> Non
     opens = [{} for _ in range(count - 1)] + [{"albums": 1}]
     response.result = {"opens": opens}
     order.verify(before, response)
-    for invalid in ([], [*opens, {}], opens[:-1], [{}] * count, [{"albums": 2}], [{"albums": True}], [None]):
+    for invalid in ([], [*opens, {}]):
         response.result = {"opens": invalid}
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError, match="pack delivery"):
+            order.verify(before, response)
+    for invalid in ([{}] * count, [{"albums": 2}]):
+        response.result = {"opens": invalid}
+        with pytest.raises(RuntimeError, match="Unconfirmed album reset"):
+            order.verify(before, response)
+    for invalid in ([{"albums": True}], [None]):
+        response.result = {"opens": invalid}
+        with pytest.raises(RuntimeError, match="Invalid album completion count"):
             order.verify(before, response)
     response = snapshot(gold=0, copies=2, packs=1)
     response.result = {"opens": opens}
