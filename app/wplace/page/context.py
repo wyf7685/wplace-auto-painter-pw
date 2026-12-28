@@ -21,7 +21,7 @@ lazy from app.log import escape_tag, user_logger
 lazy from app.schemas import UserConfig, WplaceUserInfo
 lazy from app.utils import toast
 
-lazy from ..script_data import ScriptData, ScriptModules
+lazy from ..script_data import PaintBatch, ResolvedJs
 lazy from .page import WplacePage
 
 if TYPE_CHECKING:
@@ -51,7 +51,7 @@ class UserContext:
         self._stack = contextlib.AsyncExitStack()
         self._context_lock = anyio.Lock()
         self._paint_lock = anyio.Lock()
-        self._paint_page: tuple[Page, ScriptModules, str] | None = None
+        self._paint_page: tuple[Page, ResolvedJs] | None = None
         self._clearance_digest: bytes | None = None
 
     @property
@@ -252,7 +252,7 @@ class UserContext:
         return user_info
 
     @contextlib.asynccontextmanager
-    async def open_user_page(self, script_data: ScriptData) -> AsyncGenerator[WplacePage]:
+    async def open_user_page(self, batch: PaintBatch, resolved_js: ResolvedJs) -> AsyncGenerator[WplacePage]:
         # The persistent context owns the tab; only a completed batch can lend it to the next one.
         async with self._paint_lock:
             cached, self._paint_page = self._paint_page, None
@@ -260,8 +260,7 @@ class UserContext:
                 cached is not None
                 and not cached[0].is_closed()
                 and cached[0].url.startswith("https://wplace.live/")
-                and cached[1] == script_data.modules
-                and cached[2] == script_data.patch_version
+                and cached[1] == resolved_js
             ):
                 page = cached[0]
                 reuse = True
@@ -270,9 +269,9 @@ class UserContext:
                 reuse = False
 
             try:
-                async with WplacePage.create(self, page, script_data, reuse=reuse) as batch:
-                    yield batch
-                self._paint_page = page, script_data.modules, script_data.patch_version
+                async with WplacePage.create(self, page, batch, resolved_js, reuse=reuse) as paint_page:
+                    yield paint_page
+                self._paint_page = page, resolved_js
             finally:
                 if self._paint_page is None:
                     await self._close_page(page)

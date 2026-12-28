@@ -6,7 +6,21 @@ import pytest
 
 import app.wplace.paint as paint_module
 from app.exception import PaintFinished, RetryableError, TokenExpired
+from app.schemas import WplacePixelCoords
 from app.wplace.page import UserContext
+from app.wplace.paint_input.common import Pixel
+
+
+def test_paint_batch_keeps_first_target_and_pixel_order_across_tile_boundaries() -> None:
+    base = WplacePixelCoords(602, 769, 999, 999)
+    batch = paint_module._construct_paint_batch(base, [Pixel(1, 1, 7), Pixel(0, 1, 2), Pixel(0, 0, 7)])
+
+    assert batch.location == WplacePixelCoords(603, 770, 0, 0)
+    assert batch.paint_args == [
+        ((603, 770), (0, 0), 7),
+        ((602, 770), (999, 0), 2),
+        ((602, 769), (999, 999), 7),
+    ]
 
 
 @pytest.mark.parametrize(

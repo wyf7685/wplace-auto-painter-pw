@@ -102,7 +102,7 @@ async def discover_chunk_names(page: Page) -> set[str]:
 
 
 async def verify_modules(page: Page, modules: ScriptModules) -> None:
-    """Import resolved modules in the discovery page and check the paint_btn.ts contract."""
+    """Check the map and submission module contracts in the discovery page."""
     logger.debug("Verifying resolved JS module contracts in browser...")
     with page_errors(), anyio.fail_after(MODULE_VERIFY_TIMEOUT):
         raw = await page.evaluate(assets.module_verify(), modules.model_dump(by_alias=True))

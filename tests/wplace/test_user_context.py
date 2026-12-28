@@ -14,7 +14,7 @@ from app.exception import PaintRequestFailed, TokenExpired
 from app.schemas import UserConfig, WplaceCredentials, WplacePixelCoords
 from app.wplace.page import UserContext
 from app.wplace.page.page import PAINT_REQUEST_URL
-from app.wplace.script_data import ModuleReference, ScriptData, ScriptModules
+from app.wplace.script_data import ModuleReference, PaintBatch, ResolvedJs, ScriptModules
 
 _USER_INFO = json.dumps(
     {
@@ -118,13 +118,16 @@ def test_first_fetch_and_subsequent_page_share_one_visible_profile(browser: Simp
 _TILE_CORNER = WplacePixelCoords(602, 769, 999, 999)
 
 
-def _batch(channel: str, *, version: str = "1.2.3", location: WplacePixelCoords = _TILE_CORNER) -> ScriptData:
-    ref = ModuleReference(export_name="state", module_path="https://wplace.live/state.js")
-    return ScriptData(
-        channel_id=channel,
-        paint_args=[((1, 2), (3, 4), 5)],
-        location=location,
-        modules=ScriptModules(painter=ref, worker=ref, season=ref, map_state=ref),
+def _batch(location: WplacePixelCoords = _TILE_CORNER) -> PaintBatch:
+    return PaintBatch(location=location, paint_args=[((1, 2), (3, 4), 5)])
+
+
+def _resolved_js(version: str = "1.2.3", map_export: str = "state") -> ResolvedJs:
+    def ref(name: str) -> ModuleReference:
+        return ModuleReference(export_name=name, module_path="https://wplace.live/state.js")
+
+    return ResolvedJs(
+        modules=ScriptModules(painter=ref("p"), worker=ref("w"), season=ref("s"), map_state=ref(map_export)),
         patch_version=version,
     )
 
@@ -134,45 +137,69 @@ def _emit(page: SimpleNamespace, event: str, message: object) -> None:
         callback(message)
 
 
+def _submit_success(page: SimpleNamespace) -> None:
+    channel = page.evaluate.await_args.args[1]["channelId"]
+    _emit(page, "console", SimpleNamespace(type="log", text=f"{channel} submit-success 1"))
+
+
 def test_reuse_survives_user_info_fetch_but_isolates_batch_and_context(browser: SimpleNamespace) -> None:
     async def run() -> None:
         user = _user()
         async with UserContext.create(user) as context:
-            first_data = _batch("first")
-            async with context.open_user_page(first_data) as first:
+            first_data = _batch()
+            async with context.open_user_page(first_data, _resolved_js()) as first:
                 page = browser.pages[0]
                 old_request = Mock(url=PAINT_REQUEST_URL, method="POST")
                 _emit(page, "request", old_request)
-                _emit(page, "console", SimpleNamespace(text="first submit-success 0"))
+                old_channel = page.evaluate.await_args.args[1]["channelId"]
+                _submit_success(page)
                 assert first.challenge_finished.is_set()
             assert not any(page.listeners.values())
             await context.fetch_user_info()
             # Cross both tile boundaries without changing the submitted pixels.
-            second_data = _batch("second", location=first_data.location.offset(1, 1))
-            async with context.open_user_page(second_data) as second:
+            second_data = _batch(location=first_data.location.offset(1, 1))
+            async with context.open_user_page(second_data, _resolved_js()) as second:
                 assert second.page is page
                 assert not second.challenge_finished.is_set()
-                assert second.submit_bridge_selector == "#bridge-second"
-                _emit(page, "console", SimpleNamespace(type="log", text="first submit-success 2"))
+                channel = page.evaluate.await_args.args[1]["channelId"]
+                assert second.submit_bridge_selector == f"#bridge-{channel}"
+                _emit(page, "console", SimpleNamespace(type="log", text=f"{old_channel} submit-success 2"))
                 with pytest.raises(PaintRequestFailed, match="did not report success"):
                     second.ensure_submit_succeeded()
                 stale = SimpleNamespace(url=PAINT_REQUEST_URL, request=old_request, status=401, ok=False, headers={})
                 _emit(page, "response", stale)
-                _emit(page, "console", SimpleNamespace(text="second submit-success 1"))
+                _submit_success(page)
             assert not any(page.listeners.values())
             assert page.goto.await_args.args[0] == first_data.location.to_share_url(zoom=15)
             assert page.goto.await_count == 1
             moves = [call.args[1] for call in page.evaluate.await_args_list if call.args[0] == assets.position_map()]
             assert [move["jump"] for move in moves] == [False, True]
-            for move, data in zip(moves, (first_data, second_data), strict=True):
+            submits = [call.args[1] for call in page.evaluate.await_args_list if call.args[0] == assets.paint_btn()]
+            for move, payload, data in zip(moves, submits, (first_data, second_data), strict=True):
                 lat, lng = data.location.to_lat_lon()
                 assert move["location"] == {"lat": lat, "lng": lng, "zoom": 15}
-            batches = [call.args[1] for call in page.evaluate.await_args_list if call.args[0] == assets.paint_btn()]
-            assert [batch["channelId"] for batch in batches] == ["first", "second"]
-            assert all("location" not in batch for batch in batches)
-        async with UserContext.create(user) as another, another.open_user_page(_batch("new")) as fresh:
+                assert move["mapState"]["exportName"] == "state"
+                assert payload.keys() == {"channelId", "paintArgs", "modules"}
+                assert payload["paintArgs"] == data.paint_args
+                assert payload["modules"].keys() == {"painter", "worker", "season"}
+        async with UserContext.create(user) as another, another.open_user_page(first_data, _resolved_js()) as fresh:
             assert fresh.page is not page
-            _emit(browser.pages[0], "console", SimpleNamespace(text="new submit-success 1"))
+            _submit_success(browser.pages[0])
+
+    anyio.run(run)
+
+
+def test_reexecuting_the_same_batch_uses_a_fresh_channel(browser: SimpleNamespace) -> None:
+    async def run() -> None:
+        batch, resolved = _batch(), _resolved_js()
+        async with UserContext.create(_user()) as context:
+            async with context.open_user_page(batch, resolved) as first:
+                page = browser.pages[0]
+                _submit_success(page)
+            async with context.open_user_page(batch, resolved) as second:
+                assert second.page is first.page
+                assert second.submit_bridge_selector != first.submit_bridge_selector
+                _submit_success(page)
 
     anyio.run(run)
 
@@ -181,24 +208,25 @@ def test_reuse_survives_user_info_fetch_but_isolates_batch_and_context(browser: 
 def test_failed_batch_discards_its_page_and_listeners(browser: SimpleNamespace, failure: str) -> None:
     async def run() -> None:
         async with UserContext.create(_user()) as context:
-            async with context.open_user_page(_batch("first")):
+            batch, resolved = _batch(), _resolved_js()
+            async with context.open_user_page(batch, resolved):
                 page = browser.pages[0]
-                _emit(page, "console", SimpleNamespace(text="first submit-success 1"))
+                _submit_success(page)
             if failure == "position":
                 page.evaluate.side_effect = TimeoutError("Map idle timed out")
                 with pytest.raises(TimeoutError, match="Map idle"):
-                    async with context.open_user_page(_batch("failed")):
+                    async with context.open_user_page(batch, resolved):
                         pytest.fail("Unpositioned input must not start")
             elif failure == "cancel":
                 with anyio.CancelScope() as scope:
-                    async with context.open_user_page(_batch("failed")):
+                    async with context.open_user_page(batch, resolved):
                         scope.cancel()
                         await anyio.lowlevel.checkpoint()
                 assert scope.cancelled_caught
             elif failure == "response":
 
                 async def receive_failure() -> None:
-                    async with context.open_user_page(_batch("failed")):
+                    async with context.open_user_page(batch, resolved):
                         request = Mock(url=PAINT_REQUEST_URL, method="POST")
                         _emit(page, "request", request)
                         response = SimpleNamespace(
@@ -210,26 +238,28 @@ def test_failed_batch_discards_its_page_and_listeners(browser: SimpleNamespace, 
                     await receive_failure()
             else:
                 with pytest.raises(PaintRequestFailed, match="did not report success"):
-                    async with context.open_user_page(_batch("failed")):
+                    async with context.open_user_page(batch, resolved):
                         pass
             assert not any(page.listeners.values())
             assert all(tab is not page for tab in browser.pages)
-            async with context.open_user_page(_batch("retry")) as retry:
+            async with context.open_user_page(batch, resolved) as retry:
                 assert retry.page is not page
-                _emit(browser.pages[0], "console", SimpleNamespace(text="retry submit-success 1"))
+                _submit_success(browser.pages[0])
 
     anyio.run(run)
 
 
-def test_patch_change_opens_a_new_document(browser: SimpleNamespace) -> None:
+@pytest.mark.parametrize("changed", [_resolved_js(version="1.2.4"), _resolved_js(map_export="newMap")])
+def test_resolver_change_opens_a_new_document(browser: SimpleNamespace, changed: ResolvedJs) -> None:
     async def run() -> None:
         async with UserContext.create(_user()) as context:
-            async with context.open_user_page(_batch("first")):
+            batch, resolved = _batch(), _resolved_js()
+            async with context.open_user_page(batch, resolved):
                 page = browser.pages[0]
-                _emit(page, "console", SimpleNamespace(text="first submit-success 1"))
-            async with context.open_user_page(_batch("next", version="1.2.4")) as batch:
-                assert batch.page is not page
-                _emit(browser.pages[0], "console", SimpleNamespace(text="next submit-success 1"))
+                _submit_success(page)
+            async with context.open_user_page(batch, changed) as next_page:
+                assert next_page.page is not page
+                _submit_success(browser.pages[0])
 
     anyio.run(run)
 

@@ -15,9 +15,9 @@ def test_page_callback_keeps_page_owner_without_changing_dispatcher_context() ->
 
     async def exercise() -> None:
         context = UserContext(cast("Any", SimpleNamespace(identifier="page-owner")))
-        page = WplacePage(context, "test")
+        page = WplacePage(context)
         with logger.contextualize(user_id="dispatcher"):
-            page._on_console_log(cast("Any", SimpleNamespace(text="test submit-success 1")))
+            page._on_console_log(cast("Any", SimpleNamespace(text=f"{page._channel_id} submit-success 1")))
             logger.info("Dispatch complete")
 
     sink = logger.add(messages.append, diagnose=False)
@@ -41,7 +41,7 @@ def test_response_classification_uses_full_body_without_logging_it() -> None:
 
     async def run() -> None:
         context = SimpleNamespace(log=SimpleNamespace(debug=messages.append, warning=messages.append))
-        page = WplacePage(cast("Any", context), "test")
+        page = WplacePage(cast("Any", context))
         response = SimpleNamespace(ok=False, status=403, headers={}, text=text)
         await page._read_paint_response(cast("Any", response))
         assert page.has_captcha
@@ -55,7 +55,7 @@ def test_challenge_failure_logs_only_safe_browser_diagnostics() -> None:
     log = SimpleNamespace(debug=messages.append, warning=messages.append, error=messages.append)
 
     async def run() -> None:
-        page = WplacePage(cast("Any", SimpleNamespace(log=log)), "test")
+        page = WplacePage(cast("Any", SimpleNamespace(log=log)))
         headers = {"cf-mitigated": "challenge", "cf-ray": "0123456789abcdef-SJC"}
         page._handle_paint_response(cast("Any", SimpleNamespace(status=403, headers=headers)), {})
         url = "https://challenges.cloudflare.com/private?token=private"
@@ -72,7 +72,7 @@ def test_challenge_failure_logs_only_safe_browser_diagnostics() -> None:
         page._on_request_failed(cast("Any", SimpleNamespace(url=url, failure="net::ERR_TIMED_OUT")))
         page._on_response(cast("Any", SimpleNamespace(url="https://js.hcaptcha.com/private", status=503)))
         assert not page.challenge_finished.is_set()
-        page._on_console_log(cast("Any", SimpleNamespace(text="test submit-error private")))
+        page._on_console_log(cast("Any", SimpleNamespace(text=f"{page._channel_id} submit-error private")))
         assert page.challenge_finished.is_set()
         with pytest.raises(PaintRequestFailed, match="Submission failed during challenge"):
             page.raise_for_paint_error()
@@ -97,12 +97,12 @@ def test_challenge_success_ignores_unrelated_failures_and_invalid_ray() -> None:
     log = SimpleNamespace(debug=messages.append, warning=messages.append, success=messages.append)
 
     async def run() -> None:
-        page = WplacePage(cast("Any", SimpleNamespace(log=log)), "test")
+        page = WplacePage(cast("Any", SimpleNamespace(log=log)))
         response = SimpleNamespace(status=403, headers={"cf-ray": "private"})
         page._handle_paint_response(cast("Any", response), {"error": "challenge-required", "tier": 3})
         request = SimpleNamespace(url="https://hcaptcha.com.example.org/", failure="net::ERR_FAILED")
         page._on_request_failed(cast("Any", request))
-        page._on_console_log(cast("Any", SimpleNamespace(text="test submit-success 1")))
+        page._on_console_log(cast("Any", SimpleNamespace(text=f"{page._channel_id} submit-success 1")))
         page.ensure_submit_succeeded()
         assert not page.has_captcha
         assert page.challenge_finished.is_set()

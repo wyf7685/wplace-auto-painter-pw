@@ -1,4 +1,5 @@
 import type { ScriptModules } from "./contracts";
+import { MissingModuleExport, resolveModuleReference } from "./module_reference";
 
 type Role = keyof ScriptModules;
 interface Failure {
@@ -34,20 +35,19 @@ function typeError(role: Role, value: unknown): string | null {
 export default async function verifyModules(modules: ScriptModules) {
   const failures: Failure[] = [];
   const verify = async (role: Role) => {
-    const { modulePath, exportName } = modules[role];
-    const ref = { role, module_path: modulePath };
-    let ns: Record<string, unknown>;
+    const ref = { role, module_path: modules[role].modulePath };
+    let value: unknown;
     try {
-      ns = await import(modulePath);
+      value = await resolveModuleReference<unknown>(modules[role]);
     } catch (error) {
-      failures.push({ ...ref, kind: "import", detail: String(error) });
+      if (error instanceof MissingModuleExport) {
+        failures.push({ ...ref, kind: "export", detail: error.message });
+      } else {
+        failures.push({ ...ref, kind: "import", detail: String(error) });
+      }
       return;
     }
-    if (!(exportName in ns)) {
-      failures.push({ ...ref, kind: "export", detail: exportName });
-      return;
-    }
-    const detail = typeError(role, ns[exportName]);
+    const detail = typeError(role, value);
     if (detail !== null) failures.push({ ...ref, kind: "type", detail });
   };
   await Promise.all([verify("painter"), verify("worker"), verify("season"), verify("mapState")]);

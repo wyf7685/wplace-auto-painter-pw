@@ -1,4 +1,5 @@
-import type { ModuleReference, ScriptModules } from "./contracts";
+import type { ScriptModules } from "./contracts";
+import { resolveModuleReference } from "./module_reference";
 
 type PaintArg = [
   tile: [number, number],
@@ -6,21 +7,17 @@ type PaintArg = [
   colorIdx: number,
 ];
 
-interface PaintBatch {
+interface SubmitBridgeArgs {
   channelId: string;
   paintArgs: PaintArg[];
-  modules: ScriptModules;
+  modules: Pick<ScriptModules, "painter" | "worker" | "season">;
 }
 
 interface SubmitBridge extends HTMLSpanElement {
   runSubmit: () => void;
 }
 
-// The resolver supplies content-hashed site modules at runtime.
-const resolveModuleReference = <T>(ref: ModuleReference<T>): Promise<T> =>
-  import(ref.modulePath).then((module) => module[ref.exportName]);
-
-async function submitPixels({ modules, paintArgs }: PaintBatch) {
+async function submitPixels({ modules, paintArgs }: SubmitBridgeArgs) {
   const [season, painter, workerPaint] = await Promise.all([
     resolveModuleReference(modules.season),
     resolveModuleReference(modules.painter),
@@ -37,10 +34,10 @@ async function submitPixels({ modules, paintArgs }: PaintBatch) {
   return chargesRecovered ?? null;
 }
 
-export default function installBridge(batch: PaintBatch) {
+export default function installBridge(args: SubmitBridgeArgs) {
   // Keep a single one-shot bridge even if the panel recreates its controls.
   const bridge = document.createElement("span") as SubmitBridge;
-  bridge.id = `bridge-${batch.channelId}`;
+  bridge.id = `bridge-${args.channelId}`;
   bridge.hidden = true;
   bridge.setAttribute("aria-hidden", "true");
   let submitting = false;
@@ -50,10 +47,10 @@ export default function installBridge(batch: PaintBatch) {
     window.clearInterval(timer);
     void (async () => {
       try {
-        const recovered = await submitPixels(batch);
-        console.log(`${batch.channelId} submit-success ${recovered}`);
+        const recovered = await submitPixels(args);
+        console.log(`${args.channelId} submit-success ${recovered}`);
       } catch (error) {
-        console.log(`${batch.channelId} submit-error ${error}`);
+        console.log(`${args.channelId} submit-error ${error}`);
       } finally {
         bridge.remove();
       }

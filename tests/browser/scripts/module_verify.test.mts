@@ -6,7 +6,7 @@ const verify = evaluate("module_verify");
 const modulePath = "data:text/javascript," + encodeURIComponent(`
   export const painter = { paint() { throw new Error("unexpected call"); } };
   export function worker() { throw new Error("unexpected call"); }
-  export const season = 0, negative = -1, fractional = 1.5, text = "2";
+  export const season = 0, negative = -1, fractional = 1.5, text = "2", unset = undefined;
   export const state = { get map() { throw new Error("not mounted"); } };
 `);
 const ref = (exportName: string) => ({ modulePath, exportName });
@@ -33,6 +33,7 @@ const invalidExports: [keyof typeof modules, string][] = [
   ["worker", "painter"],
   ["season", "fractional"],
   ["season", "text"],
+  ["season", "unset"],
   ["mapState", "painter"],
 ];
 for (const [role, name] of invalidExports) {

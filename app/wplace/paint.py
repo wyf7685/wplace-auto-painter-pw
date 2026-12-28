@@ -29,7 +29,7 @@ lazy from .paint_input import PAINT_INPUT_HANDLERS
 lazy from .paint_input.common import Pixel
 lazy from .purchase import process_purchase
 lazy from .resolver import resolve_js
-lazy from .script_data import ResolvedJs, ScriptData
+lazy from .script_data import PaintBatch
 lazy from .template import calc_template_diff
 
 logger = logger.opt(colors=True)
@@ -39,12 +39,10 @@ COLORS_CLAIMER_LOCK = anyio.Lock()
 CLAIMED_COLORS: set[ColorName] = set()
 
 
-def _construct_script_data(base: WplacePixelCoords, pixels: list[Pixel], resolved_js: ResolvedJs) -> ScriptData:
-    return ScriptData(
-        paint_args=[(*base.offset(x, y).as_dtuple(), color_id) for x, y, color_id in pixels],
+def _construct_paint_batch(base: WplacePixelCoords, pixels: list[Pixel]) -> PaintBatch:
+    return PaintBatch(
         location=base.offset(pixels[0].x, pixels[0].y),
-        modules=resolved_js.modules,
-        patch_version=resolved_js.patch_version,
+        paint_args=[(*base.offset(x, y).as_dtuple(), color_id) for x, y, color_id in pixels],
     )
 
 
@@ -178,7 +176,8 @@ class Painter:
             if not pixels:
                 return False
 
-            async with context.open_user_page(_construct_script_data(base, pixels, resolved_js)) as page:
+            batch = _construct_paint_batch(base, pixels)
+            async with context.open_user_page(batch, resolved_js) as page:
                 delay = random.uniform(3, 7)
                 logger.info(f"Waiting for <y>{delay:.2f}</> seconds before painting...")
                 await anyio.sleep(delay)

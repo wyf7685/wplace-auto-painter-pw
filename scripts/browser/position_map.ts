@@ -1,5 +1,6 @@
 /// <reference lib="es2024.promise" />
 import type { MapLocation, PaintMap, ScriptModules } from "./contracts";
+import { resolveModuleReference } from "./module_reference";
 
 interface PositionRequest {
   mapState: ScriptModules["mapState"];
@@ -15,9 +16,7 @@ function ready(map: PaintMap) {
 }
 
 export default async function positionMap({ mapState, location, jump, timeoutMs }: PositionRequest) {
-  const { modulePath, exportName } = mapState;
-  // The page's shared store lives in a release-specific module resolved at runtime.
-  const state: { map: PaintMap | null } = (await import(modulePath))[exportName];
+  const state = await resolveModuleReference(mapState);
   const center: [number, number] = [location.lng, location.lat];
   const deadline = performance.now() + timeoutMs;
   // The opener can appear before the map has published its style and pixel source.

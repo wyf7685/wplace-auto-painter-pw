@@ -16,7 +16,7 @@ test("panel remounts and duplicate clicks cannot replay a batch on a reused page
     export async function worker(pixels) { previews.push(pixels); }
   `);
   const ref = (exportName: string) => ({ modulePath, exportName });
-  const modules = { painter: ref("painter"), worker: ref("worker"), season: ref("season"), mapState: ref("state") };
+  const modules = { painter: ref("painter"), worker: ref("worker"), season: ref("season") };
   const timers = new Set<() => void>();
   const messages: string[] = [];
   let attached: Bridge | undefined;

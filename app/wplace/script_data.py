@@ -1,6 +1,4 @@
-import uuid
-
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
 from app.schemas import WplacePixelCoords, to_camel_case
 
@@ -29,11 +27,6 @@ class ResolvedJs(_ScriptModel):
     patch_version: str
 
 
-class ScriptData(_ScriptModel):
-    """Target pixel and submission data for one paint batch."""
-
-    channel_id: str = Field(default_factory=lambda: uuid.uuid4().hex[:8])
-    paint_args: list[PaintArg]
+class PaintBatch(_ScriptModel):
     location: WplacePixelCoords
-    modules: ScriptModules
-    patch_version: str
+    paint_args: list[PaintArg]

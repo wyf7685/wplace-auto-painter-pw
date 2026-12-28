@@ -5,6 +5,7 @@ import math
 import random
 import re
 import time
+import uuid
 from collections.abc import AsyncGenerator, Sequence
 from typing import Self
 lazy import asyncio
@@ -23,7 +24,7 @@ lazy from app.exception import (
 )
 lazy from app.log import escape_tag
 
-lazy from ..script_data import ScriptData
+lazy from ..script_data import PaintBatch, ResolvedJs
 lazy from .context import UserContext
 lazy from .panel import PaintPanel
 
@@ -53,10 +54,10 @@ class WplacePage:
 
     page: Page
 
-    def __init__(self, context: UserContext, channel_id: str) -> None:
+    def __init__(self, context: UserContext) -> None:
         self.log = context.log
-        self._console_prefix = f"{channel_id} "
-        self._bridge_id = f"bridge-{channel_id}"
+        self._channel_id = uuid.uuid4().hex[:8]
+        self._console_prefix = f"{self._channel_id} "
         self.has_captcha = False
         self.challenge_finished = anyio.Event()
         self._challenge_started: float | None = None
@@ -69,23 +70,29 @@ class WplacePage:
 
     @property
     def submit_bridge_selector(self) -> str:
-        return f"#{self._bridge_id}"
+        return f"#bridge-{self._channel_id}"
 
     @classmethod
     @contextlib.asynccontextmanager
     async def create(
-        cls, context: UserContext, page: Page, script_data: ScriptData, *, reuse: bool
+        cls,
+        context: UserContext,
+        page: Page,
+        batch: PaintBatch,
+        resolved_js: ResolvedJs,
+        *,
+        reuse: bool,
     ) -> AsyncGenerator[Self]:
-        self = cls(context, script_data.channel_id)
+        self = cls(context)
         self.page = page
-        self.log.debug(f"Using submit bridge ID: <c>{escape_tag(self._bridge_id)}</>")
+        self.log.debug(f"Using submit bridge: <c>{self.submit_bridge_selector}</>")
         page.on("console", self._on_console_log)
         page.on("request", self._on_request)
         page.on("response", self._on_response)
         page.on("requestfailed", self._on_request_failed)
         page.on("pageerror", self._on_page_error)
         try:
-            await self._prepare_batch(script_data, reuse=reuse)
+            await self._prepare_batch(batch, resolved_js, reuse=reuse)
             yield self
         finally:
             page.remove_listener("console", self._on_console_log)
@@ -99,13 +106,14 @@ class WplacePage:
         self.raise_for_paint_error()
         self.ensure_submit_succeeded()
 
-    async def _prepare_batch(self, data: ScriptData, *, reuse: bool) -> None:
-        location = data.location
+    async def _prepare_batch(self, batch: PaintBatch, resolved_js: ResolvedJs, *, reuse: bool) -> None:
+        location = batch.location
+        modules = resolved_js.modules
         if reuse:
             await self.page.bring_to_front()
         else:
-            self.log.info(f"WPlace Version: <y>{escape_tag(data.patch_version)}</>")
-            await self.page.add_init_script(assets.paint_init(data.patch_version))
+            self.log.info(f"WPlace Version: <y>{escape_tag(resolved_js.patch_version)}</>")
+            await self.page.add_init_script(assets.paint_init(resolved_js.patch_version))
             await self.page.goto(location.to_share_url(zoom=CANVAS_ZOOM), timeout=60_000, wait_until="domcontentloaded")
 
         await self.find_paint_open_button()
@@ -114,14 +122,19 @@ class WplacePage:
             await self.page.evaluate(
                 assets.position_map(),
                 {
-                    "mapState": data.modules.map_state.model_dump(by_alias=True),
+                    "mapState": modules.map_state.model_dump(by_alias=True),
                     "location": {"lat": lat, "lng": lng, "zoom": CANVAS_ZOOM},
                     "jump": reuse,
                     "timeoutMs": 25_000,
                 },
             )
         await self.page.evaluate(
-            assets.paint_btn(), data.model_dump(mode="json", by_alias=True, exclude={"location", "patch_version"})
+            assets.paint_btn(),
+            {
+                "channelId": self._channel_id,
+                "paintArgs": batch.paint_args,
+                "modules": modules.model_dump(by_alias=True, include={"painter", "worker", "season"}),
+            },
         )
 
     def _start_challenge(self, response: Response, kind: str) -> None:
