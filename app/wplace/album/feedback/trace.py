@@ -51,7 +51,7 @@ def milliseconds(start: float) -> int:
 
 
 # Bump when the purchase or production policy changes, independently of the wire schema.
-_STRATEGY_VERSION = 2
+_STRATEGY_VERSION = 3
 
 
 class Run:

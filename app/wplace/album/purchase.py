@@ -7,7 +7,7 @@ from typing import Protocol
 from pydantic import BaseModel
 
 from .config import AlbumConfig, Balanced, Capacity, Packs
-from .model import END, START, AlbumResponse, Player, PurchasePhase
+from .model import ALBUM_SIZE, END, START, AlbumResponse, Player, PurchasePhase
 lazy from .feedback.trace import current
 
 FINAL_ROUND = END - timedelta(minutes=5)
@@ -114,12 +114,20 @@ def _base_gold(player: Player) -> int:
     return 1
 
 
-def _efficient_cell(player: Player, price: int) -> bool:
+def _cell_value(player: Player) -> float:
     # Value fractional pack progress, ignoring Fever and the permanent capacity gain.
     taps = 15 if "festive" in player.upgrades else 17 if "luck" in player.upgrades else 20
     gold_per_click = math.floor(_base_gold(player) * 1.1 ** min(player.copies, 10))
-    net_cost = price - CELL_ENERGY * gold_per_click
-    return net_cost * taps <= PACK_PRICE * CELL_ENERGY
+    return CELL_ENERGY * gold_per_click + PACK_PRICE * CELL_ENERGY / taps
+
+
+def _liquidation_cell(player: Player, price: int, budget: int, value: float) -> bool:
+    # Keep enough for a bulk order, plus five singles while more than two stickers are missing.
+    missing = ALBUM_SIZE - len(player.placed)
+    if not 1 <= missing <= 5 or player.packs:
+        return False
+    multiplier, packs = (2, BULK_PACKS) if missing <= 2 else (1.5, BULK_PACKS + 5)
+    return price <= multiplier * value and budget - price >= packs * PACK_PRICE
 
 
 def _pays_back(skill: Purchase, player: Player, remaining: float) -> bool:
@@ -204,9 +212,11 @@ def plan_purchase(config: AlbumConfig, state: AlbumResponse, phase: PurchasePhas
     available -= reserve
     if trace:
         trace.reserve = reserve
+    # Liquidation converts at-risk gold into energy even on the last day.
+    premium = phase == "liquidation" and now < FINAL_ROUND
     if (
         isinstance(policy, Balanced)
-        and remaining > 86400
+        and (remaining > 86400 or premium)
         and player.capacity >= goal
         and player.mice >= policy.target_mice
         and (player.copies or phase == "surplus")
@@ -215,10 +225,16 @@ def plan_purchase(config: AlbumConfig, state: AlbumResponse, phase: PurchasePhas
         price = cell_price(player)
         if trace and not player.copies:
             trace.optional_reserve = optional_reserve
-        if budget >= price and _efficient_cell(player, price):
-            if trace:
-                trace.purchase_reason = "capacity_cost_efficient"
-            return Purchase(item="cell", price=price)
+        if budget >= price:
+            value = _cell_value(player)
+            if remaining > 86400 and price <= value:
+                if trace:
+                    trace.purchase_reason = "capacity_cost_efficient"
+                return Purchase(item="cell", price=price)
+            if premium and _liquidation_cell(player, price, budget, value):
+                if trace:
+                    trace.purchase_reason = "capacity_liquidation_premium"
+                return Purchase(item="cell", price=price)
         if trace:
             trace.purchase_reason = "capacity_too_expensive" if budget >= price else "insufficient_gold"
     if phase == "production":
