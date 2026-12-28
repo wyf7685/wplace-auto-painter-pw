@@ -580,7 +580,7 @@ class _FakeResponse:
     def __init__(self, state: AlbumResponse) -> None:
         self.status = 200
         self.url = "https://backend.wplace.live/album/clicks"
-        self.request = Mock(method="POST", url=self.url)
+        self.request = Mock(method="POST", url=self.url, post_data_buffer=None)
         self._body = response_body(state)
 
     async def body(self) -> bytes:

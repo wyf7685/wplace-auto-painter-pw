@@ -7,6 +7,7 @@ from contextvars import ContextVar
 from time import monotonic
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
+lazy import json
 
 lazy import anyio
 lazy from playwright.async_api import Error as PlaywrightError
@@ -27,6 +28,22 @@ if TYPE_CHECKING:
 
 def _capture_opens(opens: Sequence[object]) -> tuple[Pack, ...]:
     return tuple(Pack.capture(pack) for pack in opens if isinstance(pack, dict))
+
+
+def _click_counts(body: bytes | None) -> tuple[int | None, int | None]:
+    if not body:
+        return None, None
+    try:
+        payload = json.loads(body)
+    except ValueError, RecursionError:
+        return None, None
+    if not isinstance(payload, dict):
+        return None, None
+    clicks, fever = payload.get("clicks"), payload.get("fever")
+    return (
+        clicks if type(clicks) is int and clicks >= 0 else None,
+        fever if type(fever) is int and fever >= 0 else None,
+    )
 
 
 def milliseconds(start: float) -> int:
@@ -256,10 +273,35 @@ class Cycle:
         return {"item": self.order.item, "count": self.order.count, "price": self.order.price}
 
     def transition(
-        self, kind: Kind, state: AlbumResponse, *, clicks: int | None = None, duration_ms: int | None = None
+        self,
+        kind: Kind,
+        state: AlbumResponse,
+        *,
+        clicks: int | None = None,
+        body: bytes | None = None,
+        pending: int | None = None,
+        duration_ms: int | None = None,
     ) -> None:
         before = self.last
         after = Resources.capture(state)
+        batch = kind == "click_batch"
+        requested, fever = _click_counts(body) if batch else (None, None)
+        if batch and (clicks is None or clicks <= 0):
+            self.error = "click_no_progress" if clicks is not None else "unexpected_response"
+            self.emit(
+                "click_failed",
+                action="hold",
+                reason=self.error,
+                status=self.status,
+                before=before,
+                state=after,
+                clicks=clicks,
+                request_clicks=requested,
+                request_fever=fever,
+                pending=pending,
+                duration_ms=duration_ms,
+            )
+            return
         if after is None:
             return
         self.last = after
@@ -278,6 +320,12 @@ class Cycle:
             state=after,
             action=self.action,
             clicks=clicks,
+            request_clicks=requested,
+            request_fever=fever,
+            pending=pending,
+            fever_state_before=before.fever_state if batch and before else None,
+            fever_energy_before=before.fever_energy if batch and before else None,
+            fever_remaining_ms_before=before.fever_remaining_ms if batch and before else None,
             gold_delta=delta,
             gold_earned=delta if kind == "click_batch" and before and before.copies == after.copies else None,
             reported_gold=reported if type(reported) is int else None,
