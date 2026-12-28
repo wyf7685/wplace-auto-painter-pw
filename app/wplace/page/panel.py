@@ -24,11 +24,7 @@ class PaintPanel:
         return self
 
     async def __aexit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
-        if exc_type is not None:
-            return
-        # Once committed, cleanup only determines whether the next batch may reuse the tab.
-        self.wplace_page.ensure_submit_succeeded()
-        if self.wplace_page.document_replaced:
+        if exc_type is not None or self.wplace_page.document_replaced:
             return
         try:
             await self.close()
@@ -40,7 +36,6 @@ class PaintPanel:
     async def open(self) -> None:
         paint_open_btn = await self.wplace_page.find_paint_open_button()
         self.log.debug("Found paint opener")
-        self.wplace_page.check_document()
         await paint_open_btn.click()
         self.log.info("Clicked paint opener")
 
@@ -60,7 +55,6 @@ class PaintPanel:
         self.log.info("Closed paint panel")
 
     async def select_color(self, color_id: int) -> None:
-        self.wplace_page.check_document()
         color_btn = self.page.locator(f"#color-{color_id}")
         try:
             await color_btn.click(timeout=5_000)
@@ -81,8 +75,6 @@ class PaintPanel:
         return detached
 
     async def submit(self) -> None:
-        if not await self.bridge.count():
-            raise ElementNotFound("Submit bridge not found, is the injected script broken?")
         await self.wplace_page.trigger_submit(self.bridge)
         self.log.info("Triggered submit bridge")
 

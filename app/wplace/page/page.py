@@ -64,7 +64,6 @@ class WplacePage:
         self.challenge_finished = anyio.Event()
         self._challenge_started: float | None = None
         self._unknown_challenge_errors: dict[str, int] = {}
-        self._paint_requests: set[Request] = set()
         self._paint_response_tasks: set[asyncio.Task[None]] = set()
         self._paint_error: Exception | None = None
         self.document_replaced = False
@@ -103,13 +102,11 @@ class WplacePage:
         # Only new top-level documents lose the injected bridge, not SPA URL changes.
         page.on("domcontentloaded", self._on_document_replaced)
         page.on("console", self._on_console_log)
-        page.on("request", self._on_request)
         page.on("response", self._on_response)
         page.on("requestfailed", self._on_request_failed)
         page.on("pageerror", self._on_page_error)
         try:
             await self._prepare_batch(batch, resolved_js, reuse=reuse)
-            self.check_document()
             yield self
         except ElementNotFound, Error:
             # A navigation can interrupt an in-flight locator operation.
@@ -118,7 +115,6 @@ class WplacePage:
         finally:
             page.remove_listener("domcontentloaded", self._on_document_replaced)
             page.remove_listener("console", self._on_console_log)
-            page.remove_listener("request", self._on_request)
             page.remove_listener("response", self._on_response)
             page.remove_listener("requestfailed", self._on_request_failed)
             page.remove_listener("pageerror", self._on_page_error)
@@ -166,8 +162,17 @@ class WplacePage:
 
     async def trigger_submit(self, bridge: Locator) -> None:
         self.check_document()
-        self._submit_started = True
-        await bridge.evaluate("(element) => element.runSubmit()", timeout=10_000)
+        # The panel may remount between color selection and submission.
+        try:
+            handle = await bridge.element_handle(timeout=10_000)
+        except pw_timeout_error() as exc:
+            raise ElementNotFound("Submit bridge not found before submission") from exc
+        try:
+            self.check_document()
+            self._submit_started = True
+            await handle.evaluate("(element) => element.runSubmit()")
+        finally:
+            await handle.dispose()
 
     def _start_challenge(self, response: Response, kind: str) -> None:
         if self._challenge_started is None:
@@ -233,18 +238,12 @@ class WplacePage:
                 if self._paint_error is None:
                     self._record_paint_error(PaintRequestFailed(message))
 
-    def _on_request(self, request: Request) -> None:
-        if request.url == PAINT_REQUEST_URL and request.method == "POST":
-            self._paint_requests.add(request)
-
     def _on_response(self, response: Response) -> None:
-        # A late response from a previous batch must not affect this batch's outcome.
-        if response.url != PAINT_REQUEST_URL or response.request not in self._paint_requests:
+        if response.url != PAINT_REQUEST_URL or response.request.method != "POST":
             if response.status >= 400 and (provider := _captcha_provider(response.url)):
                 self.log.warning(f"{provider} resource failed: HTTP {response.status}")
             return
 
-        self._paint_requests.remove(response.request)
         task = asyncio.create_task(self._read_paint_response(response))
         self._paint_response_tasks.add(task)
 

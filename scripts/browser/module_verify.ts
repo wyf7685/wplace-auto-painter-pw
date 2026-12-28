@@ -1,4 +1,4 @@
-import type { PaintMap, ScriptModules, SubmitModules } from "./contracts";
+import type { ScriptModules, SubmitModules } from "./contracts";
 import { MissingModuleExport, resolveModuleReference } from "./module_reference";
 
 type Role = keyof SubmitModules | "mapState";
@@ -9,12 +9,7 @@ interface Failure {
   detail: string;
 }
 
-const mapMethods = [
-  "getCanvas", "getZoom", "isMoving", "loaded", "getSource", "isSourceLoaded",
-  "project", "jumpTo", "on", "off",
-] satisfies (keyof PaintMap)[];
-
-// The store and camera can both be class instances. Inspect their prototypes without running site getters.
+// The store can expose map through an inherited getter. Never invoke it during discovery.
 function descriptor(target: object, key: string): PropertyDescriptor | undefined {
   for (let current: object | null = target; current !== null; current = Object.getPrototypeOf(current)) {
     const property = Object.getOwnPropertyDescriptor(current, key);
@@ -26,15 +21,9 @@ function mapStateError(value: unknown): string | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return "invalid map store";
   const property = descriptor(value, "map");
   if (!property) return "missing map property";
-  // A readable accessor is opaque until the paint page mounts the map.
-  if (property.get) return null;
+  if (property.get || property.value === null) return null;
   const map: unknown = property.value;
-  if (map === null) return null;
-  if (typeof map !== "object" || Array.isArray(map)) return "invalid map value";
-  for (const method of mapMethods) {
-    if (typeof descriptor(map, method)?.value !== "function") return `invalid map.${method}`;
-  }
-  return null;
+  return typeof map === "object" && !Array.isArray(map) ? null : "invalid map value";
 }
 
 function typeError(role: Role, value: unknown): string | null {

@@ -13,7 +13,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeout
 import app.wplace.page.context as context_module
 import app.wplace.paint as paint_module
 from app.const import assets
-from app.exception import PaintRequestFailed, RetryableError, ShouldQuit, TokenExpired
+from app.exception import ElementNotFound, PaintRequestFailed, RetryableError, ShouldQuit, TokenExpired
 from app.schemas import UserConfig, WplaceCredentials, WplacePixelCoords
 from app.wplace.album import AlbumConfig, task
 from app.wplace.album.progress import UserRunSnapshot
@@ -75,12 +75,13 @@ def browser(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
                 return page.dismiss
             return SimpleNamespace(
                 wait_for=lambda **kwargs: page.wait_for_selector(selector, **kwargs),
-                count=AsyncMock(return_value=int(selector.startswith("#bridge-"))),
+                count=AsyncMock(return_value=0),
                 click=AsyncMock(),
-                evaluate=page.trigger,
+                element_handle=page.bridge_handle,
             )
 
         page.trigger = AsyncMock(side_effect=lambda _expr, **_kwargs: _submit_success(page))
+        page.bridge_handle = AsyncMock(return_value=SimpleNamespace(evaluate=page.trigger, dispose=AsyncMock()))
         page.dismiss = None
         page.locator = locator
         page.close = AsyncMock(side_effect=lambda: browser.pages.remove(page))
@@ -185,6 +186,11 @@ def _emit(page: SimpleNamespace, event: str, message: object) -> None:
         callback(message)
 
 
+def _unauthorized_response(method: str) -> SimpleNamespace:
+    request = SimpleNamespace(method=method)
+    return SimpleNamespace(url=PAINT_REQUEST_URL, request=request, status=401, ok=False, headers={})
+
+
 def _submit_success(page: SimpleNamespace) -> None:
     channel = page.evaluate.await_args.args[1]["channelId"]
     _emit(page, "console", SimpleNamespace(type="log", text=f"{channel} submit-success 1"))
@@ -202,8 +208,6 @@ def test_reuse_survives_user_info_fetch_but_isolates_batch_and_context(browser: 
             first_data = _batch()
             async with context.open_user_page(first_data, _resolved_js()) as first:
                 page = browser.pages[0]
-                old_request = Mock(url=PAINT_REQUEST_URL, method="POST")
-                _emit(page, "request", old_request)
                 old_channel = page.evaluate.await_args.args[1]["channelId"]
                 await _submit(first)
                 assert first.challenge_finished.is_set()
@@ -219,8 +223,8 @@ def test_reuse_survives_user_info_fetch_but_isolates_batch_and_context(browser: 
                 _emit(page, "console", SimpleNamespace(type="log", text=f"{old_channel} submit-success 2"))
                 with pytest.raises(PaintRequestFailed, match="did not report success"):
                     second.ensure_submit_succeeded()
-                stale = SimpleNamespace(url=PAINT_REQUEST_URL, request=old_request, status=401, ok=False, headers={})
-                _emit(page, "response", stale)
+                _emit(page, "response", _unauthorized_response("OPTIONS"))
+                await second.wait_for_paint_responses()
                 await _submit(second)
             assert not any(page.listeners.values())
             assert page.goto.await_args.args[0] == first_data.location.to_share_url(zoom=15)
@@ -363,6 +367,34 @@ def test_document_replacement_during_open_retries_only_a_fresh_page(browser: Sim
     anyio.run(run)
 
 
+@pytest.mark.parametrize("reloaded", [False, True])
+def test_missing_bridge_before_dispatch_never_submits(browser: SimpleNamespace, reloaded: bool) -> None:
+    async def run() -> None:
+        async with UserContext.create(_user()) as context:
+            discarded = []
+
+            async def dispatch() -> None:
+                async with context.open_user_page(_batch(), _resolved_js()) as batch:
+                    page = browser.pages[0]
+                    discarded.append(page)
+
+                    async def timeout(**_kwargs: object) -> None:
+                        if reloaded:
+                            _emit(page, "domcontentloaded", page)
+                        raise PlaywrightTimeout("Bridge did not reattach")
+
+                    page.bridge_handle.side_effect = timeout
+                    await _submit(batch)
+
+            with pytest.raises(RetryableError if reloaded else ElementNotFound):
+                await dispatch()
+            [page] = discarded
+            page.trigger.assert_not_awaited()
+            page.close.assert_awaited_once()
+
+    anyio.run(run)
+
+
 @pytest.mark.parametrize("confirmed", [False, True])
 def test_reload_after_dispatch_never_replays_or_reuses_the_page(browser: SimpleNamespace, confirmed: bool) -> None:
     async def run() -> None:
@@ -418,12 +450,7 @@ def test_failed_batch_discards_its_page_and_listeners(browser: SimpleNamespace, 
 
                 async def receive_failure() -> None:
                     async with context.open_user_page(batch, resolved):
-                        request = Mock(url=PAINT_REQUEST_URL, method="POST")
-                        _emit(page, "request", request)
-                        response = SimpleNamespace(
-                            url=PAINT_REQUEST_URL, request=request, status=401, ok=False, headers={}
-                        )
-                        _emit(page, "response", response)
+                        _emit(page, "response", _unauthorized_response("POST"))
 
                 with pytest.raises(TokenExpired):
                     await receive_failure()

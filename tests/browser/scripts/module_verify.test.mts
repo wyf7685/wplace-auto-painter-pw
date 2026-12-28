@@ -12,15 +12,7 @@ const modulePath = "data:text/javascript," + encodeURIComponent(`
   export const pending = { map: null };
   export const arrayStore = [], numeric = { map: 42 }, textMap = { map: "invalid" }, list = { map: [] };
   export const writeOnly = { set map(value) {} };
-  class Camera {
-    getCanvas() {} getZoom() {} isMoving() {} loaded() {} getSource() {} isSourceLoaded() {}
-    project() {} jumpTo() { throw new Error("unexpected jump"); } on() {} off() {}
-  }
-  export const mounted = { map: new Camera() };
-  export const incomplete = { map: Object.assign(new Camera(), { getSource: false }) };
-  export const unsafe = { map: Object.defineProperty(new Camera(), "project", {
-    get() { throw new Error("unexpected camera getter"); }
-  }) };
+  export const mounted = { map: {} };
 `);
 const ref = (exportName: string) => ({ modulePath, exportName });
 const submit = { painter: ref("painter"), worker: ref("worker"), season: ref("season") };
@@ -31,7 +23,7 @@ test("verification accepts season zero without invoking site functions", async (
 });
 
 for (const name of ["pending", "inherited", "mounted"]) {
-  test(`verification accepts ${name} without reading getters or calling camera methods`, async () => {
+  test(`verification accepts ${name} without invoking map getters`, async () => {
     assert.deepEqual(await verify({ submit, mapState: ref(name) }), { failures: [] });
   });
 }
@@ -62,8 +54,6 @@ const invalidExports: [keyof typeof submit | "mapState", string][] = [
   ["mapState", "textMap"],
   ["mapState", "list"],
   ["mapState", "writeOnly"],
-  ["mapState", "incomplete"],
-  ["mapState", "unsafe"],
 ];
 for (const [role, name] of invalidExports) {
   test(`verification rejects ${name} as ${role}`, async () => {

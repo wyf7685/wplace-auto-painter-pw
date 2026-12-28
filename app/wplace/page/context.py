@@ -51,7 +51,6 @@ class UserContext:
         self._context: BrowserContext | None = None
         self._stack = contextlib.AsyncExitStack()
         self._context_lock = anyio.Lock()
-        self._paint_lock = anyio.Lock()
         self._paint_page: tuple[Page, ResolvedJs] | None = None
         self._clearance_digest: bytes | None = None
 
@@ -258,26 +257,25 @@ class UserContext:
 
     @contextlib.asynccontextmanager
     async def open_user_page(self, batch: PaintBatch, resolved_js: ResolvedJs) -> AsyncGenerator[WplacePage]:
-        # A committed batch can still leave its tab in an unusable state.
-        async with self._paint_lock:
-            cached, self._paint_page = self._paint_page, None
-            if (
-                cached is not None
-                and not cached[0].is_closed()
-                and cached[0].url.startswith("https://wplace.live/")
-                and cached[1] == resolved_js
-            ):
-                page = cached[0]
-                reuse = True
-            else:
-                page = await self._create_page(close_others=True)
-                reuse = False
+        # UserSession runs batches serially. Only return a tab to the cache after successful cleanup.
+        cached, self._paint_page = self._paint_page, None
+        if (
+            cached is not None
+            and not cached[0].is_closed()
+            and cached[0].url.startswith("https://wplace.live/")
+            and cached[1] == resolved_js
+        ):
+            page = cached[0]
+            reuse = True
+        else:
+            page = await self._create_page(close_others=True)
+            reuse = False
 
-            try:
-                async with WplacePage.create(self, page, batch, resolved_js, reuse=reuse) as paint_page:
-                    yield paint_page
-                if paint_page.reusable:
-                    self._paint_page = page, resolved_js
-            finally:
-                if self._paint_page is None:
-                    await self._close_page(page)
+        try:
+            async with WplacePage.create(self, page, batch, resolved_js, reuse=reuse) as paint_page:
+                yield paint_page
+            if paint_page.reusable:
+                self._paint_page = page, resolved_js
+        finally:
+            if self._paint_page is None:
+                await self._close_page(page)

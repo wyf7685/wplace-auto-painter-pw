@@ -134,7 +134,8 @@ def test_reused_document_releases_bridges_and_invalidates_batches_on_reload(
                     current.open_paint_panel() as panel,
                 ):
                     await panel.select_color(5)
-                    await panel.bridge.evaluate("el => { window.historyRefs.push(new WeakRef(el)); }")
+                    # The installer reattaches the same bridge after the panel replaces its controls.
+                    await panel.bridge.evaluate("el => { window.historyRefs.push(new WeakRef(el)); el.remove(); }")
                     await panel.submit()
                 assert current.reusable
             await tab.request_gc()
