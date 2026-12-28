@@ -152,8 +152,6 @@ class AlbumPage:
                 raise RuntimeError(f"Login failed: HTTP {response.status}")
             login_body = await _body(response)
             info = await self.context.consume_user_info(self.page, login_body.decode(), expected)
-            if self.progress is not None:
-                self.progress.album_login(info.id)
             if trace:
                 trace.bind(info.id)
             await self.page.locator('button[aria-label="Christmas Album"]').click()
@@ -357,19 +355,22 @@ class AlbumPage:
     async def cycle(self, config: AlbumConfig, *, combined: bool, early: bool, initial: bool) -> AlbumResponse:
         state = await self.open()
         trace = current()
-        if state.me is None and trace:
-            trace.begin(state, None)
-        if state.me is None and config.auto_join:
+        if state.me is None:
+            # A failed join must not restore data from a previous membership.
+            if self.progress is not None:
+                self.progress.not_joined()
+            if trace:
+                trace.begin(state, None)
+            if not config.auto_join:
+                logger.info("Join <y>Christmas Album</> manually before running this account")
+                return state
             if trace:
                 trace.action = "join"
             state = await self._join()
             if trace:
                 trace.transition("joined", state)
-        if (player := state.me) is None:
-            if self.progress is not None:
-                self.progress.not_joined()
-            logger.info("Join <y>Christmas Album</> manually before running this account")
-            return state
+        player = state.me
+        assert player is not None
         initial_gold = player.gold
         policy = config.auto_purchase
         cycle = _Cycle(initial_clicks=player.clicks, balanced=policy if isinstance(policy, Balanced) else None)

@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 import app.wplace.album.page as page_module
 from app.config import UsersConfig
+from app.schemas import WplaceCredentials
 from app.wplace import session
 from app.wplace.album import AlbumConfig, task
 from app.wplace.album import runner as album_runner
@@ -113,6 +114,23 @@ def test_progress_models_are_immutable_and_reject_non_finite_times() -> None:
     with pytest.raises(ValidationError) as error:
         AlbumProgress.model_validate({**progress.model_dump(), "observed_at": "2026-12-25T01:02:03"})
     assert "2026-12-25T01:02:03" not in str(error.value)
+
+
+def test_paint_identity_change_discards_live_album_only_for_a_different_user() -> None:
+    snapshots: list[UserRunSnapshot] = []
+    tracker = ProgressTracker("one", snapshots.append, album=True)
+    tracker.begin_album()
+    tracker.confirm_identity(123)
+    tracker.observe_album(album_state(int(START.timestamp() * 1000), gold=25))
+    tracker.begin_paint()
+    tracker.confirm_identity(123)
+    assert snapshots[-1].album is not None
+    assert snapshots[-1].album.gold == 25
+    tracker.confirm_identity(456)
+    assert snapshots[-1].phase == "painting"
+    assert snapshots[-1].album_user_id == 456
+    assert snapshots[-1].album is None
+    assert snapshots[-1].album_status == "pending"
 
 
 def test_sticker_rarity_matches_downloaded_site_categories() -> None:
@@ -392,7 +410,10 @@ def test_auto_join_submits_at_most_once(monkeypatch: pytest.MonkeyPatch, outcome
     browser = Mock()
     browser.locator.return_value.locator.return_value.click = AsyncMock()
     browser.locator.return_value.wait_for = AsyncMock()
-    page = AlbumPage(browser, context=Mock())
+    snapshots: list[UserRunSnapshot] = []
+    tracker = ProgressTracker("one", snapshots.append, album=True)
+    tracker.begin_album()
+    page = AlbumPage(browser, tracker, context=Mock())
     initial = member if outcome == "member" else empty
     refreshed = empty if outcome == "unconfirmed" else member
     monkeypatch.setattr(page, "open", AsyncMock(side_effect=[initial, refreshed]))
@@ -407,12 +428,17 @@ def test_auto_join_submits_at_most_once(monkeypatch: pytest.MonkeyPatch, outcome
     if outcome == "unconfirmed":
         with pytest.raises(RuntimeError, match="Lost join response"):
             anyio.run(run)
+        assert snapshots[-1].album_status == "not_joined"
     else:
         assert anyio.run(run) is member
+        assert snapshots[-1].album_status == "active"
+        assert snapshots[-1].album == build_album_progress(member)
     if outcome == "member":
         submit.assert_not_awaited()
+        assert all(snapshot.album_status != "not_joined" for snapshot in snapshots)
     else:
         submit.assert_awaited_once_with(browser.locator.return_value, "join")
+        assert snapshots[1].album_status == "not_joined"
 
 
 @pytest.mark.parametrize("operation", ["login", "album", "pack", "join", "unconfirmed"])
@@ -426,7 +452,11 @@ def test_album_response_body_timeout(monkeypatch: pytest.MonkeyPatch, operation:
     snapshots: list[UserRunSnapshot] = []
     tracker = ProgressTracker("one", snapshots.append, album=True)
     tracker.begin_album()
-    context = Mock(consume_user_info=AsyncMock(return_value=SimpleNamespace(id=123)))
+    user = SimpleNamespace(identifier="one", credentials=WplaceCredentials.model_validate({"token": "test"}))
+    context = UserContext(cast("Any", user))
+    context.on_login = tracker.confirm_identity
+    monkeypatch.setattr(context, "_parse_user_info", Mock(return_value=SimpleNamespace(id=123)))
+    browser.context.cookies = AsyncMock(return_value=[])
     page = AlbumPage(browser, tracker, context=context)
     monkeypatch.setattr(page_module, "_BODY_TIMEOUT", 0)
 
@@ -989,7 +1019,7 @@ def test_task_cycle_marks_album_phase_and_publishes_observed_state(monkeypatch: 
         assert self.progress is tracker
         assert combined is (mode == "combined")
         assert early is False
-        tracker.album_login(123)
+        tracker.confirm_identity(123)
         if state.me is None:
             tracker.not_joined()
         else:
@@ -1051,7 +1081,7 @@ def test_incomplete_album_cycle_never_marks_live_observations(monkeypatch: pytes
     monkeypatch.setattr(task, "datetime", SimpleNamespace(now=lambda _zone: START))
 
     async def cycle(*_args: object, **_kwargs: object) -> AlbumResponse:
-        tracker.album_login(123)
+        tracker.confirm_identity(123)
         tracker.observe_album(state, opened=1)
         if failure == "cycle":
             raise TimeoutError("cycle")

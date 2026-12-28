@@ -15,10 +15,11 @@ from app.exception import FetchFailed, TokenExpired
 from app.schemas import UserConfig, WplaceCredentials
 from app.wplace import runner, session
 from app.wplace.album import AlbumConfig, task
+from app.wplace.album import runner as album_runner
 from app.wplace.album.feedback import Feedback, recording
 from app.wplace.album.feedback.model import Event
 from app.wplace.album.page import ALBUM
-from app.wplace.album.progress import UserRunSnapshot
+from app.wplace.album.progress import ProgressTracker, UserRunSnapshot
 from app.wplace.page import UserContext
 from app.wplace.page import context as context_module
 from app.wplace.paint import Wait
@@ -80,6 +81,20 @@ def login(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             await task.run_cycle(context, AlbumConfig(), combined=True, initial=initial)
 
     return SimpleNamespace(user=user, response=response, save=save, click=click, setup=setup, cycle=cycle)
+
+
+def test_standalone_login_confirms_identity_before_membership(
+    login: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(album_runner, "datetime", SimpleNamespace(now=lambda _zone: task.START))
+    snapshots: list[UserRunSnapshot] = []
+    tracker = ProgressTracker("one", snapshots.append, album=True)
+    anyio.run(lambda: album_runner._run_user(login.user, AlbumConfig(), once=True, progress=tracker))
+    verified = next(snapshot for snapshot in snapshots if snapshot.album_user_id is not None)
+    assert verified.album_user_id == 123
+    assert verified.album_status == "pending"
+    assert snapshots[-1].album_status == "not_joined"
+    assert snapshots[-1].album_user_id == 123
 
 
 def test_album_login_carries_rotated_credentials_into_next_profile(login: SimpleNamespace) -> None:

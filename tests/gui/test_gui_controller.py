@@ -369,12 +369,14 @@ def test_only_completed_album_cycles_replace_history(controller: Controller, tmp
     assert page.progress_view.rows["user-1"].energy_label.text() == "3 / 115"
 
     runtime.state_changed.emit("running")
-    runtime.progress.emit(UserRunSnapshot(identifier="first", phase="album", album_user_id=9, album_status="pending"))
+    runtime.progress.emit(UserRunSnapshot(identifier="first", phase="painting", album_user_id=7))
+    assert page.progress_view.rows["user-1"].energy_label.text() == "3 / 115"
+    runtime.progress.emit(UserRunSnapshot(identifier="first", phase="painting", album_user_id=9))
     assert page.progress_view.rows["user-1"].energy_label.text() == tr("album.page.value.none")
     assert _read_history(controller) == {"second": _progress(20, 8)}
-    runtime.progress.emit(
-        UserRunSnapshot(identifier="second", phase="album", album_status="not_joined", album_cycle_completed=True)
-    )
+    runtime.progress.emit(UserRunSnapshot(identifier="second", phase="album", album_status="not_joined"))
+    runtime.progress.emit(UserRunSnapshot(identifier="second", phase="error", album_status="error"))
+    assert page.progress_view.rows["user-2"].energy_label.text() == tr("album.page.value.none")
     runtime.state_changed.emit("stopped")
     assert _read_history(controller) == {}
 
