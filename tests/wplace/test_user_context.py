@@ -2,7 +2,7 @@ import json
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from typing import cast
+from typing import Literal, cast
 from unittest.mock import AsyncMock, Mock
 
 import anyio
@@ -11,7 +11,10 @@ import pytest
 import app.wplace.page.context as context_module
 from app.exception import TokenExpired
 from app.schemas import UserConfig, WplaceCredentials
+from app.wplace.album import AlbumConfig, task
+from app.wplace.album.progress import UserRunSnapshot
 from app.wplace.page import UserContext
+from app.wplace.session import UserSession
 
 _USER_INFO = json.dumps(
     {
@@ -68,6 +71,29 @@ def browser(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 def _user(clearance: str | None = "config-secret") -> UserConfig:
     credentials = WplaceCredentials.model_validate({"token": "login-secret", "cf_clearance": clearance})
     return cast("UserConfig", SimpleNamespace(identifier="test-user", credentials=credentials))
+
+
+@pytest.mark.parametrize("combined", [False, True])
+def test_paint_login_publishes_verified_identity_before_album(
+    browser: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, combined: bool
+) -> None:
+    snapshots: list[UserRunSnapshot] = []
+    worker = UserSession(_user(), AlbumConfig() if combined else None, on_progress=snapshots.append)
+    monkeypatch.setattr(task, "active", lambda: True)
+    monkeypatch.setattr(task, "run_cycle", AsyncMock(return_value=None))
+
+    async def paint(context: UserContext, *, first_cycle: bool) -> Literal["finished"]:
+        assert first_cycle
+        await worker.painter.get_user_info(context)
+        assert snapshots[-1].phase == "painting"
+        assert snapshots[-1].album_user_id == 123
+        assert snapshots[-1].album_status == ("pending" if combined else "inactive")
+        return "finished"
+
+    monkeypatch.setattr(worker.painter, "run_cycle", paint)
+    anyio.run(worker.run)
+    assert browser.closed
+    assert not any(snapshot.album_cycle_completed for snapshot in snapshots)
 
 
 def test_first_fetch_and_subsequent_page_share_one_visible_profile(browser: SimpleNamespace) -> None:
@@ -162,13 +188,16 @@ def test_rejected_user_response_does_not_replace_credentials(browser: SimpleName
     original = user.credentials
     browser.cookies.side_effect = [[], [_PROFILE_COOKIE, {"name": "j", "value": "changed"}]]
     browser.response.text.return_value = '{"status":401}'
+    identities: list[int] = []
 
     async def run() -> None:
         async with UserContext.create(user) as context:
+            context.on_login = identities.append
             await context.fetch_user_info()
 
     with pytest.raises(TokenExpired):
         anyio.run(run)
+    assert not identities
     assert browser.closed
     assert user.credentials is original
     browser.save.assert_not_called()
@@ -205,13 +234,16 @@ def test_clearance_diagnostics_separate_value_changes_from_expiry_and_token_upda
 def test_clearance_write_failure_logs_no_credentials_and_propagates(browser: SimpleNamespace) -> None:
     browser.cookies.return_value = [_PROFILE_COOKIE]
     browser.save.side_effect = PermissionError("locked")
+    identities: list[int] = []
 
     async def run() -> None:
         async with UserContext.create(_user()) as context:
+            context.on_login = identities.append
             await context.fetch_user_info()
 
     with pytest.raises(PermissionError, match="locked"):
         anyio.run(run)
+    assert identities == [123]
     output = str(browser.log.mock_calls)
     assert "cf_clearance writeback failed: storage error" in output
     assert "secret" not in output

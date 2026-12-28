@@ -363,7 +363,9 @@ def test_runtime_dispatch_and_stale_progress(qt_app: QApplication, monkeypatch: 
     try:
         assert entered.wait(3)
         config.min_energy = 1
-        runtime._progress.emit(0, UserRunSnapshot(identifier="stale", phase="finished"))
+        runtime._progress.emit(
+            0, UserRunSnapshot(identifier="stale", phase="album", album_status="not_joined", album_cycle_completed=True)
+        )
     finally:
         release.set()
         runtime.join(timeout=5)

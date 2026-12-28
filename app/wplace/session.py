@@ -49,6 +49,7 @@ class UserSession:
                 return
 
             async with UserContext.create(self.user) as context:
+                context.on_login = tracker.confirm_identity
                 first = True
                 while True:
                     now = time.monotonic()

@@ -80,6 +80,10 @@ async def run_cycle(
                 state = await AlbumPage(page, progress=progress, context=context).cycle(
                     config, combined=combined, initial=initial, early=early
                 )
+            if progress is not None:
+                # Page cleanup may have shielded a pending cancellation.
+                await anyio.lowlevel.checkpoint_if_cancelled()
+                progress.complete_album_cycle()
             if trace:
                 trace.action = "schedule"
             if once or state.me is None:

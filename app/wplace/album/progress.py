@@ -1,10 +1,9 @@
 """Immutable per-account progress snapshots for the Christmas Album."""
 
 from collections.abc import Callable, Iterable
-from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from .model import AlbumResponse
 from .task import AlbumWindow
@@ -73,6 +72,8 @@ def rarity_counts(placed: Iterable[str]) -> tuple[int, ...]:
 
 
 class AlbumProgress(BaseModel, frozen=True):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     energy: int
     capacity: int
     gold: int
@@ -83,8 +84,10 @@ class AlbumProgress(BaseModel, frozen=True):
     clicks: int
     bar: int
     upgrades: tuple[str, ...]
-    recharge_seconds: float = Field(allow_inf_nan=False)
-    observed_at: datetime
+    recharge_seconds: float = Field(ge=0.001, le=60, allow_inf_nan=False)
+    observed_at: AwareDatetime
+    charge_at: int | None = None
+    user_id: int | None = None
     holds: int = 0
     taps: int = 0
     opened: int = 0
@@ -101,6 +104,8 @@ class UserRunSnapshot(BaseModel, frozen=True):
     album_window: AlbumWindow | None = None
     album: AlbumProgress | None = None
     album_status: AlbumStatus = "inactive"
+    album_user_id: int | None = None
+    album_cycle_completed: bool = False
     isolated_album_failure: bool = False
     paint_retry: bool = False
 
@@ -111,6 +116,7 @@ type ProgressCallback = Callable[[UserRunSnapshot], None]
 def build_album_progress(
     state: AlbumResponse,
     *,
+    user_id: int | None = None,
     holds: int = 0,
     taps: int = 0,
     opened: int = 0,
@@ -134,6 +140,8 @@ def build_album_progress(
         upgrades=tuple(player.upgrades),
         recharge_seconds=player.recharge_seconds,
         observed_at=state.time,
+        charge_at=player.charge_at,
+        user_id=user_id,
         holds=holds,
         taps=taps,
         opened=opened,
@@ -154,11 +162,12 @@ class ProgressTracker:
         self._paint_at: float | None = None
         self._album_window: AlbumWindow | None = None
         self._album: AlbumProgress | None = None
+        self._album_user_id: int | None = None
         self._album_status: AlbumStatus = "pending" if album else "inactive"
         self._isolated_album_failure = False
         self._paint_retry = False
 
-    def snapshot(self) -> UserRunSnapshot:
+    def snapshot(self, *, album_cycle_completed: bool = False) -> UserRunSnapshot:
         return UserRunSnapshot(
             identifier=self.identifier,
             phase=self._phase,
@@ -166,6 +175,8 @@ class ProgressTracker:
             album_window=self._album_window,
             album=self._album,
             album_status=self._album_status,
+            album_user_id=self._album_user_id,
+            album_cycle_completed=album_cycle_completed,
             isolated_album_failure=self._isolated_album_failure,
             paint_retry=self._paint_retry,
         )
@@ -189,7 +200,18 @@ class ProgressTracker:
     def begin_album(self) -> None:
         self._phase = "album"
         self._album_window = None
+        self._album = None
+        self._album_status = "pending"
         self._emit()
+
+    def confirm_identity(self, user_id: int) -> None:
+        if self._album_user_id is None:
+            self._album_user_id = user_id
+            self._emit()
+
+    def complete_album_cycle(self) -> None:
+        if self._callback is not None:
+            self._callback(self.snapshot(album_cycle_completed=True))
 
     def observe_album(
         self,
@@ -206,7 +228,14 @@ class ProgressTracker:
         if self._callback is None:
             return
         self._album = build_album_progress(
-            state, holds=holds, taps=taps, opened=opened, pasted=pasted, trades=trades, spent=spent
+            state,
+            user_id=self._album_user_id,
+            holds=holds,
+            taps=taps,
+            opened=opened,
+            pasted=pasted,
+            trades=trades,
+            spent=spent,
         )
         self._emit()
 

@@ -1,3 +1,4 @@
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
@@ -10,6 +11,7 @@ from app.i18n import LocalizedText, tr, tr_lazy
 lazy from app.log import logger
 lazy from app.wplace.album import AlbumConfig, is_album_active
 lazy from app.wplace.album.feedback import Feedback, FeedbackStats
+lazy from app.wplace.album.progress import AlbumProgress, UserRunSnapshot
 
 from .config import SaveIntent, SaveResult
 from .config.validation import ValidationIssue
@@ -22,7 +24,7 @@ lazy from .widgets import ConfirmDialog
 class ConfigurationCoordinator(QObject):
     """Preflight all requested settings before committing users, globals and finally the album."""
 
-    _loaded = Signal(object, object, bool)
+    _loaded = Signal(object, object, bool, object)
     _written = Signal(bool)
     _feedback_stats = Signal(object)
     _feedback_done = Signal(object, object, bool)
@@ -36,7 +38,8 @@ class ConfigurationCoordinator(QObject):
         self._busy = False
         self._closed = False
         self._load_failed = False
-        self._saved_accounts: dict[str, str] = {}
+        self._saved_accounts: dict[str, str] | None = None
+        self._history: dict[str, AlbumProgress] = {}
         self._missing = False
         self._error: LocalizedText | None = None
         self.feedback: Feedback | None = None
@@ -169,7 +172,9 @@ class ConfigurationCoordinator(QObject):
 
     def _load(self, startup: bool) -> None:
         preferences = None
+        history = None
         if startup:
+            history = self.files.load_snapshots()
             self._preferences = self.files.load_preferences()
             self._operate_feedback("restore")
             preferences = self._preferences
@@ -182,10 +187,16 @@ class ConfigurationCoordinator(QObject):
         except OSError, ValueError:
             logger.exception("Cannot load album configuration")
             config = None
-        self._loaded.emit(config, preferences, missing)
+        self._loaded.emit(config, preferences, missing, history)
 
-    @Slot(object, object, bool)
-    def _apply_load(self, config: AlbumConfig | None, preferences: AlbumPreferences | None, missing: bool) -> None:
+    @Slot(object, object, bool, object)
+    def _apply_load(
+        self,
+        config: AlbumConfig | None,
+        preferences: AlbumPreferences | None,
+        missing: bool,
+        history: dict[str, AlbumProgress] | None,
+    ) -> None:
         if self._closed:
             return
         assert self.page is not None
@@ -199,6 +210,9 @@ class ConfigurationCoordinator(QObject):
             self.page.set_accounts(self.editor.persisted_accounts())
             self.page.load_config(config)
             self._accounts_changed()
+        if history is not None:
+            self._history = history
+            self._restore_history()
         if preferences is not None:
             dismissed = preferences.guide_dismissed or self._guide_dismissed_local
             if is_album_active():
@@ -206,18 +220,81 @@ class ConfigurationCoordinator(QObject):
             self.window.set_album_guide_dismissed(dismissed)
         self._lock(False)
 
+    def _history_by_key(self, accounts: dict[str, str]) -> dict[str, AlbumProgress]:
+        counts = Counter(accounts.values())
+        return {
+            key: self._history[name] for key, name in accounts.items() if counts[name] == 1 and name in self._history
+        }
+
+    def _show_history(self) -> None:
+        if self.page is not None and self._saved_accounts is not None:
+            self.page.set_history(self._history_by_key(self._saved_accounts))
+
+    def _restore_history(self) -> None:
+        # Users and snapshots load independently. Only a successful users load can establish orphans.
+        if self._saved_accounts is None:
+            return
+        if self._history:
+            names = set(self._saved_accounts.values())
+            if not self._history.keys() <= names:
+                self._replace_history({name: album for name, album in self._history.items() if name in names})
+                return
+        self._show_history()
+
+    def _replace_history(self, history: dict[str, AlbumProgress]) -> None:
+        assert self._executor is not None
+        # Replace rather than mutate: the serial writer owns each previous mapping until it drains.
+        self._history = history
+        self._executor.submit(self.files.save_snapshots, history)
+        self._show_history()
+
+    @Slot(object)
+    def record_album_progress(self, snapshot: UserRunSnapshot) -> None:
+        if self._closed:
+            return
+        name = snapshot.identifier
+        previous = self._history.get(name)
+        if snapshot.album_cycle_completed and snapshot.album is not None:
+            self._replace_history({**self._history, name: snapshot.album})
+        elif previous is not None and (
+            snapshot.album_status == "not_joined"
+            or (
+                snapshot.album_user_id is not None
+                and previous.user_id is not None
+                and snapshot.album_user_id != previous.user_id
+            )
+        ):
+            self._replace_history({key: value for key, value in self._history.items() if key != name})
+
     @Slot()
     def _accounts_changed(self) -> None:
-        if self.page is not None and self.editor.accounts_ready:
-            self._saved_accounts = self.editor.persisted_accounts()
-            self.page.set_accounts(self.editor.accounts())
+        if self.page is None or not self.editor.accounts_ready:
+            return
+        self.page.set_accounts(self.editor.accounts())
+        saved = self.editor.persisted_accounts()
+        previous = self._saved_accounts
+        if previous == saved:
+            return
+        self._saved_accounts = saved
+        if previous is None:
+            self._restore_history()
+            return
+        if self._history:
+            # A commit preserves draft keys, including simultaneous renames and swaps.
+            by_key = self._history_by_key(previous)
+            remapped = {name: by_key[key] for key, name in saved.items() if key in by_key}
+            if remapped != self._history:
+                self._replace_history(remapped)
+                return
+        self._show_history()
 
     @Slot()
     def _accounts_reloaded(self) -> None:
         if self.page is not None:
             # Reload discards unsaved renames and can assign an old key to a different account.
-            self.page.set_accounts(self._saved_accounts)
+            self.page.set_accounts(self._saved_accounts or {})
             self.page.rebind_accounts(self.editor.persisted_accounts())
+            self._saved_accounts = None
 
     @Slot()
     def reload(self) -> None:

@@ -1,3 +1,4 @@
+import json
 import os
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -16,6 +17,7 @@ from qfluentwidgets import InfoBar, Theme, qconfig, setTheme
 import app.config.model as config_module
 import app.gui.config.editor.widget as editor_module
 from app.config import GlobalConfig, UsersConfig
+from app.gui.album.persistence import AlbumFiles
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.persistence import SaveResult
 from app.gui.config.template import ShareDialog
@@ -31,8 +33,9 @@ from app.gui.widgets import ConfirmDialog, UnsavedChangesDialog
 from app.i18n import lang, tr
 from app.log import logger
 from app.wplace.album import AlbumConfig
-from app.wplace.album.progress import UserRunSnapshot
-from tests.config.gui.helpers import read_saved_preferences, wait_until
+from app.wplace.album.progress import AlbumProgress, UserRunSnapshot
+from tests.config.gui.helpers import read_saved_preferences, reload_users, wait_until
+from tests.config.persistence.helpers import make_png, make_session, save_all
 
 
 class LocalUpdater(GuiUpdateController):
@@ -250,12 +253,247 @@ def active_album(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def saved_album(active_album: None, tmp_path: Path) -> None:
-    from app.gui.album.persistence import AlbumFiles
-
     del active_album
     files = AlbumFiles(tmp_path)
     files.save_mode("combined")
     files.save(AlbumConfig(users=["user-1"], min_energy=38))
+
+
+def _progress(energy: int, user_id: int = 7) -> AlbumProgress:
+    return AlbumProgress(
+        user_id=user_id,
+        energy=energy,
+        capacity=115,
+        gold=20,
+        packs=0,
+        placed=1,
+        copies=0,
+        mice=0,
+        clicks=10,
+        bar=1,
+        upgrades=("cell",),
+        recharge_seconds=60,
+        observed_at=datetime(2026, 12, 26, 12, tzinfo=UTC),
+    )
+
+
+def _read_history(controller: Controller) -> dict[str, AlbumProgress]:
+    coordinator = controller.configuration
+    assert coordinator._executor is not None
+    return coordinator._executor.submit(coordinator.files.load_snapshots).result(timeout=5)
+
+
+@pytest.fixture
+def cached_account(active_album: None, tmp_path: Path) -> None:
+    del active_album
+    source = tmp_path / "seed.png"
+    source.write_bytes(make_png())
+    session = make_session(file_id="", source=source, identifier="first")
+    assert save_all(session, tmp_path / "users.json", tmp_path / "templates").success
+    AlbumFiles(tmp_path).save_snapshots({"first": _progress(31)})
+
+
+@pytest.mark.usefixtures("cached_account")
+def test_cached_album_survives_startup_paint_and_committed_identity_changes(
+    controller: Controller, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = controller.window
+    page = window.album_editor
+    editor = window.config_editor
+    assert page is not None
+    rows = page.progress_view.rows
+    assert rows["user-1"].energy_label.text() == "31 / 115"
+    assert rows["user-2"].energy_label.text() == tr("album.page.value.none")
+
+    _configure(editor, tmp_path)
+    assert _save_result(editor, editor.save_users_button.click).success
+    controller.runtime.state_changed.emit("running")
+    controller.runtime.progress.emit(UserRunSnapshot(identifier="first", phase="painting"))
+    assert rows["user-1"].energy_label.text() == "31 / 115"
+    controller.runtime.state_changed.emit("stopped")
+
+    editor.select_user("user-1")
+    editor.user_detail_card.set_value(("identifier",), "renamed")
+    assert rows["user-1"].energy_label.text() == "31 / 115"
+    assert _read_history(controller) == {"first": _progress(31)}
+    assert _save_result(editor, editor.save_users_button.click).success
+    assert _read_history(controller) == {"renamed": _progress(31)}
+    editor.reload_users_button.click()
+    wait_until(lambda: not controller.configuration.is_busy)
+    assert page.progress_view.rows["user-1"].energy_label.text() == "31 / 115"
+
+    monkeypatch.setattr(ConfirmDialog, "ask", lambda *_args, **_kwargs: True)
+    editor.select_user("user-1")
+    editor.remove_user_btn.click()
+    editor.user_detail_card.set_value(("identifier",), "renamed")
+    assert _save_result(editor, editor.save_users_button.click).success
+    assert _read_history(controller) == {}
+    assert page.progress_view.rows["user-2"].energy_label.text() == tr("album.page.value.none")
+
+
+def _append_user_copy(path: Path, identifier: str) -> None:
+    document = json.loads(path.read_bytes())
+    document["users"].append({**document["users"][0], "identifier": identifier})
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+
+@pytest.mark.usefixtures("cached_account")
+def test_repairing_duplicate_identifiers_does_not_assign_ambiguous_history(
+    controller: Controller, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    editor = controller.window.config_editor
+    page = controller.window.album_editor
+    assert page is not None
+    monkeypatch.setattr(ConfirmDialog, "ask", lambda *_args, **_kwargs: True)
+    _append_user_copy(editor.users_file, "first")
+    reload_users(editor)
+    assert editor.persisted_accounts() == {"user-1": "first", "user-2": "first"}
+    assert all(row.energy_label.text() == tr("album.page.value.none") for row in page.progress_view.rows.values())
+    editor.select_user("user-2")
+    editor.user_detail_card.set_value(("identifier",), "second")
+    assert _save_result(editor, editor.save_users_button.click).success
+    assert _read_history(controller) == {}
+    reload_users(editor)
+    assert editor.persisted_accounts() == {"user-1": "first", "user-2": "second"}
+    assert all(row.energy_label.text() == tr("album.page.value.none") for row in page.progress_view.rows.values())
+
+
+@pytest.fixture
+def cached_pair(cached_account: None, tmp_path: Path) -> None:
+    del cached_account
+    _append_user_copy(tmp_path / "users.json", "second")
+    AlbumFiles(tmp_path).save_snapshots({"first": _progress(31), "second": _progress(42, 8)})
+
+
+@pytest.mark.usefixtures("cached_pair")
+def test_users_reload_prunes_only_removed_accounts_before_identifier_reuse(
+    controller: Controller, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    editor = controller.window.config_editor
+    page = controller.window.album_editor
+    assert page is not None
+    monkeypatch.setattr(ConfirmDialog, "ask", lambda *_args, **_kwargs: True)
+    original = editor.users_file.read_bytes()
+    editor.users_file.write_bytes(b"{")
+    reload_users(editor)
+    assert _read_history(controller) == {"first": _progress(31), "second": _progress(42, 8)}
+    document = json.loads(original)
+    del document["users"][0]
+    editor.users_file.write_text(json.dumps(document), encoding="utf-8")
+    reload_users(editor)
+    assert _read_history(controller) == {"second": _progress(42, 8)}
+    assert page.progress_view.rows["user-1"].energy_label.text() == "42 / 115"
+    editor.users_file.write_bytes(original)
+    reload_users(editor)
+    assert page.progress_view.rows["user-1"].energy_label.text() == tr("album.page.value.none")
+    assert page.progress_view.rows["user-2"].energy_label.text() == "42 / 115"
+
+
+@pytest.fixture
+def invalid_recharge(cached_pair: None, tmp_path: Path) -> None:
+    del cached_pair
+    path = AlbumFiles(tmp_path).snapshots
+    document = json.loads(path.read_bytes())
+    document["users"]["first"]["recharge_seconds"] = 1e306
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+
+@pytest.mark.usefixtures("invalid_recharge")
+def test_startup_skips_overflowing_interval_and_keeps_valid_history(controller: Controller, tmp_path: Path) -> None:
+    page = controller.window.album_editor
+    assert page is not None
+    assert page.progress_view.rows["user-1"].energy_label.text() == tr("album.page.value.none")
+    assert page.progress_view.rows["user-2"].energy_label.text() == "42 / 115"
+    editor = controller.window.config_editor
+    _configure(editor, tmp_path)
+    assert _save_result(editor, editor.save_users_button.click).success
+    assert _read_history(controller) == {"second": _progress(42, 8)}
+
+
+@pytest.mark.usefixtures("cached_account")
+def test_only_completed_album_cycles_replace_history(controller: Controller, tmp_path: Path) -> None:
+    editor = controller.window.config_editor
+    page = controller.window.album_editor
+    assert page is not None
+    _configure(editor, tmp_path)
+    editor.user_detail_card.set_value(("identifier",), "second")
+    assert _save_result(editor, editor.save_users_button.click).success
+    runtime = controller.runtime
+    runtime.request = RunRequest(mode="combined", album=AlbumConfig())
+    runtime.state_changed.emit("running")
+    first = UserRunSnapshot(identifier="first", phase="album", album=_progress(3), album_status="active")
+    runtime.progress.emit(first)
+    assert page.progress_view.rows["user-1"].energy_label.text() == "3 / 115"
+    runtime.progress.emit(first.model_copy(update={"phase": "error", "album_status": "error"}))
+    runtime.state_changed.emit("error")
+    assert page.progress_view.rows["user-1"].energy_label.text() == "31 / 115"
+    assert page.progress_view.rows["user-1"].task_label.text() == tr(
+        "album.page.task.stale", phase=tr("album.page.phase.error")
+    )
+    assert _read_history(controller) == {"first": _progress(31)}
+
+    runtime.state_changed.emit("running")
+    runtime.progress.emit(first.model_copy(update={"album_cycle_completed": True}))
+    runtime.progress.emit(
+        UserRunSnapshot(
+            identifier="second",
+            phase="album",
+            album=_progress(20, 8),
+            album_status="active",
+            album_cycle_completed=True,
+        )
+    )
+    runtime.progress.emit(first.model_copy(update={"album": _progress(1), "phase": "stopped"}))
+    runtime.state_changed.emit("stopped")
+    assert _read_history(controller) == {"first": _progress(3), "second": _progress(20, 8)}
+    assert page.progress_view.rows["user-1"].energy_label.text() == "3 / 115"
+
+    runtime.state_changed.emit("running")
+    runtime.progress.emit(UserRunSnapshot(identifier="first", phase="painting", album_user_id=7))
+    assert page.progress_view.rows["user-1"].energy_label.text() == "3 / 115"
+    runtime.state_changed.emit("stopped")
+
+    runtime.state_changed.emit("running")
+    runtime.progress.emit(UserRunSnapshot(identifier="first", phase="painting", album_user_id=9))
+    assert page.progress_view.rows["user-1"].energy_label.text() == tr("album.page.value.none")
+    assert _read_history(controller) == {"second": _progress(20, 8)}
+    runtime.progress.emit(
+        UserRunSnapshot(identifier="second", phase="album", album_status="active", album=_progress(4, 8))
+    )
+    assert page.progress_view.rows["user-2"].energy_label.text() == "4 / 115"
+    runtime.progress.emit(UserRunSnapshot(identifier="second", phase="album", album_status="not_joined"))
+    runtime.progress.emit(UserRunSnapshot(identifier="second", phase="error", album_status="error"))
+    assert page.progress_view.rows["user-2"].energy_label.text() == tr("album.page.value.none")
+    runtime.state_changed.emit("stopped")
+    assert _read_history(controller) == {}
+
+
+def test_album_cache_isolates_invalid_accounts_and_io_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    files = AlbumFiles(tmp_path)
+    assert files.load_snapshots() == {}
+    assert not files.snapshots.exists()
+    files.snapshots.parent.mkdir(parents=True)
+    files.snapshots.write_bytes(b"{")
+    assert files.load_snapshots() == {}
+    valid = _progress(42)
+    files.snapshots.write_text(
+        '{"users":{"valid":' + valid.model_dump_json() + ',"invalid":{"energy":10}}}', encoding="utf-8"
+    )
+    assert files.load_snapshots() == {"valid": valid}
+    original = files.snapshots.read_bytes()
+
+    def deny_access(*_args: object) -> None:
+        raise PermissionError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", deny_access)
+        files.save_snapshots({"new": _progress(1)})
+    assert files.snapshots.read_bytes() == original
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", deny_access)
+        assert files.load_snapshots() == {}
+    files.save_snapshots({"new": _progress(1)})
+    assert files.snapshots.read_bytes() == original
 
 
 @pytest.mark.usefixtures("saved_album")

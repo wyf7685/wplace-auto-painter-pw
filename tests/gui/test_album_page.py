@@ -821,6 +821,98 @@ def test_stale_snapshot_follows_only_its_original_draft_key(page: AlbumPage) -> 
     assert "Waiting for an account snapshot" in page.settings_panel.purchase_explanation.text()
 
 
+def test_history_estimate_ticks_while_idle_without_changing_observations(
+    page: AlbumPage, qt_app: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page.set_accounts({"u1": "alice"})
+    page.load_config(AlbumConfig())
+    observed = datetime(2026, 12, 26, 12, tzinfo=UTC)
+    start = round(observed.timestamp() * 1000)
+    album = make_album(energy=3, capacity=5, observed_at=observed, charge_at=start - 10_500, recharge_seconds=30.5)
+    now = start - 60_000
+    monkeypatch.setattr("app.gui.album.progress.time_ns", lambda: now * 1_000_000)
+    page.set_history({"u1": album})
+    qt_app.processEvents()
+    row = page.progress_view.rows["u1"]
+    details = page.progress_view.details
+    assert row.history_label.isVisible()
+    assert details.phase_pill.isHidden()
+    assert details.updated_label.text() == tr("album.page.details.updated", time=format_observed(observed))
+    assert stat_text(page, "estimated_energy") == "3 / 5"
+    assert stat_text(page, "time_to_full") == "00:51"
+    now = start + 20_000
+    page._tick()
+    assert stat_text(page, "estimated_energy") == "4 / 5"
+    assert stat_text(page, "time_to_full") == "00:31"
+    now = start + 300_000
+    page._tick()
+    assert stat_text(page, "estimated_energy") == "5 / 5"
+    assert stat_text(page, "time_to_full") == "00:00"
+    assert stat_text(page, "energy") == row.energy_label.text() == "3 / 5"
+    assert stat_text(page, "next_album") == row.album_label.text() == tr("album.page.value.none")
+    assert not page.is_dirty()
+
+
+def test_history_preserves_live_task_and_falls_back_after_album_failure(page: AlbumPage, qt_app: QApplication) -> None:
+    page.set_accounts({"u1": "alice", "u2": "bob"})
+    page.load_config(AlbumConfig(users=["alice"]))
+    page.set_history({"u1": make_album(), "u2": make_album(energy=23)})
+    page.clear_snapshots()
+    page.set_runtime_active(True)
+    qt_app.processEvents()
+    view = page.progress_view
+    row = view.rows["u1"]
+    assert view.rows["u2"].energy_label.text() == "23 / 235"
+    assert not view.rows["u2"].checkbox.isChecked()
+    assert row.history_label.isVisible()
+    page.set_snapshot(make_snapshot(phase="painting", album_status="inactive"))
+    assert row.task_label.text() == tr("album.page.phase.painting")
+    assert row.paint_label.text() == tr("album.page.time.now")
+    assert row.energy_label.text() == "95 / 235"
+    assert view.details.album_pill.label.text() == tr("album.page.album_status.inactive")
+    assert tr("album.page.details.history_hint") in page.settings_panel.purchase_explanation.text()
+
+    partial = make_album(energy=12, holds=1)
+    page.set_snapshot(make_snapshot(phase="album", album=partial))
+    assert row.history_label.isHidden()
+    assert stat_text(page, "energy") == "12 / 235"
+    assert tr("album.page.details.history_hint") not in page.settings_panel.purchase_explanation.text()
+    page.set_snapshot(
+        make_snapshot(album=partial, album_status="error", isolated_album_failure=True, paint_at=time.monotonic() + 60)
+    )
+    assert row.history_label.isVisible()
+    assert stat_text(page, "energy") == "95 / 235"
+    assert stat_text(page, "last.holds") == "2"
+    assert stat_text(page, "next_album") == tr("album.page.album.error")
+    page.set_runtime_active(False)
+    page._tick()
+    assert stat_text(page, "next_paint") == row.paint_label.text() == tr("album.page.value.none")
+    assert view.details.phase_pill.isHidden()
+    page.clear_snapshots()
+    assert row.energy_label.text() == "95 / 235"
+
+
+def test_history_follows_draft_only_until_rebind(page: AlbumPage, qt_app: QApplication) -> None:
+    page.set_accounts({"u1": "alice", "u2": "bob"})
+    page.set_history({"u1": make_album()})
+    page.set_accounts({"u1": "renamed", "u2": "alice"})
+    view = page.progress_view
+    assert view.rows["u1"].energy_label.text() == "95 / 235"
+    assert view.rows["u2"].energy_label.text() == tr("album.page.value.none")
+    page.resize(700, 500)
+    for code in ("zh_CN", "lzh", "en_US"):
+        lang.set_language(code)
+        page.retranslate()
+        qt_app.processEvents()
+        assert view.rows["u1"].history_label.text() == tr("album.page.details.history")
+        assert view.details.note_label.text() == tr("album.page.details.history_hint")
+        assert page.scroll_area.horizontalScrollBar().maximum() == 0
+    page.rebind_accounts({"u1": "bob"})
+    assert view.rows["u1"].energy_label.text() == tr("album.page.value.none")
+    assert view.details.body.isHidden()
+    assert tr("album.page.details.history_hint") not in page.settings_panel.purchase_explanation.text()
+
+
 def test_retranslate_and_layout_scroll(page: AlbumPage, qt_app: QApplication) -> None:
     page.set_accounts({"u1": "alice", "u2": "bob"})
     page.load_config(AlbumConfig(users=["alice"], auto_purchase=Balanced(type="balanced", target_hours=3.0)))
