@@ -52,7 +52,10 @@ async def check(output_dir: Path) -> int:
         modules = result.modules
         report.update(
             status="passed",
-            modules=[(ref.export_name, ref.module_path) for ref in (modules.painter, modules.worker, modules.season)],
+            modules=[
+                (ref.export_name, ref.module_path)
+                for ref in (modules.painter, modules.worker, modules.season, modules.map_state)
+            ],
             patch_version=result.patch_version,
         )
         logger.info("Resolver check passed: {}", result)

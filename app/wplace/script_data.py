@@ -1,9 +1,8 @@
-import base64
 import uuid
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.schemas.wplace import to_camel_case
+from app.schemas import WplacePixelCoords, to_camel_case
 
 type Coordinate = tuple[int, int]
 type PaintArg = tuple[Coordinate, Coordinate, int]
@@ -22,6 +21,7 @@ class ScriptModules(_ScriptModel):
     painter: ModuleReference
     worker: ModuleReference
     season: ModuleReference
+    map_state: ModuleReference
 
 
 class ResolvedJs(_ScriptModel):
@@ -29,22 +29,11 @@ class ResolvedJs(_ScriptModel):
     patch_version: str
 
 
-class ScriptLocation(_ScriptModel):
-    lat: float
-    lng: float
-    zoom: int
-
-
 class ScriptData(_ScriptModel):
-    """Wire format shared with scripts/browser/paint_btn.ts."""
+    """Target pixel and submission data for one paint batch."""
 
     channel_id: str = Field(default_factory=lambda: uuid.uuid4().hex[:8])
     paint_args: list[PaintArg]
-    location: ScriptLocation
+    location: WplacePixelCoords
     modules: ScriptModules
     patch_version: str
-
-    def encode(self) -> str:
-        # atob returns a binary string, so JSON must be ASCII before encoding.
-        payload = self.model_dump_json(by_alias=True, ensure_ascii=True)
-        return base64.b64encode(payload.encode("ascii")).decode("ascii")

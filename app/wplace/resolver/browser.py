@@ -32,7 +32,7 @@ class _ChunkDiscoveryResult(BaseModel):
 class _ModuleVerifyFailure(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
 
-    role: Literal["painter", "worker", "season"]
+    role: Literal["painter", "worker", "season", "mapState"]
     kind: Literal["import", "export", "type"]
     module_path: str
     detail: str

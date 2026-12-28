@@ -30,8 +30,7 @@ lazy from .panel import PaintPanel
 PAINT_OPEN_SELECTOR = ".disable-pinch-zoom > div.absolute button:has(> .paint-button-content):not(.paint-panel *)"
 PAINT_REQUEST_URL = "https://backend.wplace.live/paint"
 
-# Map zoom level the injected script writes into `localStorage.location`. Passed
-# through `script_data`, so this stays the single source of truth for both sides.
+# Both initial navigation and subsequent camera jumps use the same projection.
 CANVAS_ZOOM = 15
 
 # CSS pixels covered by one canvas pixel at `CANVAS_ZOOM`, measured against the
@@ -50,6 +49,8 @@ def _captcha_provider(url: str) -> str | None:
 
 
 class WplacePage:
+    """One batch's controls and response state on a context-owned browser page."""
+
     page: Page
 
     def __init__(self, context: UserContext, channel_id: str) -> None:
@@ -60,6 +61,7 @@ class WplacePage:
         self.challenge_finished = anyio.Event()
         self._challenge_started: float | None = None
         self._unknown_challenge_errors: dict[str, int] = {}
+        self._paint_requests: set[Request] = set()
         self._paint_response_tasks: set[asyncio.Task[None]] = set()
         self._paint_error: Exception | None = None
         # Set only after the injected script completes the whole batch.
@@ -71,32 +73,56 @@ class WplacePage:
 
     @classmethod
     @contextlib.asynccontextmanager
-    async def create(cls, context: UserContext, script_data: ScriptData) -> AsyncGenerator[Self]:
+    async def create(
+        cls, context: UserContext, page: Page, script_data: ScriptData, *, reuse: bool
+    ) -> AsyncGenerator[Self]:
         self = cls(context, script_data.channel_id)
-
+        self.page = page
         self.log.debug(f"Using submit bridge ID: <c>{escape_tag(self._bridge_id)}</>")
-
-        async with context.new_page() as page:
-            page.on("console", self._on_console_log)
-            page.on("response", self._on_response)
-            page.on("requestfailed", self._on_request_failed)
-            page.on("pageerror", self._on_page_error)
-            await page.add_init_script(assets.paint_btn(script_data.encode()))
-            del script_data
-            await page.goto("https://wplace.live/", timeout=60_000, wait_until="domcontentloaded")
-
-            try:
-                await page.wait_for_selector(PAINT_OPEN_SELECTOR, timeout=10_000, state="visible")
-            except pw_timeout_error() as exc:
-                raise ElementNotFound("Required paint opener not found, is the injected script broken?") from exc
-
-            self.page = page
-            try:
-                yield self
-            finally:
+        page.on("console", self._on_console_log)
+        page.on("request", self._on_request)
+        page.on("response", self._on_response)
+        page.on("requestfailed", self._on_request_failed)
+        page.on("pageerror", self._on_page_error)
+        try:
+            await self._prepare_batch(script_data, reuse=reuse)
+            yield self
+        finally:
+            page.remove_listener("console", self._on_console_log)
+            page.remove_listener("request", self._on_request)
+            page.remove_listener("response", self._on_response)
+            page.remove_listener("requestfailed", self._on_request_failed)
+            page.remove_listener("pageerror", self._on_page_error)
+            with anyio.CancelScope(shield=True):
                 await self.wait_for_paint_responses()
-                self._finish_challenge("page closed")
-                del self.page
+            self._finish_challenge("batch ended")
+        self.raise_for_paint_error()
+        self.ensure_submit_succeeded()
+
+    async def _prepare_batch(self, data: ScriptData, *, reuse: bool) -> None:
+        location = data.location
+        if reuse:
+            await self.page.bring_to_front()
+        else:
+            self.log.info(f"WPlace Version: <y>{escape_tag(data.patch_version)}</>")
+            await self.page.add_init_script(assets.paint_init(data.patch_version))
+            await self.page.goto(location.to_share_url(zoom=CANVAS_ZOOM), timeout=60_000, wait_until="domcontentloaded")
+
+        await self.find_paint_open_button()
+        lat, lng = location.to_lat_lon()
+        with anyio.fail_after(30):
+            await self.page.evaluate(
+                assets.position_map(),
+                {
+                    "mapState": data.modules.map_state.model_dump(by_alias=True),
+                    "location": {"lat": lat, "lng": lng, "zoom": CANVAS_ZOOM},
+                    "jump": reuse,
+                    "timeoutMs": 25_000,
+                },
+            )
+        await self.page.evaluate(
+            assets.paint_btn(), data.model_dump(mode="json", by_alias=True, exclude={"location", "patch_version"})
+        )
 
     def _start_challenge(self, response: Response, kind: str) -> None:
         if self._challenge_started is None:
@@ -150,8 +176,6 @@ class WplacePage:
         topic, _, message = text.removeprefix(self._console_prefix).partition(" ")
         message = re.sub(r"[\x00-\x1f\x7f]+", " ", message).strip()[:500]
         match topic:
-            case "version":
-                self.log.info(f"WPlace Version: <y>{escape_tag(message)}</>")
             case "submit-success":
                 self.log.success(f"Paint submit <g>success</>, charges recovered: <g>{escape_tag(message)}</>")
                 self._submit_succeeded = True
@@ -164,12 +188,18 @@ class WplacePage:
                 if self._paint_error is None:
                     self._record_paint_error(PaintRequestFailed(message))
 
+    def _on_request(self, request: Request) -> None:
+        if request.url == PAINT_REQUEST_URL and request.method == "POST":
+            self._paint_requests.add(request)
+
     def _on_response(self, response: Response) -> None:
-        if response.url != PAINT_REQUEST_URL or response.request.method != "POST":
+        # A late response from a previous batch must not affect this batch's outcome.
+        if response.url != PAINT_REQUEST_URL or response.request not in self._paint_requests:
             if response.status >= 400 and (provider := _captcha_provider(response.url)):
                 self.log.warning(f"{provider} resource failed: HTTP {response.status}")
             return
 
+        self._paint_requests.remove(response.request)
         task = asyncio.create_task(self._read_paint_response(response))
         self._paint_response_tasks.add(task)
 

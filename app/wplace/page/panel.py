@@ -23,7 +23,9 @@ class PaintPanel:
         return self
 
     async def __aexit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
-        await self.close()
+        # Failed batches discard the page; preserve the original error or cancellation.
+        if exc_type is None:
+            await self.close()
 
     async def open(self) -> None:
         paint_open_btn = await self.wplace_page.find_paint_open_button()
@@ -41,12 +43,12 @@ class PaintPanel:
             raise ElementNotFound("Submit bridge not found after opening the paint panel") from exc
 
     async def close(self) -> None:
-        close_btn = await self.page.query_selector('.paint-panel button.paint-panel-action[aria-label="Close"]')
-        if close_btn is None:
-            self.log.warning("No close button found on the paint panel")
-            return
-        self.log.debug("Found close button")
-        await close_btn.click()
+        close_btn = await self.page.query_selector(".paint-panel button.paint-panel-action")
+        if close_btn is not None:
+            await close_btn.click()
+        # The site clears its preview asynchronously before returning to the map.
+        await self.page.wait_for_selector(".paint-panel", state="detached", timeout=10_000)
+        await self.wplace_page.find_paint_open_button()
         self.log.info("Closed paint panel")
 
     async def select_color(self, color_id: int) -> None:

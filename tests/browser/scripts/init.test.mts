@@ -15,28 +15,16 @@ test("page initialization sets audio and color preferences", () => {
   assert.equal(local.values.get("show-all-colors"), "true");
 });
 
-test("only the main frame initializes location and both patch markers", () => {
-  const data = {
-    channelId: "sample",
-    patchVersion: "1.2.3",
-    location: { lat: 10, lng: 20, zoom: 12 },
-    paintArgs: [],
-    modules: {},
-  };
-  const source = script("paint_btn").replace("{{script_data}}", btoa(JSON.stringify(data)));
-  const init = new Function("window", "document", "localStorage", "console", source);
+test("only the main frame initializes patch markers without overwriting location", () => {
+  const source = script("paint_init").replace("{{patch_version}}", "1.2.3");
+  const init = new Function("window", "localStorage", source);
   const local = storage();
-  const messages: string[] = [];
-  const output = { log: messages.push.bind(messages) };
-  const document = new EventTarget();
   const main = { get top() { return this; } };
-  init({ top: main }, document, local, output);
+  init({ top: main }, local);
   assert.equal(local.values.size, 0);
-  init(main, document, local, output);
-  const location = local.values.get("location");
-  assert.ok(location);
-  assert.deepEqual(JSON.parse(location), data.location);
-  assert.equal(local.values.get("last_seen_patch_version"), data.patchVersion);
-  assert.equal(local.values.get("last_shown_patch_version"), data.patchVersion);
-  assert.deepEqual(messages, ["sample version 1.2.3"]);
+  local.setItem("location", "saved-location");
+  init(main, local);
+  assert.equal(local.values.get("location"), "saved-location");
+  assert.equal(local.values.get("last_seen_patch_version"), "1.2.3");
+  assert.equal(local.values.get("last_shown_patch_version"), "1.2.3");
 });

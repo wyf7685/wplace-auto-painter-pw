@@ -21,7 +21,7 @@ lazy from app.log import escape_tag, user_logger
 lazy from app.schemas import UserConfig, WplaceUserInfo
 lazy from app.utils import toast
 
-lazy from ..script_data import ScriptData
+lazy from ..script_data import ScriptData, ScriptModules
 lazy from .page import WplacePage
 
 if TYPE_CHECKING:
@@ -50,6 +50,8 @@ class UserContext:
         self._context: BrowserContext | None = None
         self._stack = contextlib.AsyncExitStack()
         self._context_lock = anyio.Lock()
+        self._paint_lock = anyio.Lock()
+        self._paint_page: tuple[Page, ScriptModules, str] | None = None
         self._clearance_digest: bytes | None = None
 
     @property
@@ -65,6 +67,7 @@ class UserContext:
                 yield self
         finally:
             self.log.debug("Closing browser context...")
+            self._paint_page = None
             self._context = None
 
     async def notify_open_browser(self) -> None:
@@ -146,8 +149,7 @@ class UserContext:
 
         return self._context
 
-    @contextlib.asynccontextmanager
-    async def new_page(self, close_others: bool = True) -> AsyncGenerator[Page]:
+    async def _create_page(self, *, close_others: bool) -> Page:
         context = await self.get_context()
         page = await context.new_page()
         self.log.debug("New page created")
@@ -158,16 +160,24 @@ class UserContext:
                     with contextlib.suppress(Exception):
                         await other.close()
 
+        return page
+
+    @contextlib.asynccontextmanager
+    async def new_page(self, close_others: bool = True) -> AsyncGenerator[Page]:
+        page = await self._create_page(close_others=close_others)
         try:
             yield page
         finally:
-            with anyio.CancelScope(shield=True):
-                if close_others or len(context.pages) == 1:
-                    # Keep one page alive so closing the last tab does not destroy the persistent context.
-                    with contextlib.suppress(Exception):
-                        await context.new_page()
+            await self._close_page(page)
+
+    async def _close_page(self, page: Page) -> None:
+        with anyio.CancelScope(shield=True):
+            if len(page.context.pages) == 1:
+                # Keep one page alive so closing the last tab does not destroy the persistent context.
                 with contextlib.suppress(Exception):
-                    await page.close()
+                    await page.context.new_page()
+            with contextlib.suppress(Exception):
+                await page.close()
 
     def _parse_user_info(self, text: str) -> WplaceUserInfo:
         try:
@@ -241,5 +251,28 @@ class UserContext:
                 self.log.debug(f"cf_clearance writeback {outcome}")
         return user_info
 
-    def open_user_page(self, script_data: ScriptData) -> contextlib.AbstractAsyncContextManager[WplacePage]:
-        return WplacePage.create(self, script_data)
+    @contextlib.asynccontextmanager
+    async def open_user_page(self, script_data: ScriptData) -> AsyncGenerator[WplacePage]:
+        # The persistent context owns the tab; only a completed batch can lend it to the next one.
+        async with self._paint_lock:
+            cached, self._paint_page = self._paint_page, None
+            if (
+                cached is not None
+                and not cached[0].is_closed()
+                and cached[0].url.startswith("https://wplace.live/")
+                and cached[1] == script_data.modules
+                and cached[2] == script_data.patch_version
+            ):
+                page = cached[0]
+                reuse = True
+            else:
+                page = await self._create_page(close_others=True)
+                reuse = False
+
+            try:
+                async with WplacePage.create(self, page, script_data, reuse=reuse) as batch:
+                    yield batch
+                self._paint_page = page, script_data.modules, script_data.patch_version
+            finally:
+                if self._paint_page is None:
+                    await self._close_page(page)

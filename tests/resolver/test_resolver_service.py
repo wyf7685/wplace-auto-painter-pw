@@ -116,7 +116,9 @@ def test_discovery_timeout_closes_page_and_enters_shared_cooldown(
 def _resolvable_chunks(make_chunks: MakeChunks) -> Chunks:
     chunks = make_chunks(
         """
-        import {painter as paintObj} from "./source.js";
+        import {painter as paintObj, state as store} from "./source.js";
+        view.getZoom(),store.map=view,ready();
+        store.map=null;
         await paintObj.paint([]);
         function wrapper(data){return send({type:"paintPixels",data:data})}
         var ignored=0,seasonNum=state.seasons.length-1;
@@ -134,6 +136,7 @@ def _resolve_from_chunks(chunks: Chunks) -> ResolvedJs:
             painter=parse.find_paint_fn(chunks),
             worker=parse.find_worker_fn(chunks),
             season=parse.find_season_num(chunks),
+            map_state=parse.find_map_state(chunks),
         ),
         patch_version=parse.find_patch_version(chunks),
     )
@@ -195,6 +198,8 @@ def test_resolver_shares_cooldown_then_refreshes_once_for_concurrent_users(
         assert modules.painter.module_path.endswith("/chunks/source.js")
         assert modules.worker.export_name == "worker"
         assert modules.season.export_name == "season"
+        assert modules.map_state.export_name == "state"
+        assert modules.map_state.module_path == chunks.url("chunks/source.js")
         assert modules.worker.module_path == modules.season.module_path == chunks.url("chunks/fixture.js")
 
     anyio.run(run)
@@ -231,6 +236,7 @@ def _sample_modules() -> ScriptModules:
         painter=ModuleReference(export_name="p", module_path="https://wplace.live/_app/immutable/chunks/p.js"),
         worker=ModuleReference(export_name="w", module_path="https://wplace.live/_app/immutable/chunks/w.js"),
         season=ModuleReference(export_name="s", module_path="https://wplace.live/_app/immutable/chunks/s.js"),
+        map_state=ModuleReference(export_name="m", module_path="https://wplace.live/_app/immutable/chunks/s.js"),
     )
 
 

@@ -24,12 +24,12 @@ lazy from app.schemas import TemplateConfig, UserConfig, WplacePixelCoords, Wpla
 lazy from app.utils import Highlight
 
 lazy from .credentials import is_token_expired
-lazy from .page import CANVAS_ZOOM, UserContext
+lazy from .page import UserContext
 lazy from .paint_input import PAINT_INPUT_HANDLERS
 lazy from .paint_input.common import Pixel
 lazy from .purchase import process_purchase
 lazy from .resolver import resolve_js
-lazy from .script_data import ResolvedJs, ScriptData, ScriptLocation
+lazy from .script_data import ResolvedJs, ScriptData
 lazy from .template import calc_template_diff
 
 logger = logger.opt(colors=True)
@@ -40,10 +40,9 @@ CLAIMED_COLORS: set[ColorName] = set()
 
 
 def _construct_script_data(base: WplacePixelCoords, pixels: list[Pixel], resolved_js: ResolvedJs) -> ScriptData:
-    lat, lng = base.offset(*pixels[0][:2]).to_lat_lon()
     return ScriptData(
         paint_args=[(*base.offset(x, y).as_dtuple(), color_id) for x, y, color_id in pixels],
-        location=ScriptLocation(lat=lat, lng=lng, zoom=CANVAS_ZOOM),
+        location=base.offset(pixels[0].x, pixels[0].y),
         modules=resolved_js.modules,
         patch_version=resolved_js.patch_version,
     )

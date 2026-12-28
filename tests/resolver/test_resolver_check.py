@@ -66,6 +66,7 @@ async def resolve_js():
             painter=ModuleReference(export_name="p", module_path="https://wplace.live/p.js"),
             worker=ModuleReference(export_name="w", module_path="https://wplace.live/w.js"),
             season=ModuleReference(export_name="s", module_path="https://wplace.live/s.js"),
+            map_state=ModuleReference(export_name="m", module_path="https://wplace.live/m.js"),
         ),
         patch_version="1.10.0",
     )
@@ -132,7 +133,7 @@ def test_resolver_check_isolates_accounts_and_preserves_diagnostics(
     assert "Resolver diagnostics:" in log_content
     if error_type is None:
         assert report["patch_version"] == "1.10.0"
-        assert report["modules"] == [[name, f"https://wplace.live/{name}.js"] for name in ("p", "w", "s")]
+        assert report["modules"] == [[name, f"https://wplace.live/{name}.js"] for name in ("p", "w", "s", "m")]
     else:
         assert report["error_type"] == error_type
         assert "modules" not in report

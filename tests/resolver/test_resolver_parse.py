@@ -4,7 +4,7 @@ import pytest
 
 from app.exception import ResolveFailed
 from app.wplace.resolver.cache import Chunks
-from app.wplace.resolver.parse import find_paint_fn, find_patch_version
+from app.wplace.resolver.parse import find_map_state, find_paint_fn, find_patch_version
 
 type MakeChunks = Callable[[str], Chunks]
 
@@ -73,3 +73,22 @@ def test_find_paint_fn_requires_source_chunk_on_disk(make_chunks: MakeChunks) ->
     ref = find_paint_fn(chunks)
     assert ref.export_name == "painter"
     assert ref.module_path == chunks.url("chunks/source.js")
+
+
+def test_map_state_follows_the_initialized_instance_and_matching_teardown(make_chunks: MakeChunks) -> None:
+    chunks = make_chunks(
+        """
+        import {wrong as $more, camera as $m} from "./fixture.js";
+        map.getZoom(),$more.map=map,ready();
+        set(zoom,view.getZoom(),true),set(local,view),$m.map=view,ready();
+        view.remove(),$m.map=null;
+        """
+    )
+    assert find_map_state(chunks).export_name == "camera"
+
+
+@pytest.mark.parametrize("assignment", ["other.map=view", "store.map=other"])
+def test_map_state_requires_matching_cleanup_and_camera(make_chunks: MakeChunks, assignment: str) -> None:
+    chunks = make_chunks(f'import {{state as store}} from "./fixture.js"; view.getZoom(),{assignment}; store.map=null;')
+    with pytest.raises(ResolveFailed, match="shared map state"):
+        find_map_state(chunks)

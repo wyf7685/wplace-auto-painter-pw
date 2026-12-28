@@ -14,18 +14,37 @@ def find_paint_fn(chunks: Chunks) -> ModuleReference:
     if found is None:
         raise ResolveFailed("paint function object not found")
     chunk_path, match = found
-    obj_name = match.group("name")
+    return _import_reference(chunks, chunk_path, match.group("name"))
 
+
+# The page publishes the initialized camera and clears the same store on teardown.
+_MAP_ASSIGN = re.compile(
+    r"(?<![\w$.])(?P<map>[\w$]+)\.getZoom\(\)[^;]{0,120}?(?<![\w$.])(?P<store>[\w$]+)\.map\s*=\s*(?P=map)(?=[,;])"
+)
+
+
+def find_map_state(chunks: Chunks) -> ModuleReference:
+    for path, content in chunks.iter_contents():
+        if ".getZoom()" not in content or ".map" not in content:
+            continue
+        for match in _MAP_ASSIGN.finditer(content):
+            store = match.group("store")
+            if re.search(rf"(?<![\w$.]){re.escape(store)}\.map\s*=\s*null\b", content):
+                return _import_reference(chunks, path, store)
+    raise ResolveFailed("shared map state not found")
+
+
+def _import_reference(chunks: Chunks, chunk_path: str, obj_name: str) -> ModuleReference:
     pattern = (
-        r"import\s*\{[^}]*?\b(?P<source>[a-zA-Z0-9_$]+)\s+as\s+"
+        r"import\s*\{[^}]*?(?<![\w$])(?:(?P<source>[\w$]+)\s+as\s+)?"
         + re.escape(obj_name)
-        + r"[^}]*?\}\s*from\s*[\"'](?P<chunk>[^\"']+)[\"'];"
+        + r"(?=\s*[,}])[^}]*?\}\s*from\s*[\"'](?P<chunk>[^\"']+)[\"']"
     )
     match = re.search(pattern, chunks.read(chunk_path))
     if match is None:
-        raise ResolveFailed("import source for paint function object not found")
+        raise ResolveFailed(f"import source for {obj_name} not found")
 
-    source_name = match.group("source")
+    source_name = match.group("source") or obj_name
     source_chunk = match.group("chunk")
     # This is a module URL, not a local filesystem lookup, but discovered chunks
     # mirror the site's immutable graph; a missing file points to a broken parse.

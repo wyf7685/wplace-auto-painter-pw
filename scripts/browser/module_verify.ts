@@ -17,6 +17,11 @@ function typeError(role: Role, value: unknown): string | null {
         ? `paint=${typeof paint}`
         : typeof value;
     }
+    case "mapState":
+      // The discovery page may still be loading its map style.
+      return typeof value === "object" && value !== null && "map" in value
+        ? null
+        : "missing map property";
     case "worker":
       return typeof value === "function" ? null : typeof value;
     case "season":
@@ -45,6 +50,6 @@ export default async function verifyModules(modules: ScriptModules) {
     const detail = typeError(role, ns[exportName]);
     if (detail !== null) failures.push({ ...ref, kind: "type", detail });
   };
-  await Promise.all([verify("painter"), verify("worker"), verify("season")]);
+  await Promise.all([verify("painter"), verify("worker"), verify("season"), verify("mapState")]);
   return { failures };
 }
