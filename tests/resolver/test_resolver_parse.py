@@ -87,6 +87,37 @@ def test_map_state_follows_the_initialized_instance_and_matching_teardown(make_c
     assert find_map_state(chunks).export_name == "camera"
 
 
+def test_map_state_skips_local_containers_before_an_imported_store(make_chunks: MakeChunks) -> None:
+    chunks = make_chunks(
+        """
+        import {camera as shared} from "./fixture.js";
+        const local = {};
+        view.getZoom(),local.map=view; local.map=null;
+        next.getZoom(),shared.map=next; shared.map=null;
+        """
+    )
+    assert find_map_state(chunks).export_name == "camera"
+
+
+def test_map_state_preserves_missing_chunk_failure(make_chunks: MakeChunks) -> None:
+    chunks = make_chunks(
+        """
+        import {state as shared} from "./missing.js";
+        import {another} from "./fixture.js";
+        view.getZoom(),shared.map=view; shared.map=null;
+        next.getZoom(),another.map=next; another.map=null;
+        """
+    )
+    with pytest.raises(ResolveFailed, match="import source chunk not found"):
+        find_map_state(chunks)
+
+
+def test_local_map_without_import_is_not_a_shared_store(make_chunks: MakeChunks) -> None:
+    chunks = make_chunks("const local={}; view.getZoom(),local.map=view; local.map=null;")
+    with pytest.raises(ResolveFailed, match="shared map state"):
+        find_map_state(chunks)
+
+
 @pytest.mark.parametrize("assignment", ["other.map=view", "store.map=other"])
 def test_map_state_requires_matching_cleanup_and_camera(make_chunks: MakeChunks, assignment: str) -> None:
     chunks = make_chunks(f'import {{state as store}} from "./fixture.js"; view.getZoom(),{assignment}; store.map=null;')

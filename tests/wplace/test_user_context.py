@@ -13,7 +13,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeout
 import app.wplace.page.context as context_module
 import app.wplace.paint as paint_module
 from app.const import assets
-from app.exception import PaintRequestFailed, TokenExpired
+from app.exception import PaintRequestFailed, RetryableError, ShouldQuit, TokenExpired
 from app.schemas import UserConfig, WplaceCredentials, WplacePixelCoords
 from app.wplace.page import UserContext, WplacePage
 from app.wplace.page.page import PAINT_OPEN_SELECTOR, PAINT_REQUEST_URL
@@ -66,15 +66,20 @@ def browser(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             remove_listener=lambda event, fn: listeners[event].remove(fn),
         )
 
-        async def query_selector(selector: str, **_kwargs: object) -> SimpleNamespace | None:
-            if selector.startswith("#bridge-"):
-                return SimpleNamespace(evaluate=AsyncMock(side_effect=lambda _: _submit_success(page)))
-            if selector.startswith(".paint-panel"):
+        def locator(selector: str) -> SimpleNamespace:
+            if selector.endswith("button.paint-panel-action") and page.dismiss is not None:
+                page.dismiss.count.return_value = 1
                 return page.dismiss
-            return None
+            return SimpleNamespace(
+                wait_for=lambda **kwargs: page.wait_for_selector(selector, **kwargs),
+                count=AsyncMock(return_value=int(selector.startswith("#bridge-"))),
+                click=AsyncMock(),
+                evaluate=page.trigger,
+            )
 
+        page.trigger = AsyncMock(side_effect=lambda _expr, **_kwargs: _submit_success(page))
         page.dismiss = None
-        page.query_selector = query_selector
+        page.locator = locator
         page.close = AsyncMock(side_effect=lambda: browser.pages.remove(page))
         browser.pages.append(page)
         return page
@@ -255,11 +260,11 @@ def test_cleanup_failure_keeps_paint_success_and_refreshes_user_info(
         else:
             target = ".paint-panel" if failure == "detach" else PAINT_OPEN_SELECTOR
 
-            async def wait_for_selector(selector: str, **_kwargs: object) -> None:
+            async def wait_for(selector: str, **_kwargs: object) -> None:
                 if selector == target:
                     raise PlaywrightTimeout("Panel did not settle")
 
-            page.wait_for_selector.side_effect = wait_for_selector
+            page.wait_for_selector.side_effect = wait_for
 
     monkeypatch.setitem(paint_module.PAINT_INPUT_HANDLERS, "click", prepare_panel)
     updated = json.loads(_USER_INFO)
@@ -295,6 +300,69 @@ def test_cancellation_during_panel_cleanup_propagates_and_discards_page(browser:
                     await _submit(batch)
             assert scope.cancelled_caught
             page.dismiss.click.assert_awaited_once()
+            page.close.assert_awaited_once()
+            assert not any(page.listeners.values())
+
+    anyio.run(run)
+
+
+def test_document_replacement_during_open_retries_only_a_fresh_page(browser: SimpleNamespace) -> None:
+    async def run() -> None:
+        async with UserContext.create(_user()) as context:
+            batch, resolved = _batch(), _resolved_js()
+
+            discarded = []
+
+            async def open_after_reload() -> None:
+                async with context.open_user_page(batch, resolved) as paint_page:
+                    page = browser.pages[0]
+                    discarded.append(page)
+
+                    async def reload_on_bridge_wait(selector: str, **_kwargs: object) -> None:
+                        if selector == paint_page.submit_bridge_selector:
+                            _emit(page, "domcontentloaded", page)
+                            raise PlaywrightTimeout("Lost document")
+
+                    page.wait_for_selector.side_effect = reload_on_bridge_wait
+                    await _submit(paint_page)
+
+            with pytest.raises(RetryableError, match="before submission"):
+                await open_after_reload()
+            [old_page] = discarded
+            old_page.trigger.assert_not_awaited()
+            async with context.open_user_page(batch, resolved) as fresh:
+                assert fresh.page is not old_page
+                await _submit(fresh)
+
+    anyio.run(run)
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_reload_after_dispatch_never_replays_or_reuses_the_page(browser: SimpleNamespace, confirmed: bool) -> None:
+    async def run() -> None:
+        async with UserContext.create(_user()) as context:
+            async with context.open_user_page(_batch(), _resolved_js()) as first:
+                page = browser.pages[0]
+                await _submit(first)
+
+            async def dispatch() -> None:
+                async with context.open_user_page(_batch(), _resolved_js()) as current:
+                    await _submit(current)
+
+            async def reload_on_detach(selector: str, *, state: str, **_kwargs: object) -> None:
+                if selector.startswith("#bridge-") and state == "detached":
+                    _emit(page, "domcontentloaded", page)
+
+            page.wait_for_selector.side_effect = reload_on_detach
+            page.trigger.reset_mock()
+            if not confirmed:
+                page.trigger.side_effect = None
+            if confirmed:
+                await dispatch()
+            else:
+                with pytest.raises(ShouldQuit, match="result unknown"):
+                    await dispatch()
+            page.trigger.assert_awaited_once()
             page.close.assert_awaited_once()
             assert not any(page.listeners.values())
 

@@ -14,7 +14,11 @@ def find_paint_fn(chunks: Chunks) -> ModuleReference:
     if found is None:
         raise ResolveFailed("paint function object not found")
     chunk_path, match = found
-    return _import_reference(chunks, chunk_path, match.group("name"))
+    name = match.group("name")
+    reference = _import_reference(chunks, chunk_path, name)
+    if reference is None:
+        raise ResolveFailed(f"import source for {name} not found")
+    return reference
 
 
 # The page publishes the initialized camera and clears the same store on teardown.
@@ -29,12 +33,15 @@ def find_map_state(chunks: Chunks) -> ModuleReference:
             continue
         for match in _MAP_ASSIGN.finditer(content):
             store = match.group("store")
-            if re.search(rf"(?<![\w$.]){re.escape(store)}\.map\s*=\s*null\b", content):
-                return _import_reference(chunks, path, store)
+            if not re.search(rf"(?<![\w$.]){re.escape(store)}\.map\s*=\s*null\b", content):
+                continue
+            # Local map containers can have the same lifecycle as the exported store.
+            if reference := _import_reference(chunks, path, store):
+                return reference
     raise ResolveFailed("shared map state not found")
 
 
-def _import_reference(chunks: Chunks, chunk_path: str, obj_name: str) -> ModuleReference:
+def _import_reference(chunks: Chunks, chunk_path: str, obj_name: str) -> ModuleReference | None:
     pattern = (
         r"import\s*\{[^}]*?(?<![\w$])(?:(?P<source>[\w$]+)\s+as\s+)?"
         + re.escape(obj_name)
@@ -42,7 +49,7 @@ def _import_reference(chunks: Chunks, chunk_path: str, obj_name: str) -> ModuleR
     )
     match = re.search(pattern, chunks.read(chunk_path))
     if match is None:
-        raise ResolveFailed(f"import source for {obj_name} not found")
+        return None
 
     source_name = match.group("source") or obj_name
     source_chunk = match.group("chunk")

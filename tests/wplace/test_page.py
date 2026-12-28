@@ -1,33 +1,44 @@
+import os
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
 import anyio
 import loguru
 import pytest
-from playwright.async_api import async_playwright
+from playwright.async_api import Page, async_playwright
 
 from app.browser.const import PLAYWRIGHT_BROWSERS_PATH
-from app.exception import PaintRequestFailed
+from app.exception import PaintRequestFailed, RetryableError, ShouldQuit
 from app.log import logger
+from app.schemas import WplacePixelCoords
 from app.wplace.page import UserContext, WplacePage
+from app.wplace.script_data import ModuleReference, PaintBatch, ResolvedJs, ScriptModules, SubmitModules
+
+
+@asynccontextmanager
+async def _offline_tab(monkeypatch: pytest.MonkeyPatch) -> AsyncGenerator[Page]:
+    if "PLAYWRIGHT_BROWSERS_PATH" not in os.environ:
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(PLAYWRIGHT_BROWSERS_PATH))
+    async with async_playwright() as playwright:
+        executable = playwright.chromium.executable_path
+        if not await anyio.Path(executable).is_file():
+            pytest.skip("Playwright Chromium is not installed")
+        async with await playwright.chromium.launch(executable_path=executable) as browser:
+            yield await browser.new_page(offline=True)
 
 
 def test_panel_cleanup_uses_only_a_unique_dismiss_action(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(PLAYWRIGHT_BROWSERS_PATH))
-
     async def run() -> None:
-        async with async_playwright() as playwright:
-            executable = playwright.chromium.executable_path
-            if not await anyio.Path(executable).is_file():
-                pytest.skip("Playwright Chromium is not installed")
-            async with await playwright.chromium.launch(executable_path=executable) as browser:
-                tab = await browser.new_page(offline=True)
-                context = UserContext(cast("Any", SimpleNamespace(identifier="panel-owner")))
-                for candidates in (0, 1, 2):
-                    batch = WplacePage(context)
-                    batch.page = tab
-                    button = '<button class="paint-panel-action" aria-label="Dismiss">Dismiss</button>'
-                    await tab.set_content(f"""
+        async with _offline_tab(monkeypatch) as tab:
+            context = UserContext(cast("Any", SimpleNamespace(identifier="panel-owner")))
+            for candidates in (0, 1, 2):
+                batch = WplacePage(context)
+                batch.page = tab
+                button = '<button class="paint-panel-action" aria-label="Dismiss">Dismiss</button>'
+                await tab.set_content(f"""
                         <div class="disable-pinch-zoom"><div class="absolute">
                           <button><span class="paint-button-content">Open</span></button>
                         </div></div>
@@ -46,14 +57,110 @@ def test_panel_cleanup_uses_only_a_unique_dismiss_action(monkeypatch: pytest.Mon
                           }};
                         </script>
                     """)
-                    async with batch.open_paint_panel():
-                        message = SimpleNamespace(text=f"{batch._channel_id} submit-success 1")
-                        batch._on_console_log(cast("Any", message))
-                        if not candidates:
-                            await tab.locator(".paint-panel").evaluate("panel => panel.remove()")
-                    clicked = await tab.locator("body").get_attribute("data-clicked")
-                    assert clicked == ("Dismiss" if candidates == 1 else None)
-                    assert batch.reusable is (candidates < 2)
+                async with batch.open_paint_panel():
+                    message = SimpleNamespace(text=f"{batch._channel_id} submit-success 1")
+                    batch._on_console_log(cast("Any", message))
+                    if not candidates:
+                        await tab.locator(".paint-panel").evaluate("panel => panel.remove()")
+                clicked = await tab.locator("body").get_attribute("data-clicked")
+                assert clicked == ("Dismiss" if candidates == 1 else None)
+                assert batch.reusable is (candidates < 2)
+
+    anyio.run(run)
+
+
+def test_reused_document_releases_bridges_and_invalidates_batches_on_reload(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fixture = tmp_path / "map.html"
+    fixture.write_text(
+        """
+        <div class="disable-pinch-zoom"><div class="absolute">
+          <button onclick="openPanel()"><span class="paint-button-content">Open</span></button>
+        </div></div>
+        <template>
+          <div class="paint-panel">
+            <button id="color-5">Color</button>
+            <button><span class="paint-button-content">Submit</span></button>
+            <div class="paint-layout-dismiss">
+              <button class="paint-panel-action" onclick="this.closest('.paint-panel').remove()">Close</button>
+            </div>
+          </div>
+        </template>
+        <script>
+          window.historyRefs = [];
+          function openPanel() {
+            document.body.append(document.querySelector('template').content.cloneNode(true));
+          }
+        </script>
+        """,
+        encoding="utf-8",
+    )
+    module = """
+        export const state = { map: {
+          getCanvas: () => ({getBoundingClientRect: () => ({left: 0, top: 0})}),
+          project: () => ({x: innerWidth / 2, y: innerHeight / 2}),
+          getZoom: () => 15, isMoving: () => false, loaded: () => true,
+          getSource: () => ({}), isSourceLoaded: () => true,
+          on(_, fn) { this.idle = fn; }, off() { this.idle = null; }, jumpTo() { this.idle(); }
+        }};
+        export const season = 0;
+        export const painter = { async paint(pixels) {
+          if (window.reloadDuringSubmit) {
+            sessionStorage.attempts = Number(sessionStorage.attempts || 0) + 1;
+            location.reload();
+            return new Promise(() => {});
+          }
+          window.historyRefs.push(new WeakRef(pixels[0].tile));
+          return { chargesRecovered: 0 };
+        }};
+        export function worker() {}
+    """
+
+    def ref(name: str) -> ModuleReference:
+        return ModuleReference(module_path=f"data:text/javascript,{module}", export_name=name)
+
+    submit = SubmitModules(painter=ref("painter"), worker=ref("worker"), season=ref("season"))
+    resolved = ResolvedJs(modules=ScriptModules(submit=submit, map_state=ref("state")), patch_version="1.0.0")
+    batch = PaintBatch(location=WplacePixelCoords(1, 2, 3, 4), paint_args=[((1, 2), (3, 4), 5)])
+
+    async def run() -> None:
+        context = UserContext(cast("Any", SimpleNamespace(identifier="offline")))
+        async with _offline_tab(monkeypatch) as tab:
+            await tab.goto(fixture.as_uri())
+            for _ in range(3):
+                async with (
+                    WplacePage.create(context, tab, batch, resolved, reuse=True) as current,
+                    current.open_paint_panel() as panel,
+                ):
+                    await panel.select_color(5)
+                    await panel.bridge.evaluate("el => { window.historyRefs.push(new WeakRef(el)); }")
+                    await panel.submit()
+                assert current.reusable
+            await tab.request_gc()
+            assert await tab.evaluate("window.historyRefs.map(ref => ref.deref() === undefined)") == [True] * 6
+
+            async def reload_before_open() -> None:
+                async with WplacePage.create(context, tab, batch, resolved, reuse=True) as current:
+                    await tab.reload()
+                    async with current.open_paint_panel():
+                        pytest.fail("An old batch cannot open a panel in a new document")
+
+            with pytest.raises(RetryableError, match="before submission"):
+                await reload_before_open()
+            assert await tab.locator(".paint-panel").count() == 0
+
+            async def reload_during_submit() -> None:
+                async with (
+                    WplacePage.create(context, tab, batch, resolved, reuse=True) as current,
+                    current.open_paint_panel() as panel,
+                ):
+                    await tab.evaluate("window.reloadDuringSubmit = true")
+                    await panel.submit()
+
+            with pytest.raises(ShouldQuit, match="result unknown"):
+                await reload_during_submit()
+            assert await tab.evaluate("sessionStorage.attempts") == "1"
 
     anyio.run(run)
 

@@ -1,4 +1,4 @@
-import type { ScriptModules, SubmitModules } from "./contracts";
+import type { PaintMap, ScriptModules, SubmitModules } from "./contracts";
 import { MissingModuleExport, resolveModuleReference } from "./module_reference";
 
 type Role = keyof SubmitModules | "mapState";
@@ -7,6 +7,34 @@ interface Failure {
   kind: "import" | "export" | "type";
   module_path: string;
   detail: string;
+}
+
+const mapMethods = [
+  "getCanvas", "getZoom", "isMoving", "loaded", "getSource", "isSourceLoaded",
+  "project", "jumpTo", "on", "off",
+] satisfies (keyof PaintMap)[];
+
+// The store and camera can both be class instances. Inspect their prototypes without running site getters.
+function descriptor(target: object, key: string): PropertyDescriptor | undefined {
+  for (let current: object | null = target; current !== null; current = Object.getPrototypeOf(current)) {
+    const property = Object.getOwnPropertyDescriptor(current, key);
+    if (property) return property;
+  }
+}
+
+function mapStateError(value: unknown): string | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return "invalid map store";
+  const property = descriptor(value, "map");
+  if (!property) return "missing map property";
+  // A readable accessor is opaque until the paint page mounts the map.
+  if (property.get) return null;
+  const map: unknown = property.value;
+  if (map === null) return null;
+  if (typeof map !== "object" || Array.isArray(map)) return "invalid map value";
+  for (const method of mapMethods) {
+    if (typeof descriptor(map, method)?.value !== "function") return `invalid map.${method}`;
+  }
+  return null;
 }
 
 function typeError(role: Role, value: unknown): string | null {
@@ -19,10 +47,7 @@ function typeError(role: Role, value: unknown): string | null {
         : typeof value;
     }
     case "mapState":
-      // The discovery page may still be loading its map style.
-      return typeof value === "object" && value !== null && "map" in value
-        ? null
-        : "missing map property";
+      return mapStateError(value);
     case "worker":
       return typeof value === "function" ? null : typeof value;
     case "season":
