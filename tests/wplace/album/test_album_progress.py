@@ -424,45 +424,60 @@ def test_auto_join_submits_at_most_once(monkeypatch: pytest.MonkeyPatch, outcome
         assert snapshots[1].album_status == "not_joined"
 
 
-@pytest.mark.parametrize("outcome", ["refreshed", "lost_on_refresh", "lost_on_pack"])
-def test_album_cycle_checks_membership_on_refresh_and_pack_open(monkeypatch: pytest.MonkeyPatch, outcome: str) -> None:
-    stamp = int(START.timestamp() * 1000)
-    initial = album_state(stamp, clicks=100, packs=int(outcome == "lost_on_pack"))
-    assert initial.me is not None
-    if outcome != "lost_on_pack":
-        initial.me.fever_energy = 1
-    refreshed = album_state(stamp + 1000, clicks=100, gold=42)
-    if outcome.startswith("lost"):
-        refreshed.me = None
-    responses = iter([initial, refreshed])
-    snapshots: list[UserRunSnapshot] = []
-    tracker = ProgressTracker("one", snapshots.append, album=True)
+def _album_browser(
+    monkeypatch: pytest.MonkeyPatch, tracker: ProgressTracker, *, login_body: AsyncMock, album_body: AsyncMock
+) -> tuple[UserContext, Mock]:
     user = SimpleNamespace(identifier="one", credentials=WplaceCredentials.model_validate({"token": "test"}))
     context = UserContext(cast("Any", user))
     context.on_login = tracker.confirm_identity
     monkeypatch.setattr(context, "_parse_user_info", Mock(return_value=SimpleNamespace(id=123)))
-    monkeypatch.setattr(task, "datetime", SimpleNamespace(now=lambda _zone: START))
     browser = Mock(goto=AsyncMock())
     browser.context.cookies = AsyncMock(return_value=[])
     button = browser.locator.return_value
+    button.locator.return_value = button
     button.click = AsyncMock()
     button.wait_for = AsyncMock()
-    monitor = AsyncMock()
-    monitor.evaluate.return_value = "empty"
-    button.evaluate_handle = AsyncMock(return_value=monitor)
 
     @asynccontextmanager
     async def expect(url: object, **_kwargs: object) -> AsyncGenerator[SimpleNamespace]:
         pending = SimpleNamespace()
         yield pending
-        body = b"{}" if url == f"{page_module.BACKEND}/me" else response_body(next(responses))
-        pending.value = AsyncMock(return_value=Mock(status=200, body=AsyncMock(return_value=body)))()
+        body = login_body if url == f"{page_module.BACKEND}/me" else album_body
+        pending.value = AsyncMock(return_value=Mock(status=200, body=body))()
+
+    browser.expect_response.side_effect = expect
+    return context, browser
+
+
+@pytest.mark.parametrize("outcome", ["refreshed", "lost_on_refresh", "lost_on_pack"])
+def test_album_cycle_checks_membership_on_refresh_and_pack_open(monkeypatch: pytest.MonkeyPatch, outcome: str) -> None:
+    monkeypatch.setattr(task, "datetime", SimpleNamespace(now=lambda _zone: START))
+    stamp = int(START.timestamp() * 1000)
+    initial = album_state(stamp, clicks=100, packs=int(outcome == "lost_on_pack"))
+    assert initial.me is not None
+    if outcome != "lost_on_pack":
+        initial.me.fever_energy = 1
+    refreshed = (
+        album_state(stamp + 1000, clicks=100, gold=42)
+        if outcome == "refreshed"
+        else AlbumResponse(now=stamp + 1000, me=None)
+    )
+    snapshots: list[UserRunSnapshot] = []
+    tracker = ProgressTracker("one", snapshots.append, album=True)
+    context, browser = _album_browser(
+        monkeypatch,
+        tracker,
+        login_body=AsyncMock(return_value=b"{}"),
+        album_body=AsyncMock(side_effect=[response_body(initial), response_body(refreshed)]),
+    )
+    monitor = AsyncMock()
+    monitor.evaluate.return_value = "empty"
+    browser.locator.return_value.evaluate_handle = AsyncMock(return_value=monitor)
 
     @asynccontextmanager
     async def new_page(**_kwargs: object) -> AsyncGenerator[Mock]:
         yield browser
 
-    browser.expect_response.side_effect = expect
     monkeypatch.setattr(context, "new_page", new_page)
 
     async def run() -> None:
@@ -484,20 +499,9 @@ def test_album_cycle_checks_membership_on_refresh_and_pack_open(monkeypatch: pyt
 @pytest.mark.parametrize("operation", ["login", "album", "pack", "join", "unconfirmed"])
 def test_album_response_body_timeout(monkeypatch: pytest.MonkeyPatch, operation: str) -> None:
     member = album_state(int(START.timestamp() * 1000))
-    browser = Mock()
-    browser.goto = AsyncMock()
-    button = browser.locator.return_value
-    button.locator.return_value = button
-    button.click = AsyncMock()
     snapshots: list[UserRunSnapshot] = []
     tracker = ProgressTracker("one", snapshots.append, album=True)
     tracker.begin_album()
-    user = SimpleNamespace(identifier="one", credentials=WplaceCredentials.model_validate({"token": "test"}))
-    context = UserContext(cast("Any", user))
-    context.on_login = tracker.confirm_identity
-    monkeypatch.setattr(context, "_parse_user_info", Mock(return_value=SimpleNamespace(id=123)))
-    browser.context.cookies = AsyncMock(return_value=[])
-    page = AlbumPage(browser, tracker, context=context)
     monkeypatch.setattr(page_module, "_BODY_TIMEOUT", 0)
 
     async def stalled() -> bytes:
@@ -505,17 +509,14 @@ def test_album_response_body_timeout(monkeypatch: pytest.MonkeyPatch, operation:
         raise AssertionError("Body read was not cancelled")
 
     body = AsyncMock(side_effect=stalled)
-
-    @asynccontextmanager
-    async def expect(url: object, **_kwargs: object) -> AsyncGenerator[SimpleNamespace]:
-        response = Mock(status=200, body=body)
-        if operation == "album" and url == f"{page_module.BACKEND}/me":
-            response.body = AsyncMock(return_value=b"{}")
-        pending = SimpleNamespace()
-        yield pending
-        pending.value = AsyncMock(return_value=response)()
-
-    browser.expect_response.side_effect = expect
+    context, browser = _album_browser(
+        monkeypatch,
+        tracker,
+        login_body=body if operation == "login" else AsyncMock(return_value=b"{}"),
+        album_body=body,
+    )
+    page = AlbumPage(browser, tracker, context=context)
+    button = browser.locator.return_value
     if operation in ("login", "album"):
         with pytest.raises(TimeoutError):
             anyio.run(page.open)

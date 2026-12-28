@@ -464,9 +464,6 @@ class AlbumPage(QWidget):
 
     def set_history(self, history: Mapping[str, AlbumProgress]) -> None:
         """Replace last successful observations, keyed by the current account drafts."""
-        if not self._runtime_active:
-            for key in self._history.keys() - history.keys():
-                self._snapshots.pop(key, None)
         self._history = dict(history)
         self._refresh_progress()
         self._update_explanation()

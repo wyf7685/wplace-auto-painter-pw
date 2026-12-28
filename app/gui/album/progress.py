@@ -916,11 +916,7 @@ class ProgressView(QWidget):
         if snapshot is not None and snapshot.album_status == "not_joined":
             return None, False
         live = snapshot.album if snapshot is not None else None
-        if snapshot is not None and (
-            snapshot.phase in {"error", "stopped"}
-            or snapshot.album_status == "error"
-            or snapshot.isolated_album_failure
-        ):
+        if snapshot is not None and (snapshot.phase in {"error", "stopped"} or snapshot.album_status == "error"):
             live = None
         if live is None or not self._runtime_active:
             history = self._history.get(key)

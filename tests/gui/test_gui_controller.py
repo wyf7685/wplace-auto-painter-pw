@@ -331,6 +331,12 @@ def test_cached_album_survives_startup_paint_and_committed_identity_changes(
     assert page.progress_view.rows["user-2"].energy_label.text() == tr("album.page.value.none")
 
 
+def _append_user_copy(path: Path, identifier: str) -> None:
+    document = json.loads(path.read_bytes())
+    document["users"].append({**document["users"][0], "identifier": identifier})
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+
 @pytest.mark.usefixtures("cached_account")
 def test_repairing_duplicate_identifiers_does_not_assign_ambiguous_history(
     controller: Controller, monkeypatch: pytest.MonkeyPatch
@@ -339,9 +345,7 @@ def test_repairing_duplicate_identifiers_does_not_assign_ambiguous_history(
     page = controller.window.album_editor
     assert page is not None
     monkeypatch.setattr(ConfirmDialog, "ask", lambda *_args, **_kwargs: True)
-    document = json.loads(editor.users_file.read_bytes())
-    document["users"].append(document["users"][0])
-    editor.users_file.write_text(json.dumps(document), encoding="utf-8")
+    _append_user_copy(editor.users_file, "first")
     reload_users(editor)
     assert editor.persisted_accounts() == {"user-1": "first", "user-2": "first"}
     assert all(row.energy_label.text() == tr("album.page.value.none") for row in page.progress_view.rows.values())
@@ -357,10 +361,7 @@ def test_repairing_duplicate_identifiers_does_not_assign_ambiguous_history(
 @pytest.fixture
 def cached_pair(cached_account: None, tmp_path: Path) -> None:
     del cached_account
-    path = tmp_path / "users.json"
-    document = json.loads(path.read_bytes())
-    document["users"].append({**document["users"][0], "identifier": "second"})
-    path.write_text(json.dumps(document), encoding="utf-8")
+    _append_user_copy(tmp_path / "users.json", "second")
     AlbumFiles(tmp_path).save_snapshots({"first": _progress(31), "second": _progress(42, 8)})
 
 
