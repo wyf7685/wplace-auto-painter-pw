@@ -5,6 +5,7 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from time import time_ns
 from typing import Literal, LiteralString, override
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
@@ -119,6 +120,17 @@ def format_duration(seconds: float) -> str:
 
 def format_observed(observed_at: datetime) -> str:
     return observed_at.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _estimate_energy(album: AlbumProgress, now_ms: int) -> tuple[int, float]:
+    """Project from observed energy, carrying only the unfinished recharge interval."""
+    interval = round(album.recharge_seconds * 1000)
+    observed = round(album.observed_at.timestamp() * 1000)
+    partial = max(0, observed - album.charge_at) % interval if album.charge_at else 0
+    elapsed = max(0, now_ms - observed) + partial
+    energy = min(album.capacity, album.energy + elapsed // interval)
+    remaining = max(0, (album.capacity - album.energy) * interval - elapsed)
+    return energy, remaining / 1000
 
 
 def album_schedule(snapshot: UserRunSnapshot, now: float) -> AlbumSchedule:
@@ -310,6 +322,9 @@ class AccountRow(QFrame):
             layout.addWidget(label, 0, index, alignment=Qt.AlignmentFlag.AlignVCenter)
             layout.setColumnStretch(index, stretch)
         layout.setColumnStretch(0, _COLUMN_STRETCH[0])
+        self.history_label = CaptionLabel(self)
+        set_label_color(self.history_label, colors.TEXT_MUTED)
+        layout.addWidget(self.history_label, 1, 3, 1, 3)
 
         self.checkbox.toggled.connect(self._on_toggled)
         self.checkbox.clicked.connect(lambda: self.clicked.emit(self.key))
@@ -332,6 +347,7 @@ class AccountRow(QFrame):
         *,
         identifier: str,
         task: str,
+        historical: bool,
         energy: str,
         gold: str,
         stickers: str,
@@ -349,6 +365,9 @@ class AccountRow(QFrame):
         finally:
             self._updating = False
         self.checkbox.setToolTip(check_tooltip)
+        self.history_label.setVisible(historical)
+        if historical:
+            self.history_label.setText(tr("album.page.details.history"))
         for label, text in (
             (self.account_label, identifier),
             (self.task_label, task),
@@ -493,6 +512,14 @@ class AccountDetails(QWidget):
                 ("clicks", "album.page.stat.clicks"),
             ),
         )
+        self._add_stat_grid(
+            body_layout,
+            columns=2,
+            stats=(
+                ("estimated_energy", "album.page.stat.estimated_energy"),
+                ("time_to_full", "album.page.stat.time_to_full"),
+            ),
+        )
         self._add_section(body_layout, "album.page.details.section.rarity")
         self._add_stat_grid(
             body_layout,
@@ -604,27 +631,38 @@ class AccountDetails(QWidget):
     def render_snapshot(
         self,
         identifier: str,
-        snapshot: UserRunSnapshot,
+        snapshot: UserRunSnapshot | None,
+        album: AlbumProgress | None,
         now: float,
         *,
+        historical: bool,
         runtime_active: bool,
     ) -> None:
         self.show_message("")
         display_name = identifier or tr("album.page.account.unnamed")
         self.name_label.setText(display_name)
         self.name_label.setToolTip(display_name)
-        phase_text = tr(f"album.page.phase.{snapshot.phase}")
-        self.phase_pill.label.setText(phase_text)
-        self.phase_pill.set_tone(_PHASE_TONES.get(snapshot.phase, "neutral"))
-        self.album_pill.label.setText(tr(f"album.page.album_status.{snapshot.album_status}"))
-        self.album_pill.set_tone(_ALBUM_STATUS_TONES.get(snapshot.album_status, "neutral"))
-        stale = not runtime_active
-        self.stale_pill.setVisible(stale)
-        if stale:
+        self.phase_pill.setVisible(
+            snapshot is not None
+            and (runtime_active or not historical or snapshot.phase in {"finished", "error", "stopped"})
+        )
+        self.album_pill.setVisible(
+            snapshot is not None
+            and (runtime_active or not historical or snapshot.album_status in {"finished", "error"})
+        )
+        if snapshot is not None:
+            self.phase_pill.label.setText(tr(f"album.page.phase.{snapshot.phase}"))
+            self.phase_pill.set_tone(_PHASE_TONES.get(snapshot.phase, "neutral"))
+            self.album_pill.label.setText(tr(f"album.page.album_status.{snapshot.album_status}"))
+            self.album_pill.set_tone(_ALBUM_STATUS_TONES.get(snapshot.album_status, "neutral"))
+        stale = not runtime_active and not historical
+        self.stale_pill.setVisible(stale or historical)
+        if historical:
+            self.stale_pill.label.setText(tr("album.page.details.history"))
+            self.stale_pill.set_tone("neutral")
+        elif stale:
             self.stale_pill.label.setText(tr("album.page.details.stale"))
             self.stale_pill.set_tone("warning")
-
-        album: AlbumProgress | None = snapshot.album
         none_text = tr("album.page.value.none")
         if album is None:
             for value in self._values.values():
@@ -635,10 +673,13 @@ class AccountDetails(QWidget):
             notes = [tr("album.page.details.no_album")]
         else:
             self._fill_album(album)
+            self.update_estimate(album)
             self.updated_label.setText(tr("album.page.details.updated", time=format_observed(album.observed_at)))
             self.updated_label.show()
             notes = []
-        if stale:
+        if historical:
+            notes.append(tr("album.page.details.history_hint"))
+        elif stale:
             notes.append(tr("album.page.details.stale_hint"))
         if notes:
             self.note_label.setText("\n".join(notes))
@@ -646,7 +687,16 @@ class AccountDetails(QWidget):
         else:
             self.note_label.clear()
             self.note_label.hide()
-        self.update_times(snapshot, now)
+        if snapshot is not None and runtime_active:
+            self.update_times(snapshot, now)
+        else:
+            self._values["next_paint"].setText(none_text)
+            self._values["next_album"].setText(none_text)
+
+    def update_estimate(self, album: AlbumProgress) -> None:
+        energy, remaining = _estimate_energy(album, time_ns() // 1_000_000)
+        self._values["estimated_energy"].setText(f"{energy} / {album.capacity}")
+        self._values["time_to_full"].setText(format_duration(remaining))
 
     def _fill_album(self, album: AlbumProgress) -> None:
         values = self._values
@@ -694,6 +744,7 @@ class ProgressView(QWidget):
         self._accounts: dict[str, str] = {}
         self._participation = ParticipationState()
         self._snapshots: dict[str, UserRunSnapshot] = {}
+        self._history: Mapping[str, AlbumProgress] = {}
         self._selected_key: str | None = None
         self._runtime_active = False
         self._editable = True
@@ -823,6 +874,7 @@ class ProgressView(QWidget):
         accounts: Mapping[str, str],
         participation: ParticipationState,
         snapshots: Mapping[str, UserRunSnapshot],
+        history: Mapping[str, AlbumProgress],
         selected_key: str | None,
         runtime_active: bool,
         editable: bool,
@@ -831,6 +883,7 @@ class ProgressView(QWidget):
         self._accounts = {str(key): str(identifier) for key, identifier in accounts.items()}
         self._participation = participation
         self._snapshots = dict(snapshots)
+        self._history = history
         self._selected_key = selected_key
         self._runtime_active = bool(runtime_active)
         self._editable = bool(editable)
@@ -858,6 +911,28 @@ class ProgressView(QWidget):
             self.rows_layout.addWidget(row)
         self._row_order = keys
 
+    def _assets(self, key: str) -> tuple[AlbumProgress | None, bool]:
+        snapshot = self._snapshots.get(key)
+        if snapshot is not None and snapshot.album_status == "not_joined":
+            return None, False
+        live = snapshot.album if snapshot is not None else None
+        if snapshot is not None and (
+            snapshot.phase in {"error", "stopped"}
+            or snapshot.album_status == "error"
+            or snapshot.isolated_album_failure
+        ):
+            live = None
+        if live is None or not self._runtime_active:
+            history = self._history.get(key)
+            if history is not None:
+                return history, True
+        return live, False
+
+    def selected_assets(self) -> tuple[AlbumProgress | None, bool]:
+        if self._selected_key is None:
+            return None, False
+        return self._assets(self._selected_key)
+
     def _render_rows(self) -> None:
         mode_all = self._participation.mode == "all"
         selected_keys = self._participation.selected_keys
@@ -879,19 +954,20 @@ class ProgressView(QWidget):
             identifier = self._accounts[key]
             snapshot = self._snapshots.get(key)
             display_name = identifier or tr("album.page.account.unnamed")
-            task = render_task(snapshot, stale=stale)
-            if snapshot is None:
-                energy = gold = stickers = next_paint = next_album = none_text
+            album, historical = self._assets(key)
+            task = none_text if historical and snapshot is None else render_task(snapshot, stale=stale)
+            energy = f"{album.energy} / {album.capacity}" if album is not None else none_text
+            gold = str(album.gold) if album is not None else none_text
+            stickers = f"{album.placed} / {STICKER_TOTAL}" if album is not None else none_text
+            if snapshot is None or stale:
+                next_paint = next_album = none_text
             else:
-                album = snapshot.album
-                energy = f"{album.energy} / {album.capacity}" if album is not None else none_text
-                gold = str(album.gold) if album is not None else none_text
-                stickers = f"{album.placed} / {STICKER_TOTAL}" if album is not None else none_text
                 next_paint = render_paint_schedule(paint_schedule(snapshot, self._now), self._now)
                 next_album = render_album_schedule(album_schedule(snapshot, self._now), self._now)
             row.set_content(
                 identifier=display_name,
                 task=task,
+                historical=historical,
                 energy=energy,
                 gold=gold,
                 stickers=stickers,
@@ -931,12 +1007,25 @@ class ProgressView(QWidget):
             return
         identifier = self._accounts[self._selected_key]
         snapshot = self._snapshots.get(self._selected_key)
-        if snapshot is None:
+        album, historical = self.selected_assets()
+        if snapshot is None and album is None:
             self.details.show_message(tr("album.page.details.waiting"))
             return
-        self.details.render_snapshot(identifier, snapshot, self._now, runtime_active=self._runtime_active)
+        self.details.render_snapshot(
+            identifier,
+            snapshot,
+            album,
+            self._now,
+            historical=historical,
+            runtime_active=self._runtime_active,
+        )
 
     def update_clock(self, now: float | None = None) -> None:
+        album, _ = self.selected_assets()
+        if album is not None:
+            self.details.update_estimate(album)
+        if not self._runtime_active:
+            return
         self._now = time.monotonic() if now is None else now
         for key, row in self.rows.items():
             snapshot = self._snapshots.get(key)

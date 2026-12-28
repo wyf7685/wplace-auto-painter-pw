@@ -317,6 +317,7 @@ def purchase_explanation(
     album: AlbumProgress | None,
     *,
     account_selected: bool,
+    historical: bool,
 ) -> tuple[str, ...]:
     """Build the localized policy summary and current energy-goal explanation."""
     policy = config.auto_purchase
@@ -326,6 +327,8 @@ def purchase_explanation(
         key = "album.page.explanation.waiting_snapshot" if account_selected else "album.page.explanation.select_account"
         lines.append(tr(key))
         return tuple(lines)
+    if historical:
+        lines.append(tr("album.page.details.history_hint"))
     goal = energy_goal(config, album)
     early = threshold(config, album, early=True)
     preferred = threshold(config, album, early=False)
@@ -351,7 +354,9 @@ def purchase_explanation(
             )
         )
     lines.append(tr("album.page.explanation.thresholds", early=early, preferred=preferred))
-    if album.energy >= preferred:
+    if historical:
+        lines.append(tr("album.page.explanation.observed", energy=album.energy))
+    elif album.energy >= preferred:
         lines.append(
             tr(
                 "album.page.explanation.energy_ready_preferred",

@@ -152,6 +152,8 @@ class AlbumPage:
                 raise RuntimeError(f"Login failed: HTTP {response.status}")
             login_body = await _body(response)
             info = await self.context.consume_user_info(self.page, login_body.decode(), expected)
+            if self.progress is not None:
+                self.progress.album_login(info.id)
             if trace:
                 trace.bind(info.id)
             await self.page.locator('button[aria-label="Christmas Album"]').click()

@@ -1,6 +1,7 @@
 """Fluent activity page for the limited-time Christmas Album integration."""
 
 import time
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import LiteralString
 
@@ -19,7 +20,7 @@ from qfluentwidgets import (
 from app.i18n import tr
 from app.wplace.album import model as album_model
 from app.wplace.album.config import AlbumConfig
-from app.wplace.album.progress import UserRunSnapshot
+from app.wplace.album.progress import AlbumProgress, UserRunSnapshot
 
 from ..runtime import RunMode
 from ..theme import colors, set_label_color
@@ -59,6 +60,7 @@ class AlbumPage(QWidget):
         self._participation = ParticipationState()
         self._settings = AlbumSettingsDraft()
         self._snapshots: dict[str, UserRunSnapshot] = {}
+        self._history: dict[str, AlbumProgress] = {}
         self._selected_key: str | None = None
         self._run_mode: RunMode = "paint"
         self._busy = False
@@ -247,6 +249,7 @@ class AlbumPage(QWidget):
             accounts=self._accounts,
             participation=self._participation,
             snapshots=self._snapshots,
+            history=self._history,
             selected_key=self._selected_key,
             runtime_active=self._runtime_active,
             editable=editable,
@@ -262,12 +265,12 @@ class AlbumPage(QWidget):
             self.settings_panel.set_explanation(tr("album.page.explanation.invalid"))
             return
         has_account = self._selected_key in self._accounts
-        snapshot = self._snapshots.get(self._selected_key) if self._selected_key is not None else None
-        album = snapshot.album if snapshot is not None else None
+        album, historical = self.progress_view.selected_assets()
         lines = purchase_explanation(
             self._settings_parse.config,
             album,
             account_selected=has_account,
+            historical=historical,
         )
         self.settings_panel.set_explanation("\n".join(lines))
 
@@ -336,6 +339,8 @@ class AlbumPage(QWidget):
         new_accounts = {str(key): str(identifier) for key, identifier in accounts.items()}
         for key in self._snapshots.keys() - new_accounts.keys():
             del self._snapshots[key]
+        for key in self._history.keys() - new_accounts.keys():
+            del self._history[key]
         self._accounts = new_accounts
         self._participation.set_accounts(new_accounts)
         self._ensure_selected_key()
@@ -351,6 +356,7 @@ class AlbumPage(QWidget):
         new_accounts = {str(key): str(identifier) for key, identifier in accounts.items()}
         # A users reload can reuse a draft key for an unrelated account.
         self._snapshots.clear()
+        self._history.clear()
         self._participation.rebind(new_accounts)
         self._accounts = new_accounts
         if old_identifier is not None:
@@ -436,6 +442,7 @@ class AlbumPage(QWidget):
             return
         self._runtime_active = active
         self._refresh_interaction()
+        self._update_explanation()
 
     def set_busy(self, busy: bool) -> None:
         busy = bool(busy)
@@ -454,6 +461,15 @@ class AlbumPage(QWidget):
     def set_error(self, message: str) -> None:
         self.error_label.setText(message)
         self.error_banner.setVisible(bool(message))
+
+    def set_history(self, history: Mapping[str, AlbumProgress]) -> None:
+        """Replace last successful observations, keyed by the current account drafts."""
+        if not self._runtime_active:
+            for key in self._history.keys() - history.keys():
+                self._snapshots.pop(key, None)
+        self._history = dict(history)
+        self._refresh_progress()
+        self._update_explanation()
 
     def set_snapshot(self, snapshot: UserRunSnapshot) -> None:
         # Runtime identifiers are locked during a run, but editable afterwards.

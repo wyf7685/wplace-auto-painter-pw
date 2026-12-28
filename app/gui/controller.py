@@ -1,6 +1,6 @@
 from collections.abc import Callable
 
-lazy from PySide6.QtCore import Qt
+lazy from PySide6.QtCore import QCoreApplication, QEvent, Qt
 lazy from PySide6.QtGui import QIcon
 lazy from PySide6.QtWidgets import QSystemTrayIcon
 lazy from qfluentwidgets import InfoBar, InfoBarPosition
@@ -63,6 +63,7 @@ class Controller:
         if (album := self.window.album_editor) is not None:
             album.once_requested.connect(self.actions.start_album_once)
             album.save_requested.connect(self.actions.save_album)
+            runtime.progress.connect(self.configuration.record_album_progress)
             runtime.progress.connect(album.set_snapshot)
             runtime.progress.connect(self._handle_progress)
         self.updates = UpdateCoordinator(
@@ -116,6 +117,8 @@ class Controller:
             if self.runtime.feedback is not None:
                 self.runtime.stop()
                 self.runtime.join()
+                # The event loop may have exited with a completed album cycle still queued.
+                QCoreApplication.sendPostedEvents(self.runtime, QEvent.Type.MetaCall)
             self.configuration.shutdown()
             self.window.config_editor.shutdown()
         finally:
