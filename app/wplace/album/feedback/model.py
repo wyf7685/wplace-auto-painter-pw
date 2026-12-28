@@ -53,6 +53,7 @@ type Reason = Literal[
     "authentication_expired",
     "unexpected_response",
     "purchase_unconfirmed",
+    "click_no_progress",
     "hold_recovery_exhausted",
     "cancelled",
     "error",
@@ -79,6 +80,7 @@ type Kind = Literal[
     "hold_recovered",
     "hold_finished",
     "click_batch",
+    "click_failed",
     "pack_opened",
     "sticker_placed",
     "sticker_traded",
@@ -133,6 +135,9 @@ class Settings(Record):
         )
 
 
+type FeverState = Literal["inactive", "pending", "active"]
+
+
 class Resources(Record):
     day: int | None = None
     activity_hour: int
@@ -144,7 +149,7 @@ class Resources(Record):
     copies: int
     mice: int
     fever_energy: int
-    fever_state: Literal["inactive", "pending", "active"] | None = None
+    fever_state: FeverState | None = None
     fever_remaining_ms: int | None = None
     placed: tuple[Sticker, ...]
     stock: dict[Sticker, int]
@@ -239,6 +244,11 @@ class Event(Record):
     sticker: Sticker | None = None
     opens: tuple[Pack, ...] | None = None
     clicks: int | None = None
+    request_clicks: int | None = None
+    request_fever: int | None = None
+    fever_state_before: FeverState | None = None
+    fever_energy_before: int | None = None
+    fever_remaining_ms_before: int | None = None
     gold_delta: int | None = None
     reported_gold: int | None = None
     gold_earned: int | None = None

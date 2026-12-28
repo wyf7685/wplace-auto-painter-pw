@@ -296,6 +296,8 @@ def test_recovered_hold_replays_fever_and_automatic_packs(
     active.me.fever_until = 12002
     active.result = {"gold": 3, "opens": [{"stickers": [{"sticker": "gift", "new": True}], "fever": True}]}
     browser = _FakeHoldPage([active, album_state(3, clicks=3, gold=9, copies=1, placed=("gift",))])
+    browser.responses[0].request.post_data_buffer = b'{"clicks":1,"fever":0,"id":"private-sentinel"}'
+    browser.responses[1].request.post_data_buffer = b'{"clicks":1,"fever":1}'
     browser.monitor.evaluate.side_effect = ["blur", None]
     page = AlbumPage(cast("Any", browser), context=Mock())
     monkeypatch.setattr(page, "open", AsyncMock(return_value=start))
@@ -305,6 +307,15 @@ def test_recovered_hold_replays_fever_and_automatic_packs(
     events = read_events(sink, tmp_path / "hold.zip")
     batches = [event for event in events if event.event == "click_batch"]
     assert [e.gold_earned for e in batches] == [3, 6]
+    assert [(e.request_clicks, e.request_fever, e.clicks) for e in batches] == [(1, 0, 1), (1, 1, 2)]
+    assert [(e.fever_state_before, e.state.fever_state) for e in batches if e.state] == [
+        ("inactive", "active"),
+        ("active", "inactive"),
+    ]
+    assert (batches[1].fever_energy_before, batches[1].fever_remaining_ms_before) == (1, 12000)
+    assert all(e.pending == 0 and e.duration_ms is not None for e in batches)
+    with ZipFile(tmp_path / "hold.zip") as archive:
+        assert b"private-sentinel" not in archive.read("events.jsonl")
     assert [e.event for e in events if e.event.startswith("fever_")] == ["fever_started", "fever_finished"]
     assert [e.event for e in events if e.event.startswith("hold_")] == [
         "hold_started",
@@ -315,6 +326,52 @@ def test_recovered_hold_replays_fever_and_automatic_packs(
     final = next(e for e in events if e.event == "cycle_finished")
     assert (final.clicks, final.opened, final.placed) == (3, 1, 1)
     assert sink.stats().dropped == 0
+
+
+@pytest.mark.parametrize("body", [b"{", b"[]", b'{"clicks":true,"fever":"private-sentinel"}'])
+def test_queued_clicks_keep_request_and_fever_state_per_response(
+    sink: Feedback, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: bytes
+) -> None:
+    sink.set_enabled(True)
+    start = album_state(1, energy=1)
+    pending = album_state(2, clicks=1)
+    active = album_state(3, clicks=4)
+    assert pending.me is not None
+    assert active.me is not None
+    pending.me.fever_energy = 150
+    active.me.fever_energy = 147
+    active.me.fever_until = 10003
+    browser = _FakeHoldPage([pending, active, active])
+    browser.responses[0].request.post_data_buffer = body
+    browser.responses[1].request.post_data_buffer = b'{"clicks":1,"fever":3}'
+    browser.responses[2].request.post_data_buffer = b'{"clicks":4,"fever":0,"id":"private-sentinel"}'
+
+    async def send_all() -> None:
+        while browser.responses:
+            browser.emit_response()
+
+    monkeypatch.setattr(browser.mouse, "down", send_all)
+    page = AlbumPage(cast("Any", browser), context=Mock())
+    monkeypatch.setattr(page, "open", AsyncMock(return_value=start))
+    config = AlbumConfig()
+
+    async def run() -> None:
+        with recording(sink, "album_once"), trace_cycle(config, initial=True, early=False):
+            await page.cycle(config, combined=False, early=False, initial=True)
+
+    with pytest.raises(RuntimeError, match="House hold made no progress"):
+        anyio.run(run)
+    events = read_events(sink, tmp_path / "queued.zip")
+    first, second, failed = [e for e in events if e.event in ("click_batch", "click_failed")]
+    assert (first.request_clicks, first.request_fever, first.pending) == (None, None, 2)
+    assert (second.request_clicks, second.request_fever, second.pending) == (1, 3, 1)
+    assert second.state is not None
+    assert (second.fever_state_before, second.state.fever_state) == ("pending", "active")
+    assert (failed.event, failed.request_clicks, failed.request_fever, failed.clicks) == ("click_failed", 4, 0, 0)
+    assert failed.before == second.state == failed.state
+    assert sink.stats().dropped == 0
+    with ZipFile(tmp_path / "queued.zip") as archive:
+        assert b"private-sentinel" not in archive.read("events.jsonl")
 
 
 @pytest.mark.parametrize("fault", ["http", "timeout", "malformed", "no_progress"])
@@ -342,7 +399,17 @@ def test_failed_resume_never_reports_recovery(
 
     with pytest.raises((RuntimeError, TimeoutError, ValueError)):
         anyio.run(run)
-    kinds = [event.event for event in read_events(sink, tmp_path / "failed.zip")]
+    events = read_events(sink, tmp_path / "failed.zip")
+    kinds = [event.event for event in events]
+    if fault == "no_progress":
+        failed = next(e for e in events if e.event == "click_failed")
+        assert failed.before is not None
+        assert failed.state is not None
+        assert (failed.before.energy, failed.state.energy, failed.clicks) == (1, 0, 0)
+        assert (failed.reason, failed.status, failed.pending) == ("click_no_progress", 200, 0)
+        assert failed.duration_ms is not None
+        assert events[-2].state == failed.before
+        assert kinds.count("click_batch") == 1
     assert "hold_interrupted" in kinds
     assert "hold_recovered" not in kinds
     assert kinds[-2:] == ["cycle_failed", "run_failed"]
