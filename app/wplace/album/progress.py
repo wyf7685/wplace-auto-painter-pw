@@ -201,18 +201,13 @@ class ProgressTracker:
         self._phase = "album"
         self._album_window = None
         self._album = None
-        self._album_user_id = None
         self._album_status = "pending"
         self._emit()
 
     def confirm_identity(self, user_id: int) -> None:
-        if self._album_user_id == user_id:
-            return
-        self._album_user_id = user_id
-        self._album = None
-        if self._album_status == "active":
-            self._album_status = "pending"
-        self._emit()
+        if self._album_user_id is None:
+            self._album_user_id = user_id
+            self._emit()
 
     def complete_album_cycle(self) -> None:
         if self._callback is not None:

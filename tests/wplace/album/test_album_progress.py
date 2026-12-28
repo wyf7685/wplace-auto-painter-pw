@@ -116,23 +116,6 @@ def test_progress_models_are_immutable_and_reject_non_finite_times() -> None:
     assert "2026-12-25T01:02:03" not in str(error.value)
 
 
-def test_paint_identity_change_discards_live_album_only_for_a_different_user() -> None:
-    snapshots: list[UserRunSnapshot] = []
-    tracker = ProgressTracker("one", snapshots.append, album=True)
-    tracker.begin_album()
-    tracker.confirm_identity(123)
-    tracker.observe_album(album_state(int(START.timestamp() * 1000), gold=25))
-    tracker.begin_paint()
-    tracker.confirm_identity(123)
-    assert snapshots[-1].album is not None
-    assert snapshots[-1].album.gold == 25
-    tracker.confirm_identity(456)
-    assert snapshots[-1].phase == "painting"
-    assert snapshots[-1].album_user_id == 456
-    assert snapshots[-1].album is None
-    assert snapshots[-1].album_status == "pending"
-
-
 def test_sticker_rarity_matches_downloaded_site_categories() -> None:
     assert RARITY_TOTALS == (20, 15, 10, 5)
     assert len(STICKER_RARITY) == 50
@@ -441,14 +424,14 @@ def test_auto_join_submits_at_most_once(monkeypatch: pytest.MonkeyPatch, outcome
         assert snapshots[1].album_status == "not_joined"
 
 
-@pytest.mark.parametrize("outcome", ["same", "switched", "lost_on_refresh", "lost_on_pack"])
-def test_album_cycle_keeps_one_verified_member(monkeypatch: pytest.MonkeyPatch, outcome: str) -> None:
+@pytest.mark.parametrize("outcome", ["refreshed", "lost_on_refresh", "lost_on_pack"])
+def test_album_cycle_checks_membership_on_refresh_and_pack_open(monkeypatch: pytest.MonkeyPatch, outcome: str) -> None:
     stamp = int(START.timestamp() * 1000)
     initial = album_state(stamp, clicks=100, packs=int(outcome == "lost_on_pack"))
     assert initial.me is not None
     if outcome != "lost_on_pack":
         initial.me.fever_energy = 1
-    refreshed = album_state(stamp + 1000, clicks=20 if outcome == "switched" else 100, gold=42)
+    refreshed = album_state(stamp + 1000, clicks=100, gold=42)
     if outcome.startswith("lost"):
         refreshed.me = None
     responses = iter([initial, refreshed])
@@ -457,8 +440,7 @@ def test_album_cycle_keeps_one_verified_member(monkeypatch: pytest.MonkeyPatch, 
     user = SimpleNamespace(identifier="one", credentials=WplaceCredentials.model_validate({"token": "test"}))
     context = UserContext(cast("Any", user))
     context.on_login = tracker.confirm_identity
-    identities = [SimpleNamespace(id=123), SimpleNamespace(id=456 if outcome == "switched" else 123)]
-    monkeypatch.setattr(context, "_parse_user_info", Mock(side_effect=identities))
+    monkeypatch.setattr(context, "_parse_user_info", Mock(return_value=SimpleNamespace(id=123)))
     monkeypatch.setattr(task, "datetime", SimpleNamespace(now=lambda _zone: START))
     browser = Mock(goto=AsyncMock())
     browser.context.cookies = AsyncMock(return_value=[])
@@ -486,22 +468,17 @@ def test_album_cycle_keeps_one_verified_member(monkeypatch: pytest.MonkeyPatch, 
     async def run() -> None:
         await task.run_cycle(context, AlbumConfig(), combined=True, initial=True, once=True, progress=tracker)
 
-    if outcome == "same":
+    if outcome == "refreshed":
         anyio.run(run)
         assert snapshots[-1].album_cycle_completed
         assert snapshots[-1].album == build_album_progress(refreshed, user_id=123)
         return
-    message = "Account changed" if outcome == "switched" else "Album membership lost"
-    with pytest.raises(RuntimeError, match=message):
+    with pytest.raises(RuntimeError, match="Album membership lost"):
         anyio.run(run)
     assert not any(snapshot.album_cycle_completed for snapshot in snapshots)
     assert snapshots[-2].album == build_album_progress(initial, user_id=123)
     assert snapshots[-1].album is None
-    if outcome == "switched":
-        assert snapshots[-1].album_user_id == 456
-        button.click.assert_awaited_once()
-    else:
-        assert snapshots[-1].album_status == "not_joined"
+    assert snapshots[-1].album_status == "not_joined"
 
 
 @pytest.mark.parametrize("operation", ["login", "album", "pack", "join", "unconfirmed"])
@@ -1148,8 +1125,13 @@ def test_task_cycle_marks_album_phase_and_publishes_observed_state(monkeypatch: 
         tracker.waiting(paint_at=None, album_window=window)
         tracker.begin_album()
         assert snapshots[-1].album is None
-        assert snapshots[-1].album_user_id is None
+        assert snapshots[-1].album_user_id == 123
         assert snapshots[-1].album_status == "pending"
+        before_login = len(snapshots)
+        tracker.confirm_identity(123)
+        assert len(snapshots) == before_login
+        tracker.observe_album(state)
+        assert snapshots[-1].album == build_album_progress(state, user_id=123)
     tracker.finish()
     assert [snapshot for snapshot in snapshots if snapshot.album_cycle_completed] == [completed]
 

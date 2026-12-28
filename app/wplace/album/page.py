@@ -117,7 +117,6 @@ class AlbumPage:
         self.dialog = page.locator("#christmas-album #dialog[open]")
         self.progress = progress
         self._cycle: _Cycle | None = None
-        self._user_id: int | None = None
 
     def _require_member(self, state: AlbumResponse) -> Player:
         if state.me is None:
@@ -158,11 +157,6 @@ class AlbumPage:
                 raise RuntimeError(f"Login failed: HTTP {response.status}")
             login_body = await _body(response)
             info = await self.context.consume_user_info(self.page, login_body.decode(), expected)
-            # The login callback invalidates the previous identity before we stop this cycle.
-            if self._user_id is None:
-                self._user_id = info.id
-            elif self._user_id != info.id:
-                raise RuntimeError("Account changed during album cycle")
             if trace:
                 trace.bind(info.id)
             await self.page.locator('button[aria-label="Christmas Album"]').click()
