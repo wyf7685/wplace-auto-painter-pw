@@ -84,7 +84,7 @@ class AlbumProgress(BaseModel, frozen=True):
     clicks: int
     bar: int
     upgrades: tuple[str, ...]
-    recharge_seconds: float = Field(ge=0.001, allow_inf_nan=False)
+    recharge_seconds: float = Field(ge=0.001, le=60, allow_inf_nan=False)
     observed_at: AwareDatetime
     charge_at: int | None = None
     user_id: int | None = None

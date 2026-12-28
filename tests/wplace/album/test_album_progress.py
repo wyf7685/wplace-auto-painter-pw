@@ -108,7 +108,7 @@ def test_progress_models_are_immutable_and_reject_non_finite_times() -> None:
     assert progress.rarity == (0, 0, 0, 0)
     with pytest.raises(ValidationError):
         cast("Any", progress).energy = 9
-    for interval in (0, -1, inf, float("nan")):
+    for interval in (0, -1, 60.001, 1e306, inf, float("nan")):
         with pytest.raises(ValidationError):
             AlbumProgress.model_validate({**progress.model_dump(), "recharge_seconds": interval})
     with pytest.raises(ValidationError) as error:
@@ -441,6 +441,69 @@ def test_auto_join_submits_at_most_once(monkeypatch: pytest.MonkeyPatch, outcome
         assert snapshots[1].album_status == "not_joined"
 
 
+@pytest.mark.parametrize("outcome", ["same", "switched", "lost_on_refresh", "lost_on_pack"])
+def test_album_cycle_keeps_one_verified_member(monkeypatch: pytest.MonkeyPatch, outcome: str) -> None:
+    stamp = int(START.timestamp() * 1000)
+    initial = album_state(stamp, clicks=100, packs=int(outcome == "lost_on_pack"))
+    assert initial.me is not None
+    if outcome != "lost_on_pack":
+        initial.me.fever_energy = 1
+    refreshed = album_state(stamp + 1000, clicks=20 if outcome == "switched" else 100, gold=42)
+    if outcome.startswith("lost"):
+        refreshed.me = None
+    responses = iter([initial, refreshed])
+    snapshots: list[UserRunSnapshot] = []
+    tracker = ProgressTracker("one", snapshots.append, album=True)
+    user = SimpleNamespace(identifier="one", credentials=WplaceCredentials.model_validate({"token": "test"}))
+    context = UserContext(cast("Any", user))
+    context.on_login = tracker.confirm_identity
+    identities = [SimpleNamespace(id=123), SimpleNamespace(id=456 if outcome == "switched" else 123)]
+    monkeypatch.setattr(context, "_parse_user_info", Mock(side_effect=identities))
+    monkeypatch.setattr(task, "datetime", SimpleNamespace(now=lambda _zone: START))
+    browser = Mock(goto=AsyncMock())
+    browser.context.cookies = AsyncMock(return_value=[])
+    button = browser.locator.return_value
+    button.click = AsyncMock()
+    button.wait_for = AsyncMock()
+    monitor = AsyncMock()
+    monitor.evaluate.return_value = "empty"
+    button.evaluate_handle = AsyncMock(return_value=monitor)
+
+    @asynccontextmanager
+    async def expect(url: object, **_kwargs: object) -> AsyncGenerator[SimpleNamespace]:
+        pending = SimpleNamespace()
+        yield pending
+        body = b"{}" if url == f"{page_module.BACKEND}/me" else response_body(next(responses))
+        pending.value = AsyncMock(return_value=Mock(status=200, body=AsyncMock(return_value=body)))()
+
+    @asynccontextmanager
+    async def new_page(**_kwargs: object) -> AsyncGenerator[Mock]:
+        yield browser
+
+    browser.expect_response.side_effect = expect
+    monkeypatch.setattr(context, "new_page", new_page)
+
+    async def run() -> None:
+        await task.run_cycle(context, AlbumConfig(), combined=True, initial=True, once=True, progress=tracker)
+
+    if outcome == "same":
+        anyio.run(run)
+        assert snapshots[-1].album_cycle_completed
+        assert snapshots[-1].album == build_album_progress(refreshed, user_id=123)
+        return
+    message = "Account changed" if outcome == "switched" else "Album membership lost"
+    with pytest.raises(RuntimeError, match=message):
+        anyio.run(run)
+    assert not any(snapshot.album_cycle_completed for snapshot in snapshots)
+    assert snapshots[-2].album == build_album_progress(initial, user_id=123)
+    assert snapshots[-1].album is None
+    if outcome == "switched":
+        assert snapshots[-1].album_user_id == 456
+        button.click.assert_awaited_once()
+    else:
+        assert snapshots[-1].album_status == "not_joined"
+
+
 @pytest.mark.parametrize("operation", ["login", "album", "pack", "join", "unconfirmed"])
 def test_album_response_body_timeout(monkeypatch: pytest.MonkeyPatch, operation: str) -> None:
     member = album_state(int(START.timestamp() * 1000))
@@ -565,6 +628,24 @@ class _FakeHoldPage:
         response = self.responses.pop(0)
         self.handlers["request"](response.request)
         self.handlers["response"](response)
+
+
+def test_house_batch_losing_membership_invalidates_live_progress() -> None:
+    stamp = int(START.timestamp() * 1000)
+    initial = album_state(stamp, energy=2)
+    assert initial.me is not None
+    browser = _FakeHoldPage([AlbumResponse(now=stamp + 1, me=None)])
+    snapshots: list[UserRunSnapshot] = []
+    tracker = ProgressTracker("one", snapshots.append, album=True)
+    tracker.begin_album()
+    tracker.observe_album(initial)
+    page = AlbumPage(cast("Any", browser), tracker, context=Mock())
+    with pytest.raises(RuntimeError, match="Album membership lost"):
+        anyio.run(page._hold, initial.me)
+    assert snapshots[-1].album_status == "not_joined"
+    assert snapshots[-1].album is None
+    assert browser.mouse.up_count == 1
+    assert not browser.handlers
 
 
 def test_interrupted_hold_resumes_without_losing_progress() -> None:

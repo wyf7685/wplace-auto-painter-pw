@@ -212,7 +212,7 @@ class ConfigurationCoordinator(QObject):
             self._accounts_changed()
         if history is not None:
             self._history = history
-            self._show_history()
+            self._restore_history()
         if preferences is not None:
             dismissed = preferences.guide_dismissed or self._guide_dismissed_local
             if is_album_active():
@@ -220,17 +220,26 @@ class ConfigurationCoordinator(QObject):
             self.window.set_album_guide_dismissed(dismissed)
         self._lock(False)
 
+    def _history_by_key(self, accounts: dict[str, str]) -> dict[str, AlbumProgress]:
+        counts = Counter(accounts.values())
+        return {
+            key: self._history[name] for key, name in accounts.items() if counts[name] == 1 and name in self._history
+        }
+
     def _show_history(self) -> None:
-        if self.page is None or self._saved_accounts is None:
+        if self.page is not None and self._saved_accounts is not None:
+            self.page.set_history(self._history_by_key(self._saved_accounts))
+
+    def _restore_history(self) -> None:
+        # Users and snapshots load independently. Only a successful users load can establish orphans.
+        if self._saved_accounts is None:
             return
-        counts = Counter(self._saved_accounts.values())
-        self.page.set_history(
-            {
-                key: self._history[name]
-                for key, name in self._saved_accounts.items()
-                if counts[name] == 1 and name in self._history
-            }
-        )
+        if self._history:
+            names = set(self._saved_accounts.values())
+            if not self._history.keys() <= names:
+                self._replace_history({name: album for name, album in self._history.items() if name in names})
+                return
+        self._show_history()
 
     def _replace_history(self, history: dict[str, AlbumProgress]) -> None:
         assert self._executor is not None
@@ -267,11 +276,13 @@ class ConfigurationCoordinator(QObject):
         if previous == saved:
             return
         self._saved_accounts = saved
-        if previous is not None and self._history:
+        if previous is None:
+            self._restore_history()
+            return
+        if self._history:
             # A commit preserves draft keys, including simultaneous renames and swaps.
-            remapped = {
-                name: self._history[previous[key]] for key, name in saved.items() if previous.get(key) in self._history
-            }
+            by_key = self._history_by_key(previous)
+            remapped = {name: by_key[key] for key, name in saved.items() if key in by_key}
             if remapped != self._history:
                 self._replace_history(remapped)
                 return

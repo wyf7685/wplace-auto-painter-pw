@@ -57,8 +57,8 @@ async def _read(response: Response) -> AlbumResponse:
     return AlbumResponse.model_validate_json(await _body(response))
 
 
-def _log_batch(player: Player, updated: Player | None) -> None:
-    if updated is None or updated.clicks <= player.clicks:
+def _log_batch(player: Player, updated: Player) -> None:
+    if updated.clicks <= player.clicks:
         raise RuntimeError("House hold made no progress")
     logger.debug(
         "House batch: <g>+{} taps</>, energy <y>{}</> -> <y>{}</>, gold <g>{:+d}</>, "
@@ -119,6 +119,14 @@ class AlbumPage:
         self.dialog = page.locator("#christmas-album #dialog[open]")
         self.progress = progress
         self._cycle: _Cycle | None = None
+        self._user_id: int | None = None
+
+    def _require_member(self, state: AlbumResponse) -> Player:
+        if state.me is None:
+            if self.progress is not None:
+                self.progress.not_joined()
+            raise RuntimeError("Album membership lost")
+        return state.me
 
     def _publish(self, state: AlbumResponse) -> None:
         progress = self.progress
@@ -152,6 +160,11 @@ class AlbumPage:
                 raise RuntimeError(f"Login failed: HTTP {response.status}")
             login_body = await _body(response)
             info = await self.context.consume_user_info(self.page, login_body.decode(), expected)
+            # The login callback invalidates the previous identity before we stop this cycle.
+            if self._user_id is None:
+                self._user_id = info.id
+            elif self._user_id != info.id:
+                raise RuntimeError("Account changed during album cycle")
             if trace:
                 trace.bind(info.id)
             await self.page.locator('button[aria-label="Christmas Album"]').click()
@@ -166,8 +179,7 @@ class AlbumPage:
         ) as pending:
             await button.click()
         state = await _read(await pending.value)
-        if state.me is None:
-            raise RuntimeError("Album membership lost")
+        self._require_member(state)
         return state
 
     async def _join(self) -> AlbumResponse:
@@ -246,17 +258,17 @@ class AlbumPage:
                 if response is None:
                     break
                 state = await _read(response)
-                _log_batch(player, state.me)
+                updated = self._require_member(state)
+                _log_batch(player, updated)
                 hold.confirm_progress()
-                assert state.me is not None
                 if trace:
                     trace.transition(
-                        "click_batch", state, clicks=state.me.clicks - player.clicks, duration_ms=hold.latency_ms
+                        "click_batch", state, clicks=updated.clicks - player.clicks, duration_ms=hold.latency_ms
                     )
                 if self._cycle is not None:
                     self._cycle.record_opens(player, state)
                 self._publish(state)
-                player = state.me
+                player = updated
                 fever = state.fever
                 if not draining and player.energy and self._cycle and self._cycle.liquidating(state):
                     logger.info(
@@ -286,11 +298,10 @@ class AlbumPage:
                 trace.finish_hold("fever_expired")
             trace.action = "login"
         state = await self.open()
+        player = self._require_member(state)
         if trace:
             trace.transition("state_refreshed", state)
-        if state.me is None:
-            raise RuntimeError("Album membership lost")
-        if state.fever and not state.me.energy:
+        if state.fever and not player.energy:
             raise RuntimeError("House is empty despite active fever")
         self._publish(state)
         return state
