@@ -18,7 +18,7 @@ from app.wplace.album.feedback.storage import FeedbackStore
 from app.wplace.album.feedback.trace import Run, current, start_run, trace_cycle
 from app.wplace.album.model import START, AlbumResponse, Player
 from app.wplace.album.page import AlbumPage
-from app.wplace.album.progress import STICKER_RARITY
+from app.wplace.album.progress import STICKER_RARITY, ProgressTracker
 from app.wplace.album.purchase import Purchase, plan_purchase
 from tests.wplace.album.test_album_progress import _FakeHoldPage, album_state
 
@@ -374,13 +374,14 @@ def test_queued_clicks_keep_request_and_fever_state_per_response(
         assert b"private-sentinel" not in archive.read("events.jsonl")
 
 
-@pytest.mark.parametrize("fault", ["http", "timeout", "malformed", "no_progress"])
+@pytest.mark.parametrize("fault", ["http", "timeout", "malformed", "no_progress", "membership_lost"])
 def test_failed_resume_never_reports_recovery(
     sink: Feedback, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
 ) -> None:
     sink.set_enabled(True)
     start = album_state(1, energy=2)
-    browser = _FakeHoldPage([album_state(2, energy=1, clicks=1), album_state(3, energy=0, clicks=1)])
+    final = AlbumResponse(now=3, me=None) if fault == "membership_lost" else album_state(3, energy=0, clicks=1)
+    browser = _FakeHoldPage([album_state(2, energy=1, clicks=1), final])
     browser.monitor.evaluate.side_effect = ["blur", None]
     response = browser.responses[-1]
     if fault == "http":
@@ -389,7 +390,8 @@ def test_failed_resume_never_reports_recovery(
         monkeypatch.setattr(response, "body", AsyncMock(side_effect=TimeoutError))
     elif fault == "malformed":
         monkeypatch.setattr(response, "body", AsyncMock(return_value=b"{"))
-    page = AlbumPage(cast("Any", browser), context=Mock())
+    progress = ProgressTracker("one", album=True)
+    page = AlbumPage(cast("Any", browser), progress, context=Mock())
     monkeypatch.setattr(page, "open", AsyncMock(return_value=start))
     config = AlbumConfig()
 
@@ -401,7 +403,11 @@ def test_failed_resume_never_reports_recovery(
         anyio.run(run)
     events = read_events(sink, tmp_path / "failed.zip")
     kinds = [event.event for event in events]
-    if fault == "no_progress":
+    if fault == "membership_lost":
+        failed = next(e for e in events if e.event == "click_failed")
+        assert (failed.reason, failed.clicks, failed.state) == ("unexpected_response", None, None)
+        assert progress.snapshot().album_status == "not_joined"
+    elif fault == "no_progress":
         failed = next(e for e in events if e.event == "click_failed")
         assert failed.before is not None
         assert failed.state is not None

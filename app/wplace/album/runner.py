@@ -23,6 +23,7 @@ async def _run_user(user: UserConfig, config: AlbumConfig, *, once: bool, progre
     initial = True
     while datetime.now(UTC) < END:
         async with UserContext.create(user) as context:
+            context.on_login = progress.confirm_identity
             window = await run_cycle(context, config, combined=False, initial=initial, once=once, progress=progress)
         initial = False
         if window is None:

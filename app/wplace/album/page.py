@@ -118,6 +118,13 @@ class AlbumPage:
         self.progress = progress
         self._cycle: _Cycle | None = None
 
+    def _require_member(self, state: AlbumResponse) -> Player:
+        if state.me is None:
+            if self.progress is not None:
+                self.progress.not_joined()
+            raise RuntimeError("Album membership lost")
+        return state.me
+
     def _publish(self, state: AlbumResponse) -> None:
         progress = self.progress
         cycle = self._cycle
@@ -164,8 +171,7 @@ class AlbumPage:
         ) as pending:
             await button.click()
         state = await _read(await pending.value)
-        if state.me is None:
-            raise RuntimeError("Album membership lost")
+        self._require_member(state)
         return state
 
     async def _join(self) -> AlbumResponse:
@@ -259,13 +265,14 @@ class AlbumPage:
                         pending=pending,
                         duration_ms=hold.latency_ms,
                     )
-                if not progressed or state.me is None:
+                updated = self._require_member(state)
+                if not progressed:
                     raise RuntimeError("House hold made no progress")
-                _log_batch(player, state.me)
+                _log_batch(player, updated)
                 if self._cycle is not None:
                     self._cycle.record_opens(player, state)
                 self._publish(state)
-                player = state.me
+                player = updated
                 fever = state.fever
                 if not draining and player.energy and self._cycle and self._cycle.liquidating(state):
                     logger.info(
@@ -295,11 +302,10 @@ class AlbumPage:
                 trace.finish_hold("fever_expired")
             trace.action = "login"
         state = await self.open()
+        player = self._require_member(state)
         if trace:
             trace.transition("state_refreshed", state)
-        if state.me is None:
-            raise RuntimeError("Album membership lost")
-        if state.fever and not state.me.energy:
+        if state.fever and not player.energy:
             raise RuntimeError("House is empty despite active fever")
         self._publish(state)
         return state
@@ -364,19 +370,22 @@ class AlbumPage:
     async def cycle(self, config: AlbumConfig, *, combined: bool, early: bool, initial: bool) -> AlbumResponse:
         state = await self.open()
         trace = current()
-        if state.me is None and trace:
-            trace.begin(state, None)
-        if state.me is None and config.auto_join:
+        if state.me is None:
+            # A failed join must not restore data from a previous membership.
+            if self.progress is not None:
+                self.progress.not_joined()
+            if trace:
+                trace.begin(state, None)
+            if not config.auto_join:
+                logger.info("Join <y>Christmas Album</> manually before running this account")
+                return state
             if trace:
                 trace.action = "join"
             state = await self._join()
             if trace:
                 trace.transition("joined", state)
-        if (player := state.me) is None:
-            if self.progress is not None:
-                self.progress.not_joined()
-            logger.info("Join <y>Christmas Album</> manually before running this account")
-            return state
+        player = state.me
+        assert player is not None
         initial_gold = player.gold
         policy = config.auto_purchase
         cycle = _Cycle(initial_clicks=player.clicks, balanced=policy if isinstance(policy, Balanced) else None)

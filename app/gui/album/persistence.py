@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, StrictBool
 from app.config import write_document
 from app.log import logger
 from app.wplace.album import CONFIG_FILE, AlbumConfig
+from app.wplace.album.progress import AlbumProgress
 
 from ..runtime import RunMode
 
@@ -17,12 +18,53 @@ class AlbumPreferences(BaseModel):
     feedback_enabled: StrictBool = False
 
 
+class _SnapshotDocument(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    # Validate accounts separately so one damaged record cannot discard the rest.
+    users: dict[str, object]
+
+
 class AlbumFiles:
     """Keep GUI preferences separate from the CLI settings and never create files on read."""
 
     def __init__(self, data_dir: Path) -> None:
         self.path = data_dir / "events" / CONFIG_FILE.parent.name / CONFIG_FILE.name
         self.preferences = self.path.with_name("gui.json")
+        self.snapshots = self.path.with_name("snapshots.json")
+        self._snapshots_read_failed = False
+
+    def load_snapshots(self) -> dict[str, AlbumProgress]:
+        self._snapshots_read_failed = False
+        try:
+            document = _SnapshotDocument.model_validate_json(self.snapshots.read_bytes())
+        except FileNotFoundError:
+            return {}
+        except OSError:
+            self._snapshots_read_failed = True
+            logger.exception("Cannot read album snapshots; disabling cache writes for this session")
+            return {}
+        except ValueError:
+            logger.exception("Ignoring invalid album snapshot document")
+            return {}
+
+        snapshots: dict[str, AlbumProgress] = {}
+        for identifier, record in document.users.items():
+            try:
+                snapshots[identifier] = AlbumProgress.model_validate(record)
+            except ValueError:
+                logger.exception("Ignoring invalid album snapshot record")
+        return snapshots
+
+    def save_snapshots(self, snapshots: dict[str, AlbumProgress]) -> None:
+        if self._snapshots_read_failed:
+            return
+        try:
+            self.snapshots.parent.mkdir(parents=True, exist_ok=True)
+            users = {name: album.model_dump(mode="json") for name, album in snapshots.items()}
+            write_document(self.snapshots, {"users": users})
+        except OSError:
+            logger.exception("Cannot save album snapshots")
 
     def load(self) -> AlbumConfig:
         return AlbumConfig.model_validate_json(self.path.read_bytes())
