@@ -4,10 +4,58 @@ from typing import Any, cast
 import anyio
 import loguru
 import pytest
+from playwright.async_api import async_playwright
 
+from app.browser.const import PLAYWRIGHT_BROWSERS_PATH
 from app.exception import PaintRequestFailed
 from app.log import logger
 from app.wplace.page import UserContext, WplacePage
+
+
+def test_panel_cleanup_uses_only_a_unique_dismiss_action(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(PLAYWRIGHT_BROWSERS_PATH))
+
+    async def run() -> None:
+        async with async_playwright() as playwright:
+            executable = playwright.chromium.executable_path
+            if not await anyio.Path(executable).is_file():
+                pytest.skip("Playwright Chromium is not installed")
+            async with await playwright.chromium.launch(executable_path=executable) as browser:
+                tab = await browser.new_page(offline=True)
+                context = UserContext(cast("Any", SimpleNamespace(identifier="panel-owner")))
+                for candidates in (0, 1, 2):
+                    batch = WplacePage(context)
+                    batch.page = tab
+                    button = '<button class="paint-panel-action" aria-label="Dismiss">Dismiss</button>'
+                    await tab.set_content(f"""
+                        <div class="disable-pinch-zoom"><div class="absolute">
+                          <button><span class="paint-button-content">Open</span></button>
+                        </div></div>
+                        <div class="paint-panel">
+                          <button class="paint-panel-action">Unrelated</button>
+                          <div class="paint-layout-dismiss">
+                            <button class="paint-panel-collapse">Collapse</button>
+                            {button * candidates}
+                          </div>
+                          <span hidden id="bridge-{batch._channel_id}"></span>
+                        </div>
+                        <script>
+                          document.querySelector('.paint-panel').onclick = event => {{
+                            document.body.dataset.clicked = event.target.textContent;
+                            event.currentTarget.remove();
+                          }};
+                        </script>
+                    """)
+                    async with batch.open_paint_panel():
+                        message = SimpleNamespace(text=f"{batch._channel_id} submit-success 1")
+                        batch._on_console_log(cast("Any", message))
+                        if not candidates:
+                            await tab.locator(".paint-panel").evaluate("panel => panel.remove()")
+                    clicked = await tab.locator("body").get_attribute("data-clicked")
+                    assert clicked == ("Dismiss" if candidates == 1 else None)
+                    assert batch.reusable is (candidates < 2)
+
+    anyio.run(run)
 
 
 def test_page_callback_keeps_page_owner_without_changing_dispatcher_context() -> None:

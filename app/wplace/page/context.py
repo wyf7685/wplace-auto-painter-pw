@@ -253,7 +253,7 @@ class UserContext:
 
     @contextlib.asynccontextmanager
     async def open_user_page(self, batch: PaintBatch, resolved_js: ResolvedJs) -> AsyncGenerator[WplacePage]:
-        # The persistent context owns the tab; only a completed batch can lend it to the next one.
+        # A committed batch can still leave its tab in an unusable state.
         async with self._paint_lock:
             cached, self._paint_page = self._paint_page, None
             if (
@@ -271,7 +271,8 @@ class UserContext:
             try:
                 async with WplacePage.create(self, page, batch, resolved_js, reuse=reuse) as paint_page:
                     yield paint_page
-                self._paint_page = page, resolved_js
+                if paint_page.reusable:
+                    self._paint_page = page, resolved_js
             finally:
                 if self._paint_page is None:
                     await self._close_page(page)

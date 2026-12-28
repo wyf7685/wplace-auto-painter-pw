@@ -1,6 +1,7 @@
 from typing import Self
 
 lazy from bot7685_ext.wplace.consts import COLORS_NAME
+lazy from playwright.async_api import Error as PlaywrightError
 
 lazy from app.browser import pw_timeout_error
 lazy from app.const import APP_NAME_HUMAN_READABLE
@@ -23,9 +24,16 @@ class PaintPanel:
         return self
 
     async def __aexit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
-        # Failed batches discard the page; preserve the original error or cancellation.
-        if exc_type is None:
+        if exc_type is not None:
+            return
+        # Once committed, cleanup only determines whether the next batch may reuse the tab.
+        self.wplace_page.ensure_submit_succeeded()
+        try:
             await self.close()
+        except PlaywrightError, ElementNotFound:
+            self.log.opt(exception=True).warning("Paint succeeded but panel cleanup failed; discarding page")
+        else:
+            self.wplace_page.reusable = True
 
     async def open(self) -> None:
         paint_open_btn = await self.wplace_page.find_paint_open_button()
@@ -43,9 +51,11 @@ class PaintPanel:
             raise ElementNotFound("Submit bridge not found after opening the paint panel") from exc
 
     async def close(self) -> None:
-        close_btn = await self.page.query_selector(".paint-panel button.paint-panel-action")
+        close_btn = await self.page.query_selector(
+            ".paint-panel .paint-layout-dismiss > button.paint-panel-action", strict=True
+        )
         if close_btn is not None:
-            await close_btn.click()
+            await close_btn.click(timeout=10_000)
         # The site clears its preview asynchronously before returning to the map.
         await self.page.wait_for_selector(".paint-panel", state="detached", timeout=10_000)
         await self.wplace_page.find_paint_open_button()

@@ -67,6 +67,7 @@ class WplacePage:
         self._paint_error: Exception | None = None
         # Set only after the injected script completes the whole batch.
         self._submit_succeeded = False
+        self.reusable = False
 
     @property
     def submit_bridge_selector(self) -> str:
