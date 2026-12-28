@@ -27,7 +27,7 @@ test("panel remounts and duplicate clicks cannot replay a batch on a reused page
     },
   };
   const button = { getClientRects: () => [1], parentElement: parent };
-  const install = evaluate("paint_btn", {
+  const install = evaluate("submit_bridge", {
     document: {
       createElement: () => ({ setAttribute() {}, remove() { attached = undefined; } }),
       querySelectorAll: () => [button],

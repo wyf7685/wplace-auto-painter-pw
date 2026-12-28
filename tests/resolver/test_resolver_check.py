@@ -60,12 +60,14 @@ async def resolve_js():
                 raise ExceptionGroup("workers", [ExceptionGroup("nested", [blocked]), ValueError("bad chunk")])
         service._fetch_resolved_js = fetch
         return await real_resolve_js()
-    from app.wplace.script_data import ModuleReference, ResolvedJs, ScriptModules
+    from app.wplace.script_data import ModuleReference, ResolvedJs, ScriptModules, SubmitModules
     return ResolvedJs(
         modules=ScriptModules(
-            painter=ModuleReference(export_name="p", module_path="https://wplace.live/p.js"),
-            worker=ModuleReference(export_name="w", module_path="https://wplace.live/w.js"),
-            season=ModuleReference(export_name="s", module_path="https://wplace.live/s.js"),
+            submit=SubmitModules(
+                painter=ModuleReference(export_name="p", module_path="https://wplace.live/p.js"),
+                worker=ModuleReference(export_name="w", module_path="https://wplace.live/w.js"),
+                season=ModuleReference(export_name="s", module_path="https://wplace.live/s.js"),
+            ),
             map_state=ModuleReference(export_name="m", module_path="https://wplace.live/m.js"),
         ),
         patch_version="1.10.0",

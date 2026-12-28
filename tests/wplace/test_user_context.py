@@ -14,7 +14,7 @@ from app.exception import PaintRequestFailed, TokenExpired
 from app.schemas import UserConfig, WplaceCredentials, WplacePixelCoords
 from app.wplace.page import UserContext
 from app.wplace.page.page import PAINT_REQUEST_URL
-from app.wplace.script_data import ModuleReference, PaintBatch, ResolvedJs, ScriptModules
+from app.wplace.script_data import ModuleReference, PaintBatch, ResolvedJs, ScriptModules, SubmitModules
 
 _USER_INFO = json.dumps(
     {
@@ -127,7 +127,10 @@ def _resolved_js(version: str = "1.2.3", map_export: str = "state") -> ResolvedJ
         return ModuleReference(export_name=name, module_path="https://wplace.live/state.js")
 
     return ResolvedJs(
-        modules=ScriptModules(painter=ref("p"), worker=ref("w"), season=ref("s"), map_state=ref(map_export)),
+        modules=ScriptModules(
+            submit=SubmitModules(painter=ref("p"), worker=ref("w"), season=ref("s")),
+            map_state=ref(map_export),
+        ),
         patch_version=version,
     )
 
@@ -174,7 +177,7 @@ def test_reuse_survives_user_info_fetch_but_isolates_batch_and_context(browser: 
             assert page.goto.await_count == 1
             moves = [call.args[1] for call in page.evaluate.await_args_list if call.args[0] == assets.position_map()]
             assert [move["jump"] for move in moves] == [False, True]
-            submits = [call.args[1] for call in page.evaluate.await_args_list if call.args[0] == assets.paint_btn()]
+            submits = [call.args[1] for call in page.evaluate.await_args_list if call.args[0] == assets.submit_bridge()]
             for move, payload, data in zip(moves, submits, (first_data, second_data), strict=True):
                 lat, lng = data.location.to_lat_lon()
                 assert move["location"] == {"lat": lat, "lng": lng, "zoom": 15}

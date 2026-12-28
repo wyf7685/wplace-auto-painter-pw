@@ -87,8 +87,8 @@ class Assets:
     def position_map(self) -> str:
         return self._read("js", "position_map.js")
 
-    def paint_btn(self) -> str:
-        return self._read("js", "paint_btn.js")
+    def submit_bridge(self) -> str:
+        return self._read("js", "submit_bridge.js")
 
 
 assets = Assets()

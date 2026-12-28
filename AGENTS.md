@@ -40,7 +40,7 @@
 - `runner` 错峰启动并汇总，`UserSession` 管理账号上下文和单调截止时间，`Painter.run_cycle()` 执行一轮。新上下文首轮限量。账号失败经 `on_user_failed` 上报，不中断其他账号；任一失败最终返回 `False`，GUI 进入 `error`。
 - 原子认领颜色，冲突跳过，`finally` 释放。保留选区回退，受阻不忙等。异常组取最晚 `RetryableError.retry_at`，先关上下文再等待，不计失败；`PaintFinished` 优先于重试，其他 `ShouldQuit` 上抛。
 - `paint_input_mode` 同步 GUI、分发、翻译和测试。回溯只重复移动，计费与提交只算原始目标。购买从浏览器上下文发起，不显式设置 `Content-Type`。绘制或购买成功后清除用户信息缓存。
-- 保持 `script_data.py`、`paint_btn.ts`、resolver 契约与 `WplacePage` 消息一致。先等绘制入口，面板打开后等提交桥，每个 payload 仅提交一次，以 `submit-success` 判定完成。
+- 保持 `script_data.py`、`submit_bridge.ts`、resolver 契约与 `WplacePage` 消息一致。先等绘制入口，面板打开后等提交桥，每个 payload 仅提交一次，以 `submit-success` 判定完成。
 - `scripts/browser/` 入口同步 `spec.json`。`app/assets/js/` 为生成目录，不手改、不提交。直接运行 Python 前用 `uv run poe build-browser-scripts`；脚本改动用 `uv run poe verify-browser-scripts`。
 
 ## Resolver

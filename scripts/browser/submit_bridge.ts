@@ -1,4 +1,4 @@
-import type { ScriptModules } from "./contracts";
+import type { SubmitModules } from "./contracts";
 import { resolveModuleReference } from "./module_reference";
 
 type PaintArg = [
@@ -10,7 +10,7 @@ type PaintArg = [
 interface SubmitBridgeArgs {
   channelId: string;
   paintArgs: PaintArg[];
-  modules: Pick<ScriptModules, "painter" | "worker" | "season">;
+  modules: SubmitModules;
 }
 
 interface SubmitBridge extends HTMLSpanElement {

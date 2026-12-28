@@ -15,10 +15,14 @@ class ModuleReference(_ScriptModel):
     module_path: str
 
 
-class ScriptModules(_ScriptModel):
+class SubmitModules(_ScriptModel):
     painter: ModuleReference
     worker: ModuleReference
     season: ModuleReference
+
+
+class ScriptModules(_ScriptModel):
+    submit: SubmitModules
     map_state: ModuleReference
 
 

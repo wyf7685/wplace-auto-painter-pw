@@ -1,7 +1,7 @@
-import type { ScriptModules } from "./contracts";
+import type { ScriptModules, SubmitModules } from "./contracts";
 import { MissingModuleExport, resolveModuleReference } from "./module_reference";
 
-type Role = keyof ScriptModules;
+type Role = keyof SubmitModules | "mapState";
 interface Failure {
   role: Role;
   kind: "import" | "export" | "type";
@@ -35,10 +35,11 @@ function typeError(role: Role, value: unknown): string | null {
 export default async function verifyModules(modules: ScriptModules) {
   const failures: Failure[] = [];
   const verify = async (role: Role) => {
-    const ref = { role, module_path: modules[role].modulePath };
+    const reference = role === "mapState" ? modules.mapState : modules.submit[role];
+    const ref = { role, module_path: reference.modulePath };
     let value: unknown;
     try {
-      value = await resolveModuleReference<unknown>(modules[role]);
+      value = await resolveModuleReference<unknown>(reference);
     } catch (error) {
       if (error instanceof MissingModuleExport) {
         failures.push({ ...ref, kind: "export", detail: error.message });

@@ -10,7 +10,8 @@ const modulePath = "data:text/javascript," + encodeURIComponent(`
   export const state = { get map() { throw new Error("not mounted"); } };
 `);
 const ref = (exportName: string) => ({ modulePath, exportName });
-const modules = { painter: ref("painter"), worker: ref("worker"), season: ref("season"), mapState: ref("state") };
+const submit = { painter: ref("painter"), worker: ref("worker"), season: ref("season") };
+const modules = { submit, mapState: ref("state") };
 
 test("verification accepts season zero without invoking site functions", async () => {
   assert.deepEqual(await verify(modules), { failures: [] });
@@ -18,9 +19,11 @@ test("verification accepts season zero without invoking site functions", async (
 
 test("verification distinguishes import, export and type failures", async () => {
   const { failures } = await verify({
-    painter: { modulePath: "data:text/javascript,export%20const", exportName: "painter" },
-    worker: ref("missing"),
-    season: ref("negative"),
+    submit: {
+      painter: { modulePath: "data:text/javascript,export%20const", exportName: "painter" },
+      worker: ref("missing"),
+      season: ref("negative"),
+    },
     mapState: ref("state"),
   });
   assert.deepEqual(Object.fromEntries(failures.map(({ role, kind }) => [role, kind])), {
@@ -28,7 +31,7 @@ test("verification distinguishes import, export and type failures", async () => 
   });
 });
 
-const invalidExports: [keyof typeof modules, string][] = [
+const invalidExports: [keyof typeof submit | "mapState", string][] = [
   ["painter", "worker"],
   ["worker", "painter"],
   ["season", "fractional"],
@@ -38,7 +41,10 @@ const invalidExports: [keyof typeof modules, string][] = [
 ];
 for (const [role, name] of invalidExports) {
   test(`verification rejects ${name} as ${role}`, async () => {
-    const { failures } = await verify({ ...modules, [role]: ref(name) });
+    const input = role === "mapState"
+      ? { submit, mapState: ref(name) }
+      : { ...modules, submit: { ...submit, [role]: ref(name) } };
+    const { failures } = await verify(input);
     assert.equal(failures.length, 1);
     assert.equal(failures[0].role, role);
     assert.equal(failures[0].kind, "type");

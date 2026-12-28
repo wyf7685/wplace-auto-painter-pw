@@ -36,9 +36,13 @@ export interface PaintMap {
   off(event: "idle", listener: () => void): void;
 }
 
-export interface ScriptModules {
+export interface SubmitModules {
   painter: ModuleReference<Painter>;
   worker: ModuleReference<WorkerPaintFunction>;
   season: ModuleReference<number>;
+}
+
+export interface ScriptModules {
+  submit: SubmitModules;
   mapState: ModuleReference<{ map: PaintMap | null }>;
 }

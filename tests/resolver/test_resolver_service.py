@@ -11,7 +11,7 @@ from app.exception import ResolveFailed, ResolveTemporarilyUnavailable, flatten_
 from app.wplace.resolver import browser, parse, service
 from app.wplace.resolver.cache import Chunks
 from app.wplace.resolver.download import ChunkDownloader
-from app.wplace.script_data import ModuleReference, ResolvedJs, ScriptModules
+from app.wplace.script_data import ModuleReference, ResolvedJs, ScriptModules, SubmitModules
 
 type MakeChunks = Callable[[str], Chunks]
 
@@ -133,9 +133,11 @@ def _resolvable_chunks(make_chunks: MakeChunks) -> Chunks:
 def _resolve_from_chunks(chunks: Chunks) -> ResolvedJs:
     return ResolvedJs(
         modules=ScriptModules(
-            painter=parse.find_paint_fn(chunks),
-            worker=parse.find_worker_fn(chunks),
-            season=parse.find_season_num(chunks),
+            submit=SubmitModules(
+                painter=parse.find_paint_fn(chunks),
+                worker=parse.find_worker_fn(chunks),
+                season=parse.find_season_num(chunks),
+            ),
             map_state=parse.find_map_state(chunks),
         ),
         patch_version=parse.find_patch_version(chunks),
@@ -194,13 +196,14 @@ def test_resolver_shares_cooldown_then_refreshes_once_for_concurrent_users(
         assert cast("int", calls) == 2
         assert [result.patch_version for result in results] == ["1.2.3"] * 3
         modules = results[0].modules
-        assert modules.painter.export_name == "painter"
-        assert modules.painter.module_path.endswith("/chunks/source.js")
-        assert modules.worker.export_name == "worker"
-        assert modules.season.export_name == "season"
+        submit = modules.submit
+        assert submit.painter.export_name == "painter"
+        assert submit.painter.module_path.endswith("/chunks/source.js")
+        assert submit.worker.export_name == "worker"
+        assert submit.season.export_name == "season"
+        assert submit.worker.module_path == submit.season.module_path == chunks.url("chunks/fixture.js")
         assert modules.map_state.export_name == "state"
         assert modules.map_state.module_path == chunks.url("chunks/source.js")
-        assert modules.worker.module_path == modules.season.module_path == chunks.url("chunks/fixture.js")
 
     anyio.run(run)
 
@@ -233,9 +236,11 @@ def test_cancelled_resolution_does_not_create_shared_backoff(
 
 def _sample_modules() -> ScriptModules:
     return ScriptModules(
-        painter=ModuleReference(export_name="p", module_path="https://wplace.live/_app/immutable/chunks/p.js"),
-        worker=ModuleReference(export_name="w", module_path="https://wplace.live/_app/immutable/chunks/w.js"),
-        season=ModuleReference(export_name="s", module_path="https://wplace.live/_app/immutable/chunks/s.js"),
+        submit=SubmitModules(
+            painter=ModuleReference(export_name="p", module_path="https://wplace.live/_app/immutable/chunks/p.js"),
+            worker=ModuleReference(export_name="w", module_path="https://wplace.live/_app/immutable/chunks/w.js"),
+            season=ModuleReference(export_name="s", module_path="https://wplace.live/_app/immutable/chunks/s.js"),
+        ),
         map_state=ModuleReference(export_name="m", module_path="https://wplace.live/_app/immutable/chunks/s.js"),
     )
 
@@ -250,7 +255,19 @@ def test_verify_modules_passes_camel_case_payload_and_accepts_empty_failures() -
     modules = _sample_modules()
     anyio.run(browser.verify_modules, cast("Any", SimpleNamespace(evaluate=evaluate)), modules)
 
-    assert calls == [(assets.module_verify(), modules.model_dump(by_alias=True))]
+    assert calls == [
+        (
+            assets.module_verify(),
+            {
+                "submit": {
+                    "painter": {"exportName": "p", "modulePath": "https://wplace.live/_app/immutable/chunks/p.js"},
+                    "worker": {"exportName": "w", "modulePath": "https://wplace.live/_app/immutable/chunks/w.js"},
+                    "season": {"exportName": "s", "modulePath": "https://wplace.live/_app/immutable/chunks/s.js"},
+                },
+                "mapState": {"exportName": "m", "modulePath": "https://wplace.live/_app/immutable/chunks/s.js"},
+            },
+        )
+    ]
 
 
 @pytest.mark.parametrize(

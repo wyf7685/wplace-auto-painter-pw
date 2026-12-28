@@ -4,9 +4,9 @@ type Entries = {
   album_hold: typeof import("../../../scripts/browser/album_hold").default;
   chunk_discovery: typeof import("../../../scripts/browser/chunk_discovery").default;
   module_verify: typeof import("../../../scripts/browser/module_verify").default;
-  paint_btn: typeof import("../../../scripts/browser/paint_btn").default;
   position_map: typeof import("../../../scripts/browser/position_map").default;
   purchase: typeof import("../../../scripts/browser/purchase").default;
+  submit_bridge: typeof import("../../../scripts/browser/submit_bridge").default;
 };
 
 export function script(name: keyof Entries | "page_init" | "paint_init") {

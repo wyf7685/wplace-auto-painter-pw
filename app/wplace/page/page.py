@@ -129,11 +129,11 @@ class WplacePage:
                 },
             )
         await self.page.evaluate(
-            assets.paint_btn(),
+            assets.submit_bridge(),
             {
                 "channelId": self._channel_id,
                 "paintArgs": batch.paint_args,
-                "modules": modules.model_dump(by_alias=True, include={"painter", "worker", "season"}),
+                "modules": modules.submit.model_dump(by_alias=True),
             },
         )
 
@@ -324,12 +324,12 @@ class WplacePage:
 
     async def find_paint_open_button(self) -> ElementHandle:
         try:
-            paint_btn = await self.page.wait_for_selector(PAINT_OPEN_SELECTOR, timeout=10_000, state="visible")
+            opener = await self.page.wait_for_selector(PAINT_OPEN_SELECTOR, timeout=10_000, state="visible")
         except pw_timeout_error() as exc:
             raise ElementNotFound("No visible paint opener found on the page") from exc
-        if paint_btn is None:
+        if opener is None:
             raise ElementNotFound("No visible paint opener found on the page")
-        return paint_btn
+        return opener
 
     async def find_and_close_modal(self) -> None:
         if modal := await self.page.query_selector(".modal[open]"):
