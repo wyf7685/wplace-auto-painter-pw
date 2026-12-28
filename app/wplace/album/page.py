@@ -57,9 +57,7 @@ async def _read(response: Response) -> AlbumResponse:
     return AlbumResponse.model_validate_json(await _body(response))
 
 
-def _log_batch(player: Player, updated: Player | None) -> None:
-    if updated is None or updated.clicks <= player.clicks:
-        raise RuntimeError("House hold made no progress")
+def _log_batch(player: Player, updated: Player) -> None:
     logger.debug(
         "House batch: <g>+{} taps</>, energy <y>{}</> -> <y>{}</>, gold <g>{:+d}</>, "
         "pack progress <c>{}</> -> <c>{}</>",
@@ -245,14 +243,25 @@ class AlbumPage:
                     response = await hold.next_batch(fever=fever, fever_only=fever and not player.energy)
                 if response is None:
                     break
+                # Only requests already sent by the browser are observable here.
+                pending = len(hold.pending) if trace else None
                 state = await _read(response)
-                _log_batch(player, state.me)
-                hold.confirm_progress()
-                assert state.me is not None
-                if trace:
+                clicks = state.me.clicks - player.clicks if state.me is not None else None
+                progressed = clicks is not None and clicks > 0
+                if progressed:
+                    hold.confirm_progress()
+                if trace and current() is trace:
                     trace.transition(
-                        "click_batch", state, clicks=state.me.clicks - player.clicks, duration_ms=hold.latency_ms
+                        "click_batch",
+                        state,
+                        clicks=clicks,
+                        body=response.request.post_data_buffer,
+                        pending=pending,
+                        duration_ms=hold.latency_ms,
                     )
+                if not progressed or state.me is None:
+                    raise RuntimeError("House hold made no progress")
+                _log_batch(player, state.me)
                 if self._cycle is not None:
                     self._cycle.record_opens(player, state)
                 self._publish(state)
