@@ -1,21 +1,33 @@
 import json
 from pathlib import Path
-from string import Formatter
 from typing import LiteralString, cast
 
 import pytest
 
 from app.const import assets
-from app.gui.config.editor.header import EditorStatus
-from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, USER_FIELD_BY_PATH, FieldGroup
-from app.gui.config.sections import SECTIONS
-from app.gui.release_notes.parsing import AlertKind
-from app.gui.runtime import RuntimeState
+from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, GLOBAL_FIELD_GROUPS, USER_FIELD_BY_PATH, USER_FIELD_GROUPS
 from app.gui.update import UPDATE_BUTTON_ACTION_MAP, UPDATE_TARGET_STATES, UpdateAction, UpdatePhase, UpdateState
 from app.i18n import Lang, LanguageCode, TranslatableEnum, lang
 from app.schemas.errors import ValidationErrorCode
 from app.schemas.fields import FieldKind
 from app.update import UpdateErrorCode
+from tests.utils.i18n_keys import application_sources, check_coverage, placeholders
+
+# Every other enum key must render without arguments.
+_ENUM_ARGUMENTS = {
+    "config.validation.identifier_duplicate": {"identifier"},
+    "update.action.download": {"version"},
+    "update.state.available": {"version"},
+    "update.state.downloading": {"percent"},
+    "update.state.ready": {"version"},
+    "update.intermediate.available": {"version", "latest"},
+    "update.intermediate.downloading": {"version", "latest", "percent"},
+    "update.intermediate.verifying": {"version", "latest"},
+    "update.intermediate.ready": {"version", "latest"},
+    "update.intermediate.applying": {"version", "latest"},
+    "update.error.http_status": {"status"},
+    "update.error.insufficient_space": {"required", "available"},
+}
 
 
 def _load_locale(language: str) -> dict[str, str]:
@@ -23,10 +35,6 @@ def _load_locale(language: str) -> dict[str, str]:
     assert isinstance(loaded, dict)
     assert all(isinstance(key, str) and isinstance(value, str) for key, value in loaded.items())
     return loaded
-
-
-def _placeholders(template: str) -> set[str]:
-    return {field_name for _, field_name, _, _ in Formatter().parse(template) if field_name is not None}
 
 
 @pytest.fixture
@@ -56,7 +64,7 @@ def test_lazy_translation_tracks_its_own_language_and_keeps_stable_identity(loca
     assert message.resolve() == "Default: Default"
     messages = {message: message.resolve()}
 
-    local_lang.set_language("en_US")
+    assert local_lang.set_language("en_US") is LanguageCode.EN_US
     assert str(message) == message.resolve() == "English: English"
     equivalent = local_lang.lazy_translate("message", field=local_lang.lazy_translate("label"))
     assert messages[equivalent] == "Default: Default"
@@ -158,7 +166,7 @@ def test_supported_languages_match_config_choices_and_locale_files() -> None:
         for key, base_value in base.items():
             value = translations[key]
             assert value.strip(), (language, key)
-            assert _placeholders(value) == _placeholders(base_value), (language, key)
+            assert placeholders(value) == placeholders(base_value), (language, key)
 
 
 @pytest.fixture(params=lang.supported_languages)
@@ -166,33 +174,40 @@ def translations(request: pytest.FixtureRequest) -> dict[str, str]:
     return _load_locale(request.param)
 
 
-def test_config_fields_have_complete_messages(translations: dict[str, str]) -> None:
-    for group in FieldGroup:
-        assert group.tr_key() in translations
-    for spec in (*GLOBAL_FIELD_BY_PATH.values(), *USER_FIELD_BY_PATH.values()):
-        assert spec.text_key("label") in translations
-        if spec.kind in {FieldKind.ENUM, FieldKind.PURCHASE}:
-            for key in spec.choice_labels:
-                assert key in translations
+def test_application_translation_coverage() -> None:
+    required: set[str] = {
+        spec.text_key("label") for spec in (*GLOBAL_FIELD_BY_PATH.values(), *USER_FIELD_BY_PATH.values())
+    }
+    optional: set[str] = set()
+    for group in (*GLOBAL_FIELD_GROUPS.values(), *USER_FIELD_GROUPS.values()):
+        for spec in group:
+            optional.add(spec.text_key("help"))
+            if spec.kind is FieldKind.PURCHASE:
+                required.update(spec.choice_labels)
+            elif spec.kind not in {FieldKind.BOOL, FieldKind.COLORS, FieldKind.ENUM}:
+                optional.add(spec.text_key("placeholder"))
 
     purchase = USER_FIELD_BY_PATH[("auto_purchase",)]
     for name in ("target_max", "retain_droplets"):
-        assert purchase.text_key("label", name) in translations
+        required.add(purchase.text_key("label", name))
+        optional.add(purchase.text_key("help", name))
+        optional.add(purchase.text_key("placeholder", name))
+
+    errors = check_coverage(
+        application_sources(),
+        _load_locale("zh_CN"),
+        required=required,
+        optional=optional,
+        enum_arguments=_ENUM_ARGUMENTS,
+        indirect_prefix={"app/gui/album/progress.py": "album.", "app/gui/album/settings.py": "album."},
+    )
+    assert not errors, "\n".join(errors)
 
 
-def test_config_editor_has_complete_messages(translations: dict[str, str]) -> None:
-    for status in EditorStatus:
-        assert status.tr_key() in translations
-    for section in SECTIONS:
-        assert section.tr_key() in translations
-        assert section.reload_tr_key() in translations
-        assert section.reload_confirm_tr_key() in translations
-        assert section.save_tr_key() in translations
-
-
-def test_runtime_states_have_complete_messages(translations: dict[str, str]) -> None:
-    for state in RuntimeState:
-        assert translations[state.tr_key()].format().strip()
+def test_field_labels_need_no_arguments(translations: dict[str, str]) -> None:
+    for key, value in translations.items():
+        if key.startswith(("config.fields.", "config.choice.")):
+            assert not placeholders(value), key
 
 
 def test_update_has_complete_messages(translations: dict[str, str]) -> None:
@@ -209,18 +224,8 @@ def test_update_has_complete_messages(translations: dict[str, str]) -> None:
             assert intermediate is None
     for action in UpdateAction:
         assert translations[action.tr_key()].format(version="1.0").strip()
-    for kind in AlertKind:
-        assert kind.tr_key() in translations
     for code in UpdateErrorCode:
         template = translations[code.tr_key()]
-        expected = (
-            {"status"}
-            if code is UpdateErrorCode.HTTP_STATUS
-            else {"required", "available"}
-            if code is UpdateErrorCode.INSUFFICIENT_SPACE
-            else set()
-        )
-        assert _placeholders(template) == expected, code
         assert template.format(status=503, required="2.00 GiB", available="1.00 GiB").strip(), code
 
 
