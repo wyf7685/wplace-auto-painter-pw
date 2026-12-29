@@ -51,7 +51,7 @@ def milliseconds(start: float) -> int:
 
 
 # Bump when the purchase or production policy changes, independently of the wire schema.
-_STRATEGY_VERSION = 3
+_STRATEGY_VERSION = 4
 
 
 class Run:
@@ -327,7 +327,8 @@ class Cycle:
             fever_energy_before=before.fever_energy if batch and before else None,
             fever_remaining_ms_before=before.fever_remaining_ms if batch and before else None,
             gold_delta=delta,
-            gold_earned=delta if kind == "click_batch" and before and before.copies == after.copies else None,
+            gold_earned=delta if batch else None,
+            spent=-delta if kind == "purchase" and delta is not None else None,
             reported_gold=reported if type(reported) is int else None,
             opens=packs,
             sticker=sticker if sticker in STICKER_RARITY else None,
@@ -335,13 +336,7 @@ class Cycle:
             **self._order_fields(),
         )
         if before and after.copies > before.copies:
-            # A clicks batch can span a reset. Its gold field is not yet verified as gross income.
-            cleared = None
-            if kind == "purchase" and self.order:
-                cleared = before.gold - self.order.price
-            elif kind == "sticker_placed" and after.gold == 0:
-                cleared = before.gold
-            self.emit("album_completed", action=self.action, before=before, state=after, gold_cleared=cleared)
+            self.emit("album_completed", action=self.action, before=before, state=after, gold_delta=delta)
         if self.active_fever != state.fever:
             self.emit("fever_started" if state.fever else "fever_finished", action=self.action, state=after)
             self.active_fever = state.fever

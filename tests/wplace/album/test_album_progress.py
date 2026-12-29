@@ -16,7 +16,6 @@ from app.schemas import WplaceCredentials
 from app.wplace import session
 from app.wplace.album import AlbumConfig, task
 from app.wplace.album import runner as album_runner
-from app.wplace.album.config import Balanced
 from app.wplace.album.model import START, AlbumResponse, Player
 from app.wplace.album.page import AlbumPage, _Cycle
 from app.wplace.album.progress import (
@@ -177,7 +176,7 @@ def test_album_page_cycle_publishes_incremental_progress(monkeypatch: pytest.Mon
     initial = album_state(base, packs=1)
     unpacked = album_state(base + 1, stock={"ball": 1})
     pasted = album_state(base + 2, stock={"ball": 3}, placed=("ball",))
-    traded = album_state(base + 3, stock={"ball": 1}, placed=("ball",))
+    traded = album_state(base + 3, stock={"ball": 1}, placed=("ball",), gold=100)
     purchased = album_state(base + 4, stock={"ball": 1}, placed=("ball",), upgrades=["cell"], gold=80)
 
     async def open_album() -> AlbumResponse:
@@ -294,7 +293,7 @@ def test_album_page_completion_resets_book_and_increments_copies(monkeypatch: py
     result = anyio.run(lambda: page.cycle(AlbumConfig(), combined=False, early=False, initial=True))
 
     assert result is completed
-    assert phases == ["reset", "surplus"]
+    assert phases == ["production", "surplus"]
     before, after = snapshots[2].album, snapshots[-1].album
     assert before is not None
     assert after is not None
@@ -308,7 +307,7 @@ def test_album_page_completion_resets_book_and_increments_copies(monkeypatch: py
     assert after.packs == 0
 
 
-def test_balanced_drains_each_refill_before_first_album_reset(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_balanced_carries_gold_through_first_album_and_uses_refill(monkeypatch: pytest.MonkeyPatch) -> None:
     page = object.__new__(AlbumPage)
     page.progress = None
     config = AlbumConfig.model_validate({"auto_purchase": {"type": "balanced"}})
@@ -318,7 +317,7 @@ def test_balanced_drains_each_refill_before_first_album_reset(monkeypatch: pytes
         gold=700,
         placed=tuple(s for group in RARITY_STICKERS for s in group if s != "gift"),
         stock={"gift": 1},
-        upgrades=["tools", "luck", "coins", *(["cell"] * 22)],
+        upgrades=["tools", "luck", "coins", *(["cell"] * 23)],
         mice=2,
     )
     initial.day = 2
@@ -338,17 +337,14 @@ def test_balanced_drains_each_refill_before_first_album_reset(monkeypatch: pytes
     async def buy(player: Player, order: Purchase) -> AlbumResponse:
         assert player.energy == 0
         orders.append(order)
-        if player.copies:
-            assert order.item == "packs"
-            return update(player, gold=player.gold - order.price)
-        assert order.item == "cell"
-        return update(player, energy=15, gold=player.gold - order.price, upgrades=[*player.upgrades, "cell"])
+        assert player.copies == 1
+        assert order.item == "packs"
+        return update(player, gold=player.gold - order.price)
 
     async def paste(player: Player, *, trade: bool) -> AlbumResponse:
         assert not trade
-        assert player.energy == 0
-        assert player.gold == 60
-        return update(player, copies=1, placed=set(), stock={}, gold=0, energy=player.capacity)
+        assert (player.energy, player.gold) == (20, 700)
+        return update(player, copies=1, placed=set(), stock={}, energy=player.capacity)
 
     monkeypatch.setattr(page, "open", open_album)
     monkeypatch.setattr(page, "_hold", hold)
@@ -356,12 +352,11 @@ def test_balanced_drains_each_refill_before_first_album_reset(monkeypatch: pytes
     monkeypatch.setattr(page, "_close", AsyncMock())
     monkeypatch.setattr(page, "_sticker", paste)
     result = anyio.run(lambda: page.cycle(config, combined=False, early=False, initial=False))
-    assert holds == [20, *([15] * 7), 535]
-    assert [order.price for order in orders if order.item == "cell"] == [130, 135, 140, 145, 150, 155, 160]
-    assert orders[7] == Purchase(item="packs", count=10, price=1000)
+    assert holds == [445]
+    assert orders[0] == Purchase(item="packs", count=10, price=1000)
     assert result.me is not None
     assert result.me.copies == 1
-    assert result.me.gold == 5
+    assert result.me.gold == 35
 
 
 def test_album_page_reports_non_member(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -850,9 +845,9 @@ def test_cycle_counts_automatic_opens_and_placements_across_books(monkeypatch: p
     assert (final.opened, final.pasted, final.trades, final.spent) == (2, 5, 0, 100)
 
 
-@pytest.mark.parametrize(("gold", "price", "opened"), [(600, 100, 1), (1001, 1000, 1), (1001, 1000, 9)])
-def test_verified_pack_reset_spends_only_price_and_uses_refill(
-    monkeypatch: pytest.MonkeyPatch, gold: int, price: int, opened: int
+@pytest.mark.parametrize(("gold", "opened"), [(480, 1), (1325, 4), (1001, 9)])
+def test_verified_pack_completion_reports_actual_spending_and_uses_refill(
+    monkeypatch: pytest.MonkeyPatch, gold: int, opened: int
 ) -> None:
     snapshots: list[UserRunSnapshot] = []
     stamp = int((START + timedelta(days=2)).timestamp() * 1000)
@@ -866,9 +861,9 @@ def test_verified_pack_reset_spends_only_price_and_uses_refill(
         upgrades=["tools", "luck", "cell", "coins", "recharge"],
     )
     initial.day = 3
-    bought = album_state(stamp + 1, copies=2, energy=115)
+    bought = album_state(stamp + 1, copies=2, energy=115, gold=gold - opened * 100)
     bought.result = {"opens": [{} for _ in range(opened - 1)] + [{"albums": 1}]}
-    drained = album_state(stamp + 2, copies=2, clicks=115, gold=345)
+    drained = album_state(stamp + 2, copies=2, clicks=115, gold=gold - opened * 100 + 345)
     page = AlbumPage(Mock(), ProgressTracker("one", snapshots.append, album=True), context=Mock())
     monkeypatch.setattr(page, "open", AsyncMock(return_value=initial))
     monkeypatch.setattr(page, "_hold", AsyncMock(return_value=drained))
@@ -885,48 +880,19 @@ def test_verified_pack_reset_spends_only_price_and_uses_refill(
     assert result is drained
     progress = snapshots[-1].album
     assert progress is not None
-    assert (progress.spent, progress.opened, progress.pasted) == (price, opened, 1)
-
-
-@pytest.mark.parametrize(("placed", "minimum"), [(40, 1500), (44, 1500), (45, 1000), (47, 1000), (48, 500), (49, 500)])
-def test_liquidation_uses_spendable_gold_and_stays_in_one_book(placed: int, minimum: int) -> None:
-    config = AlbumConfig.model_validate({"auto_purchase": {"type": "balanced", "retain_gold": 50}})
-    policy = config.auto_purchase
-    assert isinstance(policy, Balanced)
-    cycle = _Cycle(initial_clicks=0, balanced=policy)
-    state = album_state(
-        int(START.timestamp() * 1000), copies=1, gold=minimum + 49, placed=tuple(STICKER_RARITY)[:placed]
-    )
-    state.day = 1
-    assert state.me is not None
-    assert not cycle.liquidating(state)
-    state.me.gold += 1
-    state.me.copies = 0
-    assert not cycle.liquidating(state)
-    state.me.copies = 1
-    assert cycle.liquidating(state)
-    state.me.gold = 150
-    assert cycle.liquidating(state)
-    state.me.copies += 1
-    assert not cycle.liquidating(state)
-    state.me.gold = minimum + 50
-    assert cycle.liquidating(state)
-    state.me.gold = 149
-    assert not cycle.liquidating(state)
-    state.me.gold = 150
-    assert not cycle.liquidating(state)
+    assert (progress.spent, progress.opened, progress.pasted) == (100 * opened, opened, 1)
 
 
 @pytest.mark.parametrize("kind", [None, "packs", "capacity", "balanced"])
-def test_hold_does_not_pause_outside_late_balanced_books(kind: str | None, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_hold_continues_across_books(kind: str | None, monkeypatch: pytest.MonkeyPatch) -> None:
     options = {"type": kind, "target_max": 400} if kind == "capacity" else {"type": kind}
     config = AlbumConfig.model_validate({"auto_purchase": options if kind else None})
     stamp = int(START.timestamp() * 1000)
-    placed = tuple(STICKER_RARITY)[: 39 if kind == "balanced" else 49]
+    placed = tuple(STICKER_RARITY)[:49]
     initial = album_state(stamp, energy=2, copies=1)
     batch = album_state(stamp, energy=1, gold=2000, clicks=1, copies=1, placed=placed)
     batch.day = 1
-    final = album_state(stamp, clicks=2, copies=2)
+    final = album_state(stamp, clicks=2, copies=2, gold=2001)
     browser = _FakeHoldPage([batch, final])
     page = AlbumPage(cast("Any", browser), context=Mock())
     monkeypatch.setattr(page, "open", AsyncMock(return_value=initial))
@@ -953,7 +919,7 @@ def test_balanced_respects_pack_cost_with_one_sticker_left(monkeypatch: pytest.M
     async def buy(player: Player, order: Purchase) -> AlbumResponse:
         prices.append(order.price)
         if order.item == "packs":
-            assert player.energy == 45
+            assert player.energy == 0
             return initial.model_copy(update={"me": player.model_copy(update={"gold": player.gold - order.price})})
         assert order.item == "cell"
         updated = player.model_copy(
@@ -966,15 +932,15 @@ def test_balanced_respects_pack_cost_with_one_sticker_left(monkeypatch: pytest.M
         return initial.model_copy(update={"me": updated})
 
     async def hold(player: Player) -> AlbumResponse:
-        assert (player.capacity, player.energy, player.gold) == (445, 45, 25)
-        return album_state(stamp + 1, copies=2, clicks=45)
+        assert (player.capacity, player.energy, player.gold) == (445, 45, 225)
+        return initial.model_copy(update={"me": player.model_copy(update={"energy": 0, "clicks": 45, "gold": 360})})
 
     monkeypatch.setattr(page, "_buy", buy)
     monkeypatch.setattr(page, "_close", AsyncMock())
     monkeypatch.setattr(page, "_hold", hold)
     config = AlbumConfig.model_validate({"auto_purchase": {"type": "balanced"}})
     anyio.run(lambda: page.cycle(config, combined=False, early=False, initial=True))
-    assert prices == [120, 125, 130, 100, 100]
+    assert prices == [120, 125, 130, 100, 100, 100]
 
 
 @pytest.mark.parametrize("operation", ["pack", "paste", "trade", "buy"])

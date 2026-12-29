@@ -9,10 +9,10 @@ lazy from playwright.async_api import Response
 from app.exception import TokenExpired
 from app.log import logger
 
-from .config import AlbumConfig, Balanced
+from .config import AlbumConfig
 from .hold import hold_house
 from .model import ALBUM_SIZE, AlbumResponse, Player, PurchasePhase
-from .purchase import FINAL_ROUND, Purchase, energy_goal, plan_purchase, should_liquidate, threshold
+from .purchase import FINAL_ROUND, PACK_PRICE, Purchase, energy_goal, plan_purchase, threshold
 lazy from .feedback.trace import current, milliseconds
 
 if TYPE_CHECKING:
@@ -80,20 +80,6 @@ class _Cycle:
     pasted: int = 0
     trades: int = 0
     spent: int = 0
-    balanced: Balanced | None = None
-    liquidating_book: int | None = None
-
-    def liquidating(self, state: AlbumResponse) -> bool:
-        player = state.me
-        if not self.balanced or not player:
-            return False
-        active = self.liquidating_book == player.copies
-        if should_liquidate(self.balanced, state, active=active):
-            self.liquidating_book = player.copies
-            return True
-        if not active or not state.fever:
-            self.liquidating_book = None
-        return False
 
     def record_opens(self, before: Player, response: AlbumResponse) -> None:
         opens = response.opens
@@ -218,14 +204,12 @@ class AlbumPage:
         logger.success(
             "Purchased <g>{} x{}</>: gold <y>{}</> -> <y>{}</>, capacity <g>{}</>, mice <c>{}</>",
             order.item,
-            order.count,
+            (player.gold - updated.gold) // PACK_PRICE if order.item == "packs" else order.count,
             player.gold,
             updated.gold,
             updated.capacity,
             updated.mice,
         )
-        if order.item == "packs" and state.opens and updated.copies > player.copies:
-            logger.info("Album reset cleared <y>{}</> remaining gold", player.gold - order.price)
         return state
 
     async def _hold(self, player: Player) -> AlbumResponse:
@@ -241,12 +225,8 @@ class AlbumPage:
                     trace.start_hold(waiting)
                 if self._cycle is not None:
                     self._cycle.holds += 1
-            draining = False
             while not expired:
-                if draining:
-                    response = await hold.receive_batch()
-                else:
-                    response = await hold.next_batch(fever=fever, fever_only=fever and not player.energy)
+                response = await hold.next_batch(fever=fever, fever_only=fever and not player.energy)
                 if response is None:
                     break
                 # Only requests already sent by the browser are observable here.
@@ -274,22 +254,7 @@ class AlbumPage:
                 self._publish(state)
                 player = updated
                 fever = state.fever
-                if not draining and player.energy and self._cycle and self._cycle.liquidating(state):
-                    logger.info(
-                        "Pausing house hold for liquidation: stickers=<g>{}/50</>, gold=<y>{}</>",
-                        len(player.placed),
-                        player.gold,
-                    )
-                    await hold.release()
-                    draining = True
-                    # Mouse-up does not flush the site's two-second tap buffer.
-                    await anyio.sleep(2.2)
-                if draining:
-                    if not hold.pending:
-                        if trace:
-                            trace.finish_hold("liquidation")
-                        return state
-                elif not player.energy and not fever:
+                if not player.energy and not fever:
                     await hold.release()
                     if not hold.pending:
                         if trace:
@@ -387,8 +352,7 @@ class AlbumPage:
         player = state.me
         assert player is not None
         initial_gold = player.gold
-        policy = config.auto_purchase
-        cycle = _Cycle(initial_clicks=player.clicks, balanced=policy if isinstance(policy, Balanced) else None)
+        cycle = _Cycle(initial_clicks=player.clicks)
         self._cycle = cycle
         self._publish(state)
         target = threshold(config, player, early=early) if combined else player.target(energy_goal(config, player))
@@ -418,19 +382,9 @@ class AlbumPage:
                 and any(n and k not in player.placed for k, n in player.stock.items())
             )
             trade = not player.copies and can_trade and any(player.spare(k) >= 2 for k in player.stock)
-            reset = ready and len(player.placed) == ALBUM_SIZE - 1
-            if reset and isinstance(config.auto_purchase, Balanced):
-                # The last sticker refills energy, so spend even a sub-threshold balance first.
-                produce = True
             hold = state.fever or (produce and player.energy > 0)
             unpack = config.open_packs and player.packs > 0
-            phase: PurchasePhase
-            if reset:
-                phase = "reset"
-            elif cycle.liquidating(state):
-                phase = "liquidation"
-            else:
-                phase = "production" if hold or unpack or ready or trade else "surplus"
+            phase: PurchasePhase = "production" if hold or unpack or ready or trade else "surplus"
             order = plan_purchase(config, state, phase)
             if trace := current():
                 trace.decision(state, phase, order, hold=hold, unpack=unpack, ready=ready, trade=trade)
@@ -439,12 +393,13 @@ class AlbumPage:
                 state = await self._buy(player, order)
                 if trace:
                     trace.transition("purchase", state)
-                cycle.spent += order.price
+                assert state.me is not None
+                cycle.spent += player.gold - state.me.gold
                 if order.item == "packs":
                     cycle.record_opens(player, state)
                 self._publish(state)
                 await self._close(opening=order.item == "packs" and bool(state.opens))
-                if order.item == "cell" or (state.me and state.me.copies > player.copies):
+                if order.item == "cell" or state.me.copies > player.copies:
                     produce = True
             elif hold:
                 logger.info("Holding house: energy=<y>{}</>, fever=<lm>{}</>", player.energy, state.fever)

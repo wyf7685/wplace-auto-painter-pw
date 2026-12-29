@@ -233,7 +233,8 @@ class Event(Record):
     purchase_skipped: (
         Literal["insufficient_gold", "reserve_for_upgrade", "retain_gold", "capacity_too_expensive"] | None
     ) = None
-    phase: PurchasePhase | None = None
+    # Stored v1-v3 strategy events must remain readable when exporting old shards.
+    phase: PurchasePhase | Literal["reset", "liquidation"] | None = None
     budget: int | None = None
     item: Item | None = None
     count: int | None = None
