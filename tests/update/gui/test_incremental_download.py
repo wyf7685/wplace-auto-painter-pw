@@ -27,7 +27,7 @@ from app.gui.shell import AboutPage
 from app.gui.update.controller import GuiUpdateController
 from app.gui.update.model import DownloadProgress, UpdateSnapshot
 from app.i18n import lang, tr
-from app.update import DownloadPhase, UpdateCancelled, UpdateError, checkpoint
+from app.update import DownloadPhase, UpdateCancelled, UpdateError, UpdateErrorCode, checkpoint
 from app.update.container import UpdateDataIndex
 from app.update.model import (
     DigestSpec,
@@ -66,15 +66,12 @@ def _parse_range(header: str | None, total: int) -> tuple[int, int]:
 class _IncrementalServer:
     base: str
     requests: list[tuple[str, str | None]]
-    partial_gate: threading.Event
     pending_started: threading.Event
-    release: threading.Event
 
 
 @pytest.fixture
 def incremental_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[_IncrementalServer]:
     requests: list[tuple[str, str | None]] = []
-    partial_gate = threading.Event()
     pending_started = threading.Event()
     release = threading.Event()
 
@@ -107,8 +104,7 @@ def incremental_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Incremental
                 if path == "/data-bad-payload" and start != 0:
                     self.wfile.write(body[:5])
                     self.wfile.flush()
-                    partial_gate.wait(timeout=5)
-                    self.close_connection = True
+                    release.wait()
                     return
                 self.wfile.write(body)
                 return
@@ -145,10 +141,9 @@ def incremental_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Incremental
         thread = threading.Thread(target=httpd.serve_forever, args=(0.01,))
         thread.start()
         try:
-            yield _IncrementalServer(base, requests, partial_gate, pending_started, release)
+            yield _IncrementalServer(base, requests, pending_started)
         finally:
             release.set()
-            partial_gate.set()
             httpd.shutdown()
             thread.join()
 
@@ -193,25 +188,23 @@ def _make_prepared(tmp_path: Path, server: _IncrementalServer, *, update_data_ur
     return PreparedUpdate(info, tmp_path / asset.name, tmp_path / "payload", package)
 
 
-def _pump_until(ready: Callable[[], bool], *, tick: Callable[[], None] | None = None, timeout_s: float = 5.0) -> None:
+def _pump_until(ready: Callable[[], bool], *, timeout_s: float = 5.0) -> None:
     deadline = time.monotonic() + timeout_s
     timer = QTimer()
     timer.setInterval(10)
     timer.start()
     try:
         while not ready() and time.monotonic() < deadline:
-            if tick is not None:
-                tick()
             QApplication.processEvents(QEventLoop.ProcessEventsFlag.WaitForMoreEvents)
     finally:
         timer.stop()
     assert ready(), "Timed out waiting for GUI update operation"
 
 
-def _finish_download(updater: GuiUpdateController, *, tick: Callable[[], None] | None = None) -> None:
+def _finish_download(updater: GuiUpdateController) -> None:
     worker = updater._thread
     assert worker is not None
-    _pump_until(lambda: not worker.is_alive() and updater._thread is None, tick=tick)
+    _pump_until(lambda: not worker.is_alive() and updater._thread is None)
     worker.join(timeout=1)
     assert not worker.is_alive()
     assert updater._thread is None
@@ -398,7 +391,7 @@ def test_failed_partial_range_falls_back_to_idle_full_download(
     info = prepared.info
     partial = bytearray()
     consumed = threading.Event()
-    fallback = threading.Event()
+    fallback_reason: UpdateErrorCode | None = None
 
     def prepare(
         _service: UpdateService,
@@ -408,6 +401,7 @@ def test_failed_partial_range_falls_back_to_idle_full_download(
         *,
         fetch_range: Callable[[str, int, int, int], Iterable[memoryview]] | None = None,
     ) -> PreparedUpdate:
+        nonlocal fallback_reason
         assert fetch_range is not None
         assert prepared_info.update_data_url is not None
         progress("index", 0, _INDEX_SIZE)
@@ -420,11 +414,11 @@ def test_failed_partial_range_falls_back_to_idle_full_download(
         try:
             for chunk in fetch_range(prepared_info.update_data_url, _INDEX_SIZE, _PAYLOAD_SIZE, len(_DATA)):
                 partial.extend(chunk)
-                consumed.set()
-        except UpdateError:
-            assert bytes(partial) == _DATA[_INDEX_SIZE : _INDEX_SIZE + 5]
+                if len(partial) == 5:
+                    consumed.set()
+        except UpdateError as exc:
             checkpoint()
-            fallback.set()
+            fallback_reason = exc.code
             progress("full", 0, prepared_info.asset.size)
             full = bytearray()
             for chunk in chunks:
@@ -443,14 +437,18 @@ def test_failed_partial_range_falls_back_to_idle_full_download(
     try:
         updater._info = info
         updater.download()
-        _finish_download(
-            updater,
-            tick=lambda: server.partial_gate.set() if consumed.is_set() else None,
-        )
+        _pump_until(consumed.is_set)
+        # Abort only the live payload reply so the idle full download remains usable.
+        assert updater._ranges is not None
+        reply = updater._ranges.reply
+        assert reply is not None
+        assert not reply.isFinished()
+        reply.abort()
+        _finish_download(updater)
+        assert fallback_reason is UpdateErrorCode.NETWORK_FAILED
+        assert partial == _DATA[_INDEX_SIZE : _INDEX_SIZE + 5]
         assert updater.state == "ready"
         assert not errors
-        assert consumed.is_set()
-        assert fallback.is_set()
         assert server.requests == [
             ("/data-bad-payload", f"bytes=0-{_INDEX_SIZE - 1}"),
             ("/data-bad-payload", f"bytes={_INDEX_SIZE}-{_INDEX_SIZE + _PAYLOAD_SIZE - 1}"),

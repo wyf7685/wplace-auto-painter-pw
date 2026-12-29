@@ -492,9 +492,13 @@ def test_range_download_rejects_truncated_response(server: str) -> None:
         data, failure, _, _ = _collect_range(job, f"{server}/range-partial", offset, length, len(_PAYLOAD))
         # The disconnect can reach Qt before the worker receives any bytes.
         assert _PAYLOAD[offset : offset + 5].startswith(data)
-        assert isinstance(failure, UpdateError)
-        assert failure.code is UpdateErrorCode.NETWORK_FAILED
-        assert failure.context == {}
+        # Either Qt reports the disconnect or the range reader rejects the short response.
+        if isinstance(failure, UpdateError):
+            assert failure.code is UpdateErrorCode.NETWORK_FAILED
+            assert failure.context == {}
+        else:
+            assert isinstance(failure, IncrementalError)
+            assert failure.code is IncrementalErrorCode.RANGE_INVALID
         assert job.reply is None
     finally:
         job.cancel()
