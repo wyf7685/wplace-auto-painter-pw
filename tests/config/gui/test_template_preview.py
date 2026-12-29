@@ -13,7 +13,7 @@ from qfluentwidgets import LineEdit
 
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.forms.adapters import SourceAdapter
-from app.i18n import tr
+from app.i18n import Lang, tr
 from tests.config.gui.helpers import (
     fill_valid_user,
     make_test_image,
@@ -55,7 +55,7 @@ def test_browse_template_source_fills_only_empty_alias(
 
 
 def test_template_preview_tracks_crop_alias_saved_image_and_user(
-    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path
+    config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path, isolated_lang: Lang
 ) -> None:
     app, editor = config_editor
     form = editor.user_detail_card
@@ -108,6 +108,9 @@ def test_template_preview_tracks_crop_alias_saved_image_and_user(
     assert preview.image.height() <= 200
     form.set_value(("selected_area",), "20,0,1,1")
     wait_until(lambda: preview.image.text() == tr("config.template_preview.outside"))
+    isolated_lang.set_language("en_US" if isolated_lang.get_language() != "en_US" else "zh_CN")
+    preview.retranslate()
+    assert preview.image.text() == tr("config.template_preview.outside")
     editor.select_user(editor.session.add_user().key)
     assert not form.value(("template", "alias"))
     assert preview.image.text() == tr("config.template_preview.empty")

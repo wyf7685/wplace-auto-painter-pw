@@ -6,6 +6,7 @@ import pytest
 
 from app.config import UsersConfig
 from app.gui.config.persistence import SaveRequest, save_session
+from app.gui.config.sections import Section
 from app.gui.config.session import ConfigEditSession
 from app.i18n import tr
 from app.schemas.fields import RawValue
@@ -60,7 +61,7 @@ def test_album_start_skips_existing_template_preflight_when_users_clean(tmp_path
     users_file = tmp_path / "users.json"
 
     request = SaveRequest.resolve(session, "album_start")
-    assert request.check == ("global", "users")
+    assert request.check == (Section.GLOBAL, Section.USERS)
     assert request.write == ()
     result = save_session(
         session.snapshot(),
@@ -111,7 +112,7 @@ def test_album_start_saves_dirty_global_with_clean_users_without_template_prefli
     )
 
     assert result.success
-    assert result.saved_scopes == {"global"}
+    assert result.saved_scopes == {Section.GLOBAL}
     assert json.loads(global_file.read_text(encoding="utf-8"))["check_update"] is False
     assert not users_file.exists()
 
@@ -215,7 +216,7 @@ def test_album_start_imports_and_saves_dirty_users(tmp_path: Path) -> None:
     )
 
     assert result.success
-    assert result.saved_scopes == {"global", "users"}
+    assert result.saved_scopes == {Section.GLOBAL, Section.USERS}
     saved = UsersConfig.model_validate_json(users_file.read_text(encoding="utf-8")).users[0]
     assert saved.identifier == "alice"
     file_id = saved.template.file_id

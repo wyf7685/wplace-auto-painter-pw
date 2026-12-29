@@ -13,6 +13,8 @@ from pydantic import (
 )
 lazy from playwright._impl._api_structures import SetCookieParam
 
+from app.i18n import TranslatableEnum
+
 from .fields import FieldKind, FieldMetadata
 from .template import TemplateConfig, validate_area_box
 lazy from .errors import ValidationErrorCode
@@ -79,6 +81,12 @@ class PurchaseChargeConfig(BaseModel):
 type PurchaseConfig = PurchaseMaxChargeConfig | PurchaseChargeConfig
 
 
+class PaintInputMode(TranslatableEnum, tr_prefix="config.choice.paint_input_mode"):
+    CLICK = "click"
+    SPACE_DRAG = "space_drag"
+    SPACE_DRAG_RETRACE = "space_drag_retrace"
+
+
 class UserConfig(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
 
@@ -100,8 +108,8 @@ class UserConfig(BaseModel):
         discriminator="type",
         description="Optional automatic charge purchasing configuration",
     )
-    paint_input_mode: Literal["click", "space_drag", "space_drag_retrace"] = Field(
-        default="click",
+    paint_input_mode: PaintInputMode = Field(
+        default=PaintInputMode.CLICK,
         description="Browser input method used to queue pixels before submission",
     )
     min_paint_charges: int = Field(

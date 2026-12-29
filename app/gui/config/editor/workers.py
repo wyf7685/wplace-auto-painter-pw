@@ -7,7 +7,8 @@ from app.config import read_global_document, read_users_document
 from app.i18n import tr_lazy
 from app.log import logger
 
-from ..persistence import SaveRequest, SaveResult, Section, save_session
+from ..persistence import SaveRequest, SaveResult, save_session
+from ..sections import Section
 from ..session import ConfigEditSession, SaveSnapshot
 from ..validation import ValidationIssue, validate_globals, validate_users
 
@@ -37,7 +38,7 @@ class ConfigLoadThread(QThread):
     def run(self) -> None:
         for section in self.sections:
             try:
-                if section == "global":
+                if section is Section.GLOBAL:
                     self.session.replace_globals(read_global_document(self.global_file))
                     self.issues.extend(validate_globals(self.session).issues)
                 else:

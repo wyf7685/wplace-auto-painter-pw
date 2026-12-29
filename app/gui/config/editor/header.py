@@ -1,5 +1,3 @@
-from typing import Literal
-
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QWidget
 from qfluentwidgets import (
@@ -9,21 +7,28 @@ from qfluentwidgets import (
     TransparentPushButton,
 )
 
-from app.i18n import tr
+from app.i18n import TranslatableEnum, tr
 
 from ...signals import TypedSignal
 from ...theme import ThemeContext, bind_theme, colors
 from ...widgets import StatusPill
-from ..persistence import Section
+from ..sections import Section
 
-type EditorStatus = Literal["saved", "modified", "saving", "saved_invalid", "modified_invalid"]
-type StatusGroup = Literal["saved", "modified", "saving", "invalid"]
 
-_STATUS_PILL_TONES: dict[StatusGroup, colors.SemanticTone] = {
-    "saved": "neutral",
-    "modified": "warning",
-    "saving": "info",
-    "invalid": "error",
+class EditorStatus(TranslatableEnum, tr_prefix="config.status"):
+    SAVED = "saved"
+    MODIFIED = "modified"
+    SAVING = "saving"
+    SAVED_INVALID = "saved_invalid"
+    MODIFIED_INVALID = "modified_invalid"
+
+
+_STATUS_PILL_TONES: dict[EditorStatus, colors.SemanticTone] = {
+    EditorStatus.SAVED: "neutral",
+    EditorStatus.MODIFIED: "warning",
+    EditorStatus.SAVING: "info",
+    EditorStatus.SAVED_INVALID: "error",
+    EditorStatus.MODIFIED_INVALID: "error",
 }
 
 
@@ -58,10 +63,10 @@ class EditorHeader(QWidget):
         self.reload_users_button = TransparentPushButton(FluentIcon.SYNC, "", self)
         self.retranslate()
 
-        self.save_global_button.clicked.connect(lambda: self.save_requested.emit("global"))
-        self.save_users_button.clicked.connect(lambda: self.save_requested.emit("users"))
-        self.reload_global_button.clicked.connect(lambda: self.reload_requested.emit("global"))
-        self.reload_users_button.clicked.connect(lambda: self.reload_requested.emit("users"))
+        self.save_global_button.clicked.connect(lambda: self.save_requested.emit(Section.GLOBAL))
+        self.save_users_button.clicked.connect(lambda: self.save_requested.emit(Section.USERS))
+        self.reload_global_button.clicked.connect(lambda: self.reload_requested.emit(Section.GLOBAL))
+        self.reload_users_button.clicked.connect(lambda: self.reload_requested.emit(Section.USERS))
 
         layout.addWidget(self.save_global_button, alignment=Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.reload_global_button, alignment=Qt.AlignmentFlag.AlignVCenter)
@@ -73,10 +78,10 @@ class EditorHeader(QWidget):
 
     def retranslate(self) -> None:
         self.title_label.setText(tr("config.title"))
-        self.save_global_button.setText(tr("config.save.global"))
-        self.reload_global_button.setText(tr("config.reload.global"))
-        self.save_users_button.setText(tr("config.save.users"))
-        self.reload_users_button.setText(tr("config.reload.users"))
+        self.save_global_button.setText(tr(Section.GLOBAL.save_tr_key()))
+        self.reload_global_button.setText(tr(Section.GLOBAL.reload_tr_key()))
+        self.save_users_button.setText(tr(Section.USERS.save_tr_key()))
+        self.reload_users_button.setText(tr(Section.USERS.reload_tr_key()))
 
     def _apply_theme(self, theme: ThemeContext) -> None:
         divider_color = theme.color(colors.DIVIDER)
@@ -84,9 +89,9 @@ class EditorHeader(QWidget):
             f"QFrame#configHeaderDivider {{ background-color: {divider_color}; border: none; }}"
         )
 
-    def set_status(self, status: EditorStatus, group: StatusGroup) -> None:
-        self.status_label.setText(tr(f"config.status.{status}"))
-        self._status_pill.set_tone(_STATUS_PILL_TONES[group])
+    def set_status(self, status: EditorStatus) -> None:
+        self.status_label.setText(tr(status.tr_key()))
+        self._status_pill.set_tone(_STATUS_PILL_TONES[status])
 
     def set_actions_enabled(self, *, saving: bool, global_locked: bool, users_locked: bool) -> None:
         self.save_global_button.setEnabled(not saving and not global_locked)

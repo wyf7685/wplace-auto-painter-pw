@@ -1,12 +1,11 @@
 from pathlib import Path
-from typing import LiteralString
 
 from qfluentwidgets import MessageBoxBase
 lazy from PySide6.QtCore import Qt
 lazy from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QWidget
 lazy from qfluentwidgets import CaptionLabel, FluentIcon, InfoBar, InfoBarPosition, PushButton, SubtitleLabel
 
-lazy from app.i18n import tr
+lazy from app.i18n import LocalizedText, tr, tr_lazy
 
 from . import Area
 lazy from ...theme import colors, set_label_color
@@ -15,12 +14,12 @@ lazy from ..help_hint import HelpHintButton
 lazy from .image_selection_canvas import ImageSelectionCanvas
 
 
-def _button_with_help(button: PushButton, help_key: LiteralString, parent: QWidget) -> QHBoxLayout:
+def _button_with_help(button: PushButton, help_text: LocalizedText, parent: QWidget) -> QHBoxLayout:
     group = QHBoxLayout()
     group.setContentsMargins(0, 0, 0, 0)
     group.setSpacing(5)
     group.addWidget(button, alignment=Qt.AlignmentFlag.AlignVCenter)
-    group.addWidget(HelpHintButton(help_key, parent), alignment=Qt.AlignmentFlag.AlignVCenter)
+    group.addWidget(HelpHintButton(help_text, parent), alignment=Qt.AlignmentFlag.AlignVCenter)
     return group
 
 
@@ -68,8 +67,8 @@ class AreaEditorDialog(MessageBoxBase):
         tools.addWidget(hint, alignment=Qt.AlignmentFlag.AlignVCenter)
         tools.addStretch(1)
         tools.addWidget(browse_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
-        tools.addLayout(_button_with_help(sync_btn, "area_editor.help.use_current_selection", self))
-        tools.addLayout(_button_with_help(clear_btn, "area_editor.help.clear_selection", self))
+        tools.addLayout(_button_with_help(sync_btn, tr_lazy("area_editor.help.use_current_selection"), self))
+        tools.addLayout(_button_with_help(clear_btn, tr_lazy("area_editor.help.clear_selection"), self))
 
         self.viewLayout.addWidget(title)
         self.viewLayout.addLayout(tools)

@@ -80,8 +80,8 @@ class ConfigForm(QWidget):
                 else:
                     top_margin = 6 if spec.kind == FieldKind.MULTILINE else 0
                     label = HelpFieldLabel(
-                        spec.label_key,
-                        spec.help_key,
+                        spec.label(),
+                        spec.help_text(),
                         host,
                         min_width=LABEL_COLUMN_WIDTH,
                         top_margin=top_margin,
@@ -116,7 +116,7 @@ class ConfigForm(QWidget):
 
     def _translate_group_titles(self) -> None:
         for group, title in self._group_titles.items():
-            title.setText(tr(f"config.group.{group.value}"))
+            title.setText(tr(group.tr_key()))
 
     def retranslate(self) -> None:
         self._translate_group_titles()

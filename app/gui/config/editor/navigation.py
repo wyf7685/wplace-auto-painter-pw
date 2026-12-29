@@ -9,6 +9,7 @@ from qfluentwidgets.components.widgets.list_view import ListItemDelegate
 from app.i18n import tr
 
 from ...theme import ThemeContext, bind_theme, colors, current_theme
+from ..sections import Section
 
 
 def _badge_font(base: QFont) -> QFont:
@@ -77,7 +78,7 @@ class GlobalSettingsButton(QAbstractButton):
         self.update()
 
     def retranslate(self) -> None:
-        self.setText(tr("config.global.title"))
+        self.setText(tr(Section.GLOBAL.tr_key()))
         self.setMinimumWidth(self.fontMetrics().horizontalAdvance(self.text()) + 76)
         self._refresh_summary()
 

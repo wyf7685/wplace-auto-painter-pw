@@ -167,7 +167,7 @@ class UserDetailCard(ConfigForm):
             accepted = dialog.exec() == int(dialog.DialogCode.Accepted)
             if dialog.error:
                 InfoBar.warning(
-                    tr("config.template_dialog.title"), tr(dialog.error), duration=6000, parent=self.window()
+                    tr("config.template_dialog.title"), dialog.error.resolve(), duration=6000, parent=self.window()
                 )
             if not accepted or user is not self._current_user() or not (source := dialog.take_source()):
                 return

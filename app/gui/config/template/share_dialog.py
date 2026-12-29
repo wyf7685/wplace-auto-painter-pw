@@ -1,6 +1,6 @@
 from pathlib import Path
 from threading import Event, Lock
-from typing import LiteralString, override
+from typing import override
 from uuid import uuid4
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool
@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QWidget
 from qfluentwidgets import BodyLabel, MessageBoxBase
 
 from app.config import UnplacedTemplateError, load_shared_template
-from app.i18n import tr
+from app.i18n import LocalizedText, tr, tr_lazy
 from app.log import logger
 from app.schemas.coords import WplacePixelCoords
 
@@ -58,7 +58,7 @@ class _PendingImage:
 
 class _Signals(QObject):
     ready = TypedSignal[str, WplacePixelCoords, bool]()
-    failed = TypedSignal[LiteralString]()
+    failed = TypedSignal[LocalizedText]()
 
 
 class _Convert(QRunnable):
@@ -79,14 +79,14 @@ class _Convert(QRunnable):
                 return
         except OSError:
             logger.exception("Cannot stage shared template")
-            self.signals.failed.emit("config.template.read_failed")
+            self.signals.failed.emit(tr_lazy("config.template.read_failed"))
         except UnplacedTemplateError:
-            self.signals.failed.emit("config.share.unplaced")
+            self.signals.failed.emit(tr_lazy("config.share.unplaced"))
         except ValueError:
-            self.signals.failed.emit("config.share.invalid")
+            self.signals.failed.emit(tr_lazy("config.share.invalid"))
         except Exception:
             logger.exception("Cannot convert shared template")
-            self.signals.failed.emit("config.share.invalid")
+            self.signals.failed.emit(tr_lazy("config.share.invalid"))
         else:
             self.signals.ready.emit(share.name, share.coords, share.unlocked)
 
@@ -99,7 +99,7 @@ class ShareDialog(MessageBoxBase):
         self.viewLayout.addWidget(BodyLabel(tr("config.share.loading"), self))
         self.yesButton.hide()
         self.cancelButton.setText(tr("common.cancel"))
-        self.error: LiteralString | None = None
+        self.error: LocalizedText | None = None
         self.name = ""
         self.coords = ""
         self.unlocked = False
@@ -131,7 +131,7 @@ class ShareDialog(MessageBoxBase):
         self.accept()
 
     @slot
-    def _failed(self, key: LiteralString) -> None:
+    def _failed(self, error: LocalizedText) -> None:
         if not self._pending.cancelled.is_set():
-            self.error = key
+            self.error = error
             self.reject()

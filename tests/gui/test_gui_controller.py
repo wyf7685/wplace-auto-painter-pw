@@ -16,10 +16,11 @@ from qfluentwidgets import InfoBar, Theme, qconfig, setTheme
 
 import app.config.model as config_module
 import app.gui.config.editor.widget as editor_module
-from app.config import GlobalConfig, UsersConfig
+from app.config import GlobalConfig, ThemeMode, UsersConfig
 from app.gui.album.persistence import AlbumFiles
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.persistence import SaveResult
+from app.gui.config.sections import Section
 from app.gui.config.template import ShareDialog
 from app.gui.controller import Controller
 from app.gui.logging import LogBridge, LogEntry
@@ -193,7 +194,7 @@ def test_reload_confirmation_blocks_tray_actions(controller: Controller, exits: 
         dialog.no_button.click()
 
     QTimer.singleShot(0, interrupt)
-    editor.reload_from_disk("global")
+    editor.reload_from_disk(Section.GLOBAL)
     assert not editor.is_busy
     assert not exits
     assert [result.error for result in results] == [tr("config.save.busy")]
@@ -218,7 +219,7 @@ def test_share_import_blocks_tray_actions(
         controller.actions.start()
         controller.actions.exit("tray")
         controller.actions.save()
-        editor.reload_from_disk("users")
+        editor.reload_from_disk(Section.USERS)
         editor.request_save(results.append, show_message=False)
 
     execute = ShareDialog.exec
@@ -827,7 +828,7 @@ def test_language_changes_only_for_committed_globals(controller: Controller, tmp
     assert not _save_result(editor, editor.save_global_button.click).success
     assert lang.get_language() == "zh_CN"
     editor.global_form.set_value(("proxy",), "")
-    editor.request_save(scope="global", show_message=False)
+    editor.request_save(scope=Section.GLOBAL, show_message=False)
     editor.session.set_value(None, ("language",), "lzh")
     editor.finish_pending_operations()
     assert GlobalConfig.load().language == lang.get_language() == "en_US"
@@ -842,10 +843,10 @@ def test_partial_save_defers_language_until_global_retry(controller: Controller,
     global_file = editor.global_file
     editor.global_file = tmp_path
     save = controller.window._tool_rows[0].save_btn.click
-    assert _save_result(editor, save).saved_scopes == {"users"}
+    assert _save_result(editor, save).saved_scopes == {Section.USERS}
     assert lang.get_language() == "zh_CN"
     editor.global_file = global_file
-    assert _save_result(editor, save).saved_scopes == {"global"}
+    assert _save_result(editor, save).saved_scopes == {Section.GLOBAL}
     assert lang.get_language() == "en_US"
 
 
@@ -896,10 +897,10 @@ def test_language_change_avoids_rebuilding_users_in_old_language(controller: Con
     editor.users_list.model().modelReset.connect(lambda: resets.append(lang.get_language()))
     if reload:
         editor.global_file.write_text('{"language":"en_US"}', encoding="utf-8")
-        editor.reload_from_disk("global")
+        editor.reload_from_disk(Section.GLOBAL)
     else:
         editor.global_form.set_value(("language",), "en_US")
-        editor.request_save(scope="global", show_message=False)
+        editor.request_save(scope=Section.GLOBAL, show_message=False)
     editor.finish_pending_operations()
     assert lang.get_language() == "en_US"
     assert len(resets) <= 1
@@ -910,12 +911,12 @@ def test_language_change_avoids_rebuilding_users_in_old_language(controller: Con
 def test_language_follows_valid_global_reload(controller: Controller) -> None:
     editor = controller.window.config_editor
     editor.global_file.write_text('{"language":"en_US"}', encoding="utf-8")
-    editor.reload_from_disk("global")
+    editor.reload_from_disk(Section.GLOBAL)
     editor.finish_pending_operations()
     assert lang.get_language() == "en_US"
     assert editor.title_label.text() == tr("config.title")
     editor.global_file.write_text("{", encoding="utf-8")
-    editor.reload_from_disk("global")
+    editor.reload_from_disk(Section.GLOBAL)
     editor.finish_pending_operations()
     assert lang.get_language() == "en_US"
     assert editor.error_summary.text() == tr("config.load.read_failed", path=editor.global_file)
@@ -933,26 +934,26 @@ def test_only_saved_theme_preference_updates_application_theme(controller: Contr
 
     assert _save_result(editor, save_global).success
     app.processEvents()
-    assert GlobalConfig.load().theme == "dark"
+    assert GlobalConfig.load().theme is ThemeMode.DARK
     assert qconfig.themeMode.value == Theme.DARK
 
     editor.global_form.set_value(("theme",), "light")
     editor.global_form.set_value(("proxy",), "https://127.0.0.1:8080")
     assert not _save_result(editor, save_global).success
     app.processEvents()
-    assert GlobalConfig.load().theme == "dark"
+    assert GlobalConfig.load().theme is ThemeMode.DARK
     assert qconfig.themeMode.value == Theme.DARK
 
     editor.global_form.set_value(("proxy",), "")
     assert _save_result(editor, save_global).success
     app.processEvents()
-    assert GlobalConfig.load().theme == "light"
+    assert GlobalConfig.load().theme is ThemeMode.LIGHT
     assert qconfig.themeMode.value == Theme.LIGHT
 
     editor.global_form.set_value(("theme",), "auto")
     assert _save_result(editor, save_global).success
     app.processEvents()
-    assert GlobalConfig.load().theme == "auto"
+    assert GlobalConfig.load().theme is ThemeMode.AUTO
     assert qconfig.themeMode.value == Theme.AUTO
 
 
@@ -1024,9 +1025,9 @@ def test_exit_prompt_cancel_save_failure_and_discard(
 def test_start_with_saved_https_proxy(controller: Controller, tmp_path: Path, app: QApplication) -> None:
     editor = controller.window.config_editor
     _configure(editor, tmp_path)
-    assert _save_result(editor, lambda: editor.request_save(show_message=False, scope="users")).success
+    assert _save_result(editor, lambda: editor.request_save(show_message=False, scope=Section.USERS)).success
     editor.global_file.write_text('{"proxy":"https://127.0.0.1:10809"}', encoding="utf-8")
-    editor.reload_from_disk("global")
+    editor.reload_from_disk(Section.GLOBAL)
     editor.finish_pending_operations()
     assert not editor.has_unsaved_changes()
     assert editor.status_label.text() == tr("config.status.saved_invalid")

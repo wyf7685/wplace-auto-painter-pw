@@ -13,16 +13,51 @@ update strings already passed to widgets.
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Final, Literal, LiteralString, get_args, override
+from enum import StrEnum
+from typing import ClassVar, Final, LiteralString, cast, override
 
 lazy from app.const import assets
 
-type LanguageCode = Literal["zh_CN", "en_US", "lzh"]
 type Translations = Mapping[str, str]
 type TranslationParam = str | int | LocalizedText
 
-_DEFAULT_LANGUAGE: Final[LanguageCode] = "zh_CN"
-_SUPPORTED_LANGUAGES: Final[tuple[LanguageCode, ...]] = get_args(LanguageCode.__value__)
+
+class TranslatableEnum(StrEnum):
+    """Declare a top-level enum with keys independent of the active language.
+
+    Inherit directly and pass a nonempty ``tr_prefix`` in the class header.
+    The primary ``tr_key`` and any ``*_tr_key`` methods must be side-effect-free
+    instance methods taking only ``self``.
+    Return a nonempty LiteralString, or None for an inapplicable secondary key.
+    """
+
+    __tr_prefix: ClassVar[LiteralString]
+
+    def __init_subclass__(cls, *, tr_prefix: LiteralString) -> None:
+        super().__init_subclass__()
+        if TranslatableEnum not in cls.__bases__:
+            raise TypeError(f"{cls.__qualname__} must inherit directly from TranslatableEnum")
+        if not isinstance(tr_prefix, str) or not tr_prefix.strip():
+            raise TypeError(f"{cls.__qualname__} requires a nonempty string tr_prefix")
+        cls.__tr_prefix = tr_prefix
+
+    def tr_key(self) -> LiteralString:
+        # Only enum members and their declared namespace contribute to the key.
+        return cast("LiteralString", f"{self.__tr_prefix}.{self.value}")
+
+
+class LanguageCode(TranslatableEnum, tr_prefix="config.choice.language"):
+    ZH_CN = "zh_CN"
+    EN_US = "en_US"
+    LZH = "lzh"
+
+    @override
+    def tr_key(self) -> LiteralString:
+        return super().tr_key().lower()
+
+
+_DEFAULT_LANGUAGE: Final = LanguageCode.ZH_CN
+_SUPPORTED_LANGUAGES: Final = tuple(LanguageCode)
 
 
 def _load_language(language: LanguageCode) -> Translations:
@@ -70,7 +105,7 @@ class Lang:
         return self._current_language
 
     def set_language(self, language: str | None) -> LanguageCode:
-        target = language if language in self.supported_languages else _DEFAULT_LANGUAGE
+        target = LanguageCode(language) if language in LanguageCode else _DEFAULT_LANGUAGE
         self._ensure_loaded(target)
         if target != _DEFAULT_LANGUAGE:
             self._ensure_loaded(_DEFAULT_LANGUAGE)
@@ -117,6 +152,10 @@ class LocalizedText:
     _lang: Lang
     key: LiteralString
     params: tuple[tuple[str, TranslationParam], ...]
+
+    @property
+    def available(self) -> bool:
+        return self._lang.has_translation(self.key)
 
     def resolve(self) -> str:
         """Render using the bound instance's current language on every call."""

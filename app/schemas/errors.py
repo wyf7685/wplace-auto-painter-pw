@@ -1,10 +1,11 @@
-from enum import StrEnum
 from typing import LiteralString
 
 lazy from pydantic_core import PydanticCustomError
 
+from app.i18n import TranslatableEnum
 
-class ValidationErrorCode(StrEnum):
+
+class ValidationErrorCode(TranslatableEnum, tr_prefix="config.validation"):
     IDENTIFIER_EMPTY = "identifier_empty"
     IDENTIFIER_DUPLICATE = "identifier_duplicate"
     TOKEN_EMPTY = "token_empty"  # noqa: S105

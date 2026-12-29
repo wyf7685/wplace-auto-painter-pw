@@ -9,9 +9,12 @@ from PySide6.QtWidgets import QApplication
 from qfluentwidgets import BodyLabel, InfoBar, LineEdit
 
 from app.gui.config.editor import ConfigEditorWidget
+from app.gui.config.editor.header import EditorStatus
 from app.gui.config.forms.adapters import PurchaseAdapter
 from app.gui.config.forms.feedback import ErrorCheckBox
+from app.gui.config.sections import Section
 from app.i18n import Lang, tr
+from app.schemas.errors import ValidationErrorCode
 from app.schemas.fields import FieldPath
 from tests.config.gui.helpers import fill_valid_user, save_users, wait_preview_image
 
@@ -30,14 +33,14 @@ def test_proxy_focus_out_and_save_share_feedback(config_editor: tuple[QApplicati
     app.processEvents()
     error = form._errors[("proxy",)]
     assert error.isVisible()
-    assert error.text() == tr("config.validation.proxy_https")
+    assert error.text() == tr(ValidationErrorCode.PROXY_HTTPS.tr_key())
     assert error.sizeHint().height() == error.heightForWidth(error.width())
     assert error.height() == error.heightForWidth(error.width())
     assert control.isError()
     assert editor.global_button.toolTip() == tr("config.errors.count", count=1)
-    assert editor.status_label.text() == tr("config.status.modified_invalid")
+    assert editor.status_label.text() == tr(EditorStatus.MODIFIED_INVALID.tr_key())
     before = editor.issues
-    editor.request_save(scope="global", show_message=False)
+    editor.request_save(scope=Section.GLOBAL, show_message=False)
     editor.finish_pending_operations()
     assert editor.issues == before
     control.setText("localhost:99999")
@@ -45,7 +48,7 @@ def test_proxy_focus_out_and_save_share_feedback(config_editor: tuple[QApplicati
     assert not editor.error_button.isVisible()
     assert not editor.global_button.toolTip()
     QApplication.sendEvent(control, QFocusEvent(QEvent.Type.FocusOut))
-    assert error.text() == tr("config.validation.proxy_port")
+    assert error.text() == tr(ValidationErrorCode.PROXY_PORT.tr_key())
     assert editor.global_button.toolTip() == tr("config.errors.count", count=1)
     control.clear()
     QApplication.sendEvent(control, QFocusEvent(QEvent.Type.FocusOut))
@@ -116,7 +119,7 @@ def test_failed_import_keeps_other_field_errors(
         ("min_paint_charges",),
     ]
     form.set_value(("identifier",), "new-name")
-    assert form._errors[("credentials", "token")].text() == tr("config.validation.token_empty")
+    assert form._errors[("credentials", "token")].text() == tr(ValidationErrorCode.TOKEN_EMPTY.tr_key())
     assert "old-name" not in form._errors[("credentials", "token")].text()
     assert not editor.users_file.exists()
 
@@ -153,13 +156,13 @@ def test_editor_retranslates_existing_feedback_without_reloading(
     form.set_value(path, "1,2,")
     form.field_blurred.emit(path)
     editor.global_file.write_text("{", encoding="utf-8")
-    editor.reload_from_disk("global")
+    editor.reload_from_disk(Section.GLOBAL)
     editor.finish_pending_operations()
     isolated_lang.set_language("en_US" if isolated_lang.get_language() != "en_US" else "zh_CN")
     editor.retranslate()
     assert form.value(path) == "1,2,"
     assert form._errors[path].text() == tr("config.validation.selected_area_format")
-    assert editor.status_label.text() == tr("config.status.modified_invalid")
+    assert editor.status_label.text() == tr(EditorStatus.MODIFIED_INVALID.tr_key())
     summary = tr("config.errors.count", count=1)
     assert editor.users_list.item(0).toolTip() == summary
     assert editor.error_summary.text() == tr("config.load.read_failed", path=editor.global_file) + "\n" + summary
@@ -170,7 +173,7 @@ def test_boolean_repair_clears_control_warning(
 ) -> None:
     app, editor = config_editor
     editor.global_file.write_text('{"check_update":0}', encoding="utf-8")
-    editor.reload_from_disk("global")
+    editor.reload_from_disk(Section.GLOBAL)
     editor.finish_pending_operations()
     editor.select_globals()
     app.processEvents()
@@ -269,7 +272,7 @@ def test_next_purchase_error_focuses_each_invalid_parameter(
     for widget in (purchase.target, form._errors[("auto_purchase", "target_max")]):
         assert viewport.rect().contains(widget.rect().translated(widget.mapTo(viewport, widget.rect().topLeft())))
     assert editor.error_button.text() == tr("config.errors.next")
-    assert editor.status_label.text() == tr("config.status.modified_invalid")
+    assert editor.status_label.text() == tr(EditorStatus.MODIFIED_INVALID.tr_key())
     editor.error_button.click()
     app.processEvents()
     assert QApplication.focusWidget() is purchase.retain
@@ -301,18 +304,19 @@ def test_negative_area_reports_origin_error(
         isolated_lang.set_language(language)
         editor.user_detail_card.set_value(("selected_area",), "")
         editor.user_detail_card.set_value(("selected_area",), "-1,0,10,10")
-        assert editor.user_detail_card.preview.image.text() == tr("config.validation.selected_area_origin")
+        expected = tr(ValidationErrorCode.SELECTED_AREA_ORIGIN.tr_key())
+        assert editor.user_detail_card.preview.image.text() == expected
         result = save_users(editor)
-        assert result.error == tr("config.validation.selected_area_origin")
+        assert result.error == expected
         assert not editor.users_file.exists()
 
 
 @pytest.mark.parametrize(
     ("field", "invalid", "valid", "message_key"),
     [
-        ("min_paint_charges", "0", "30", "positive_integer"),
-        ("max_paint_charges", "0", "30", "positive_integer"),
-        ("max_paint_charges", "10", "30", "max_charges_too_low"),
+        ("min_paint_charges", "0", "30", "config.validation.positive_integer"),
+        ("max_paint_charges", "0", "30", "config.validation.positive_integer"),
+        ("max_paint_charges", "10", "30", ValidationErrorCode.MAX_CHARGES_TOO_LOW.tr_key()),
     ],
 )
 def test_charge_errors_focus_field_and_allow_corrected_save(
@@ -340,10 +344,7 @@ def test_charge_errors_focus_field_and_allow_corrected_save(
 
         assert not result.success
         assert [issue.path for issue in result.issues] == [(field,)]
-        message = tr(
-            "config.validation." + message_key,
-            field=tr(f"config.fields.users.{field}.label"),
-        )
+        message = tr(message_key, field=tr(f"config.fields.users.{field}.label"))
         assert result.issues[0].message == message
         assert message in [label.text() for label in form.findChildren(BodyLabel) if label.isVisible()]
         assert QApplication.focusWidget() is control
@@ -386,13 +387,13 @@ def test_model_errors_preserve_drafts_and_allow_corrected_save(
     app, editor = config_editor
     fill_valid_user(editor, tmp_path)
     form = editor.user_detail_card
-    cases: tuple[tuple[FieldPath, str, str, LiteralString], ...] = (
-        (("credentials", "token"), " \t ", "redacted-test-token", "config.validation.token_empty"),
-        (("template", "coords"), "2048,0,0,0", "1,2,3,4", "config.validation.coords_tile"),
-        (("template", "coords"), "1,2,1000,0", "1,2,3,4", "config.validation.coords_pixel"),
-        (("template", "coords"), "1,2,3", "1,2,3,4", "config.validation.coords_format"),
+    cases: tuple[tuple[FieldPath, str, str, ValidationErrorCode], ...] = (
+        (("credentials", "token"), " \t ", "redacted-test-token", ValidationErrorCode.TOKEN_EMPTY),
+        (("template", "coords"), "2048,0,0,0", "1,2,3,4", ValidationErrorCode.COORDS_TILE),
+        (("template", "coords"), "1,2,1000,0", "1,2,3,4", ValidationErrorCode.COORDS_PIXEL),
+        (("template", "coords"), "1,2,3", "1,2,3,4", ValidationErrorCode.COORDS_FORMAT),
     )
-    for field, invalid, valid, message_key in cases:
+    for field, invalid, valid, code in cases:
         form.set_value(field, invalid)
 
         result = save_users(editor, show_message=True)
@@ -400,7 +401,7 @@ def test_model_errors_preserve_drafts_and_allow_corrected_save(
 
         assert not result.success
         assert [issue.path for issue in result.issues] == [field]
-        assert result.issues[0].message == tr(message_key)
+        assert result.issues[0].message == tr(code.tr_key())
         visible_errors = [label.text() for label in form.findChildren(BodyLabel) if label.isVisible()]
         assert result.issues[0].message in visible_errors
         assert form.value(field) == invalid

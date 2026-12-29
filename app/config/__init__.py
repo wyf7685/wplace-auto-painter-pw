@@ -1,5 +1,7 @@
 lazy from .model import (
+    BrowserType,
     GlobalConfig,
+    LogLevel,
     ThemeMode,
     UsersConfig,
     ensure_config_ready,
@@ -15,7 +17,9 @@ lazy from .storage import migrate_legacy_config, write_document, write_temp_byte
 lazy from .templates import TemplatePlan, TemplateSaveError, TemplateTransaction, image_dimensions, read_image
 
 __all__ = [
+    "BrowserType",
     "GlobalConfig",
+    "LogLevel",
     "TemplatePlan",
     "TemplateSaveError",
     "TemplateTransaction",

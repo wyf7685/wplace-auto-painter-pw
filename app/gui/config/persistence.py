@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, get_args
+from typing import Literal
 
 lazy from app.config import (
     TemplatePlan,
@@ -16,15 +16,14 @@ lazy from app.config import (
 lazy from app.i18n import LocalizedText, tr_lazy
 lazy from app.log import logger
 
+from .sections import SECTIONS, Section
 lazy from .fields import USER_FIELD_BY_PATH
 lazy from .session import ConfigEditSession, SaveSnapshot, UserDraft, sync_user_credentials
 lazy from .validation import ValidationIssue, validate_globals, validate_users
 
-type Section = Literal["global", "users"]
-SECTIONS: tuple[Section, ...] = get_args(Section.__value__)
-type SaveIntent = Literal["global", "users", "all", "start", "album_start"]
+__all__ = ["SaveIntent", "SaveRequest", "SaveResult", "save_session"]
 
-__all__ = ["SECTIONS", "SaveIntent", "SaveRequest", "SaveResult", "Section", "save_session"]
+type SaveIntent = Section | Literal["all", "start", "album_start"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,17 +34,19 @@ class SaveRequest:
 
     @property
     def check(self) -> tuple[Section, ...]:
-        return ("global", "users") if self.intent in ("start", "album_start") else self.write
+        return SECTIONS if self.intent in ("start", "album_start") else self.write
 
     @classmethod
     def resolve(cls, session: ConfigEditSession, intent: SaveIntent, *, runtime_active: bool = False) -> SaveRequest:
-        if intent in ("global", "users"):
+        if isinstance(intent, Section):
             return cls(intent, (intent,), runtime_active)
+        if intent not in ("all", "start", "album_start"):
+            raise TypeError("Expected a Section or a composite save intent")
         sections: list[Section] = []
         if session.has_global_changes():
-            sections.append("global")
+            sections.append(Section.GLOBAL)
         if session.has_users_changes():
-            sections.append("users")
+            sections.append(Section.USERS)
         return cls(intent, tuple(sections), runtime_active)
 
 
@@ -198,20 +199,20 @@ def save_session(
 ) -> SaveResult:
     issues: list[ValidationIssue] = []
     globals_config = None
-    if "global" in request.check:
+    if Section.GLOBAL in request.check:
         validated = validate_globals(snapshot)
         globals_config = validated.config
         if not validated.success or globals_config is None:
             issues.extend(validated.issues or (ValidationIssue(None, (), tr_lazy("config.save.validation_failed")),))
 
     saved = SaveResult()
-    if "users" in request.check:
+    if Section.USERS in request.check:
         if request.intent in ("start", "album_start") and not snapshot.users:
             issues.append(ValidationIssue(None, (), tr_lazy("config.save.no_users")))
         with users_lock:
             if request.runtime_active:
                 sync_user_credentials(snapshot.users, UsersConfig.committed_credentials(users_file))
-            if request.intent == "album_start" and "users" not in request.write:
+            if request.intent == "album_start" and Section.USERS not in request.write:
                 # Album-only starts do not paint, so clean users only need structural validation.
                 validated_users = validate_users(snapshot)
                 if not validated_users.success:
@@ -222,22 +223,22 @@ def save_session(
                 plan = _build_save_plan(snapshot, templates_dir)
                 if isinstance(plan, SaveResult):
                     return SaveResult((*issues, *plan.issues))
-                if "users" in request.write and not issues:
+                if Section.USERS in request.write and not issues:
                     transaction = TemplateTransaction(templates_dir)
                     try:
                         with transaction.publish(plan.imports, users_file):
                             plan.config.save(path=users_file)
                     except Exception as exc:
                         return _save_failure(exc, transaction.rollback_errors, users_file, saved)
-                    saved = SaveResult(saved_scopes=frozenset({"users"}))
+                    saved = SaveResult(saved_scopes=frozenset({Section.USERS}))
 
     if issues:
         return SaveResult(tuple(issues))
-    if "global" in request.write and globals_config is not None:
+    if Section.GLOBAL in request.write and globals_config is not None:
         try:
             globals_config.save(path=global_file)
         except Exception as exc:
             return _save_failure(exc, [], global_file, saved)
-        saved = SaveResult(saved_scopes=frozenset((*saved.saved_scopes, "global")))
+        saved = SaveResult(saved_scopes=frozenset((*saved.saved_scopes, Section.GLOBAL)))
 
     return saved

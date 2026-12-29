@@ -5,6 +5,7 @@ from app.schemas.fields import FieldPath, RawValue
 lazy from app.schemas import WplaceCredentials
 
 from .fields import GLOBAL_FIELD_BY_PATH, USER_FIELD_BY_PATH, default_globals, default_user_fields
+from .sections import SECTIONS, Section
 
 _MISSING = sentinel("missing")
 
@@ -90,12 +91,12 @@ class ConfigEditSession:
         self._next_user_number = len(self.users) + 1
         self._saved_users = deepcopy(users)
 
-    def adopt_loaded(self, loaded: ConfigEditSession, sections: tuple[str, ...]) -> None:
+    def adopt_loaded(self, loaded: ConfigEditSession, sections: tuple[Section, ...]) -> None:
         """Take ownership of the loader's drafts and baselines for successful sections only."""
-        if "global" in sections:
+        if Section.GLOBAL in sections:
             self.globals = loaded.globals
             self._saved_globals = loaded._saved_globals
-        if "users" in sections:
+        if Section.USERS in sections:
             self.users = loaded.users
             self._saved_users = loaded._saved_users
             self.selected_key = loaded.selected_key
@@ -147,10 +148,10 @@ class ConfigEditSession:
         if self.selected_key == key or self.selected_key not in {user.key for user in self.users}:
             self.selected_key = self.users[min(index, len(self.users) - 1)].key if self.users else None
 
-    def snapshot(self, sections: tuple[str, ...] = ("global", "users")) -> SaveSnapshot:
+    def snapshot(self, sections: tuple[Section, ...] = SECTIONS) -> SaveSnapshot:
         return SaveSnapshot(
-            deepcopy(self.globals) if "global" in sections else {},
-            [UserDraft(user.key, deepcopy(user.fields)) for user in self.users] if "users" in sections else [],
+            deepcopy(self.globals) if Section.GLOBAL in sections else {},
+            [UserDraft(user.key, deepcopy(user.fields)) for user in self.users] if Section.USERS in sections else [],
         )
 
     def has_unsaved_changes(self) -> bool:

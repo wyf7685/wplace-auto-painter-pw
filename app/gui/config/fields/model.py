@@ -7,6 +7,7 @@ lazy from pydantic import BaseModel, Discriminator
 lazy from pydantic.fields import FieldInfo
 
 from app.config import GlobalConfig
+from app.i18n import TranslatableEnum
 from app.schemas import UserConfig
 from app.schemas.fields import DRAFT_DEFAULT_UNSET, FieldKind, FieldMetadata, RawValue
 
@@ -80,7 +81,7 @@ def _infer_field_kind(reference: ModelField) -> FieldKind:
         return FieldKind.OPTIONAL_INT
     if annotation in (str, str | None):
         return FieldKind.TEXT
-    if _get_literal_choices(annotation) is not None:
+    if isinstance(annotation, type) and issubclass(annotation, TranslatableEnum):
         return FieldKind.ENUM
     raise ValueError(
         f"Model field {'.'.join(reference.path)!r} cannot infer FieldKind from {annotation!r}; "
@@ -119,11 +120,14 @@ def model_field(selector: object) -> FieldSpec:
     kind = cast("FieldKind", metadata.kind)
     choices: _LiteralStringSeq = metadata.choices
     choice_labels: _LiteralStringSeq = choices
-    if kind in {FieldKind.ENUM, FieldKind.PURCHASE}:
-        if kind == FieldKind.ENUM:
-            choices = _get_literal_choices(reference.info.annotation) or ()
-        else:
-            choices = ("none", *_discriminator_choices(reference.info))
+    if kind is FieldKind.ENUM:
+        domain = reference.info.annotation
+        if not isinstance(domain, type) or not issubclass(domain, TranslatableEnum):
+            raise ValueError(f"Model field {'.'.join(reference.path)!r} requires a TranslatableEnum")
+        choices = cast("_LiteralStringSeq", tuple(member.value for member in domain))
+        choice_labels = tuple(member.tr_key() for member in domain)
+    elif kind is FieldKind.PURCHASE:
+        choices = ("none", *_discriminator_choices(reference.info))
         choice_labels = tuple(f"config.choice.{reference.path[-1]}.{choice.lower()}" for choice in choices)
     default = metadata.draft_default
     if default is DRAFT_DEFAULT_UNSET:
