@@ -5,7 +5,7 @@ is an expression, so an unquoted name would resolve the import at class creation
 """
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, cast
 
 from PySide6.QtCore import QMetaObject, Qt, Signal
 
@@ -32,6 +32,15 @@ class BoundSignal[*Ts](Protocol):
     def disconnect(self, slot: Callable[[*Ts], object] | BoundSignal[*Ts] | None = None, /) -> bool: ...
 
 
+class _TypedSignalImpl:
+    def __class_getitem__(cls, params: object) -> Callable[[], Signal]:
+        if not isinstance(params, tuple):
+            params = (params,)
+        # Subclasses such as StrEnum must retain their Python identity in transit.
+        types = tuple(cast("type", t) if t in (bool, int, float, str) else object for t in params)
+        return lambda: Signal(*types)
+
+
 if TYPE_CHECKING:
 
     class TypedSignal[*Ts]:
@@ -42,11 +51,4 @@ if TYPE_CHECKING:
         def __get__(self, instance: QObject | None, owner: type, /) -> Signal | BoundSignal[*Ts]: ...
 
 else:
-
-    class TypedSignal:
-        def __class_getitem__(cls, params: object) -> Callable[[], Signal]:
-            if not isinstance(params, tuple):
-                params = (params,)
-            # Subclasses such as StrEnum must retain their Python identity in transit.
-            types = tuple(t if t in (bool, int, float, str) else object for t in params)
-            return lambda: Signal(*types)
+    TypedSignal = _TypedSignalImpl
