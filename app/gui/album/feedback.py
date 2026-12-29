@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
-from PySide6.QtCore import QSignalBlocker, Qt, Slot
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (
     BodyLabel,
@@ -18,7 +18,7 @@ from qfluentwidgets import (
 from app.i18n import LocalizedText, tr
 from app.wplace.album.feedback import FeedbackStats
 
-from ..signals import TypedSignal
+from ..signals import TypedSignal, slot
 from ..theme import colors, set_label_color
 from ..update.progress import format_bytes
 from ..widgets import ConfirmDialog, show_info_dialog
@@ -141,7 +141,7 @@ class FeedbackCard(SimpleCardWidget):
         self._pending = False
         self.set_stats(stats)
 
-    @Slot(object)
+    @slot
     def set_stats(self, stats: FeedbackStats) -> None:
         self._stats = stats
         if self.toggle.isChecked() != stats.enabled:

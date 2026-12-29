@@ -21,7 +21,7 @@ lazy from app.i18n import tr
 lazy from app.wplace.album import is_album_active
 lazy from app.wplace.album.model import END, START
 
-from ..signals import TypedSignal
+from ..signals import TypedSignal, slot
 from ..widgets import FluentWindow
 lazy from ..album import AlbumPage
 lazy from ..config import ConfigEditorWidget
@@ -350,7 +350,7 @@ class MainWindow(FluentWindow):
         for tool_row in self._tool_rows:
             tool_row.state_changed.emit(state)
 
-    @Slot(object)
+    @slot
     def append_log(self, entry: LogEntry) -> None:
         self.log_viewer.append_entry(entry)
 
@@ -422,7 +422,7 @@ class MainWindow(FluentWindow):
         if state != "checking":
             self._sync_update_badge()
 
-    @Slot(object)
+    @slot
     def set_update_progress(self, progress: DownloadProgress) -> None:
         if self._update_state.state != "downloading":
             return

@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import LiteralString, override
 
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import BodyLabel, FluentIcon, TransparentPushButton
@@ -11,7 +11,7 @@ lazy from bot7685_ext.wplace import template_dimensions, template_thumbnail_rgba
 from app.i18n import LocalizedText, tr, tr_lazy
 lazy from app.config import read_image
 
-from ...signals import TypedSignal
+from ...signals import TypedSignal, slot
 from ...theme import ThemeContext, bind_theme, colors
 from . import Area
 
@@ -156,7 +156,7 @@ class TemplatePreview(QWidget):
         task.signals.ready.connect(self._display, Qt.ConnectionType.QueuedConnection)
         QThreadPool.globalInstance().start(task)
 
-    @Slot(int, object, object)
+    @slot
     def _display(self, generation: int, image: QImage | None, error_key: LiteralString) -> None:
         self.loading_path = None
         self.load_finished.emit()

@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Literal
 lazy from concurrent.futures import ThreadPoolExecutor
 
-from PySide6.QtCore import QObject, Slot
+from PySide6.QtCore import QObject
 lazy from qfluentwidgets import InfoBar
 
 from app.i18n import LocalizedText, tr, tr_lazy
@@ -16,7 +16,7 @@ lazy from app.wplace.album.progress import AlbumProgress, UserRunSnapshot
 from .config import SaveIntent, SaveResult
 from .config.validation import ValidationIssue
 from .runtime import RunMode, RunRequest
-from .signals import TypedSignal
+from .signals import TypedSignal, slot
 lazy from .album.feedback import FeedbackAction
 lazy from .album.persistence import AlbumFiles, AlbumPreferences
 lazy from .shell import MainWindow
@@ -88,12 +88,12 @@ class ConfigurationCoordinator(QObject):
         if self.page is not None:
             self.page.set_busy(busy)
 
-    @Slot(object)
+    @slot
     def _save_mode(self, mode: RunMode) -> None:
         if self._executor is not None and not self._closed:
             self._executor.submit(self._persist, run_mode=mode)
 
-    @Slot()
+    @slot
     def _dismiss_guide(self) -> None:
         self._guide_dismissed_local = True
         if self._executor is not None and not self._closed:
@@ -114,7 +114,7 @@ class ConfigurationCoordinator(QObject):
         self._preferences = updated
         return True
 
-    @Slot(object, object)
+    @slot
     def _request_feedback(self, action: FeedbackAction, path: Path | None) -> None:
         if self._closed or self._busy or self._feedback_busy or self._executor is None or self.page is None:
             return
@@ -166,7 +166,7 @@ class ConfigurationCoordinator(QObject):
             return stats, tr_lazy("album.feedback.save_failed"), True
         return stats, None, False
 
-    @Slot(object, object, bool)
+    @slot
     def _complete_feedback(self, stats: FeedbackStats, notice: LocalizedText | None, failed: bool) -> None:
         if self._closed:
             return
@@ -193,7 +193,7 @@ class ConfigurationCoordinator(QObject):
             config = None
         self._loaded.emit(config, preferences, missing, history)
 
-    @Slot(object, object, bool, object)
+    @slot
     def _apply_load(
         self,
         config: AlbumConfig | None,
@@ -252,7 +252,7 @@ class ConfigurationCoordinator(QObject):
         self._executor.submit(self.files.save_snapshots, history)
         self._show_history()
 
-    @Slot(object)
+    @slot
     def record_album_progress(self, snapshot: UserRunSnapshot) -> None:
         if self._closed:
             return
@@ -270,7 +270,7 @@ class ConfigurationCoordinator(QObject):
         ):
             self._replace_history({key: value for key, value in self._history.items() if key != name})
 
-    @Slot()
+    @slot
     def _accounts_changed(self) -> None:
         if self.page is None or not self.editor.accounts_ready:
             return
@@ -292,7 +292,7 @@ class ConfigurationCoordinator(QObject):
                 return
         self._show_history()
 
-    @Slot()
+    @slot
     def _accounts_reloaded(self) -> None:
         if self.page is not None:
             # Reload discards unsaved renames and can assign an old key to a different account.
@@ -300,7 +300,7 @@ class ConfigurationCoordinator(QObject):
             self.page.rebind_accounts(self.editor.persisted_accounts())
             self._saved_accounts = None
 
-    @Slot()
+    @slot
     def reload(self) -> None:
         if self.is_busy or self.page is None or self._executor is None:
             return
@@ -419,7 +419,7 @@ class ConfigurationCoordinator(QObject):
         else:
             self._written.emit(True)
 
-    @Slot(bool)
+    @slot
     def _complete_write(self, success: bool) -> None:
         pending, self._pending = self._pending, None
         if pending is not None:

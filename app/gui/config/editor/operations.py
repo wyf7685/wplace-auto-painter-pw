@@ -2,13 +2,13 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
-from PySide6.QtCore import QObject, Signal, Slot
+from PySide6.QtCore import QObject, Signal
 
 from app.config import UsersConfig
 from app.i18n import LocalizedText, tr_lazy
 from app.schemas.fields import RawValue
 
-from ...signals import TypedSignal
+from ...signals import TypedSignal, slot
 from ..persistence import SaveIntent, SaveRequest, SaveResult, Section
 from ..session import ConfigEditSession
 from ..validation import ValidationIssue
@@ -63,7 +63,7 @@ class EditorOperations(QObject):
             self._sync_credentials()
         return None if self._closing else result
 
-    @Slot()
+    @slot
     def shutdown(self) -> None:
         # Drain disk writes without dispatching a start or install after the event loop exits.
         self._closing = True
@@ -128,7 +128,7 @@ class EditorOperations(QObject):
         self.started.emit()
         worker.start()
 
-    @Slot()
+    @slot
     def _finished(self) -> None:
         # A synchronous drain can leave the old worker's completion queued.
         if self.sender() is self._worker:

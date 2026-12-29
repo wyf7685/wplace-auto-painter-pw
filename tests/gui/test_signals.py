@@ -6,10 +6,11 @@ from typing import assert_type
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QObject, Qt, Slot
+import pytest
+from PySide6.QtCore import QObject, Qt
 from PySide6.QtWidgets import QApplication
 
-from app.gui.signals import BoundSignal, TypedSignal
+from app.gui.signals import BoundSignal, TypedSignal, slot
 
 
 class _Source(QObject):
@@ -28,9 +29,13 @@ class _Relay(QObject):
         super().__init__()
         self.events: list[tuple[int, _State, int]] = []
 
-    @Slot(int, object)
+    @slot
     def record(self, number: int, state: _State) -> None:
         self.events.append((number, state, get_ident()))
+
+    @slot
+    def clear(self) -> None:
+        self.events.clear()
 
 
 def test_queued_forward_reference_preserves_enum_and_receiver_thread() -> None:
@@ -38,26 +43,27 @@ def test_queued_forward_reference_preserves_enum_and_receiver_thread() -> None:
     source = _Source()
     relay = _Relay()
     assert_type(source.changed, BoundSignal[int, _State])
-    assert source.metaObject().indexOfSignal("changed(int,PyObject)") >= 0
-    assert relay.metaObject().indexOfSignal("changed(int,PyObject)") >= 0
+    assert relay.metaObject().indexOfSlot("record(PyObject,PyObject)") >= 0
+    assert relay.metaObject().indexOfSlot("clear()") >= 0
     source.changed.connect(relay.changed, Qt.ConnectionType.QueuedConnection)
     relay.changed.connect(relay.record)
 
-    worker = Thread(target=source.changed.emit, args=(7, _State.READY))
+    generation = 2**40 + 7
+    worker = Thread(target=source.changed.emit, args=(generation, _State.READY))
     worker.start()
     worker.join(timeout=5)
     assert not worker.is_alive()
     assert not relay.events
     app.processEvents()
     [(number, state, thread)] = relay.events
-    assert number == 7
+    assert number == generation
     assert state is _State.READY
     assert thread == get_ident()
 
 
 def test_callable_payload_and_targeted_disconnect() -> None:
     source = _Source()
-    assert source.metaObject().indexOfSignal("format_requested(QString,bool,PyObject)") >= 0
+    assert source.metaObject().indexOfSignal("format_requested(PyObject,PyObject,PyObject)") >= 0
     labels: list[str] = []
 
     def render(label: str, enabled: bool, formatter: Callable[[str], str]) -> None:
@@ -68,3 +74,30 @@ def test_callable_payload_and_targeted_disconnect() -> None:
     assert source.format_requested.disconnect(render)
     source.format_requested.emit("hidden", True, str.upper)
     assert labels == ["READY"]
+
+
+def test_equivalent_string_signals_forward_the_original_object() -> None:
+    type Label = str
+
+    class Source(QObject):
+        direct = TypedSignal[str]()
+        quoted = TypedSignal["str"]()
+        alias = TypedSignal[Label]()
+
+    source = Source()
+    received: list[str] = []
+    source.direct.connect(source.quoted)
+    source.quoted.connect(source.alias)
+    source.alias.connect(received.append)
+    source.direct.emit(_State.READY)
+    [value] = received
+    assert value is _State.READY
+
+
+def test_slot_rejects_non_positional_signatures() -> None:
+    def variadic(_self: QObject, *_values: int) -> None: ...
+    def keyword_only(_self: QObject, *, _value: int) -> None: ...
+
+    for method in (variadic, keyword_only):
+        with pytest.raises(TypeError, match="fixed positional parameters"):
+            slot(method)

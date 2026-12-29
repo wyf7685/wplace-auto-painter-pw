@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import LiteralString
 
-from PySide6.QtCore import QObject, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, QTimer, Signal
 lazy from packaging.version import Version
 
 lazy from app.const import IS_FROZEN
@@ -29,7 +29,7 @@ lazy from app.update import (
 )
 lazy from app.version import UNKNOWN_VERSION, BuildInfo, get_build_info, get_version_display
 
-from ..signals import TypedSignal
+from ..signals import TypedSignal, slot
 lazy from .model import DownloadProgress, UpdateErrorDetail, UpdateSnapshot, UpdateState
 lazy from .network import Download, Metadata, RangeDownload, create_manager
 lazy from .progress import format_bytes
@@ -206,7 +206,7 @@ class GuiUpdateController(QObject):
             if self._state in {"available", "error", "idle", "current"}:
                 self.check(notify_errors=False)
 
-    @Slot(object)
+    @slot
     def _finish_refresh(self, result: UpdateInfo | Exception | None) -> None:
         if self._refresh is None or self.sender() is not self._refresh:
             return
@@ -246,7 +246,7 @@ class GuiUpdateController(QObject):
         self._refresh.completed.connect(self._finish_publication_check)
         self._refresh.run()
 
-    @Slot(object)
+    @slot
     def _finish_publication_check(self, result: bool | Exception) -> None:
         if self._refresh is None or self.sender() is not self._refresh:
             return
@@ -337,7 +337,7 @@ class GuiUpdateController(QObject):
             )
             self._finish_operation(_Failed(_error_detail(exc) if notify_errors else None))
 
-    @Slot(object)
+    @slot
     def _finish_operation(self, result: _Result) -> None:
         self._thread = None
         if self._closing.is_set():
@@ -383,7 +383,7 @@ class GuiUpdateController(QObject):
             )
             return _Failed(_error_detail(exc) if notify_errors else None)
 
-    @Slot(object)
+    @slot
     def _receive_check(self, result: UpdateInfo | Exception | None) -> None:
         if self._check is None or self.sender() is not self._check:
             return
@@ -408,7 +408,7 @@ class GuiUpdateController(QObject):
         self._progress_timer.stop()
         self._samples.clear()
 
-    @Slot(object)
+    @slot
     def _record_bytes(self, payload: tuple[DownloadPhase, int, int]) -> None:
         if self._info is None or self._download is None or self._closing.is_set():
             return
@@ -431,7 +431,7 @@ class GuiUpdateController(QObject):
             self._samples.append((monotonic(), 0))
             self._progress_timer.start()
 
-    @Slot()
+    @slot
     def _sample_progress(self) -> None:
         if self._info is None or self._download is None or not self._samples or self._closing.is_set():
             return
@@ -484,7 +484,7 @@ class GuiUpdateController(QObject):
         self._notes.completed.connect(self._finish_notes)
         self._notes.run()
 
-    @Slot(object)
+    @slot
     def _finish_notes(self, result: tuple[str, str] | Exception) -> None:
         if self._notes is None or self.sender() is not self._notes:
             return

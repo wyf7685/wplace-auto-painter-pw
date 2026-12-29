@@ -2,7 +2,7 @@ import threading
 from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, model_validator
-from PySide6.QtCore import QObject, Slot
+from PySide6.QtCore import QObject
 lazy import anyio
 lazy import anyio.to_thread
 
@@ -14,7 +14,7 @@ lazy from app.wplace.album import run_album
 lazy from app.wplace.album.feedback import recording
 lazy from app.wplace.album.progress import UserRunSnapshot
 
-from .signals import TypedSignal
+from .signals import TypedSignal, slot
 
 if TYPE_CHECKING:
     from app.wplace.album.feedback import Feedback
@@ -78,7 +78,7 @@ class TaskRuntime(QObject):
         self._state = state
         self.state_changed.emit(state)
 
-    @Slot(int, object)
+    @slot
     def _deliver_progress(self, generation: int, snapshot: UserRunSnapshot) -> None:
         if generation == self._generation and self.is_running:
             self.progress.emit(snapshot)
@@ -116,7 +116,7 @@ class TaskRuntime(QObject):
         if thread is not None:
             thread.join(timeout=timeout)
 
-    @Slot(object)
+    @slot
     def _finish(self, state: _TerminalState) -> None:
         # Reserve the run until Qt delivery, then allow restart from a terminal callback.
         self._thread = None

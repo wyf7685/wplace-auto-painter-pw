@@ -3,7 +3,7 @@ from threading import Event, Lock
 from typing import LiteralString, override
 from uuid import uuid4
 
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Slot
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool
 from PySide6.QtWidgets import QWidget
 from qfluentwidgets import BodyLabel, MessageBoxBase
 
@@ -12,7 +12,7 @@ from app.i18n import tr
 from app.log import logger
 from app.schemas.coords import WplacePixelCoords
 
-from ...signals import TypedSignal
+from ...signals import TypedSignal, slot
 
 
 class _PendingImage:
@@ -121,7 +121,7 @@ class ShareDialog(MessageBoxBase):
             self._pending.cancel()
         super().done(code)
 
-    @Slot(str, object, bool)
+    @slot
     def _ready(self, name: str, coords: WplacePixelCoords, unlocked: bool) -> None:
         if self._pending.cancelled.is_set():
             return
@@ -130,7 +130,7 @@ class ShareDialog(MessageBoxBase):
         self.unlocked = unlocked
         self.accept()
 
-    @Slot(object)
+    @slot
     def _failed(self, key: LiteralString) -> None:
         if not self._pending.cancelled.is_set():
             self.error = key

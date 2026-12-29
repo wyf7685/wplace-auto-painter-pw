@@ -2,7 +2,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, override
 
-from PySide6.QtCore import Qt, Signal, Slot
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QApplication, QSplitter, QStackedWidget, QVBoxLayout, QWidget
 from qfluentwidgets import InfoBar, InfoBarPosition
@@ -11,7 +11,7 @@ from app.const import GLOBAL_CONFIG_FILE, TEMPLATES_DIR, USERS_CONFIG_FILE
 from app.i18n import lang, tr
 from app.schemas.fields import FieldPath, RawValue
 
-from ...signals import TypedSignal
+from ...signals import TypedSignal, slot
 from ...theme import ThemeContext, bind_theme
 from ...widgets import ConfirmDialog, retranslate_all
 from ..fields import GLOBAL_FIELD_GROUPS
@@ -446,11 +446,11 @@ class ConfigEditorWidget(QWidget):
             self.accounts_changed.emit()
         self.save_finished.emit(result)
 
-    @Slot()
+    @slot
     def shutdown(self) -> None:
         self._operations.shutdown()
 
-    @Slot()
+    @slot
     def finish_pending_operations(self) -> None:
         self._operations.finish_pending()
 
