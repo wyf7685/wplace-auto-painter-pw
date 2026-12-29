@@ -41,6 +41,7 @@ class _Relay(QObject):
 if TYPE_CHECKING:
     from app.gui.runtime import TaskRuntime
     from app.gui.update.controller import GuiUpdateController
+    from app.gui.update.network import Metadata
 
     # Each ignore expects one diagnostic. If a signature widens, ty reports an unused ignore.
     def _check_signal_types(source: _Source, relay: _Relay, other: BoundSignal[int, bool]) -> None:
@@ -65,6 +66,10 @@ if TYPE_CHECKING:
         runtime._finished.emit("running")  # ty: ignore[invalid-argument-type]
         runtime.progress.emit("bad")  # ty: ignore[invalid-argument-type]
         updater._bytes_received.emit(("full", 10, "bad"))  # ty: ignore[invalid-argument-type]
+
+    def _check_metadata_signal(probe: Metadata[bool]) -> None:
+        assert_type(probe.completed, BoundSignal[bool | Exception])
+        probe.completed.emit(("notes", "url"))  # ty: ignore[invalid-argument-type]
 
 
 def test_queued_forward_reference_preserves_enum_and_receiver_thread() -> None:
