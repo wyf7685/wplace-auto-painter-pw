@@ -11,7 +11,7 @@ from app.i18n import LocalizedText, tr, tr_lazy
 lazy from app.log import logger
 lazy from app.wplace.album import AlbumConfig, is_album_active
 lazy from app.wplace.album.feedback import Feedback, FeedbackStats
-lazy from app.wplace.album.progress import AlbumProgress, UserRunSnapshot
+lazy from app.wplace.album.progress import AlbumProgress, AlbumStatus, UserRunSnapshot
 
 from .config import SaveIntent, SaveResult
 from .config.validation import ValidationIssue
@@ -100,7 +100,7 @@ class ConfigurationCoordinator(QObject):
             self._executor.submit(self._persist, guide_dismissed=True)
 
     def _persist(self, **changes: RunMode | bool) -> bool:
-        if changes.get("run_mode", "paint") != "paint":
+        if changes.get("run_mode", RunMode.PAINT) is not RunMode.PAINT:
             changes["guide_dismissed"] = True
         updated = self._preferences.model_copy(update=changes)
         if changes.get("feedback_enabled") is False:
@@ -261,7 +261,7 @@ class ConfigurationCoordinator(QObject):
         if snapshot.album_cycle_completed and snapshot.album is not None:
             self._replace_history({**self._history, name: snapshot.album})
         elif previous is not None and (
-            snapshot.album_status == "not_joined"
+            snapshot.album_status is AlbumStatus.NOT_JOINED
             or (
                 snapshot.album_user_id is not None
                 and previous.user_id is not None
@@ -328,17 +328,17 @@ class ConfigurationCoordinator(QObject):
 
     def request_start(self, callback: Callable[[SaveResult, RunRequest | None], None], *, once: bool) -> None:
         mode = "album_once" if once else self.window.run_mode
-        if mode != "paint" and not is_album_active():
+        if mode is not RunMode.PAINT and not is_album_active():
             callback(self._failure(tr_lazy("album.error.inactive")), None)
             return
-        scope: SaveIntent = "album_start" if mode in ("album", "album_once") else "start"
+        scope: SaveIntent = "album_start" if mode in (RunMode.ALBUM, "album_once") else "start"
 
         def ready(result: SaveResult, config: AlbumConfig | None) -> None:
-            if result.success and mode != "paint" and not is_album_active():
+            if result.success and mode is not RunMode.PAINT and not is_album_active():
                 result = self._failure(tr_lazy("album.error.inactive"), result)
             callback(result, RunRequest(mode=mode, album=config) if result.success else None)
 
-        self._save(scope, mode != "paint", ready)
+        self._save(scope, mode is not RunMode.PAINT, ready)
 
     def request_save(self, callback: Callable[[SaveResult], None], *, album_only: bool) -> None:
         include = album_only or (self.page is not None and self.page.is_dirty())

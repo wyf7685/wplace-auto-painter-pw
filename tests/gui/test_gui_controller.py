@@ -24,8 +24,9 @@ from app.gui.config.sections import Section
 from app.gui.config.template import ShareDialog
 from app.gui.controller import Controller
 from app.gui.logging import LogBridge, LogEntry
-from app.gui.runtime import RunRequest, RuntimeState, TaskRuntime
+from app.gui.runtime import RunMode, RunRequest, RuntimeState, TaskRuntime
 from app.gui.shell import ToolRowWidget
+from app.gui.shell.main_window import NavigationPage
 from app.gui.state import GUIState
 from app.gui.theme import apply_configured_theme
 from app.gui.update import UpdateState
@@ -35,7 +36,7 @@ from app.gui.widgets import ConfirmDialog, UnsavedChangesDialog
 from app.i18n import lang, tr
 from app.log import logger
 from app.wplace.album import AlbumConfig
-from app.wplace.album.progress import AlbumProgress, UserRunSnapshot
+from app.wplace.album.progress import AlbumProgress, AlbumStatus, RunPhase, UserRunSnapshot
 from tests.config.gui.helpers import read_saved_preferences, reload_users, wait_until
 from tests.config.persistence.helpers import make_png, make_session, save_all
 
@@ -156,11 +157,11 @@ def _configure(editor: ConfigEditorWidget, tmp_path: Path) -> None:
     editor.user_detail_card.set_value(("_template_source",), str(source))
 
 
-@pytest.mark.parametrize("terminal", ["stopped", "error"])
+@pytest.mark.parametrize("terminal", [RuntimeState.STOPPED, RuntimeState.ERROR])
 def test_cancel_reload_after_runtime_ends_restores_actions(controller: Controller, terminal: RuntimeState) -> None:
     editor = controller.window.config_editor
     editor.select_globals()
-    controller.runtime.state_changed.emit("running")
+    controller.runtime.state_changed.emit(RuntimeState.RUNNING)
     editor.global_form.set_value(("check_update",), False)
 
     def stop_and_cancel() -> None:
@@ -257,7 +258,7 @@ def active_album(monkeypatch: pytest.MonkeyPatch) -> None:
 def saved_album(active_album: None, tmp_path: Path) -> None:
     del active_album
     files = AlbumFiles(tmp_path)
-    files.save_mode("combined")
+    files.save_mode(RunMode.COMBINED)
     files.save(AlbumConfig(users=["user-1"], min_energy=38))
 
 
@@ -309,10 +310,10 @@ def test_cached_album_survives_startup_paint_and_committed_identity_changes(
 
     _configure(editor, tmp_path)
     assert _save_result(editor, editor.save_users_button.click).success
-    controller.runtime.state_changed.emit("running")
-    controller.runtime.progress.emit(UserRunSnapshot(identifier="first", phase="painting"))
+    controller.runtime.state_changed.emit(RuntimeState.RUNNING)
+    controller.runtime.progress.emit(UserRunSnapshot(identifier="first", phase=RunPhase.PAINTING))
     assert rows["user-1"].energy_label.text() == "31 / 115"
-    controller.runtime.state_changed.emit("stopped")
+    controller.runtime.state_changed.emit(RuntimeState.STOPPED)
 
     editor.select_user("user-1")
     editor.user_detail_card.set_value(("identifier",), "renamed")
@@ -421,52 +422,58 @@ def test_only_completed_album_cycles_replace_history(controller: Controller, tmp
     editor.user_detail_card.set_value(("identifier",), "second")
     assert _save_result(editor, editor.save_users_button.click).success
     runtime = controller.runtime
-    runtime.request = RunRequest(mode="combined", album=AlbumConfig())
-    runtime.state_changed.emit("running")
-    first = UserRunSnapshot(identifier="first", phase="album", album=_progress(3), album_status="active")
+    runtime.request = RunRequest(mode=RunMode.COMBINED, album=AlbumConfig())
+    runtime.state_changed.emit(RuntimeState.RUNNING)
+    first = UserRunSnapshot(
+        identifier="first", phase=RunPhase.ALBUM, album=_progress(3), album_status=AlbumStatus.ACTIVE
+    )
     runtime.progress.emit(first)
     assert page.progress_view.rows["user-1"].energy_label.text() == "3 / 115"
-    runtime.progress.emit(first.model_copy(update={"phase": "error", "album_status": "error"}))
-    runtime.state_changed.emit("error")
+    runtime.progress.emit(first.model_copy(update={"phase": RunPhase.ERROR, "album_status": AlbumStatus.ERROR}))
+    runtime.state_changed.emit(RuntimeState.ERROR)
     assert page.progress_view.rows["user-1"].energy_label.text() == "31 / 115"
     assert page.progress_view.rows["user-1"].task_label.text() == tr(
         "album.page.task.stale", phase=tr("album.page.phase.error")
     )
     assert _read_history(controller) == {"first": _progress(31)}
 
-    runtime.state_changed.emit("running")
+    runtime.state_changed.emit(RuntimeState.RUNNING)
     runtime.progress.emit(first.model_copy(update={"album_cycle_completed": True}))
     runtime.progress.emit(
         UserRunSnapshot(
             identifier="second",
-            phase="album",
+            phase=RunPhase.ALBUM,
             album=_progress(20, 8),
-            album_status="active",
+            album_status=AlbumStatus.ACTIVE,
             album_cycle_completed=True,
         )
     )
-    runtime.progress.emit(first.model_copy(update={"album": _progress(1), "phase": "stopped"}))
-    runtime.state_changed.emit("stopped")
+    runtime.progress.emit(first.model_copy(update={"album": _progress(1), "phase": RunPhase.STOPPED}))
+    runtime.state_changed.emit(RuntimeState.STOPPED)
     assert _read_history(controller) == {"first": _progress(3), "second": _progress(20, 8)}
     assert page.progress_view.rows["user-1"].energy_label.text() == "3 / 115"
 
-    runtime.state_changed.emit("running")
-    runtime.progress.emit(UserRunSnapshot(identifier="first", phase="painting", album_user_id=7))
+    runtime.state_changed.emit(RuntimeState.RUNNING)
+    runtime.progress.emit(UserRunSnapshot(identifier="first", phase=RunPhase.PAINTING, album_user_id=7))
     assert page.progress_view.rows["user-1"].energy_label.text() == "3 / 115"
-    runtime.state_changed.emit("stopped")
+    runtime.state_changed.emit(RuntimeState.STOPPED)
 
-    runtime.state_changed.emit("running")
-    runtime.progress.emit(UserRunSnapshot(identifier="first", phase="painting", album_user_id=9))
+    runtime.state_changed.emit(RuntimeState.RUNNING)
+    runtime.progress.emit(UserRunSnapshot(identifier="first", phase=RunPhase.PAINTING, album_user_id=9))
     assert page.progress_view.rows["user-1"].energy_label.text() == tr("album.page.value.none")
     assert _read_history(controller) == {"second": _progress(20, 8)}
     runtime.progress.emit(
-        UserRunSnapshot(identifier="second", phase="album", album_status="active", album=_progress(4, 8))
+        UserRunSnapshot(
+            identifier="second", phase=RunPhase.ALBUM, album_status=AlbumStatus.ACTIVE, album=_progress(4, 8)
+        )
     )
     assert page.progress_view.rows["user-2"].energy_label.text() == "4 / 115"
-    runtime.progress.emit(UserRunSnapshot(identifier="second", phase="album", album_status="not_joined"))
-    runtime.progress.emit(UserRunSnapshot(identifier="second", phase="error", album_status="error"))
+    runtime.progress.emit(
+        UserRunSnapshot(identifier="second", phase=RunPhase.ALBUM, album_status=AlbumStatus.NOT_JOINED)
+    )
+    runtime.progress.emit(UserRunSnapshot(identifier="second", phase=RunPhase.ERROR, album_status=AlbumStatus.ERROR))
     assert page.progress_view.rows["user-2"].energy_label.text() == tr("album.page.value.none")
-    runtime.state_changed.emit("stopped")
+    runtime.state_changed.emit(RuntimeState.STOPPED)
     assert _read_history(controller) == {}
 
 
@@ -506,7 +513,7 @@ def test_restored_album_tracks_draft_rename_and_discard(
     editor = window.config_editor
     page = window.album_editor
     assert page is not None
-    assert window.run_mode == "combined"
+    assert window.run_mode is RunMode.COMBINED
     assert page.config() == AlbumConfig(users=["user-1"], min_energy=38)
     _configure(editor, tmp_path)
     assert _save_result(editor, editor.save_users_button.click).success
@@ -571,12 +578,12 @@ def test_event_end_during_save_does_not_start_either_task(
     page = window.album_editor
     assert page is not None
     _configure(window.config_editor, tmp_path)
-    window.set_mode("combined")
+    window.set_mode(RunMode.COMBINED)
     controller.actions.start()
     monkeypatch.setattr(configuration_coordinator, "is_album_active", lambda: False)
     monkeypatch.setattr(main_window, "is_album_active", lambda: False)
     wait_until(lambda: not controller.configuration.is_busy)
-    assert window.run_mode == "paint"
+    assert window.run_mode is RunMode.PAINT
     assert page.error_label.text() == tr("album.error.inactive")
     assert all(row.mode_selector.isHidden() for row in window._tool_rows)
 
@@ -601,7 +608,7 @@ def test_tray_and_one_shot_capture_mode_and_saved_accounts(
     assert all(row.mode_selector.currentIndex() == 1 for row in window._tool_rows)
     controller.tray.start_action.trigger()
     wait_until(lambda: not controller.configuration.is_busy)
-    assert starts == [RunRequest(mode="combined", album=AlbumConfig(users=["renamed"]))]
+    assert starts == [RunRequest(mode=RunMode.COMBINED, album=AlbumConfig(users=["renamed"]))]
     assert files.load().users == ["renamed"]
     assert not page.is_dirty()
     page.settings_panel.min_energy_edit.setText("77")
@@ -609,11 +616,11 @@ def test_tray_and_one_shot_capture_mode_and_saved_accounts(
     wait_until(lambda: not controller.configuration.is_busy)
     assert starts[-1] == RunRequest(mode="album_once", album=AlbumConfig(users=["renamed"], min_energy=77))
     assert starts[0].album == AlbumConfig(users=["renamed"])
-    assert window.run_mode == files.load_mode() == "combined"
-    controller.runtime.state_changed.emit("stopping")
+    assert window.run_mode is files.load_mode() is RunMode.COMBINED
+    controller.runtime.state_changed.emit(RuntimeState.STOPPING)
     assert not page.once_button.isEnabled()
     assert all(not row.mode_selector.isEnabled() for row in window._tool_rows)
-    controller.runtime.state_changed.emit("stopped")
+    controller.runtime.state_changed.emit(RuntimeState.STOPPED)
     assert page.once_button.isEnabled()
 
 
@@ -634,11 +641,11 @@ def test_broken_album_isolated_from_paint_and_reload_recovers(
     _configure(window.config_editor, tmp_path)
     starts: list[RunRequest] = []
     monkeypatch.setattr(controller.runtime, "start", lambda request: starts.append(request) or True)
-    window.set_mode("combined")
+    window.set_mode(RunMode.COMBINED)
     controller.actions.start()
     assert not starts
     assert not window.config_editor.users_file.exists()
-    window.set_mode("paint")
+    window.set_mode(RunMode.PAINT)
     controller.actions.start()
     wait_until(lambda: not controller.configuration.is_busy)
     assert starts == [RunRequest()]
@@ -666,7 +673,7 @@ def test_album_commit_failure_blocks_start_and_keeps_only_album_dirty(
 
     with monkeypatch.context() as patch:
         patch.setattr(files, "save", fail)
-        window.set_mode("album")
+        window.set_mode(RunMode.ALBUM)
         controller.actions.start()
         wait_until(lambda: not controller.configuration.is_busy)
     assert page.is_dirty()
@@ -697,11 +704,11 @@ def test_album_guide_opens_page_switches_mode_and_persists_dismissal(controller:
     assert not window.has_album_badge
 
     page.switch_combined_button.click()
-    assert window.run_mode == "combined"
+    assert window.run_mode is RunMode.COMBINED
     assert page.mode_banner.isHidden()
 
     saved = read_saved_preferences(controller.configuration.files, controller.configuration._executor)
-    assert saved.run_mode == "combined"
+    assert saved.run_mode is RunMode.COMBINED
     assert saved.guide_dismissed is True
 
 
@@ -719,7 +726,7 @@ def test_album_guide_dismiss_stays_on_config_and_persists(controller: Controller
     assert not window.has_album_badge
     saved = read_saved_preferences(controller.configuration.files, controller.configuration._executor)
     assert saved.guide_dismissed
-    assert saved.run_mode == "paint"
+    assert saved.run_mode is RunMode.PAINT
 
 
 @pytest.mark.usefixtures("active_album")
@@ -746,9 +753,11 @@ def test_album_only_draft_blocks_update_until_saved(
 
 @pytest.mark.usefixtures("active_album")
 def test_combined_failure_preserves_paint_status_and_notifies_once(controller: Controller) -> None:
-    controller.runtime.request = RunRequest(mode="combined", album=AlbumConfig())
-    controller.runtime.state_changed.emit("running")
-    failure = UserRunSnapshot(identifier="user-1", phase="error", album_status="error", isolated_album_failure=True)
+    controller.runtime.request = RunRequest(mode=RunMode.COMBINED, album=AlbumConfig())
+    controller.runtime.state_changed.emit(RuntimeState.RUNNING)
+    failure = UserRunSnapshot(
+        identifier="user-1", phase=RunPhase.ERROR, album_status=AlbumStatus.ERROR, isolated_album_failure=True
+    )
     controller.runtime.progress.emit(failure)
     assert len(controller.window.findChildren(InfoBar)) == 1
     controller.runtime.progress.emit(failure.model_copy(update={"phase": "waiting"}))
@@ -761,9 +770,11 @@ def test_combined_failure_preserves_paint_status_and_notifies_once(controller: C
 
 @pytest.mark.usefixtures("active_album")
 def test_combined_auth_failure_notifies_only_for_account(controller: Controller) -> None:
-    controller.runtime.request = RunRequest(mode="combined", album=AlbumConfig())
-    controller.runtime.state_changed.emit("running")
-    controller.runtime.progress.emit(UserRunSnapshot(identifier="user-1", phase="error", album_status="error"))
+    controller.runtime.request = RunRequest(mode=RunMode.COMBINED, album=AlbumConfig())
+    controller.runtime.state_changed.emit(RuntimeState.RUNNING)
+    controller.runtime.progress.emit(
+        UserRunSnapshot(identifier="user-1", phase=RunPhase.ERROR, album_status=AlbumStatus.ERROR)
+    )
     controller.runtime.user_failed.emit("user-1")
     (bar,) = controller.window.findChildren(InfoBar)
     assert bar.contentLabel.text() == tr("controller.runtime.user_failed", identifier="user-1")
@@ -863,7 +874,7 @@ def test_live_language_preserves_active_window_and_invalid_draft(controller: Con
     viewer._level_filter.setCurrentIndex(3)
     viewer._auto_scroll.setChecked(False)
     viewer.append_entry(LogEntry("original log", 20, 1))
-    controller.runtime.state_changed.emit("running")
+    controller.runtime.state_changed.emit(RuntimeState.RUNNING)
     app.processEvents()
     for language in ("en_US", "lzh", "zh_CN"):
         editor.global_form.set_value(("language",), language)
@@ -879,7 +890,7 @@ def test_live_language_preserves_active_window_and_invalid_draft(controller: Con
         assert form._errors[path].text() == tr("config.validation.selected_area_format")
         assert controller.tray.start_action.text() == tr("tray.start")
         assert not controller.tray.start_action.isEnabled()
-        assert window._navigation_items["main.nav.logs"].toolTip() == tr("main.nav.logs")
+        assert window._navigation_items[NavigationPage.LOGS].toolTip() == tr("main.nav.logs")
         for row in window._tool_rows:
             assert row.start_btn.text() == tr("main.action.start")
             assert row.status_label.text() == tr("main.status", state=tr("runtime.state.running"))
@@ -1094,7 +1105,7 @@ def test_failure_notifications_follow_visibility_and_preferences(
     assert messages == [tr("controller.runtime.user_failed", identifier="hidden-user")]
 
 
-@pytest.mark.parametrize("terminal", ["stopped", "error"])
+@pytest.mark.parametrize("terminal", [RuntimeState.STOPPED, RuntimeState.ERROR])
 def test_runtime_account_lock_preserves_drafts(controller: Controller, tmp_path: Path, terminal: RuntimeState) -> None:
     from app.schemas import WplaceCredentials
 
@@ -1102,7 +1113,7 @@ def test_runtime_account_lock_preserves_drafts(controller: Controller, tmp_path:
     _configure(editor, tmp_path)
     assert _save_result(editor, editor.save_users_button.click).success
     card = editor.user_detail_card
-    controller.runtime.state_changed.emit("running")
+    controller.runtime.state_changed.emit(RuntimeState.RUNNING)
     editor.reload_users_button.click()
     editor.finish_pending_operations()
     editor.select_globals()
@@ -1116,7 +1127,7 @@ def test_runtime_account_lock_preserves_drafts(controller: Controller, tmp_path:
         before = card.value(path)
         QTest.keyClicks(control, "blocked")
         assert card.value(path) == before
-    controller.runtime.state_changed.emit("stopping")
+    controller.runtime.state_changed.emit(RuntimeState.STOPPING)
     assert not editor.add_user_btn.isEnabled()
     assert not editor.remove_user_btn.isEnabled()
     user = UsersConfig.load().users[0]
@@ -1142,7 +1153,7 @@ def test_stop_with_save_result_in_flight(controller: Controller, tmp_path: Path)
     editor = controller.window.config_editor
     _configure(editor, tmp_path)
     assert _save_result(editor, editor.save_users_button.click).success
-    controller.runtime.state_changed.emit("running")
+    controller.runtime.state_changed.emit(RuntimeState.RUNNING)
     editor.user_detail_card.set_value(("template", "alias"), "next-run")
     editor.save_users_button.click()
     worker = editor._operations._worker
@@ -1151,7 +1162,7 @@ def test_stop_with_save_result_in_flight(controller: Controller, tmp_path: Path)
     user = UsersConfig.load().users[0]
     updated = WplaceCredentials.model_validate({"token": "after-save"})
     assert UsersConfig.update_credentials(user.identifier, updated, expected=user.credentials)
-    controller.runtime.state_changed.emit("stopped")
+    controller.runtime.state_changed.emit(RuntimeState.STOPPED)
     editor.finish_pending_operations()
     assert editor.user_detail_card.value(("credentials", "token")) == "after-save"
     assert not editor.has_unsaved_changes()
@@ -1214,7 +1225,7 @@ def test_tool_row_preserves_status_style_across_theme_switches(app: QApplication
         lambda: None,
     )
     try:
-        tool_row.set_runtime_state("running")
+        tool_row.set_runtime_state(RuntimeState.RUNNING)
         setTheme(Theme.DARK)
         app.processEvents()
         assert "#ffa7f3d0" in tool_row.status_label.styleSheet().lower()

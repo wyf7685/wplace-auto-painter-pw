@@ -8,7 +8,7 @@ import pytest
 
 from app.exception import PaintFinished
 from app.wplace import session
-from app.wplace.album.progress import UserRunSnapshot
+from app.wplace.album.progress import AlbumStatus, RunPhase, UserRunSnapshot
 from app.wplace.page import UserContext
 from app.wplace.paint import Retry, Wait
 
@@ -116,15 +116,15 @@ def test_user_session_paint_only_emits_phases_and_retry(monkeypatch: pytest.Monk
     anyio.run(worker.run)
 
     assert [snapshot.phase for snapshot in snapshots] == [
-        "starting",
-        "painting",
-        "waiting",
-        "painting",
-        "waiting",
-        "painting",
-        "finished",
+        RunPhase.STARTING,
+        RunPhase.PAINTING,
+        RunPhase.WAITING,
+        RunPhase.PAINTING,
+        RunPhase.WAITING,
+        RunPhase.PAINTING,
+        RunPhase.FINISHED,
     ]
-    assert all(snapshot.album_status == "inactive" for snapshot in snapshots)
+    assert all(snapshot.album_status is AlbumStatus.INACTIVE for snapshot in snapshots)
     assert all(snapshot.album is None and snapshot.album_window is None for snapshot in snapshots)
     retry_wait = snapshots[2]
     assert retry_wait.paint_at == 200
@@ -166,6 +166,6 @@ def test_session_cancellation_closes_live_context(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(session.UserContext, "create", create)
     anyio.run(exercise)
     assert closed
-    assert snapshots[-1].phase == "stopped"
-    assert snapshots[-1].album_status == "inactive"
+    assert snapshots[-1].phase is RunPhase.STOPPED
+    assert snapshots[-1].album_status is AlbumStatus.INACTIVE
     assert snapshots[-1].paint_at is None

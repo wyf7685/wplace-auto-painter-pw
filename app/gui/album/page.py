@@ -17,7 +17,7 @@ from qfluentwidgets import (
     TransparentPushButton,
 )
 
-from app.i18n import tr
+from app.i18n import tr, tr_lazy
 from app.wplace.album import model as album_model
 from app.wplace.album.config import AlbumConfig
 from app.wplace.album.progress import AlbumProgress, UserRunSnapshot
@@ -62,7 +62,7 @@ class AlbumPage(QWidget):
         self._snapshots: dict[str, UserRunSnapshot] = {}
         self._history: dict[str, AlbumProgress] = {}
         self._selected_key: str | None = None
-        self._run_mode: RunMode = "paint"
+        self._run_mode = RunMode.PAINT
         self._busy = False
         self._runtime_active = False
         self._load_failed = False
@@ -230,7 +230,7 @@ class AlbumPage(QWidget):
         else:
             self.activity_label.setText(tr("album.page.activity.ended", end=_format_local_time(end)))
         self.once_button.setEnabled(self._can_run_once(current))
-        show_mode_hint = self._run_mode == "paint" and not self._runtime_active and self._activity_active(current)
+        show_mode_hint = self._run_mode is RunMode.PAINT and not self._runtime_active and self._activity_active(current)
         self.mode_banner.setVisible(show_mode_hint)
         self.switch_combined_button.setEnabled(show_mode_hint and not self._busy)
 
@@ -402,19 +402,19 @@ class AlbumPage(QWidget):
             self.settings_panel.set_issues(parse.issues)
             self.progress_view.set_issues(account_issues)
             self._update_explanation()
-            message = "\n".join(issue.message() for issue in issues) or tr("album.page.error.invalid_config")
+            message = "\n".join(issue.text.resolve() for issue in issues) or tr("album.page.error.invalid_config")
             raise ValueError(message)
         data = parse.config.model_dump()
         data["users"] = self._participation.to_users()
         try:
             config = AlbumConfig.model_validate(data)
         except ValidationError as exc:
-            issue = AlbumIssue("album.page.error.invalid_config")
+            issue = AlbumIssue(tr_lazy("album.page.error.invalid_config"))
             self._validation_visible = True
             self.settings_panel.set_issues((issue,))
             self.progress_view.set_issues(())
             self._update_explanation()
-            raise ValueError(issue.message()) from exc
+            raise ValueError(issue.text.resolve()) from exc
         self._validation_visible = False
         self.settings_panel.set_issues(())
         self.progress_view.set_issues(())
@@ -431,7 +431,7 @@ class AlbumPage(QWidget):
         self.progress_view.set_issues(())
 
     def set_run_mode(self, mode: RunMode) -> None:
-        if self._run_mode == mode:
+        if self._run_mode is mode:
             return
         self._run_mode = mode
         self._refresh_activity()

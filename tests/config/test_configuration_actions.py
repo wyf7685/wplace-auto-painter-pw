@@ -5,7 +5,7 @@ import pytest
 from app.gui.config.persistence import SaveIntent, SaveResult
 from app.gui.config.validation import ValidationIssue
 from app.gui.configuration_actions import ConfigurationActions, Confirmation
-from app.gui.runtime import RunRequest
+from app.gui.runtime import RunMode, RunRequest
 from app.gui.update import UpdateState
 from app.i18n import tr_lazy
 
@@ -66,7 +66,7 @@ class Scenario:
         self.actions = ConfigurationActions(self.editor, self, self, self)
 
     def start(self, request: RunRequest) -> bool:
-        assert request.mode == "paint"
+        assert request.mode is RunMode.PAINT
         self.effects.append("start")
         return True
 

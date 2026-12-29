@@ -18,6 +18,7 @@ import app.gui.config.editor.widget as editor_module
 from app.config import GlobalConfig, UsersConfig
 from app.gui.album.persistence import AlbumFiles, AlbumPreferences
 from app.gui.configuration_coordinator import ConfigurationCoordinator
+from app.gui.runtime import RunMode
 from app.gui.shell import MainWindow, main_window
 from app.gui.update import UpdateSnapshot, UpdateState
 from app.gui.widgets import ConfirmDialog
@@ -84,10 +85,10 @@ def test_consent_is_immediate_and_survives_interleaved_writes(
     monkeypatch.setattr(ConfirmDialog, "ask", lambda *_args: True)
     card.toggle.setChecked(True)
     coordinator.window.album_guide_dismissed.emit()
-    coordinator.window.mode_changed.emit("combined")
+    coordinator.window.mode_changed.emit(RunMode.COMBINED)
     wait_until(lambda: not coordinator.is_busy)
     assert read_saved_preferences(coordinator.files, coordinator._executor) == AlbumPreferences(
-        feedback_enabled=True, guide_dismissed=True, run_mode="combined"
+        feedback_enabled=True, guide_dismissed=True, run_mode=RunMode.COMBINED
     )
     assert feedback.enabled
     assert card.toggle.isChecked()
@@ -117,10 +118,10 @@ def test_failed_consent_write_never_enables_or_restores_recording(
         assert not feedback.enabled
         assert not card.toggle.isChecked()
         assert card.warning.text() == tr("album.feedback.save_failed")
-        mode = "combined" if enable else "album"
+        mode = RunMode.COMBINED if enable else RunMode.ALBUM
         coordinator.window.mode_changed.emit(mode)
         saved = read_saved_preferences(coordinator.files, coordinator._executor)
-        assert saved.run_mode == mode
+        assert saved.run_mode is mode
         assert not saved.feedback_enabled
         if enable:
             assert not (coordinator.files.path.parent / "feedback").exists()
@@ -149,9 +150,9 @@ def test_failed_preparation_never_persists_consent(
     assert not card.toggle.isChecked()
     assert card.toggle.isEnabled()
     assert not coordinator.files.load_preferences().feedback_enabled
-    coordinator.window.mode_changed.emit("combined")
+    coordinator.window.mode_changed.emit(RunMode.COMBINED)
     saved = read_saved_preferences(coordinator.files, coordinator._executor)
-    assert saved.run_mode == "combined"
+    assert saved.run_mode is RunMode.COMBINED
     assert not saved.feedback_enabled
 
 
@@ -294,9 +295,9 @@ def test_restore_and_rollback_failure_still_revokes_in_memory(
     assert card.warning.text().splitlines() == [tr("album.feedback.save_failed"), tr("album.feedback.failed")]
     assert coordinator.files.load_preferences().feedback_enabled
     failed_restore.side_effect = None
-    coordinator.window.mode_changed.emit("combined")
+    coordinator.window.mode_changed.emit(RunMode.COMBINED)
     saved = read_saved_preferences(coordinator.files, coordinator._executor)
-    assert saved.run_mode == "combined"
+    assert saved.run_mode is RunMode.COMBINED
     assert not saved.feedback_enabled
 
 

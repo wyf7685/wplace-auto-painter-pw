@@ -12,7 +12,7 @@ import app.wplace.page.context as context_module
 from app.exception import TokenExpired
 from app.schemas import UserConfig, WplaceCredentials
 from app.wplace.album import AlbumConfig, task
-from app.wplace.album.progress import UserRunSnapshot
+from app.wplace.album.progress import AlbumStatus, RunPhase, UserRunSnapshot
 from app.wplace.page import UserContext
 from app.wplace.session import UserSession
 
@@ -85,9 +85,9 @@ def test_paint_login_publishes_verified_identity_before_album(
     async def paint(context: UserContext, *, first_cycle: bool) -> Literal["finished"]:
         assert first_cycle
         await worker.painter.get_user_info(context)
-        assert snapshots[-1].phase == "painting"
+        assert snapshots[-1].phase is RunPhase.PAINTING
         assert snapshots[-1].album_user_id == 123
-        assert snapshots[-1].album_status == ("pending" if combined else "inactive")
+        assert snapshots[-1].album_status is (AlbumStatus.PENDING if combined else AlbumStatus.INACTIVE)
         return "finished"
 
     monkeypatch.setattr(worker.painter, "run_cycle", paint)

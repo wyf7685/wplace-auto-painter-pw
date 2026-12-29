@@ -15,16 +15,15 @@ lazy from qfluentwidgets import (
 lazy from app.i18n import tr
 lazy from app.log import logger
 
-from ..signals import TypedSignal
-lazy from ..runtime import RUN_MODES, RuntimeState, can_stop, runtime_active
+from ..runtime import RUN_MODES, RuntimeState, can_stop, runtime_active
 lazy from ..theme import ThemeContext, bind_theme, colors
 lazy from ..widgets import StatusPill
 
 _STATE_TONES: dict[RuntimeState, colors.SemanticTone] = {
-    "running": "success",
-    "stopping": "warning",
-    "error": "error",
-    "stopped": "neutral",
+    RuntimeState.RUNNING: "success",
+    RuntimeState.STOPPING: "warning",
+    RuntimeState.ERROR: "error",
+    RuntimeState.STOPPED: "neutral",
 }
 
 
@@ -36,8 +35,6 @@ def _create_divider(parent: QWidget) -> QFrame:
 
 
 class ToolRowWidget(SimpleCardWidget):
-    state_changed = TypedSignal["RuntimeState"]()
-
     def __init__(
         self,
         parent: QWidget,
@@ -47,7 +44,7 @@ class ToolRowWidget(SimpleCardWidget):
         on_exit: Callable[[], None],
     ) -> None:
         super().__init__(parent)
-        self._runtime_state: RuntimeState = "stopped"
+        self._runtime_state = RuntimeState.STOPPED
         self.setObjectName("ToolRowCard")
 
         layout = QHBoxLayout(self)
@@ -56,7 +53,7 @@ class ToolRowWidget(SimpleCardWidget):
 
         self.mode_selector = ComboBox(self)
         for mode in RUN_MODES:
-            self.mode_selector.addItem(tr(f"album.mode.{mode}"))
+            self.mode_selector.addItem(tr(mode.tr_key()))
         self.mode_selector.hide()
         self.start_btn = PrimaryPushButton(FluentIcon.PLAY, "", self)
         self.stop_btn = PushButton(FluentIcon.PAUSE, "", self)
@@ -91,12 +88,11 @@ class ToolRowWidget(SimpleCardWidget):
         layout.addWidget(self._right_divider, alignment=Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.exit_btn)
 
-        self.state_changed.connect(self.set_runtime_state)
         bind_theme(self)
 
     def retranslate(self) -> None:
         for index, mode in enumerate(RUN_MODES):
-            self.mode_selector.setItemText(index, tr(f"album.mode.{mode}"))
+            self.mode_selector.setItemText(index, tr(mode.tr_key()))
         mode_label = tr("album.mode.label")
         self.mode_selector.setAccessibleName(mode_label)
         self.mode_selector.setToolTip(mode_label)
@@ -108,7 +104,7 @@ class ToolRowWidget(SimpleCardWidget):
 
     def _refresh_status_text(self) -> None:
         state = self._runtime_state
-        self.status_label.setText(tr("main.status", state=tr(f"runtime.state.{state}", state=state)))
+        self.status_label.setText(tr("main.status", state=tr(state.tr_key())))
 
     def _apply_theme(self, theme: ThemeContext) -> None:
         divider_color = theme.color(colors.DIVIDER)
@@ -120,4 +116,4 @@ class ToolRowWidget(SimpleCardWidget):
         self.start_btn.setEnabled(not runtime_active(state))
         self.stop_btn.setEnabled(can_stop(state))
         self._refresh_status_text()
-        self._status_pill.set_tone(_STATE_TONES.get(state, "neutral"))
+        self._status_pill.set_tone(_STATE_TONES[state])
