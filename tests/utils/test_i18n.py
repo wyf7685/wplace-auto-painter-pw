@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 from string import Formatter
-from typing import LiteralString, cast, get_args
+from typing import LiteralString, cast
 
 import pytest
 
@@ -191,8 +191,8 @@ def test_config_editor_has_complete_messages(translations: dict[str, str]) -> No
 
 
 def test_runtime_states_have_complete_messages(translations: dict[str, str]) -> None:
-    for state in get_args(RuntimeState.__value__):
-        assert translations[f"runtime.state.{state}"].format(state=state).strip()
+    for state in RuntimeState:
+        assert translations[state.tr_key()].format().strip()
 
 
 def test_update_has_complete_messages(translations: dict[str, str]) -> None:

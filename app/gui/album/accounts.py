@@ -2,9 +2,9 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Literal, LiteralString
+from typing import Literal
 
-from app.i18n import tr
+from app.i18n import LocalizedText, tr_lazy
 
 __all__ = ["AlbumIssue", "ParticipationMode", "ParticipationState"]
 
@@ -16,12 +16,8 @@ type _AccountRef = tuple[Literal["key", "id"], str]
 class AlbumIssue:
     """One localized draft validation notice rendered inline by album widgets."""
 
-    key: LiteralString
+    text: LocalizedText
     field: str | None = None
-    params: tuple[tuple[str, object], ...] = ()
-
-    def message(self) -> str:
-        return tr(self.key, **dict(self.params))
 
 
 class ParticipationState:
@@ -158,7 +154,7 @@ class ParticipationState:
             return ()
         users = self.to_users() or []
         if not users:
-            return (AlbumIssue("album.page.error.no_accounts", field="accounts"),)
+            return (AlbumIssue(tr_lazy("album.page.error.no_accounts"), field="accounts"),)
         issues: list[AlbumIssue] = []
         reported_missing: set[str] = set()
         for identifier in self.unresolved:
@@ -167,9 +163,8 @@ class ParticipationState:
             reported_missing.add(identifier)
             issues.append(
                 AlbumIssue(
-                    "album.page.error.missing_account",
+                    tr_lazy("album.page.error.missing_account", identifier=identifier),
                     field="accounts",
-                    params=(("identifier", identifier),),
                 )
             )
         seen: set[str] = set()
@@ -179,9 +174,8 @@ class ParticipationState:
                 reported_duplicates.add(identifier)
                 issues.append(
                     AlbumIssue(
-                        "album.page.error.duplicate_account",
+                        tr_lazy("album.page.error.duplicate_account", identifier=identifier),
                         field="accounts",
-                        params=(("identifier", identifier),),
                     )
                 )
             seen.add(identifier)

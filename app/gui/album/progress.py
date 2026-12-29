@@ -22,7 +22,7 @@ from qfluentwidgets import (
 )
 
 from app.i18n import tr
-from app.wplace.album.progress import RARITY_TOTALS, AlbumProgress, UserRunSnapshot
+from app.wplace.album.progress import RARITY_TOTALS, AlbumProgress, AlbumStatus, RunPhase, UserRunSnapshot
 from app.wplace.album.task import AlbumWindow
 
 from ..config.forms.feedback import ErrorLabel
@@ -87,22 +87,22 @@ class PaintSchedule:
     at: float | None = None
 
 
-_PHASE_TONES: dict[str, colors.SemanticTone] = {
-    "starting": "info",
-    "painting": "success",
-    "album": "info",
-    "waiting": "neutral",
-    "finished": "success",
-    "error": "error",
-    "stopped": "neutral",
+_PHASE_TONES: dict[RunPhase, colors.SemanticTone] = {
+    RunPhase.STARTING: "info",
+    RunPhase.PAINTING: "success",
+    RunPhase.ALBUM: "info",
+    RunPhase.WAITING: "neutral",
+    RunPhase.FINISHED: "success",
+    RunPhase.ERROR: "error",
+    RunPhase.STOPPED: "neutral",
 }
-_ALBUM_STATUS_TONES: dict[str, colors.SemanticTone] = {
-    "pending": "neutral",
-    "active": "info",
-    "finished": "success",
-    "not_joined": "warning",
-    "error": "error",
-    "inactive": "neutral",
+_ALBUM_STATUS_TONES: dict[AlbumStatus, colors.SemanticTone] = {
+    AlbumStatus.PENDING: "neutral",
+    AlbumStatus.ACTIVE: "info",
+    AlbumStatus.FINISHED: "success",
+    AlbumStatus.NOT_JOINED: "warning",
+    AlbumStatus.ERROR: "error",
+    AlbumStatus.INACTIVE: "neutral",
 }
 
 
@@ -137,22 +137,22 @@ def _estimate_energy(album: AlbumProgress, now_ms: int) -> tuple[int, float]:
 def album_schedule(snapshot: UserRunSnapshot, now: float) -> AlbumSchedule:
     status = snapshot.album_status
     phase = snapshot.phase
-    if status == "not_joined":
+    if status is AlbumStatus.NOT_JOINED:
         return AlbumSchedule("not_joined")
-    if status == "inactive":
+    if status is AlbumStatus.INACTIVE:
         return AlbumSchedule("inactive")
-    if status == "error" or phase == "error":
+    if status is AlbumStatus.ERROR or phase is RunPhase.ERROR:
         return AlbumSchedule("error")
-    if status == "finished" or phase == "finished":
+    if status is AlbumStatus.FINISHED or phase is RunPhase.FINISHED:
         return AlbumSchedule("finished")
-    if phase == "stopped":
+    if phase is RunPhase.STOPPED:
         return AlbumSchedule("stopped")
-    if phase == "album":
+    if phase is RunPhase.ALBUM:
         return AlbumSchedule("running")
     window: AlbumWindow | None = snapshot.album_window
     if window is None:
         return AlbumSchedule("pending")
-    if phase == "painting" and window.preferred_at <= now:
+    if phase is RunPhase.PAINTING and window.preferred_at <= now:
         return AlbumSchedule("waiting_paint")
     paint_at = snapshot.paint_at
     if paint_at is not None:
@@ -169,19 +169,19 @@ def paint_schedule(snapshot: UserRunSnapshot, now: float) -> PaintSchedule:
     paint_at = snapshot.paint_at
     if snapshot.paint_retry and paint_at is not None:
         return PaintSchedule("retry", paint_at)
-    if phase == "painting":
+    if phase is RunPhase.PAINTING:
         return PaintSchedule("now")
-    if phase == "album":
+    if phase is RunPhase.ALBUM:
         if paint_at is None:
             return PaintSchedule("none")
         if paint_at <= now:
             return PaintSchedule("waiting_album")
         return PaintSchedule("at", paint_at)
-    if phase == "finished":
+    if phase is RunPhase.FINISHED:
         return PaintSchedule("finished")
-    if phase == "error":
+    if phase is RunPhase.ERROR:
         return PaintSchedule("error")
-    if phase == "stopped":
+    if phase is RunPhase.STOPPED:
         return PaintSchedule("stopped")
     if paint_at is None:
         return PaintSchedule("none")
@@ -193,7 +193,7 @@ def paint_schedule(snapshot: UserRunSnapshot, now: float) -> PaintSchedule:
 def render_task(snapshot: UserRunSnapshot | None, *, stale: bool) -> str:
     if snapshot is None:
         return tr("album.page.task.pending")
-    phase_text = tr(f"album.page.phase.{snapshot.phase}")
+    phase_text = tr(snapshot.phase.tr_key())
     if stale:
         return tr("album.page.task.stale", phase=phase_text)
     return phase_text
@@ -645,17 +645,21 @@ class AccountDetails(QWidget):
         self.name_label.setToolTip(display_name)
         self.phase_pill.setVisible(
             snapshot is not None
-            and (runtime_active or not historical or snapshot.phase in {"finished", "error", "stopped"})
+            and (
+                runtime_active
+                or not historical
+                or snapshot.phase in (RunPhase.FINISHED, RunPhase.ERROR, RunPhase.STOPPED)
+            )
         )
         self.album_pill.setVisible(
             snapshot is not None
-            and (runtime_active or not historical or snapshot.album_status in {"finished", "error"})
+            and (runtime_active or not historical or snapshot.album_status in (AlbumStatus.FINISHED, AlbumStatus.ERROR))
         )
         if snapshot is not None:
-            self.phase_pill.label.setText(tr(f"album.page.phase.{snapshot.phase}"))
-            self.phase_pill.set_tone(_PHASE_TONES.get(snapshot.phase, "neutral"))
-            self.album_pill.label.setText(tr(f"album.page.album_status.{snapshot.album_status}"))
-            self.album_pill.set_tone(_ALBUM_STATUS_TONES.get(snapshot.album_status, "neutral"))
+            self.phase_pill.label.setText(tr(snapshot.phase.tr_key()))
+            self.phase_pill.set_tone(_PHASE_TONES[snapshot.phase])
+            self.album_pill.label.setText(tr(snapshot.album_status.tr_key()))
+            self.album_pill.set_tone(_ALBUM_STATUS_TONES[snapshot.album_status])
         stale = not runtime_active and not historical
         self.stale_pill.setVisible(stale or historical)
         if historical:
@@ -914,10 +918,12 @@ class ProgressView(QWidget):
 
     def _assets(self, key: str) -> tuple[AlbumProgress | None, bool]:
         snapshot = self._snapshots.get(key)
-        if snapshot is not None and snapshot.album_status == "not_joined":
+        if snapshot is not None and snapshot.album_status is AlbumStatus.NOT_JOINED:
             return None, False
         live = snapshot.album if snapshot is not None else None
-        if snapshot is not None and (snapshot.phase in {"error", "stopped"} or snapshot.album_status == "error"):
+        if snapshot is not None and (
+            snapshot.phase in (RunPhase.ERROR, RunPhase.STOPPED) or snapshot.album_status is AlbumStatus.ERROR
+        ):
             live = None
         if live is None or not self._runtime_active:
             history = self._history.get(key)
@@ -1047,11 +1053,12 @@ class ProgressView(QWidget):
             issue
             for issue in self._issues
             if not (
-                issue.key == "album.page.error.missing_account" and dict(issue.params).get("identifier") in unresolved
+                issue.text.key == "album.page.error.missing_account"
+                and dict(issue.text.params).get("identifier") in unresolved
             )
         ]
         if visible_issues:
-            self.accounts_feedback.setText("\n".join(issue.message() for issue in visible_issues))
+            self.accounts_feedback.setText("\n".join(issue.text.resolve() for issue in visible_issues))
             self.accounts_feedback.show()
         else:
             self.accounts_feedback.clear()

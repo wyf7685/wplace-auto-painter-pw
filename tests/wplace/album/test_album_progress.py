@@ -23,7 +23,9 @@ from app.wplace.album.progress import (
     RARITY_TOTALS,
     STICKER_RARITY,
     AlbumProgress,
+    AlbumStatus,
     ProgressTracker,
+    RunPhase,
     UserRunSnapshot,
     build_album_progress,
     rarity_counts,
@@ -72,17 +74,17 @@ def response_body(state: AlbumResponse) -> bytes:
 
 
 def test_progress_models_are_immutable_and_reject_non_finite_times() -> None:
-    snapshot = UserRunSnapshot(identifier="one", phase="starting")
+    snapshot = UserRunSnapshot(identifier="one", phase=RunPhase.STARTING)
     assert snapshot.album_window is None
     assert snapshot.album is None
-    assert snapshot.album_status == "inactive"
+    assert snapshot.album_status is AlbumStatus.INACTIVE
     assert snapshot.paint_retry is False
     with pytest.raises(ValidationError):
-        cast("Any", snapshot).phase = "waiting"
+        cast("Any", snapshot).phase = RunPhase.WAITING
     with pytest.raises(ValidationError):
-        UserRunSnapshot(identifier="one", phase="waiting", paint_at=inf)
+        UserRunSnapshot(identifier="one", phase=RunPhase.WAITING, paint_at=inf)
     with pytest.raises(ValidationError):
-        UserRunSnapshot(identifier="one", phase="waiting", paint_at=float("nan"))
+        UserRunSnapshot(identifier="one", phase=RunPhase.WAITING, paint_at=float("nan"))
     with pytest.raises(ValidationError):
         AlbumWindow(eligible_at=inf, preferred_at=inf, latest_at=inf)
     with pytest.raises(ValidationError):
@@ -212,10 +214,10 @@ def test_album_page_cycle_publishes_incremental_progress(monkeypatch: pytest.Mon
 
     assert result is purchased
     assert plan_phases == ["production", "production", "production", "surplus", "surplus"]
-    assert [snapshot.phase for snapshot in snapshots] == ["starting", "album"] + ["album"] * 5
-    assert snapshots[0].album_status == "pending"
+    assert [snapshot.phase for snapshot in snapshots] == [RunPhase.STARTING] + [RunPhase.ALBUM] * 6
+    assert snapshots[0].album_status is AlbumStatus.PENDING
     assert snapshots[1].album is None
-    assert snapshots[2].album_status == "active"
+    assert snapshots[2].album_status is AlbumStatus.ACTIVE
 
     first = snapshots[2].album
     assert first is not None
@@ -376,8 +378,8 @@ def test_album_page_reports_non_member(monkeypatch: pytest.MonkeyPatch) -> None:
     result = anyio.run(lambda: page.cycle(AlbumConfig(), combined=False, early=False, initial=True))
 
     assert result is empty
-    assert snapshots[-1].phase == "album"
-    assert snapshots[-1].album_status == "not_joined"
+    assert snapshots[-1].phase is RunPhase.ALBUM
+    assert snapshots[-1].album_status is AlbumStatus.NOT_JOINED
     assert snapshots[-1].album is None
 
 
@@ -406,17 +408,17 @@ def test_auto_join_submits_at_most_once(monkeypatch: pytest.MonkeyPatch, outcome
     if outcome == "unconfirmed":
         with pytest.raises(RuntimeError, match="Lost join response"):
             anyio.run(run)
-        assert snapshots[-1].album_status == "not_joined"
+        assert snapshots[-1].album_status is AlbumStatus.NOT_JOINED
     else:
         assert anyio.run(run) is member
-        assert snapshots[-1].album_status == "active"
+        assert snapshots[-1].album_status is AlbumStatus.ACTIVE
         assert snapshots[-1].album == build_album_progress(member)
     if outcome == "member":
         submit.assert_not_awaited()
-        assert all(snapshot.album_status != "not_joined" for snapshot in snapshots)
+        assert all(snapshot.album_status is not AlbumStatus.NOT_JOINED for snapshot in snapshots)
     else:
         submit.assert_awaited_once_with(browser.locator.return_value, "join")
-        assert snapshots[1].album_status == "not_joined"
+        assert snapshots[1].album_status is AlbumStatus.NOT_JOINED
 
 
 def _album_browser(
@@ -488,7 +490,7 @@ def test_album_cycle_checks_membership_on_refresh_and_pack_open(monkeypatch: pyt
     assert not any(snapshot.album_cycle_completed for snapshot in snapshots)
     assert snapshots[-2].album == build_album_progress(initial, user_id=123)
     assert snapshots[-1].album is None
-    assert snapshots[-1].album_status == "not_joined"
+    assert snapshots[-1].album_status is AlbumStatus.NOT_JOINED
 
 
 @pytest.mark.parametrize("operation", ["login", "album", "pack", "join", "unconfirmed"])
@@ -615,7 +617,7 @@ def test_house_batch_losing_membership_invalidates_live_progress() -> None:
     page = AlbumPage(cast("Any", browser), tracker, context=Mock())
     with pytest.raises(RuntimeError, match="Album membership lost"):
         anyio.run(page._hold, initial.me)
-    assert snapshots[-1].album_status == "not_joined"
+    assert snapshots[-1].album_status is AlbumStatus.NOT_JOINED
     assert snapshots[-1].album is None
     assert browser.mouse.up_count == 1
     assert not browser.handlers
@@ -807,7 +809,12 @@ def test_album_hold_emits_each_batch_without_mutating_previous_snapshots(monkeyp
     assert result.me is not None
     assert result.me.energy == 0
     assert fake_page.mouse.up_count == 1
-    assert [snapshot.phase for snapshot in snapshots] == ["starting", "album", "album", "album"]
+    assert [snapshot.phase for snapshot in snapshots] == [
+        RunPhase.STARTING,
+        RunPhase.ALBUM,
+        RunPhase.ALBUM,
+        RunPhase.ALBUM,
+    ]
     first, second = snapshots[2].album, snapshots[3].album
     assert first is not None
     assert second is not None
@@ -1071,16 +1078,16 @@ def test_task_cycle_marks_album_phase_and_publishes_observed_state(monkeypatch: 
     else:
         assert window is None
     completed = snapshots[-1]
-    assert completed.phase == "album"
+    assert completed.phase is RunPhase.ALBUM
     assert completed.album_cycle_completed
     assert completed.album_user_id == 123
     assert completed.album == snapshots[-2].album
     assert snapshots[1].album is None
     if mode == "not_joined":
-        assert completed.album_status == "not_joined"
+        assert completed.album_status is AlbumStatus.NOT_JOINED
         assert completed.album is None
     else:
-        assert completed.album_status == "active"
+        assert completed.album_status is AlbumStatus.ACTIVE
         assert completed.album == build_album_progress(
             state, user_id=123, holds=1, taps=2, opened=1, pasted=1, trades=1, spent=20
         )
@@ -1093,7 +1100,7 @@ def test_task_cycle_marks_album_phase_and_publishes_observed_state(monkeypatch: 
         tracker.begin_album()
         assert snapshots[-1].album is None
         assert snapshots[-1].album_user_id == 123
-        assert snapshots[-1].album_status == "pending"
+        assert snapshots[-1].album_status is AlbumStatus.PENDING
         before_login = len(snapshots)
         tracker.confirm_identity(123)
         assert len(snapshots) == before_login
@@ -1201,15 +1208,22 @@ def test_standalone_album_emits_waiting_error_and_calls_user_failed(
 
     assert result is False
     assert failures == ["one"]
-    assert [snapshot.phase for snapshot in snapshots] == ["starting", "album", "album", "waiting", "album", "error"]
+    assert [snapshot.phase for snapshot in snapshots] == [
+        RunPhase.STARTING,
+        RunPhase.ALBUM,
+        RunPhase.ALBUM,
+        RunPhase.WAITING,
+        RunPhase.ALBUM,
+        RunPhase.ERROR,
+    ]
     waiting = snapshots[3]
     assert waiting.album_window == window
     assert waiting.paint_at is None
-    assert waiting.album_status == "active"
+    assert waiting.album_status is AlbumStatus.ACTIVE
     assert waiting.album is not None
     assert waiting.album.holds == 1
     error = snapshots[-1]
-    assert error.album_status == "error"
+    assert error.album_status is AlbumStatus.ERROR
     assert error.paint_at is None
     assert error.album is None
     for snapshot in snapshots:
@@ -1268,8 +1282,13 @@ def test_standalone_album_preserves_not_joined_and_finishes_once(monkeypatch: py
 
     assert result is True
     assert failures == []
-    assert [snapshot.phase for snapshot in snapshots] == ["starting", "album", "album", "finished"]
-    assert snapshots[-1].album_status == "not_joined"
+    assert [snapshot.phase for snapshot in snapshots] == [
+        RunPhase.STARTING,
+        RunPhase.ALBUM,
+        RunPhase.ALBUM,
+        RunPhase.FINISHED,
+    ]
+    assert snapshots[-1].album_status is AlbumStatus.NOT_JOINED
     assert snapshots[-1].album is None
     assert snapshots[-1].paint_at is None
 
@@ -1332,22 +1351,22 @@ def test_combined_session_schedules_album_window_and_preserves_progress(
 
     assert albums == 2
     assert [snapshot.phase for snapshot in snapshots] == [
-        "starting",
-        "painting",
-        "album",
-        "album",
-        "waiting",
-        "album",
-        "waiting",
-        "painting",
-        "finished",
+        RunPhase.STARTING,
+        RunPhase.PAINTING,
+        RunPhase.ALBUM,
+        RunPhase.ALBUM,
+        RunPhase.WAITING,
+        RunPhase.ALBUM,
+        RunPhase.WAITING,
+        RunPhase.PAINTING,
+        RunPhase.FINISHED,
     ]
-    assert snapshots[0].album_status == "pending"
+    assert snapshots[0].album_status is AlbumStatus.PENDING
     assert snapshots[2].paint_at == 200
     assert snapshots[2].album_window is None
     observed = snapshots[3]
     assert observed.album is not None
-    assert observed.album_status == "active"
+    assert observed.album_status is AlbumStatus.ACTIVE
     assert observed.album.holds == 1
     assert observed.album.taps == 2
     assert observed.album.spent == 20
@@ -1360,15 +1379,15 @@ def test_combined_session_schedules_album_window_and_preserves_progress(
     assert second_album.paint_at == 200
     assert second_album.album_window is None
     ended_wait = snapshots[6]
-    assert ended_wait.album_status == "finished"
+    assert ended_wait.album_status is AlbumStatus.FINISHED
     assert second_album.album is None
     assert ended_wait.album is None
     finished_paint = snapshots[7]
-    assert finished_paint.phase == "painting"
-    assert finished_paint.album_status == "finished"
+    assert finished_paint.phase is RunPhase.PAINTING
+    assert finished_paint.album_status is AlbumStatus.FINISHED
     terminal = snapshots[-1]
-    assert terminal.phase == "finished"
-    assert terminal.album_status == "finished"
+    assert terminal.phase is RunPhase.FINISHED
+    assert terminal.album_status is AlbumStatus.FINISHED
     assert terminal.paint_at is None
     assert terminal.album_window is None
     assert terminal.album is None
@@ -1422,18 +1441,18 @@ def test_combined_first_paint_continue_hides_initial_album_placeholder(
     anyio.run(worker.run)
 
     assert [snapshot.phase for snapshot in snapshots] == [
-        "starting",
-        "painting",
-        "waiting",
-        "painting",
-        "album",
-        "finished",
+        RunPhase.STARTING,
+        RunPhase.PAINTING,
+        RunPhase.WAITING,
+        RunPhase.PAINTING,
+        RunPhase.ALBUM,
+        RunPhase.FINISHED,
     ]
     assert first_cycles == [True, False]
     assert snapshots[2].paint_at == 101
     assert snapshots[2].album_window is None
     assert snapshots[4].album_window is None
-    assert snapshots[-1].phase == "finished"
+    assert snapshots[-1].phase is RunPhase.FINISHED
 
 
 def test_combined_album_failure_publishes_error_and_keeps_painting(
@@ -1485,20 +1504,20 @@ def test_combined_album_failure_publishes_error_and_keeps_painting(
 
     assert worker.album_failed is True
     assert [snapshot.phase for snapshot in snapshots] == [
-        "starting",
-        "painting",
-        "album",
-        "error",
-        "waiting",
-        "painting",
-        "error",
+        RunPhase.STARTING,
+        RunPhase.PAINTING,
+        RunPhase.ALBUM,
+        RunPhase.ERROR,
+        RunPhase.WAITING,
+        RunPhase.PAINTING,
+        RunPhase.ERROR,
     ]
-    assert snapshots[3].album_status == "error"
-    assert snapshots[4].phase == "waiting"
-    assert snapshots[4].album_status == "error"
+    assert snapshots[3].album_status is AlbumStatus.ERROR
+    assert snapshots[4].phase is RunPhase.WAITING
+    assert snapshots[4].album_status is AlbumStatus.ERROR
     assert snapshots[4].paint_at == 200
-    assert snapshots[-1].phase == "error"
-    assert snapshots[-1].album_status == "error"
+    assert snapshots[-1].phase is RunPhase.ERROR
+    assert snapshots[-1].album_status is AlbumStatus.ERROR
 
 
 def test_combined_non_member_keeps_painting(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1550,17 +1569,17 @@ def test_combined_non_member_keeps_painting(monkeypatch: pytest.MonkeyPatch) -> 
 
     assert albums == 1
     assert [snapshot.phase for snapshot in snapshots] == [
-        "starting",
-        "painting",
-        "album",
-        "album",
-        "waiting",
-        "painting",
-        "finished",
+        RunPhase.STARTING,
+        RunPhase.PAINTING,
+        RunPhase.ALBUM,
+        RunPhase.ALBUM,
+        RunPhase.WAITING,
+        RunPhase.PAINTING,
+        RunPhase.FINISHED,
     ]
-    assert snapshots[3].album_status == "not_joined"
-    assert snapshots[4].album_status == "not_joined"
+    assert snapshots[3].album_status is AlbumStatus.NOT_JOINED
+    assert snapshots[4].album_status is AlbumStatus.NOT_JOINED
     assert snapshots[4].paint_at == 200
-    assert snapshots[-1].phase == "finished"
-    assert snapshots[-1].album_status == "not_joined"
+    assert snapshots[-1].phase is RunPhase.FINISHED
+    assert snapshots[-1].album_status is AlbumStatus.NOT_JOINED
     assert snapshots[-1].album is None
