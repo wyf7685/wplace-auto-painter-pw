@@ -25,7 +25,7 @@ from app.config import GlobalConfig
 from app.gui.release_notes.dialog import ReleaseNotesDialog
 from app.gui.shell import AboutPage
 from app.gui.update.controller import GuiUpdateController
-from app.gui.update.model import DownloadProgress, UpdateErrorDetail, UpdateSnapshot
+from app.gui.update.model import DownloadProgress, UpdateErrorDetail, UpdateSnapshot, UpdateState
 from app.i18n import lang, tr
 from app.update import DownloadPhase, UpdateCancelled, UpdateError, UpdateErrorCode, checkpoint
 from app.update.container import UpdateDataIndex
@@ -305,9 +305,11 @@ def test_release_to_qt_staging(
         if corrupt:
             expected.append(("/app.zip", None))
         assert server.requests == expected
-        assert [e.phase for e in events if e.downloaded == 0] == (
-            ["index", "payload", "full"] if corrupt else ["index", "payload"]
-        )
+        phases = [DownloadPhase.INDEX, DownloadPhase.PAYLOAD]
+        if corrupt:
+            phases.append(DownloadPhase.FULL)
+        started = [e.phase for e in events if e.downloaded == 0]
+        assert all(actual is expected for actual, expected in zip(started, phases, strict=True))
         assert events[-1].verifying
     finally:
         updater.close()
@@ -328,7 +330,7 @@ def test_equal_size_download_phases_keep_their_identity(
     updater.progress_changed.connect(events.append)
     try:
         updater.download()
-        phases: list[DownloadPhase] = ["index", "payload", "full"]
+        phases = (DownloadPhase.INDEX, DownloadPhase.PAYLOAD, DownloadPhase.FULL)
         for phase in phases:
             updater._report_progress(phase, 0, _INDEX_SIZE)
             updater._report_progress(phase, _INDEX_SIZE // 2, _INDEX_SIZE)
@@ -356,10 +358,10 @@ def test_legacy_download_keeps_three_argument_prepare_and_200_full(
         progress: Callable[[DownloadPhase, int, int], None],
     ) -> PreparedUpdate:
         assert prepared_info is info
-        progress("full", 0, prepared_info.asset.size)
+        progress(DownloadPhase.FULL, 0, prepared_info.asset.size)
         for chunk in chunks:
             received.extend(chunk)
-            progress("full", len(received), prepared_info.asset.size)
+            progress(DownloadPhase.FULL, len(received), prepared_info.asset.size)
         assert bytes(received) == _ASSET
         return prepared
 
@@ -371,7 +373,7 @@ def test_legacy_download_keeps_three_argument_prepare_and_200_full(
         updater._info = info
         updater.download()
         _finish_download(updater)
-        assert updater.state == "ready"
+        assert updater.state is UpdateState.READY
         assert server.requests == [("/app.zip", None)]
         assert events[0] == DownloadProgress(0, len(_ASSET))
         assert events[-1] == DownloadProgress(len(_ASSET), len(_ASSET))
@@ -404,13 +406,13 @@ def test_failed_partial_range_falls_back_to_idle_full_download(
         nonlocal fallback_reason
         assert fetch_range is not None
         assert prepared_info.update_data_url is not None
-        progress("index", 0, _INDEX_SIZE)
+        progress(DownloadPhase.INDEX, 0, _INDEX_SIZE)
         index = b"".join(
             bytes(chunk) for chunk in fetch_range(prepared_info.update_data_url, 0, _INDEX_SIZE, len(_DATA))
         )
         assert index == _DATA[:_INDEX_SIZE]
-        progress("index", _INDEX_SIZE, _INDEX_SIZE)
-        progress("payload", 0, _PAYLOAD_SIZE)
+        progress(DownloadPhase.INDEX, _INDEX_SIZE, _INDEX_SIZE)
+        progress(DownloadPhase.PAYLOAD, 0, _PAYLOAD_SIZE)
         try:
             for chunk in fetch_range(prepared_info.update_data_url, _INDEX_SIZE, _PAYLOAD_SIZE, len(_DATA)):
                 partial.extend(chunk)
@@ -419,11 +421,11 @@ def test_failed_partial_range_falls_back_to_idle_full_download(
         except UpdateError as exc:
             checkpoint()
             fallback_reason = exc.code
-            progress("full", 0, prepared_info.asset.size)
+            progress(DownloadPhase.FULL, 0, prepared_info.asset.size)
             full = bytearray()
             for chunk in chunks:
                 full.extend(chunk)
-                progress("full", len(full), prepared_info.asset.size)
+                progress(DownloadPhase.FULL, len(full), prepared_info.asset.size)
             assert bytes(full) == _ASSET
             return prepared
         raise AssertionError("Partial range download should have failed")
@@ -447,14 +449,14 @@ def test_failed_partial_range_falls_back_to_idle_full_download(
         _finish_download(updater)
         assert fallback_reason is UpdateErrorCode.NETWORK_FAILED
         assert partial == _DATA[_INDEX_SIZE : _INDEX_SIZE + 5]
-        assert updater.state == "ready"
+        assert updater.state is UpdateState.READY
         assert not errors
         assert server.requests == [
             ("/data-bad-payload", f"bytes=0-{_INDEX_SIZE - 1}"),
             ("/data-bad-payload", f"bytes={_INDEX_SIZE}-{_INDEX_SIZE + _PAYLOAD_SIZE - 1}"),
             ("/app.zip", None),
         ]
-        assert any(event.total == len(_ASSET) and event.phase == "full" for event in events)
+        assert any(event.total == len(_ASSET) and event.phase is DownloadPhase.FULL for event in events)
         assert events[-1].verifying
         assert events[-1].downloaded == len(_ASSET)
     finally:
@@ -484,12 +486,12 @@ def test_controller_retries_failed_range_with_fresh_transfer_and_redacted_error(
         attempts += 1
         assert fetch_range is not None
         assert prepared_info.update_data_url is not None
-        progress("index", 0, _INDEX_SIZE)
+        progress(DownloadPhase.INDEX, 0, _INDEX_SIZE)
         index = b"".join(
             bytes(chunk) for chunk in fetch_range(prepared_info.update_data_url, 0, _INDEX_SIZE, len(_DATA))
         )
         assert index == _DATA[:_INDEX_SIZE]
-        progress("index", _INDEX_SIZE, _INDEX_SIZE)
+        progress(DownloadPhase.INDEX, _INDEX_SIZE, _INDEX_SIZE)
         return failed if attempts == 1 else retried
 
     monkeypatch.setattr(UpdateService, "prepare", prepare)
@@ -502,7 +504,7 @@ def test_controller_retries_failed_range_with_fresh_transfer_and_redacted_error(
         updater._info = failed.info
         updater.download()
         _finish_download(updater)
-        assert updater.state == "error"
+        assert updater.state is UpdateState.ERROR
         assert len(errors) == 1
         message = str(errors[0])
         assert message == tr("update.error.unexpected")
@@ -511,7 +513,7 @@ def test_controller_retries_failed_range_with_fresh_transfer_and_redacted_error(
         updater._info = retried.info
         updater.download()
         _finish_download(updater)
-        assert updater.state == "ready"
+        assert updater.state is UpdateState.READY
         assert updater._prepared is retried
         assert attempts == 2
         assert len(errors) == 1
@@ -519,8 +521,8 @@ def test_controller_retries_failed_range_with_fresh_transfer_and_redacted_error(
             ("/data-200?signature=secret-token", f"bytes=0-{_INDEX_SIZE - 1}"),
             ("/ranges", f"bytes=0-{_INDEX_SIZE - 1}"),
         ]
-        assert events[0] == DownloadProgress(0, _INDEX_SIZE, phase="index")
-        assert events[-1] == DownloadProgress(_INDEX_SIZE, _INDEX_SIZE, phase="index")
+        assert events[0] == DownloadProgress(0, _INDEX_SIZE, phase=DownloadPhase.INDEX)
+        assert events[-1] == DownloadProgress(_INDEX_SIZE, _INDEX_SIZE, phase=DownloadPhase.INDEX)
     finally:
         updater.close()
         app.processEvents()
@@ -545,24 +547,24 @@ def test_abandoned_partial_range_releases_reply_and_full_fallback_succeeds(
     ) -> PreparedUpdate:
         assert fetch_range is not None
         assert prepared_info.update_data_url is not None
-        progress("index", 0, _INDEX_SIZE)
+        progress(DownloadPhase.INDEX, 0, _INDEX_SIZE)
         index = b"".join(
             bytes(chunk) for chunk in fetch_range(prepared_info.update_data_url, 0, _INDEX_SIZE, len(_DATA))
         )
         assert index == _DATA[:_INDEX_SIZE]
-        progress("index", _INDEX_SIZE, _INDEX_SIZE)
-        progress("payload", 0, _PAYLOAD_SIZE)
+        progress(DownloadPhase.INDEX, _INDEX_SIZE, _INDEX_SIZE)
+        progress(DownloadPhase.PAYLOAD, 0, _PAYLOAD_SIZE)
         stream = cast(
             "Generator[memoryview]",
             iter(fetch_range(prepared_info.update_data_url, _INDEX_SIZE, _PAYLOAD_SIZE, len(_DATA))),
         )
         consumed.extend(next(stream))
         stream.close()
-        progress("full", 0, prepared_info.asset.size)
+        progress(DownloadPhase.FULL, 0, prepared_info.asset.size)
         full = bytearray()
         for chunk in chunks:
             full.extend(chunk)
-            progress("full", len(full), prepared_info.asset.size)
+            progress(DownloadPhase.FULL, len(full), prepared_info.asset.size)
         assert bytes(full) == _ASSET
         return prepared
 
@@ -574,7 +576,7 @@ def test_abandoned_partial_range_releases_reply_and_full_fallback_succeeds(
         updater._info = info
         updater.download()
         _finish_download(updater)
-        assert updater.state == "ready"
+        assert updater.state is UpdateState.READY
         assert not errors
         assert consumed == _DATA[_INDEX_SIZE : _INDEX_SIZE + _PAYLOAD_SIZE]
         assert server.requests == [
@@ -608,7 +610,7 @@ def test_closing_during_running_range_stops_without_fallback(
         del chunks
         assert fetch_range is not None
         assert prepared_info.update_data_url is not None
-        progress("index", 0, _INDEX_SIZE)
+        progress(DownloadPhase.INDEX, 0, _INDEX_SIZE)
         try:
             for _chunk in fetch_range(prepared_info.update_data_url, 0, _INDEX_SIZE, len(_DATA)):
                 pass
@@ -648,36 +650,36 @@ def test_phase_progress_refreshes_widgets_and_retranslates(language: str) -> Non
     page = AboutPage(QIcon(), lambda: None)
     host = QWidget()
     host.resize(960, 680)
-    snapshot = UpdateSnapshot("downloading", "1.2.3", "## Changes", "2.0.0")
+    snapshot = UpdateSnapshot(UpdateState.DOWNLOADING, "1.2.3", "## Changes", "2.0.0")
     dialog = ReleaseNotesDialog(host, snapshot, on_update=lambda: None)
     try:
         page.set_update_state(snapshot)
         dialog.set_update_state(snapshot)
         for view, button in ((page, page.update_card.button), (dialog, dialog.yesButton)):
-            view.set_update_progress(DownloadProgress(0, 100, phase="index"))
+            view.set_update_progress(DownloadProgress(0, 100, phase=DownloadPhase.INDEX))
             assert view.download_details.phase_label.text() == tr("update.phase.index")
             assert not view.download_details.phase_label.isHidden()
             assert not view.download_details.verifying
             assert button.text() == tr("update.action.downloading")
-        page.set_update_progress(DownloadProgress(100, 100, phase="index"))
-        dialog.set_update_progress(DownloadProgress(100, 100, phase="index"))
+        page.set_update_progress(DownloadProgress(100, 100, phase=DownloadPhase.INDEX))
+        dialog.set_update_progress(DownloadProgress(100, 100, phase=DownloadPhase.INDEX))
         assert page.update_card.button.text() == tr("update.action.verifying")
         assert dialog.status_label.text() == tr("update.state.verifying")
         assert dialog.yesButton.text() == tr("update.action.verifying")
         for view, button in ((page, page.update_card.button), (dialog, dialog.yesButton)):
-            view.set_update_progress(DownloadProgress(0, 64, phase="payload"))
+            view.set_update_progress(DownloadProgress(0, 64, phase=DownloadPhase.PAYLOAD))
             assert view.download_details.phase_label.text() == tr("update.phase.payload")
             assert button.text() == tr("update.action.downloading")
         assert page.update_progress_bar.value() == 0
         assert dialog.progress_bar.value() == 0
-        complete = DownloadProgress(64, 64, phase="payload")
+        complete = DownloadProgress(64, 64, phase=DownloadPhase.PAYLOAD)
         page.set_update_progress(complete)
         dialog.set_update_progress(complete)
         assert page.update_card.button.text() == tr("update.action.verifying")
         assert dialog.yesButton.text() == tr("update.action.verifying")
         assert page.download_details.verifying
         assert dialog.download_details.verifying
-        fallback = DownloadProgress(0, 300, phase="full")
+        fallback = DownloadProgress(0, 300, phase=DownloadPhase.FULL)
         page.set_update_progress(fallback)
         dialog.set_update_progress(fallback)
         assert page.update_card.button.text() == tr("update.action.downloading")

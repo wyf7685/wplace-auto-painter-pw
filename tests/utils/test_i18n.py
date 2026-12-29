@@ -11,7 +11,7 @@ from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, USER_FIELD_BY_PATH, Fiel
 from app.gui.config.sections import SECTIONS
 from app.gui.release_notes.parsing import AlertKind
 from app.gui.runtime import RuntimeState
-from app.gui.update import ACTIONABLE_UPDATE_STATES, UPDATE_BUTTON_ACTION_MAP, UpdateState
+from app.gui.update import UPDATE_BUTTON_ACTION_MAP, UPDATE_TARGET_STATES, UpdateAction, UpdatePhase, UpdateState
 from app.i18n import Lang, LanguageCode, TranslatableEnum, lang
 from app.schemas.errors import ValidationErrorCode
 from app.schemas.fields import FieldKind
@@ -196,20 +196,23 @@ def test_runtime_states_have_complete_messages(translations: dict[str, str]) -> 
 
 
 def test_update_has_complete_messages(translations: dict[str, str]) -> None:
-    states = get_args(UpdateState.__value__)
-    assert set(UPDATE_BUTTON_ACTION_MAP) == set(states)
-    for state in states:
-        template = translations[f"update.state.{state}"]
+    assert set(UPDATE_BUTTON_ACTION_MAP) == set(UpdateState)
+    assert set(UPDATE_BUTTON_ACTION_MAP.values()) | {UpdateAction.VERIFYING} == set(UpdateAction)
+    for phase in (*UpdateState, *UpdatePhase):
+        template = translations[phase.tr_key()]
         assert template.format(version="1.0", latest="2.0", percent=50).strip()
-        action = UPDATE_BUTTON_ACTION_MAP[state]
-        assert translations[f"update.action.{action}"].format(version="1.0").strip()
-    for state in ACTIONABLE_UPDATE_STATES:
-        template = translations[f"update.intermediate.{state}"]
-        assert template.format(version="1.0", latest="2.0", percent=50).strip()
-    for kind in get_args(AlertKind.__value__):
-        assert f"update.alert.{kind}" in translations
+        intermediate = phase.intermediate_tr_key()
+        if phase in UPDATE_TARGET_STATES or phase is UpdatePhase.VERIFYING:
+            assert intermediate is not None
+            assert translations[intermediate].format(version="1.0", latest="2.0", percent=50).strip()
+        else:
+            assert intermediate is None
+    for action in UpdateAction:
+        assert translations[action.tr_key()].format(version="1.0").strip()
+    for kind in AlertKind:
+        assert kind.tr_key() in translations
     for code in UpdateErrorCode:
-        template = translations[f"update.error.{code.value}"]
+        template = translations[code.tr_key()]
         expected = (
             {"status"}
             if code is UpdateErrorCode.HTTP_STATUS

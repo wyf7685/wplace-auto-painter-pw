@@ -1,8 +1,10 @@
 from enum import StrEnum
 from typing import LiteralString
 
+from app.i18n import TranslatableEnum
 
-class UpdateErrorCode(StrEnum):
+
+class UpdateErrorCode(TranslatableEnum, tr_prefix="update.error"):
     LOCAL_BUILD_UNAVAILABLE = "local_build_unavailable"
     PLATFORM_UNSUPPORTED = "platform_unsupported"
     NO_UPGRADE_PATH = "no_upgrade_path"

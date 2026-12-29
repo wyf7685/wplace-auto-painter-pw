@@ -8,7 +8,7 @@ lazy from qfluentwidgets import FluentIcon, InfoBar, InfoBarPosition, PushButton
 lazy from app.i18n import tr
 
 lazy from ..release_notes import extract_release_summary
-lazy from .model import UpdateErrorDetail, UpdateSnapshot, is_intermediate
+lazy from .model import UpdateErrorDetail, UpdateSnapshot, UpdateState, is_intermediate
 
 
 class NotificationView(Protocol):
@@ -61,7 +61,7 @@ class UpdateNotifications:
 
     def update(self, snapshot: UpdateSnapshot, dismissed: str | None) -> None:
         version = snapshot.version
-        if snapshot.state != "available" or not version:
+        if snapshot.state is not UpdateState.AVAILABLE or not version:
             self._pending_version = None
             self._close_banner()
             return
@@ -90,7 +90,7 @@ class UpdateNotifications:
         if not version or not self._view.can_show_notification:
             return
         self._pending_version = None
-        if snapshot.state != "available" or snapshot.version != version or dismissed == version:
+        if snapshot.state is not UpdateState.AVAILABLE or snapshot.version != version or dismissed == version:
             return
         self._notified_version = version
         self._show_banner(*self._message(snapshot))

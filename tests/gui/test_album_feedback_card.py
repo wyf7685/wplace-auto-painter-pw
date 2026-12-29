@@ -19,7 +19,7 @@ from app.config import GlobalConfig, UsersConfig
 from app.gui.album.persistence import AlbumFiles, AlbumPreferences
 from app.gui.configuration_coordinator import ConfigurationCoordinator
 from app.gui.shell import MainWindow, main_window
-from app.gui.update import UpdateSnapshot
+from app.gui.update import UpdateSnapshot, UpdateState
 from app.gui.widgets import ConfirmDialog
 from app.i18n import lang, tr
 from app.wplace.album.feedback import FeedbackStats
@@ -240,9 +240,9 @@ def test_export_after_opt_out_while_running_then_clear_when_idle(
     wait_until(lambda: not coordinator.is_busy)
     with ZipFile(path) as archive:
         assert Event.model_validate_json(archive.read("events.jsonl")) == event
-    coordinator.window.set_update_state(UpdateSnapshot("applying"))
+    coordinator.window.set_update_state(UpdateSnapshot(UpdateState.APPLYING))
     assert not any(button.isEnabled() for button in (card.toggle, card.export_button, card.clear_button))
-    coordinator.window.set_update_state(UpdateSnapshot("idle"))
+    coordinator.window.set_update_state(UpdateSnapshot(UpdateState.IDLE))
     identity = coordinator.files.path.parent / "feedback" / "identity.json"
     monkeypatch.setattr(ConfirmDialog, "ask", lambda *_args: False)
     card.clear_button.click()

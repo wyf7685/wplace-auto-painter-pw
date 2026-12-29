@@ -389,10 +389,10 @@ def test_prepare_incremental_stages_target_and_discards(tmp_path: Path, monkeypa
         ),
     ]
     assert range_server.closed == 2
-    assert events[0] == ("index", 0, scenario.index_size)
-    assert events[-1] == ("payload", scenario.payload_size, scenario.payload_size)
-    assert events.index(("index", scenario.index_size, scenario.index_size)) < events.index(
-        ("payload", 0, scenario.payload_size)
+    assert events[0] == (DownloadPhase.INDEX, 0, scenario.index_size)
+    assert events[-1] == (DownloadPhase.PAYLOAD, scenario.payload_size, scenario.payload_size)
+    assert events.index((DownloadPhase.INDEX, scenario.index_size, scenario.index_size)) < events.index(
+        (DownloadPhase.PAYLOAD, 0, scenario.payload_size)
     )
     assert _tree_files(prepared.payload_dir) == scenario.target_files
     assert prepared.package_manifest.version == TARGET_VERSION
@@ -431,9 +431,9 @@ def test_prepare_incremental_local_only_baseline(tmp_path: Path, monkeypatch: py
     assert not chunks.iterated
     assert scenario.payload_size == 0
     assert len(range_server.calls) == 1
-    assert events[0] == ("index", 0, scenario.index_size)
-    assert events[-1] == ("index", scenario.index_size, scenario.index_size)
-    assert all(phase == "index" for phase, _, _ in events)
+    assert events[0] == (DownloadPhase.INDEX, 0, scenario.index_size)
+    assert events[-1] == (DownloadPhase.INDEX, scenario.index_size, scenario.index_size)
+    assert all(phase is DownloadPhase.INDEX for phase, _, _ in events)
     assert _tree_files(prepared.payload_dir) == target_files
 
 
@@ -467,7 +467,7 @@ def test_prepare_incremental_uses_baseline_segment_prefix(tmp_path: Path, monkey
     assert len(range_server.calls) == 2
     assert range_server.calls[1][1] == scenario.index_size
     assert range_server.calls[1][2] == scenario.payload_size
-    assert events[-1] == ("payload", scenario.payload_size, scenario.payload_size)
+    assert events[-1] == (DownloadPhase.PAYLOAD, scenario.payload_size, scenario.payload_size)
     assert _tree_files(prepared.payload_dir) == target_files
 
 
@@ -602,8 +602,8 @@ def test_prepare_incremental_falls_back_for_unsupported_or_bad_index(
         assert len(range_server.calls) == 1
         assert range_server.calls[0][1] == 0
     asset_size = scenario.info.asset.size
-    assert events[-1] == ("full", asset_size, asset_size)
-    assert ("full", 0, asset_size) in events
+    assert events[-1] == (DownloadPhase.FULL, asset_size, asset_size)
+    assert (DownloadPhase.FULL, 0, asset_size) in events
 
 
 @pytest.mark.parametrize(
@@ -643,7 +643,7 @@ def test_prepare_incremental_falls_back_for_range_and_payload_failures(
     assert chunks.calls == 1
     assert _tree_files(prepared.payload_dir) == scenario.target_files
     assert len(range_server.calls) == 2
-    assert events[-1] == ("full", scenario.info.asset.size, scenario.info.asset.size)
+    assert events[-1] == (DownloadPhase.FULL, scenario.info.asset.size, scenario.info.asset.size)
 
 
 @pytest.mark.parametrize("case", ["version-mismatch", "commit-mismatch"])
@@ -842,7 +842,7 @@ def test_prepare_incremental_rejects_bad_segment_or_staging_and_falls_back(
     assert chunks.iterated
     assert chunks.calls == 1
     assert _tree_files(prepared.payload_dir) == target_files
-    assert events[-1] == ("full", scenario.info.asset.size, scenario.info.asset.size)
+    assert events[-1] == (DownloadPhase.FULL, scenario.info.asset.size, scenario.info.asset.size)
 
 
 def test_missing_helper_stops_before_payload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1052,7 +1052,7 @@ def test_prepare_full_fallback_cancellation_stops_without_retry(
 
     def progress(phase: DownloadPhase, downloaded: int, total: int) -> None:
         events.append((phase, downloaded, total))
-        if phase == "full" and downloaded:
+        if phase is DownloadPhase.FULL and downloaded:
             state["cancelled"] = True
 
     with cancellation_scope(lambda: state["cancelled"]), pytest.raises(UpdateCancelled):

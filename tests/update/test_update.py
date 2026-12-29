@@ -18,7 +18,7 @@ import app.config.storage as storage
 import app.update.service as service
 from app.const import REPOSITORY_API_URL
 from app.proxy import proxy_url
-from app.update import UpdateCancelled, cancellation_scope, checkpoint, safe_update_exception
+from app.update import DownloadPhase, UpdateCancelled, cancellation_scope, checkpoint, safe_update_exception
 from app.update.archive import _copy_bounded, extract_archive
 from app.update.compatibility import select_update_target, validate_target
 from app.update.errors import UpdateError, UpdateErrorCode
@@ -377,10 +377,11 @@ def full_package(
 
 def test_prepare_full_preserves_handed_off_tree(full_package: tuple[UpdateInfo, bytes]) -> None:
     info, content = full_package
-    events: list[tuple[str, int, int]] = []
+    events: list[tuple[DownloadPhase, int, int]] = []
     updater = UpdateService()
     prepared = updater.prepare(info, [memoryview(content)], lambda *event: events.append(event))
-    assert events == [("full", 0, len(content)), ("full", len(content), len(content))]
+    assert events == [(DownloadPhase.FULL, 0, len(content)), (DownloadPhase.FULL, len(content), len(content))]
+    assert all(phase is DownloadPhase.FULL for phase, _, _ in events)
     assert prepared.archive_path is not None
     executable = prepared.payload_dir / prepared.package_manifest.executable
     assert executable.read_bytes() == b"binary"
@@ -398,7 +399,7 @@ def test_cancel_removes_staging(full_package: tuple[UpdateInfo, bytes], stage: s
     info, content = full_package
     cancelled = threading.Event()
 
-    def progress(_phase: str, done: int, _total: int) -> None:
+    def progress(_phase: DownloadPhase, done: int, _total: int) -> None:
         if stage == "download" and done:
             cancelled.set()
 
