@@ -6,7 +6,9 @@ from PySide6.QtCore import QObject, Signal, Slot
 
 from app.config import UsersConfig
 from app.i18n import LocalizedText, tr_lazy
+from app.schemas.fields import RawValue
 
+from ...signals import TypedSignal
 from ..persistence import SaveIntent, SaveRequest, SaveResult, Section
 from ..session import ConfigEditSession
 from ..validation import ValidationIssue
@@ -21,8 +23,8 @@ class EditorPaths(Protocol):
 
 class EditorOperations(QObject):
     started = Signal()
-    loaded = Signal(object)
-    saved = Signal(object, object, bool, object)
+    loaded = TypedSignal[ConfigLoadThread]()
+    saved = TypedSignal[SaveRequest | None, SaveResult, bool, RawValue]()
     credentials_synced = Signal()
 
     def __init__(self, paths: EditorPaths) -> None:

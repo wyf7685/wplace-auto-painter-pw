@@ -1,6 +1,5 @@
 from collections.abc import Callable
 
-from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QWidget
 from qfluentwidgets import SimpleCardWidget
 lazy from PySide6.QtCore import Qt
@@ -16,6 +15,7 @@ lazy from qfluentwidgets import (
 lazy from app.i18n import tr
 lazy from app.log import logger
 
+from ..signals import TypedSignal
 lazy from ..runtime import RUN_MODES, RuntimeState, can_stop, runtime_active
 lazy from ..theme import ThemeContext, bind_theme, colors
 lazy from ..widgets import StatusPill
@@ -36,7 +36,7 @@ def _create_divider(parent: QWidget) -> QFrame:
 
 
 class ToolRowWidget(SimpleCardWidget):
-    state_changed = Signal(str)
+    state_changed = TypedSignal["RuntimeState"]()
 
     def __init__(
         self,

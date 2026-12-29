@@ -11,6 +11,7 @@ lazy from bot7685_ext.wplace import template_dimensions, template_thumbnail_rgba
 from app.i18n import LocalizedText, tr, tr_lazy
 lazy from app.config import read_image
 
+from ...signals import TypedSignal
 from ...theme import ThemeContext, bind_theme, colors
 from . import Area
 
@@ -33,7 +34,7 @@ async def _thumbnail(data: bytes, area: Area | None) -> QImage | None:
 
 
 class _PreviewSignals(QObject):
-    ready = Signal(int, object, str)
+    ready = TypedSignal[int, QImage | None, LiteralString]()
 
 
 class _LoadPreview(QRunnable):
@@ -155,7 +156,7 @@ class TemplatePreview(QWidget):
         task.signals.ready.connect(self._display, Qt.ConnectionType.QueuedConnection)
         QThreadPool.globalInstance().start(task)
 
-    @Slot(int, object, str)
+    @Slot(int, object, object)
     def _display(self, generation: int, image: QImage | None, error_key: LiteralString) -> None:
         self.loading_path = None
         self.load_finished.emit()

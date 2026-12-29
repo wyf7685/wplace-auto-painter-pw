@@ -21,6 +21,7 @@ lazy from app.i18n import tr
 lazy from app.wplace.album import is_album_active
 lazy from app.wplace.album.model import END, START
 
+from ..signals import TypedSignal
 from ..widgets import FluentWindow
 lazy from ..album import AlbumPage
 lazy from ..config import ConfigEditorWidget
@@ -39,9 +40,9 @@ class MainWindow(FluentWindow):
     hidden_to_tray = Signal()
     shown = Signal()
     obscured = Signal()
-    dismissal_changed = Signal(str, bool)
-    reading_update_changed = Signal(bool)
-    mode_changed = Signal(str)
+    dismissal_changed = TypedSignal[str, bool]()
+    reading_update_changed = TypedSignal[bool]()
+    mode_changed = TypedSignal["RunMode"]()
     album_guide_dismissed = Signal()
 
     def __init__(

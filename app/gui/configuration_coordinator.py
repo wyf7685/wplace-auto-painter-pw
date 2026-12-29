@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Literal
 lazy from concurrent.futures import ThreadPoolExecutor
 
-from PySide6.QtCore import QObject, Signal, Slot
+from PySide6.QtCore import QObject, Slot
 lazy from qfluentwidgets import InfoBar
 
 from app.i18n import LocalizedText, tr, tr_lazy
@@ -16,6 +16,8 @@ lazy from app.wplace.album.progress import AlbumProgress, UserRunSnapshot
 from .config import SaveIntent, SaveResult
 from .config.validation import ValidationIssue
 from .runtime import RunMode, RunRequest
+from .signals import TypedSignal
+lazy from .album.feedback import FeedbackAction
 lazy from .album.persistence import AlbumFiles, AlbumPreferences
 lazy from .shell import MainWindow
 lazy from .widgets import ConfirmDialog
@@ -24,10 +26,10 @@ lazy from .widgets import ConfirmDialog
 class ConfigurationCoordinator(QObject):
     """Preflight all requested settings before committing users, globals and finally the album."""
 
-    _loaded = Signal(object, object, bool, object)
-    _written = Signal(bool)
-    _feedback_stats = Signal(object)
-    _feedback_done = Signal(object, object, bool)
+    _loaded = TypedSignal["AlbumConfig | None", "AlbumPreferences | None", bool, "dict[str, AlbumProgress] | None"]()
+    _written = TypedSignal[bool]()
+    _feedback_stats = TypedSignal["FeedbackStats"]()
+    _feedback_done = TypedSignal["FeedbackStats", LocalizedText | None, bool]()
 
     def __init__(self, window: MainWindow) -> None:
         super().__init__(window)
@@ -86,7 +88,7 @@ class ConfigurationCoordinator(QObject):
         if self.page is not None:
             self.page.set_busy(busy)
 
-    @Slot(str)
+    @Slot(object)
     def _save_mode(self, mode: RunMode) -> None:
         if self._executor is not None and not self._closed:
             self._executor.submit(self._persist, run_mode=mode)
@@ -112,15 +114,15 @@ class ConfigurationCoordinator(QObject):
         self._preferences = updated
         return True
 
-    @Slot(str, object)
-    def _request_feedback(self, action: str, path: Path | None) -> None:
+    @Slot(object, object)
+    def _request_feedback(self, action: FeedbackAction, path: Path | None) -> None:
         if self._closed or self._busy or self._feedback_busy or self._executor is None or self.page is None:
             return
         self._feedback_busy = True
         self.page.feedback_card.begin()
         self._executor.submit(self._operate_feedback, action, path)
 
-    def _operate_feedback(self, action: str, path: Path | None = None) -> None:
+    def _operate_feedback(self, action: FeedbackAction | Literal["restore"], path: Path | None = None) -> None:
         assert self.feedback is not None
         try:
             result = self._feedback_result(action, path)
@@ -141,7 +143,9 @@ class ConfigurationCoordinator(QObject):
             result = self.feedback.cached_stats(failed=True), notice, True
         self._feedback_done.emit(*result)
 
-    def _feedback_result(self, action: str, path: Path | None) -> tuple[FeedbackStats, LocalizedText | None, bool]:
+    def _feedback_result(
+        self, action: FeedbackAction | Literal["restore"], path: Path | None
+    ) -> tuple[FeedbackStats, LocalizedText | None, bool]:
         assert self.feedback is not None
         if action == "export":
             assert path is not None

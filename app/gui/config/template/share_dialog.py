@@ -3,7 +3,7 @@ from threading import Event, Lock
 from typing import LiteralString, override
 from uuid import uuid4
 
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal, Slot
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Slot
 from PySide6.QtWidgets import QWidget
 from qfluentwidgets import BodyLabel, MessageBoxBase
 
@@ -11,6 +11,8 @@ from app.config import UnplacedTemplateError, load_shared_template
 from app.i18n import tr
 from app.log import logger
 from app.schemas.coords import WplacePixelCoords
+
+from ...signals import TypedSignal
 
 
 class _PendingImage:
@@ -55,8 +57,8 @@ class _PendingImage:
 
 
 class _Signals(QObject):
-    ready = Signal(str, object, bool)
-    failed = Signal(str)
+    ready = TypedSignal[str, WplacePixelCoords, bool]()
+    failed = TypedSignal[LiteralString]()
 
 
 class _Convert(QRunnable):
@@ -128,7 +130,7 @@ class ShareDialog(MessageBoxBase):
         self.unlocked = unlocked
         self.accept()
 
-    @Slot(str)
+    @Slot(object)
     def _failed(self, key: LiteralString) -> None:
         if not self._pending.cancelled.is_set():
             self.error = key

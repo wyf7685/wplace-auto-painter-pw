@@ -11,6 +11,7 @@ from app.const import GLOBAL_CONFIG_FILE, TEMPLATES_DIR, USERS_CONFIG_FILE
 from app.i18n import lang, tr
 from app.schemas.fields import FieldPath, RawValue
 
+from ...signals import TypedSignal
 from ...theme import ThemeContext, bind_theme
 from ...widgets import ConfirmDialog, retranslate_all
 from ..fields import GLOBAL_FIELD_GROUPS
@@ -29,11 +30,11 @@ from .workers import ConfigLoadThread
 class ConfigEditorWidget(QWidget):
     """Own one editing session and its background load/save operations."""
 
-    global_config_saved = Signal(str)
-    global_config_reloaded = Signal(str)
+    global_config_saved = TypedSignal[str]()
+    global_config_reloaded = TypedSignal[str]()
     accounts_changed = Signal()
     accounts_reloaded = Signal()
-    save_finished = Signal(object)
+    save_finished = TypedSignal[SaveResult]()
 
     def __init__(
         self, *, global_file: Path | None = None, users_file: Path | None = None, templates_dir: Path | None = None
@@ -91,8 +92,8 @@ class ConfigEditorWidget(QWidget):
         self.reload_global_button = self._header.reload_global_button
         self.save_users_button = self._header.save_users_button
         self.reload_users_button = self._header.reload_users_button
-        self._header.save_requested.connect(self._on_header_save)
-        self._header.reload_requested.connect(self._on_header_reload)
+        self._header.save_requested.connect(lambda section: self.request_save(scope=section))
+        self._header.reload_requested.connect(self.reload_from_disk)
         root.addWidget(self._header)
 
         self._runtime_banner = RuntimeLockBanner()
@@ -151,7 +152,8 @@ class ConfigEditorWidget(QWidget):
         self._show_current_issues()
         self._refresh_status()
 
-    def _refresh_after_global_change(self, notify: Callable[[RawValue], None], language: RawValue) -> None:
+    def _refresh_after_global_change(self, notify: Callable[[str], None], language: RawValue) -> None:
+        assert isinstance(language, str)
         previous_language = lang.get_language()
         notify(language)
         # A synchronous retranslation already refreshed the list, errors and status.
@@ -164,14 +166,6 @@ class ConfigEditorWidget(QWidget):
             "QSplitter#configSplitter::handle { background: transparent; margin: 12px 4px; border-radius: 2px; }"
             f"QSplitter#configSplitter::handle:hover {{ background: {handle_hover}; }}"
         )
-
-    def _on_header_save(self, section: str) -> None:
-        if section in ("global", "users"):
-            self.request_save(scope=section)
-
-    def _on_header_reload(self, section: str) -> None:
-        if section in ("global", "users"):
-            self.reload_from_disk(section)
 
     def reload_from_disk(self, section: Section) -> None:
         if self.is_busy:

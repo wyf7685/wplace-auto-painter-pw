@@ -19,6 +19,7 @@ lazy from qfluentwidgets import themeColor
 
 lazy from app.i18n import tr
 
+from ...signals import TypedSignal
 from . import Area
 lazy from ...theme import ThemeContext, bind_theme, colors
 
@@ -36,7 +37,7 @@ class ImageSelectionCanvas(QFrame):
     """
 
     selection_changed = Signal()
-    image_changed = Signal(str)
+    image_changed = TypedSignal[str]()
     image_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:

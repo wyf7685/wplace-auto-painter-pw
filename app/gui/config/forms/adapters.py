@@ -17,6 +17,7 @@ from qfluentwidgets import (
 from app.i18n import lang, tr
 from app.schemas.fields import FieldKind, FieldPath, RawValue
 
+from ...signals import TypedSignal
 from ...theme import ThemeContext, bind_theme, colors
 from ...widgets import NoticeBanner, configure_dialog_footer, retranslate_all
 from ..fields import FieldSpec
@@ -60,7 +61,7 @@ def _placeholder(key: LiteralString) -> str:
 class FieldAdapter(QWidget):
     """Keep the exact raw value until the user actually edits the control."""
 
-    changed = Signal(object)
+    changed = TypedSignal[RawValue]()
     action_requested = Signal()
     control: QWidget
 

@@ -8,7 +8,7 @@ from datetime import datetime
 from time import time_ns
 from typing import Literal, LiteralString, override
 
-from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QKeyEvent, QMouseEvent, QPainter, QPaintEvent
 from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 from qfluentwidgets import (
@@ -26,6 +26,7 @@ from app.wplace.album.progress import RARITY_TOTALS, AlbumProgress, UserRunSnaps
 from app.wplace.album.task import AlbumWindow
 
 from ..config.forms.feedback import ErrorLabel
+from ..signals import TypedSignal
 from ..theme import ThemeContext, bind_theme, colors, set_label_color
 from ..widgets import NoticeBanner, StatusPill
 from .accounts import AlbumIssue, ParticipationState
@@ -274,8 +275,8 @@ class _ElidedBodyLabel(BodyLabel):
 
 
 class AccountRow(QFrame):
-    clicked = Signal(str)
-    check_toggled = Signal(str, bool)
+    clicked = TypedSignal[str]()
+    check_toggled = TypedSignal[str, bool]()
 
     def __init__(self, key: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -431,7 +432,7 @@ class AccountRow(QFrame):
 
 
 class UnresolvedRow(NoticeBanner):
-    remove_requested = Signal(str)
+    remove_requested = TypedSignal[str]()
 
     def __init__(self, identifier: str, parent: QWidget | None = None) -> None:
         super().__init__("warning", parent)
@@ -734,10 +735,10 @@ class AccountDetails(QWidget):
 class ProgressView(QWidget):
     """Own the checkable account progress list and selected account details card."""
 
-    account_check_requested = Signal(str, bool)
-    all_check_requested = Signal(bool)
-    unresolved_remove_requested = Signal(str)
-    account_selected = Signal(str)
+    account_check_requested = TypedSignal[str, bool]()
+    all_check_requested = TypedSignal[bool]()
+    unresolved_remove_requested = TypedSignal[str]()
+    account_selected = TypedSignal[str]()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
