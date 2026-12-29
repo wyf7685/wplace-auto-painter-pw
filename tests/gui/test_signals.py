@@ -2,7 +2,7 @@ import os
 from collections.abc import Callable
 from enum import StrEnum
 from threading import Thread, get_ident
-from typing import assert_type
+from typing import TYPE_CHECKING, assert_type
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -36,6 +36,35 @@ class _Relay(QObject):
     @slot
     def clear(self) -> None:
         self.events.clear()
+
+
+if TYPE_CHECKING:
+    from app.gui.runtime import TaskRuntime
+    from app.gui.update.controller import GuiUpdateController
+
+    # Each ignore expects one diagnostic. If a signature widens, ty reports an unused ignore.
+    def _check_signal_types(source: _Source, relay: _Relay, other: BoundSignal[int, bool]) -> None:
+        def reversed_slot(state: _State, number: int) -> None: ...
+
+        source.changed.emit(1, _State.READY)
+        source.changed.connect(relay.record)
+        source.changed.disconnect(relay.record)
+        source.changed.emit("1", _State.READY)  # ty: ignore[invalid-argument-type]
+        source.changed.emit(1, "ready")  # ty: ignore[invalid-argument-type]
+        source.changed.emit(1)  # ty: ignore[missing-argument]
+        source.changed.emit(1, _State.READY, 2)  # ty: ignore[too-many-positional-arguments]
+        source.changed.connect(reversed_slot)  # ty: ignore[invalid-argument-type]
+        source.changed.connect(other)  # ty: ignore[invalid-argument-type]
+        other.connect(relay.record)  # ty: ignore[invalid-argument-type]
+        other.disconnect(relay.record)  # ty: ignore[invalid-argument-type]
+        relay.record(1, "ready")  # ty: ignore[invalid-argument-type]
+
+    def _check_application_signals(runtime: TaskRuntime, updater: GuiUpdateController) -> None:
+        runtime.state_changed.emit(runtime.state)
+        runtime.state_changed.emit("idle")  # ty: ignore[invalid-argument-type]
+        runtime._finished.emit("running")  # ty: ignore[invalid-argument-type]
+        runtime.progress.emit("bad")  # ty: ignore[invalid-argument-type]
+        updater._bytes_received.emit(("full", 10, "bad"))  # ty: ignore[invalid-argument-type]
 
 
 def test_queued_forward_reference_preserves_enum_and_receiver_thread() -> None:
