@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import LiteralString
 
-from PySide6.QtCore import QObject, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, QTimer, Signal
 lazy from packaging.version import Version
 
 lazy from app.const import IS_FROZEN
@@ -29,6 +29,7 @@ lazy from app.update import (
 )
 lazy from app.version import UNKNOWN_VERSION, BuildInfo, get_build_info, get_version_display
 
+from ..signals import TypedSignal, slot
 lazy from .model import DownloadProgress, UpdateErrorDetail, UpdateSnapshot, UpdateState
 lazy from .network import Download, Metadata, RangeDownload, create_manager
 lazy from .progress import format_bytes
@@ -40,7 +41,7 @@ def _error_code(exc: Exception) -> str:
     return UpdateErrorCode.UNEXPECTED.value
 
 
-def _is_not_found(result: object) -> bool:
+def _is_not_found(result: bool | Exception) -> bool:
     return (
         isinstance(result, UpdateError)
         and result.code is UpdateErrorCode.HTTP_STATUS
@@ -85,13 +86,13 @@ type _Result = _CheckReady | PreparedUpdate | _Failed | None
 
 
 class GuiUpdateController(QObject):
-    state_changed = Signal(object)
-    _operation_finished = Signal(object)
-    installed_notes_loaded = Signal(str, str, str)
-    installed_notes_failed = Signal(str, object)
-    _bytes_received = Signal(object)
-    progress_changed = Signal(object)
-    error_occurred = Signal(object)
+    state_changed = TypedSignal["UpdateSnapshot"]()
+    _operation_finished = TypedSignal[_Result]()
+    installed_notes_loaded = TypedSignal[str, str, str]()
+    installed_notes_failed = TypedSignal[str, "UpdateErrorDetail"]()
+    _bytes_received = TypedSignal["tuple[DownloadPhase, int, int]"]()
+    progress_changed = TypedSignal["DownloadProgress"]()
+    error_occurred = TypedSignal["UpdateErrorDetail"]()
     restart_requested = Signal()
 
     def __init__(self) -> None:
@@ -106,14 +107,14 @@ class GuiUpdateController(QObject):
         self._thread: threading.Thread | None = None
         self._manager = create_manager(self)
         # Metadata is a QObject descendant. Its callbacks must not keep this parent alive.
-        self._check: Metadata | None = None
+        self._check: Metadata[UpdateInfo | None] | None = None
         self._notify_check_errors = False
         self._local: BuildInfo | None = None
-        self._refresh: Metadata | None = None
+        self._refresh: Metadata[UpdateInfo | None] | Metadata[bool] | None = None
         self._pending_bridge: UpdateInfo | None = None
         self._reading_update = False
         self._refresh_due = False
-        self._notes: Metadata | None = None
+        self._notes: Metadata[tuple[str, str]] | None = None
         self._notes_version = ""
         self._download: Download | None = None
         self._ranges: RangeDownload | None = None
@@ -205,7 +206,7 @@ class GuiUpdateController(QObject):
             if self._state in {"available", "error", "idle", "current"}:
                 self.check(notify_errors=False)
 
-    @Slot(object)
+    @slot
     def _finish_refresh(self, result: UpdateInfo | Exception | None) -> None:
         if self._refresh is None or self.sender() is not self._refresh:
             return
@@ -245,7 +246,7 @@ class GuiUpdateController(QObject):
         self._refresh.completed.connect(self._finish_publication_check)
         self._refresh.run()
 
-    @Slot(object)
+    @slot
     def _finish_publication_check(self, result: bool | Exception) -> None:
         if self._refresh is None or self.sender() is not self._refresh:
             return
@@ -336,7 +337,7 @@ class GuiUpdateController(QObject):
             )
             self._finish_operation(_Failed(_error_detail(exc) if notify_errors else None))
 
-    @Slot(object)
+    @slot
     def _finish_operation(self, result: _Result) -> None:
         self._thread = None
         if self._closing.is_set():
@@ -382,7 +383,7 @@ class GuiUpdateController(QObject):
             )
             return _Failed(_error_detail(exc) if notify_errors else None)
 
-    @Slot(object)
+    @slot
     def _receive_check(self, result: UpdateInfo | Exception | None) -> None:
         if self._check is None or self.sender() is not self._check:
             return
@@ -407,7 +408,7 @@ class GuiUpdateController(QObject):
         self._progress_timer.stop()
         self._samples.clear()
 
-    @Slot(object)
+    @slot
     def _record_bytes(self, payload: tuple[DownloadPhase, int, int]) -> None:
         if self._info is None or self._download is None or self._closing.is_set():
             return
@@ -430,7 +431,7 @@ class GuiUpdateController(QObject):
             self._samples.append((monotonic(), 0))
             self._progress_timer.start()
 
-    @Slot()
+    @slot
     def _sample_progress(self) -> None:
         if self._info is None or self._download is None or not self._samples or self._closing.is_set():
             return
@@ -483,7 +484,7 @@ class GuiUpdateController(QObject):
         self._notes.completed.connect(self._finish_notes)
         self._notes.run()
 
-    @Slot(object)
+    @slot
     def _finish_notes(self, result: tuple[str, str] | Exception) -> None:
         if self._notes is None or self.sender() is not self._notes:
             return

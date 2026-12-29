@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Literal
 lazy from concurrent.futures import ThreadPoolExecutor
 
-from PySide6.QtCore import QObject, Signal, Slot
+from PySide6.QtCore import QObject
 lazy from qfluentwidgets import InfoBar
 
 from app.i18n import LocalizedText, tr, tr_lazy
@@ -16,6 +16,8 @@ lazy from app.wplace.album.progress import AlbumProgress, UserRunSnapshot
 from .config import SaveIntent, SaveResult
 from .config.validation import ValidationIssue
 from .runtime import RunMode, RunRequest
+from .signals import TypedSignal, slot
+lazy from .album.feedback import FeedbackAction
 lazy from .album.persistence import AlbumFiles, AlbumPreferences
 lazy from .shell import MainWindow
 lazy from .widgets import ConfirmDialog
@@ -24,10 +26,10 @@ lazy from .widgets import ConfirmDialog
 class ConfigurationCoordinator(QObject):
     """Preflight all requested settings before committing users, globals and finally the album."""
 
-    _loaded = Signal(object, object, bool, object)
-    _written = Signal(bool)
-    _feedback_stats = Signal(object)
-    _feedback_done = Signal(object, object, bool)
+    _loaded = TypedSignal["AlbumConfig | None", "AlbumPreferences | None", bool, "dict[str, AlbumProgress] | None"]()
+    _written = TypedSignal[bool]()
+    _feedback_stats = TypedSignal["FeedbackStats"]()
+    _feedback_done = TypedSignal["FeedbackStats", LocalizedText | None, bool]()
 
     def __init__(self, window: MainWindow) -> None:
         super().__init__(window)
@@ -86,12 +88,12 @@ class ConfigurationCoordinator(QObject):
         if self.page is not None:
             self.page.set_busy(busy)
 
-    @Slot(str)
+    @slot
     def _save_mode(self, mode: RunMode) -> None:
         if self._executor is not None and not self._closed:
             self._executor.submit(self._persist, run_mode=mode)
 
-    @Slot()
+    @slot
     def _dismiss_guide(self) -> None:
         self._guide_dismissed_local = True
         if self._executor is not None and not self._closed:
@@ -112,15 +114,15 @@ class ConfigurationCoordinator(QObject):
         self._preferences = updated
         return True
 
-    @Slot(str, object)
-    def _request_feedback(self, action: str, path: Path | None) -> None:
+    @slot
+    def _request_feedback(self, action: FeedbackAction, path: Path | None) -> None:
         if self._closed or self._busy or self._feedback_busy or self._executor is None or self.page is None:
             return
         self._feedback_busy = True
         self.page.feedback_card.begin()
         self._executor.submit(self._operate_feedback, action, path)
 
-    def _operate_feedback(self, action: str, path: Path | None = None) -> None:
+    def _operate_feedback(self, action: FeedbackAction | Literal["restore"], path: Path | None = None) -> None:
         assert self.feedback is not None
         try:
             result = self._feedback_result(action, path)
@@ -141,7 +143,9 @@ class ConfigurationCoordinator(QObject):
             result = self.feedback.cached_stats(failed=True), notice, True
         self._feedback_done.emit(*result)
 
-    def _feedback_result(self, action: str, path: Path | None) -> tuple[FeedbackStats, LocalizedText | None, bool]:
+    def _feedback_result(
+        self, action: FeedbackAction | Literal["restore"], path: Path | None
+    ) -> tuple[FeedbackStats, LocalizedText | None, bool]:
         assert self.feedback is not None
         if action == "export":
             assert path is not None
@@ -162,7 +166,7 @@ class ConfigurationCoordinator(QObject):
             return stats, tr_lazy("album.feedback.save_failed"), True
         return stats, None, False
 
-    @Slot(object, object, bool)
+    @slot
     def _complete_feedback(self, stats: FeedbackStats, notice: LocalizedText | None, failed: bool) -> None:
         if self._closed:
             return
@@ -189,7 +193,7 @@ class ConfigurationCoordinator(QObject):
             config = None
         self._loaded.emit(config, preferences, missing, history)
 
-    @Slot(object, object, bool, object)
+    @slot
     def _apply_load(
         self,
         config: AlbumConfig | None,
@@ -248,7 +252,7 @@ class ConfigurationCoordinator(QObject):
         self._executor.submit(self.files.save_snapshots, history)
         self._show_history()
 
-    @Slot(object)
+    @slot
     def record_album_progress(self, snapshot: UserRunSnapshot) -> None:
         if self._closed:
             return
@@ -266,7 +270,7 @@ class ConfigurationCoordinator(QObject):
         ):
             self._replace_history({key: value for key, value in self._history.items() if key != name})
 
-    @Slot()
+    @slot
     def _accounts_changed(self) -> None:
         if self.page is None or not self.editor.accounts_ready:
             return
@@ -288,7 +292,7 @@ class ConfigurationCoordinator(QObject):
                 return
         self._show_history()
 
-    @Slot()
+    @slot
     def _accounts_reloaded(self) -> None:
         if self.page is not None:
             # Reload discards unsaved renames and can assign an old key to a different account.
@@ -296,7 +300,7 @@ class ConfigurationCoordinator(QObject):
             self.page.rebind_accounts(self.editor.persisted_accounts())
             self._saved_accounts = None
 
-    @Slot()
+    @slot
     def reload(self) -> None:
         if self.is_busy or self.page is None or self._executor is None:
             return
@@ -415,7 +419,7 @@ class ConfigurationCoordinator(QObject):
         else:
             self._written.emit(True)
 
-    @Slot(bool)
+    @slot
     def _complete_write(self, success: bool) -> None:
         pending, self._pending = self._pending, None
         if pending is not None:

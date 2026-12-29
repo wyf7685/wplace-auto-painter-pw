@@ -1,7 +1,6 @@
 from collections.abc import Callable
 from typing import LiteralString, override
 
-from PySide6.QtCore import Signal
 from qfluentwidgets import MessageBoxBase
 lazy from PySide6.QtCore import QSignalBlocker, Qt
 lazy from PySide6.QtGui import QCloseEvent
@@ -19,6 +18,7 @@ lazy from qfluentwidgets import (
 lazy from app.const import REPOSITORY_RELEASES_URL
 lazy from app.i18n import tr, tr_lazy
 
+from ..signals import TypedSignal
 lazy from ..theme import colors, set_label_color
 lazy from ..update import (
     ACTIONABLE_UPDATE_STATES,
@@ -41,7 +41,7 @@ def _safe_release_url(url: str) -> str:
 class ReleaseNotesDialog(MessageBoxBase):
     """Fluent release notes dialog with top segmented tabs, Markdown view, and compact footer."""
 
-    dismissal_changed = Signal(str, bool)
+    dismissal_changed = TypedSignal[str, bool]()
 
     def __init__(
         self,

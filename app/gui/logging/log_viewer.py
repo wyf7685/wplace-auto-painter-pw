@@ -1,7 +1,7 @@
 from collections import deque
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt, Slot
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont, QFontDatabase, QTextCursor
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import BodyLabel, CheckBox, ComboBox, FluentIcon, PushButton, TextEdit, setCustomStyleSheet
@@ -9,6 +9,7 @@ from qfluentwidgets import BodyLabel, CheckBox, ComboBox, FluentIcon, PushButton
 from app.i18n import tr
 from app.log import logger
 
+from ..signals import slot
 from .ansi import LOG_BG, iter_segments
 from .log_entry import LogEntry
 
@@ -98,7 +99,7 @@ class AnsiLogViewer(QWidget):
         self._minimum_label.setText(tr("log.minimum_level"))
         self._clear_btn.setText(tr("log.clear"))
 
-    @Slot(object)
+    @slot
     def append_entry(self, entry: LogEntry) -> None:
         if entry.sequence <= self._last_sequence:
             return
@@ -147,7 +148,7 @@ class AnsiLogViewer(QWidget):
         cursor.movePosition(QTextCursor.MoveOperation.NextBlock, QTextCursor.MoveMode.KeepAnchor, blocks)
         cursor.removeSelectedText()
 
-    @Slot()
+    @slot
     def _on_level_changed(self) -> None:
         self._minimum_level = int(self._level_filter.currentData())
         self._rebuild_document()

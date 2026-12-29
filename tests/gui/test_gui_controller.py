@@ -23,7 +23,7 @@ from app.gui.config.persistence import SaveResult
 from app.gui.config.template import ShareDialog
 from app.gui.controller import Controller
 from app.gui.logging import LogBridge, LogEntry
-from app.gui.runtime import RunRequest, TaskRuntime
+from app.gui.runtime import RunRequest, RuntimeState, TaskRuntime
 from app.gui.shell import ToolRowWidget
 from app.gui.state import GUIState
 from app.gui.theme import apply_configured_theme
@@ -155,7 +155,7 @@ def _configure(editor: ConfigEditorWidget, tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("terminal", ["stopped", "error"])
-def test_cancel_reload_after_runtime_ends_restores_actions(controller: Controller, terminal: str) -> None:
+def test_cancel_reload_after_runtime_ends_restores_actions(controller: Controller, terminal: RuntimeState) -> None:
     editor = controller.window.config_editor
     editor.select_globals()
     controller.runtime.state_changed.emit("running")
@@ -1093,7 +1093,7 @@ def test_failure_notifications_follow_visibility_and_preferences(
 
 
 @pytest.mark.parametrize("terminal", ["stopped", "error"])
-def test_runtime_account_lock_preserves_drafts(controller: Controller, tmp_path: Path, terminal: str) -> None:
+def test_runtime_account_lock_preserves_drafts(controller: Controller, tmp_path: Path, terminal: RuntimeState) -> None:
     from app.schemas import WplaceCredentials
 
     editor = controller.window.config_editor

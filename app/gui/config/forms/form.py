@@ -1,13 +1,14 @@
 from collections.abc import Mapping
 from typing import override
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtWidgets import QFormLayout, QFrame, QVBoxLayout, QWidget
 from qfluentwidgets import SimpleCardWidget, SmoothScrollArea, StrongBodyLabel
 
 from app.i18n import tr
 from app.schemas.fields import FieldKind, FieldPath, RawValue
 
+from ...signals import TypedSignal
 from ...theme import ThemeContext, bind_theme, colors
 from ..fields import FieldGroup, FieldSpec
 from ..help_hint import HelpFieldLabel
@@ -19,9 +20,9 @@ from .feedback import ErrorLabel, set_control_error
 class ConfigForm(QWidget):
     """Render declared fields without owning a configuration or user selection."""
 
-    field_changed = Signal(object, object)
-    field_blurred = Signal(object)
-    action_requested = Signal(object)
+    field_changed = TypedSignal[FieldPath, RawValue]()
+    field_blurred = TypedSignal[FieldPath]()
+    action_requested = TypedSignal[FieldPath]()
 
     def __init__(self, groups: Mapping[FieldGroup, tuple[FieldSpec, ...]], parent: QWidget | None = None) -> None:
         super().__init__(parent)
