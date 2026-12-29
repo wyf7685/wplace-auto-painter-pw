@@ -1,18 +1,18 @@
 import json
 from pathlib import Path
 from string import Formatter
-from typing import LiteralString, get_args
+from typing import LiteralString, cast, get_args
 
 import pytest
 
 from app.const import assets
 from app.gui.config.editor.header import EditorStatus
 from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, USER_FIELD_BY_PATH, FieldGroup
-from app.gui.config.persistence import SECTIONS
+from app.gui.config.sections import SECTIONS
 from app.gui.release_notes.parsing import AlertKind
 from app.gui.runtime import RuntimeState
 from app.gui.update import ACTIONABLE_UPDATE_STATES, UPDATE_BUTTON_ACTION_MAP, UpdateState
-from app.i18n import Lang, lang
+from app.i18n import Lang, LanguageCode, TranslatableEnum, lang
 from app.schemas.errors import ValidationErrorCode
 from app.schemas.fields import FieldKind
 from app.update import UpdateErrorCode
@@ -110,16 +110,50 @@ def test_locale_ignores_only_non_string_values(local_lang: Lang, tmp_path: Path)
     assert local_lang.translate("fallback") == "Fallback"
 
 
+def test_translation_prefix_is_local_to_each_enum_with_a_shared_mixin() -> None:
+    class Mixin:
+        def title_tr_key(self) -> LiteralString:
+            return "shared.title"
+
+    class First(Mixin, TranslatableEnum, tr_prefix="first"):
+        ITEM = "item"
+
+    class Second(Mixin, TranslatableEnum, tr_prefix="second"):
+        ITEM = "item"
+
+    assert First.ITEM.tr_key() == "first.item"
+    assert Second.ITEM.tr_key() == "second.item"
+    assert First.ITEM.title_tr_key() == Second.ITEM.title_tr_key() == "shared.title"
+
+
+@pytest.mark.parametrize("prefix", ["", "   ", 42])
+def test_translation_enum_rejects_invalid_prefix(prefix: object) -> None:
+    with pytest.raises(TypeError, match="InvalidPrefix requires a nonempty string tr_prefix"):
+
+        class InvalidPrefix(TranslatableEnum, tr_prefix=cast("LiteralString", prefix)):
+            ITEM = "item"
+
+
+def test_intermediate_translation_enum_cannot_hide_members() -> None:
+    class Base(TranslatableEnum, tr_prefix="base"):
+        pass
+
+    with pytest.raises(TypeError, match="must inherit directly"):
+
+        class Indirect(Base, tr_prefix="indirect"):
+            ITEM = "item"
+
+
 def test_supported_languages_match_config_choices_and_locale_files() -> None:
-    assert GLOBAL_FIELD_BY_PATH[("language",)].choices == lang.supported_languages
+    assert GLOBAL_FIELD_BY_PATH[("language",)].choices == tuple(code.value for code in lang.supported_languages)
 
     locales = {language: _load_locale(language) for language in lang.supported_languages}
-    base = locales["zh_CN"]
+    base = locales[LanguageCode.ZH_CN]
     assert base
     for language, translations in locales.items():
         assert translations.keys() == base.keys(), language
         for code in lang.supported_languages:
-            choice_key = f"config.choice.language.{code.lower()}"
+            choice_key = code.tr_key()
             assert translations[choice_key] == locales[code][choice_key], (language, choice_key)
         for key, base_value in base.items():
             value = translations[key]
@@ -134,9 +168,9 @@ def translations(request: pytest.FixtureRequest) -> dict[str, str]:
 
 def test_config_fields_have_complete_messages(translations: dict[str, str]) -> None:
     for group in FieldGroup:
-        assert f"config.group.{group.value}" in translations
+        assert group.tr_key() in translations
     for spec in (*GLOBAL_FIELD_BY_PATH.values(), *USER_FIELD_BY_PATH.values()):
-        assert spec.label_key in translations
+        assert spec.text_key("label") in translations
         if spec.kind in {FieldKind.ENUM, FieldKind.PURCHASE}:
             for key in spec.choice_labels:
                 assert key in translations
@@ -147,11 +181,13 @@ def test_config_fields_have_complete_messages(translations: dict[str, str]) -> N
 
 
 def test_config_editor_has_complete_messages(translations: dict[str, str]) -> None:
-    for status in get_args(EditorStatus.__value__):
-        assert f"config.status.{status}" in translations
+    for status in EditorStatus:
+        assert status.tr_key() in translations
     for section in SECTIONS:
-        assert f"config.reload.{section}" in translations
-        assert f"config.reload.confirm.{section}" in translations
+        assert section.tr_key() in translations
+        assert section.reload_tr_key() in translations
+        assert section.reload_confirm_tr_key() in translations
+        assert section.save_tr_key() in translations
 
 
 def test_runtime_states_have_complete_messages(translations: dict[str, str]) -> None:
@@ -187,7 +223,7 @@ def test_update_has_complete_messages(translations: dict[str, str]) -> None:
 
 def test_validation_errors_have_complete_messages(translations: dict[str, str]) -> None:
     for code in ValidationErrorCode:
-        key = f"config.validation.{code.value}"
+        key = code.tr_key()
         template = translations[key]
         if code is ValidationErrorCode.IDENTIFIER_DUPLICATE:
             error = code.error(names="sample-user")

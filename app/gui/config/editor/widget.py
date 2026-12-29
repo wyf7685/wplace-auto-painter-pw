@@ -17,10 +17,11 @@ from ...widgets import ConfirmDialog, retranslate_all
 from ..fields import GLOBAL_FIELD_GROUPS
 from ..forms import ConfigForm, UserDetailCard
 from ..help_hint import HelpHintButton
-from ..persistence import SECTIONS, SaveIntent, SaveRequest, SaveResult, Section
+from ..persistence import SaveIntent, SaveRequest, SaveResult
+from ..sections import SECTIONS, Section
 from ..validation import ValidationIssue
 from .banners import ErrorBanner, RuntimeLockBanner
-from .header import EditorHeader
+from .header import EditorHeader, EditorStatus
 from .issues import IssueTracker
 from .operations import EditorOperations
 from .sidebar import NavigationSidebar
@@ -168,14 +169,16 @@ class ConfigEditorWidget(QWidget):
         )
 
     def reload_from_disk(self, section: Section) -> None:
+        if not isinstance(section, Section):
+            raise TypeError("Reload requires a Section")
         if self.is_busy:
             return
-        dirty = self.session.has_global_changes() if section == "global" else self.session.has_users_changes()
+        dirty = self.session.has_global_changes() if section is Section.GLOBAL else self.session.has_users_changes()
         if dirty and not self._operations.run_modal(
             lambda: ConfirmDialog.ask(
                 self.window(),
-                tr(f"config.reload.{section}"),
-                tr(f"config.reload.confirm.{section}"),
+                tr(section.reload_tr_key()),
+                tr(section.reload_confirm_tr_key()),
             )
         ):
             return
@@ -188,20 +191,20 @@ class ConfigEditorWidget(QWidget):
 
     def _finish_load(self, loader: ConfigLoadThread) -> None:
         loaded = tuple(loader.loaded)
-        users_loaded = "users" in loaded
-        if "global" in loaded:
+        users_loaded = Section.USERS in loaded
+        if Section.GLOBAL in loaded:
             self.global_form.bind(self.session.globals)
         if users_loaded:
             self._accounts_ready = True
         self._issue_tracker.replace_sections(loaded, loader.issues)
         self.editing_host.setEnabled(True)
-        globals_enabled = "global" not in self._operations.load_errors
-        users_enabled = "users" not in self._operations.load_errors
+        globals_enabled = Section.GLOBAL not in self._operations.load_errors
+        users_enabled = Section.USERS not in self._operations.load_errors
         self.global_form.setEnabled(globals_enabled)
         self.user_detail_card.setEnabled(users_enabled)
         self._sidebar.set_sections_enabled(globals_enabled=globals_enabled, users_enabled=users_enabled)
-        if not loader.startup and "users" not in loaded:
-            if "global" in loaded and not loader.issues:
+        if not loader.startup and not users_loaded:
+            if Section.GLOBAL in loaded and not loader.issues:
                 self._refresh_after_global_change(self.global_config_reloaded.emit, self.session.globals[("language",)])
             else:
                 self._refresh_feedback()
@@ -340,7 +343,8 @@ class ConfigEditorWidget(QWidget):
                 self.user_detail_card.adapters[path].set_value(current.fields[path])
 
     def _refresh_status(self) -> None:
-        editable = not self._operations.runtime_active and "users" not in self._operations.load_errors
+        users_locked = Section.USERS in self._operations.load_errors
+        editable = not self._operations.runtime_active and not users_locked
         self._sidebar.set_mutations_enabled(
             can_add=editable, can_remove=editable and self.session.selected_key is not None
         )
@@ -348,18 +352,17 @@ class ConfigEditorWidget(QWidget):
         working = self._operations.worker_active
         self._header.set_actions_enabled(
             saving=working,
-            global_locked="global" in self._operations.load_errors,
-            users_locked="users" in self._operations.load_errors,
+            global_locked=Section.GLOBAL in self._operations.load_errors,
+            users_locked=users_locked,
         )
-        base_status = "saving" if working else "modified" if self.has_unsaved_changes() else "saved"
         field_count = self._issue_tracker.field_error_count()
-        if field_count and not working:
-            status = "modified_invalid" if base_status == "modified" else "saved_invalid"
-            status_group = "invalid"
+        if working:
+            status = EditorStatus.SAVING
+        elif self.has_unsaved_changes():
+            status = EditorStatus.MODIFIED_INVALID if field_count else EditorStatus.MODIFIED
         else:
-            status = base_status
-            status_group = base_status
-        self._header.set_status(status, status_group)
+            status = EditorStatus.SAVED_INVALID if field_count else EditorStatus.SAVED
+        self._header.set_status(status)
         messages = [error.resolve() for error in self._operations.load_errors.values()]
         if self.issues:
             messages.append(tr("config.errors.count", count=len(self.issues)))
@@ -413,20 +416,20 @@ class ConfigEditorWidget(QWidget):
             self.save_finished.emit(result)
             return
         self.editing_host.setEnabled(True)
-        if "global" in result.saved_scopes:
+        if Section.GLOBAL in result.saved_scopes:
             self.global_form.bind(self.session.globals)
-        if "users" in result.saved_scopes and self.session.selected_key is not None:
+        if Section.USERS in result.saved_scopes and self.session.selected_key is not None:
             self.user_detail_card.bind_user(self.session.get_user(self.session.selected_key))
         self.user_detail_card.release_unused_images()
         self._issue_tracker.replace_sections(request.check, result.issues)
-        if "global" in result.saved_scopes:
+        if Section.GLOBAL in result.saved_scopes:
             self._refresh_after_global_change(self.global_config_saved.emit, language)
         else:
             self._refresh_feedback()
         if result.success:
             if show_message and result.saved_scopes:
                 paths = [
-                    str(self.global_file if section == "global" else self.users_file)
+                    str(self.global_file if section is Section.GLOBAL else self.users_file)
                     for section in SECTIONS
                     if section in result.saved_scopes
                 ]
@@ -442,7 +445,7 @@ class ConfigEditorWidget(QWidget):
                 tr("config.save.failed.title"), detail, **self.infobar_options(duration=5000 if first.path else -1)
             )
             self.focus_save_error(result)
-        if "users" in result.saved_scopes:
+        if Section.USERS in result.saved_scopes:
             self.accounts_changed.emit()
         self.save_finished.emit(result)
 

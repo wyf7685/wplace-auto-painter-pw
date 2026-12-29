@@ -1,5 +1,5 @@
 from math import ceil
-from typing import ClassVar, LiteralString, override
+from typing import ClassVar, override
 
 from PySide6.QtCore import QObject
 from PySide6.QtWidgets import QAbstractButton
@@ -19,7 +19,7 @@ lazy from PySide6.QtGui import (
 lazy from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QWidget
 lazy from shiboken6 import isValid
 
-lazy from app.i18n import tr
+lazy from app.i18n import LocalizedText, tr
 
 from ...theme import ThemeContext, bind_theme
 from .tip import HelpTip, HelpTipView
@@ -59,10 +59,10 @@ class HelpHintButton(QAbstractButton):
     _open_generation: ClassVar[int] = 0
 
     def __init__(
-        self, help_key: LiteralString, parent: QWidget | None = None, *, label: BodyLabel | None = None
+        self, help_text: LocalizedText, parent: QWidget | None = None, *, label: BodyLabel | None = None
     ) -> None:
         super().__init__(parent)
-        self.help_key = help_key
+        self.help_text = help_text
         self._pointer_inside = False
         self._suppressed = False
         self._scroll_bound = False
@@ -76,7 +76,7 @@ class HelpHintButton(QAbstractButton):
         self._hover_timer.setSingleShot(True)
         self._hover_timer.setInterval(HOVER_OPEN_DELAY_MS)
         self._hover_timer.timeout.connect(self._open_from_hover)
-        self.setObjectName(f"helpHint.{help_key}")
+        self.setObjectName(f"helpHint.{help_text.key}")
         self.setFixedSize(18, 18)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -89,7 +89,7 @@ class HelpHintButton(QAbstractButton):
 
     def retranslate(self) -> None:
         self.setAccessibleName(tr("config.help.button"))
-        self.setAccessibleDescription(tr(self.help_key))
+        self.setAccessibleDescription(self.help_text.resolve())
         self._sync_label_metrics()
 
     def _apply_theme(self, _theme: ThemeContext) -> None:
@@ -234,7 +234,7 @@ class HelpHintButton(QAbstractButton):
             HelpHintButton.close_tip()
         if self._owns_open_tip():
             return
-        text = tr(self.help_key)
+        text = self.help_text.resolve()
         self.setAccessibleDescription(text)
         tip = HelpTip(HelpTipView(text), self)
         tip.show()

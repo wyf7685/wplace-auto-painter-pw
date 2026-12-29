@@ -2,11 +2,11 @@ import contextlib
 from collections import Counter
 from pathlib import Path
 from threading import RLock
-from typing import Any, ClassVar, Literal
+from typing import Any, ClassVar, LiteralString, override
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.i18n import LanguageCode
+from app.i18n import LanguageCode, TranslatableEnum
 from app.schemas import UserConfig, WplaceCredentials
 from app.schemas.errors import ValidationErrorCode
 from app.schemas.user import CREDENTIALS_STORAGE_CONTEXT
@@ -32,31 +32,52 @@ _PROXY_ERRORS = {
 users_lock = RLock()
 _global_lock = RLock()
 
-type ThemeMode = Literal["auto", "light", "dark"]
+
+class BrowserType(TranslatableEnum, tr_prefix="config.choice.browser"):
+    CHROMIUM = "chromium"
+    FIREFOX = "firefox"
+    WEBKIT = "webkit"
+    CHROME = "chrome"
+    MSEDGE = "msedge"
+
+
+class LogLevel(TranslatableEnum, tr_prefix="config.choice.log_level"):
+    TRACE = "TRACE"
+    DEBUG = "DEBUG"
+    INFO = "INFO"
+    WARNING = "WARNING"
+    ERROR = "ERROR"
+    CRITICAL = "CRITICAL"
+
+    @override
+    def tr_key(self) -> LiteralString:
+        return super().tr_key().lower()
+
+
+class ThemeMode(TranslatableEnum, tr_prefix="config.choice.theme"):
+    AUTO = "auto"
+    LIGHT = "light"
+    DARK = "dark"
 
 
 class GlobalConfig(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
     _cache: ClassVar[GlobalConfig | None] = None
 
-    browser: Literal["chromium", "firefox", "webkit", "chrome", "msedge"] = Field(
-        default="chromium", description="Playwright browser type to use"
-    )
+    browser: BrowserType = Field(default=BrowserType.CHROMIUM, description="Playwright browser type to use")
     proxy: str | None = Field(default=None, description="Optional HTTP or SOCKS5 proxy URL")
-    log_level: Literal["TRACE", "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = Field(
-        default="DEBUG", description="Logging level for console"
-    )
+    log_level: LogLevel = Field(default=LogLevel.DEBUG, description="Logging level for console")
     check_update: bool = Field(default=True, description="Whether to check for updates")
     disable_notifications: bool = Field(
         default=False,
         description="Whether to disable desktop notifications (not recommended)",
     )
     language: LanguageCode = Field(
-        default="zh_CN",
+        default=LanguageCode.ZH_CN,
         description="Application language code",
     )
     theme: ThemeMode = Field(
-        default="auto",
+        default=ThemeMode.AUTO,
         description="Application color theme",
     )
 

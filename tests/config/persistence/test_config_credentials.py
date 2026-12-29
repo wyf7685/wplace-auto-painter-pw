@@ -7,6 +7,7 @@ import pytest
 import app.config.model as config_module
 from app.config import UsersConfig
 from app.gui.config.persistence import SaveRequest, save_session
+from app.gui.config.sections import Section
 from app.gui.config.session import ConfigEditSession
 from app.gui.config.validation import validate_users
 from app.schemas import WplaceCredentials
@@ -27,12 +28,12 @@ def test_partial_save_retries_only_settings(tmp_path: Path) -> None:
         templates_dir=tmp_path,
     )
     assert not result.success
-    assert result.saved_scopes == {"users"}
+    assert result.saved_scopes == {Section.USERS}
     session.accept_saved_users(snapshot)
     assert session.has_global_changes()
     assert not session.has_users_changes()
     (tmp_path / "image.png").unlink()
-    assert save_all(session, users, tmp_path).saved_scopes == {"global"}
+    assert save_all(session, users, tmp_path).saved_scopes == {Section.GLOBAL}
     assert json.loads((tmp_path / "global.json").read_bytes())["language"] == "en_US"
 
 
@@ -73,7 +74,7 @@ def test_runtime_save_uses_refreshed_credentials_until_stopped(tmp_path: Path, m
         global_file=tmp_path / "global.json",
         users_file=users,
         templates_dir=tmp_path,
-        request=SaveRequest.resolve(session, "users", runtime_active=True),
+        request=SaveRequest.resolve(session, Section.USERS, runtime_active=True),
     )
     assert result.success
     assert UsersConfig.load().users[0].credentials == updated

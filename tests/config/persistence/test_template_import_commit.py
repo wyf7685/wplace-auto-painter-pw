@@ -9,6 +9,7 @@ import app.config.model as config_module
 import app.config.templates as store
 from app.config import UsersConfig
 from app.gui.config.persistence import SaveRequest, save_session
+from app.gui.config.sections import Section
 from app.gui.config.validation import validate_users
 from tests.config.persistence.helpers import make_png, make_session, save_all, symlink_to
 
@@ -34,7 +35,7 @@ def test_save_uses_uuid_on_snapshot_only(tmp_path: Path, old_id: str) -> None:
     )
 
     assert result.success
-    assert result.saved_scopes == {"users"}
+    assert result.saved_scopes == {Section.USERS}
     assert UsersConfig._cache is None
     file_id = UsersConfig.model_validate_json(config_file.read_bytes()).users[0].template.file_id
     assert UUID(file_id).version == 4

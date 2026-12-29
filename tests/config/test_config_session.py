@@ -7,10 +7,11 @@ from pydantic import ValidationError
 
 import app.config as config_module
 from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, USER_FIELD_BY_PATH
+from app.gui.config.sections import Section
 from app.gui.config.session import ConfigEditSession
 from app.gui.config.validation import area_error_message, validate_field, validate_globals, validate_users
-from app.i18n import Lang, lang, tr
-from app.schemas import PurchaseChargeConfig, PurchaseMaxChargeConfig, WplaceCredentials
+from app.i18n import Lang, LanguageCode, lang, tr
+from app.schemas import PaintInputMode, PurchaseChargeConfig, PurchaseMaxChargeConfig, WplaceCredentials
 from app.schemas.errors import ValidationErrorCode
 from app.schemas.fields import FieldPath, RawValue
 
@@ -47,6 +48,24 @@ def _raw(*users: dict[str, RawValue]) -> dict[str, RawValue]:
         "theme": "dark",
         "users": list(users),
     }
+
+
+def test_legacy_choice_values_round_trip_through_typed_models() -> None:
+    user = _user("legacy")
+    raw = _raw(user)
+    session = ConfigEditSession(raw)
+    settings = validate_globals(session).config
+    users = validate_users(session).config
+    assert settings is not None
+    assert users is not None
+    assert settings.browser is config_module.BrowserType.FIREFOX
+    assert settings.log_level is config_module.LogLevel.INFO
+    assert settings.language is LanguageCode.EN_US
+    assert settings.theme is config_module.ThemeMode.DARK
+    assert users.users[0].paint_input_mode is PaintInputMode.SPACE_DRAG_RETRACE
+    assert json.loads(settings.model_dump_json()) == {k: v for k, v in raw.items() if k != "users"}
+    assert json.loads(users.model_dump_json())["users"][0]["paint_input_mode"] == user["paint_input_mode"]
+    assert not session.has_unsaved_changes()
 
 
 def test_incomplete_legacy_draft_is_not_rewritten(tmp_path: Path) -> None:
@@ -191,10 +210,10 @@ def test_session_snapshot_is_isolated_from_edits() -> None:
 
 def test_scoped_snapshots_exclude_unrelated_drafts() -> None:
     session = ConfigEditSession(_raw(_user("existing")))
-    settings = session.snapshot(("global",))
+    settings = session.snapshot((Section.GLOBAL,))
     assert settings.globals == session.globals
     assert not settings.users
-    users = session.snapshot(("users",))
+    users = session.snapshot((Section.USERS,))
     assert not users.globals
     assert users.users == session.users
     users.users[0].fields[("credentials", "token")] = "refreshed"
@@ -300,7 +319,7 @@ def test_existing_issue_retranslates_field_label_without_revalidation(isolated_l
     session = ConfigEditSession({"browser": "other"})
     (issue,) = validate_globals(session).issues
     original = issue.message
-    label_key = GLOBAL_FIELD_BY_PATH[("browser",)].label_key
+    label_key = GLOBAL_FIELD_BY_PATH[("browser",)].text_key("label")
     assert original == tr("config.validation.unknown_choice", field=tr(label_key))
 
     isolated_lang.set_language("en_US")
@@ -320,32 +339,34 @@ def test_empty_token_is_rejected_without_token_content_in_issues() -> None:
 
 @pytest.mark.parametrize("language", lang.supported_languages)
 @pytest.mark.parametrize(
-    ("path", "value", "reason"),
+    ("path", "value", "message_key"),
     [
-        (("browser",), "other", "unknown_choice"),
-        (("language",), "other", "unknown_choice"),
-        (("theme",), "other", "unknown_choice"),
-        (("log_level",), "other", "unknown_choice"),
-        (("check_update",), 0, "boolean_required"),
-        (("disable_notifications",), "false", "boolean_required"),
-        (("paint_input_mode",), "other", "unknown_choice"),
-        (("auto_purchase",), {"type": "other"}, "unknown_choice"),
-        (("credentials", "token"), {"value": "private-value"}, "text_required"),
-        (("credentials", "cf_clearance"), ["private-value"], "optional_text"),
-        (("template", "alias"), 42, "optional_text"),
-        (("template", "coords"), "", "coords_empty"),
-        (("template", "coords"), "  ", "coords_empty"),
-        (("template", "coords"), "1,2", "coords_format"),
-        (("template", "coords"), "0,-1,0,0", "coords_tile"),
-        (("template", "coords"), "0,0,0,1000", "coords_pixel"),
-        (("selected_area",), "1,2,", "selected_area_format"),
-        (("selected_area",), "-1,2,3,4", "selected_area_origin"),
-        (("selected_area",), "0,0,4,0", "selected_area_size"),
-        (("preferred_colors",), "other", "colors_list"),
+        (("browser",), "other", "config.validation.unknown_choice"),
+        (("language",), "other", "config.validation.unknown_choice"),
+        (("theme",), "other", "config.validation.unknown_choice"),
+        (("log_level",), "other", "config.validation.unknown_choice"),
+        (("check_update",), 0, "config.validation.boolean_required"),
+        (("disable_notifications",), "false", "config.validation.boolean_required"),
+        (("paint_input_mode",), "other", "config.validation.unknown_choice"),
+        (("min_paint_charges",), "invalid", "config.validation.integer_required"),
+        (("max_paint_charges",), "invalid", "config.validation.integer_required"),
+        (("auto_purchase",), {"type": "other"}, "config.validation.unknown_choice"),
+        (("credentials", "token"), {"value": "private-value"}, "config.validation.text_required"),
+        (("credentials", "cf_clearance"), ["private-value"], "config.validation.optional_text"),
+        (("template", "alias"), 42, "config.validation.optional_text"),
+        (("template", "coords"), "", ValidationErrorCode.COORDS_EMPTY.tr_key()),
+        (("template", "coords"), "  ", ValidationErrorCode.COORDS_EMPTY.tr_key()),
+        (("template", "coords"), "1,2", ValidationErrorCode.COORDS_FORMAT.tr_key()),
+        (("template", "coords"), "0,-1,0,0", ValidationErrorCode.COORDS_TILE.tr_key()),
+        (("template", "coords"), "0,0,0,1000", ValidationErrorCode.COORDS_PIXEL.tr_key()),
+        (("selected_area",), "1,2,", "config.validation.selected_area_format"),
+        (("selected_area",), "-1,2,3,4", ValidationErrorCode.SELECTED_AREA_ORIGIN.tr_key()),
+        (("selected_area",), "0,0,4,0", ValidationErrorCode.SELECTED_AREA_SIZE.tr_key()),
+        (("preferred_colors",), "other", "config.validation.colors_list"),
     ],
 )
 def test_loaded_and_blurred_field_feedback(
-    isolated_lang: Lang, language: str, path: FieldPath, value: RawValue, reason: LiteralString
+    isolated_lang: Lang, language: str, path: FieldPath, value: RawValue, message_key: LiteralString
 ) -> None:
     isolated_lang.set_language(language)
     if path in GLOBAL_FIELD_BY_PATH:
@@ -367,8 +388,7 @@ def test_loaded_and_blurred_field_feedback(
     issues = validate_globals(session).issues if key is None else validate_users(session).issues
     (issue,) = issues
     assert issue.path == path
-    message_key = f"config.validation.{reason}"
-    assert issue.message == tr(message_key, field=tr(spec.label_key))
+    assert issue.message == tr(message_key, field=tr(spec.text_key("label")))
     assert issue.message != message_key
     assert "private-value" not in issue.message
     assert validate_field(session, key, path, ()) == issues
@@ -440,36 +460,36 @@ def test_loaded_config_cannot_request_template_import() -> None:
 
 @pytest.mark.parametrize("language", lang.supported_languages)
 @pytest.mark.parametrize(
-    ("value", "reason"),
+    ("value", "code"),
     [
-        ("https://127.0.0.1:10809", "https"),
-        ("socks4://localhost:1080", "scheme"),
-        ("http://:8080", "host"),
-        ("localhost:0", "port"),
-        ("localhost:99999", "port"),
-        ("http://private-user:private-password@localhost:abc", "port"),
-        ("http://localhost/path", "components"),
-        ("http://localhost?x=1", "components"),
-        ("http://localhost#fragment", "components"),
-        ("http://local host:8080", "characters"),
-        ("http://local\x7fhost", "characters"),
-        ("http://[invalid", "format"),
+        ("https://127.0.0.1:10809", ValidationErrorCode.PROXY_HTTPS),
+        ("socks4://localhost:1080", ValidationErrorCode.PROXY_SCHEME),
+        ("http://:8080", ValidationErrorCode.PROXY_HOST),
+        ("localhost:0", ValidationErrorCode.PROXY_PORT),
+        ("localhost:99999", ValidationErrorCode.PROXY_PORT),
+        ("http://private-user:private-password@localhost:abc", ValidationErrorCode.PROXY_PORT),
+        ("http://localhost/path", ValidationErrorCode.PROXY_COMPONENTS),
+        ("http://localhost?x=1", ValidationErrorCode.PROXY_COMPONENTS),
+        ("http://localhost#fragment", ValidationErrorCode.PROXY_COMPONENTS),
+        ("http://local host:8080", ValidationErrorCode.PROXY_CHARACTERS),
+        ("http://local\x7fhost", ValidationErrorCode.PROXY_CHARACTERS),
+        ("http://[invalid", ValidationErrorCode.PROXY_FORMAT),
     ],
 )
 def test_proxy_error_is_actionable_and_redacted(
-    isolated_lang: Lang, language: str, value: str, reason: LiteralString
+    isolated_lang: Lang, language: str, value: str, code: ValidationErrorCode
 ) -> None:
     isolated_lang.set_language(language)
     session = ConfigEditSession({"proxy": value})
     (issue,) = validate_globals(session).issues
     assert issue.path == ("proxy",)
-    key = f"config.validation.proxy_{reason}"
+    key = code.tr_key()
     assert issue.message == tr(key)
     assert issue.message != key
     with pytest.raises(ValidationError, match="invalid proxy URL") as error:
         config_module.GlobalConfig(proxy=value)
     (detail,) = error.value.errors(include_input=False)
-    assert detail["type"] == f"proxy_{reason}"
+    assert detail["type"] == code.value
     assert not detail.get("ctx")
     for text in (issue.message, str(error.value), str(detail)):
         assert "private-user" not in text

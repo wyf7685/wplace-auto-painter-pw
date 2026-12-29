@@ -1,11 +1,9 @@
-from typing import LiteralString
-
 from PySide6.QtWidgets import QWidget
 from qfluentwidgets import BodyLabel
 lazy from PySide6.QtCore import Qt
 lazy from PySide6.QtWidgets import QHBoxLayout, QSizePolicy
 
-lazy from app.i18n import lang, tr
+lazy from app.i18n import LocalizedText
 
 from .button import HelpHintButton
 
@@ -15,8 +13,8 @@ class HelpFieldLabel(QWidget):
 
     def __init__(
         self,
-        title_key: LiteralString,
-        help_key: LiteralString,
+        title: LocalizedText,
+        help_text: LocalizedText,
         parent: QWidget | None = None,
         *,
         min_width: int = 0,
@@ -27,8 +25,8 @@ class HelpFieldLabel(QWidget):
             self.setMinimumWidth(min_width)
         if top_margin > 0:
             self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.MinimumExpanding)
-        self._title_key = title_key
-        self._help_key = help_key
+        self._title = title
+        self._help_text = help_text
         self._layout = QHBoxLayout(self)
         self._layout.setContentsMargins(0, top_margin, 0, 0)
         self._layout.setSpacing(6)
@@ -40,11 +38,11 @@ class HelpFieldLabel(QWidget):
         self.retranslate()
 
     def retranslate(self) -> None:
-        self._label.setText(tr(self._title_key))
-        available = lang.has_translation(self._help_key)
+        self._label.setText(self._title.resolve())
+        available = self._help_text.available
         if self._hint is None:
             if available:
-                self._hint = HelpHintButton(self._help_key, self, label=self._label)
+                self._hint = HelpHintButton(self._help_text, self, label=self._label)
                 self._layout.insertWidget(1, self._hint, alignment=self._alignment)
         else:
             self._hint.setVisible(available)

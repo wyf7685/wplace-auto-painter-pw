@@ -14,7 +14,7 @@ from qfluentwidgets import (
     TextEdit,
 )
 
-from app.i18n import lang, tr
+from app.i18n import tr
 from app.schemas.fields import FieldKind, FieldPath, RawValue
 
 from ...signals import TypedSignal
@@ -32,18 +32,13 @@ def display_text(value: RawValue) -> str:
     return "" if value is None else str(value)
 
 
-def _choice_text(spec: FieldSpec, index: int, value: str) -> str:
-    labels = spec.choice_labels
-    return tr(labels[index]) if index < len(labels) else tr("config.value.unknown", value=value)
-
-
 def _populate_combo(combo: ComboBox, spec: FieldSpec, current: str | None = None) -> list[str]:
     combo.clear()
     choices: list[str] = list(spec.choices)
     if current is not None and current not in choices:
         choices.append(current)
-    for index, value in enumerate(choices):
-        combo.addItem(_choice_text(spec, index, value))
+    for value in choices:
+        combo.addItem(spec.choice_text(value))
     if current is not None:
         combo.setCurrentIndex(choices.index(current))
     return choices
@@ -51,11 +46,7 @@ def _populate_combo(combo: ComboBox, spec: FieldSpec, current: str | None = None
 
 def _retranslate_combo(combo: ComboBox, spec: FieldSpec, choices: list[str]) -> None:
     for index, value in enumerate(choices):
-        combo.setItemText(index, _choice_text(spec, index, value))
-
-
-def _placeholder(key: LiteralString) -> str:
-    return tr(key) if lang.has_translation(key) else ""
+        combo.setItemText(index, spec.choice_text(value))
 
 
 class FieldAdapter(QWidget):
@@ -130,7 +121,7 @@ class LineEditAdapter(FieldAdapter):
         return button
 
     def _translate_placeholder(self) -> None:
-        self.line_edit.setPlaceholderText(_placeholder(self.spec.placeholder_key))
+        self.line_edit.setPlaceholderText(self.spec.placeholder())
 
     @override
     def retranslate(self) -> None:
@@ -198,7 +189,7 @@ class MultilineAdapter(FieldAdapter):
 
     @override
     def retranslate(self) -> None:
-        self.text_edit.setPlaceholderText(_placeholder(self.spec.placeholder_key))
+        self.text_edit.setPlaceholderText(self.spec.placeholder())
 
     @override
     def _apply_value(self, value: RawValue, /) -> None:
@@ -267,16 +258,16 @@ class PurchaseAdapter(FieldAdapter):
         self.target = LineEdit()
         self.retain = LineEdit()
         self._translate_placeholders()
-        self.mode_label = HelpFieldLabel(spec.label_key, spec.help_key, self, min_width=LABEL_COLUMN_WIDTH)
+        self.mode_label = HelpFieldLabel(spec.label(), spec.help_text(), self, min_width=LABEL_COLUMN_WIDTH)
         self.target_label = HelpFieldLabel(
-            spec.text_key("label", "target_max"),
-            spec.text_key("help", "target_max"),
+            spec.label("target_max"),
+            spec.help_text("target_max"),
             self,
             min_width=LABEL_COLUMN_WIDTH,
         )
         self.retain_label = HelpFieldLabel(
-            spec.text_key("label", "retain_droplets"),
-            spec.text_key("help", "retain_droplets"),
+            spec.label("retain_droplets"),
+            spec.help_text("retain_droplets"),
             self,
             min_width=LABEL_COLUMN_WIDTH,
         )
@@ -307,7 +298,7 @@ class PurchaseAdapter(FieldAdapter):
 
     def _translate_placeholders(self) -> None:
         for name, control in (("target_max", self.target), ("retain_droplets", self.retain)):
-            control.setPlaceholderText(_placeholder(self.spec.text_key("placeholder", name)))
+            control.setPlaceholderText(self.spec.placeholder(name))
 
     @override
     def retranslate(self) -> None:
@@ -411,7 +402,7 @@ class ColorsAdapter(FieldAdapter):
         layout = QVBoxLayout()
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
-        layout.addWidget(SubtitleLabel(tr(self.spec.label_key), dialog.widget))
+        layout.addWidget(SubtitleLabel(self.spec.label().resolve(), dialog.widget))
         if not isinstance(original, list) or any(item not in self.spec.choices for item in original):
             banner = NoticeBanner("warning", dialog.widget)
             banner.label.setText(tr("config.colors.replace_invalid"))

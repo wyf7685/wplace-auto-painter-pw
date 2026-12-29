@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import LiteralString, override
+from typing import override
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QImage, QPixmap
@@ -34,7 +34,7 @@ async def _thumbnail(data: bytes, area: Area | None) -> QImage | None:
 
 
 class _PreviewSignals(QObject):
-    ready = TypedSignal[int, QImage | None, LiteralString]()
+    ready = TypedSignal[int, QImage | LocalizedText]()
 
 
 class _LoadPreview(QRunnable):
@@ -50,11 +50,12 @@ class _LoadPreview(QRunnable):
         try:
             image = anyio.run(_thumbnail, read_image(self.path), self.area)
         except OSError:
-            self.signals.ready.emit(self.generation, None, "config.template.read_failed")
+            result = tr_lazy("config.template.read_failed")
         except Exception:
-            self.signals.ready.emit(self.generation, None, "config.template.invalid")
+            result = tr_lazy("config.template.invalid")
         else:
-            self.signals.ready.emit(self.generation, image, "config.template_preview.outside")
+            result = image if image is not None else tr_lazy("config.template_preview.outside")
+        self.signals.ready.emit(self.generation, result)
 
 
 class TemplatePreview(QWidget):
@@ -157,7 +158,7 @@ class TemplatePreview(QWidget):
         QThreadPool.globalInstance().start(task)
 
     @slot
-    def _display(self, generation: int, image: QImage | None, error_key: LiteralString) -> None:
+    def _display(self, generation: int, result: QImage | LocalizedText) -> None:
         self.loading_path = None
         self.load_finished.emit()
         if self._pending:
@@ -165,12 +166,12 @@ class TemplatePreview(QWidget):
             self._load()
         if generation != self._generation:
             return
-        if image is None:
+        if isinstance(result, LocalizedText):
             self.image.setMinimumHeight(0)
-            self._message = tr_lazy(error_key)
-            self.image.setText(self._message.resolve())
+            self._message = result
+            self.image.setText(result.resolve())
         else:
             self._message = None
             # A wrapping label can otherwise collapse to zero height in the scroll form.
-            self.image.setMinimumHeight(image.height())
-            self.image.setPixmap(QPixmap.fromImage(image))
+            self.image.setMinimumHeight(result.height())
+            self.image.setPixmap(QPixmap.fromImage(result))

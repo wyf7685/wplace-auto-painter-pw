@@ -1,6 +1,5 @@
-from enum import StrEnum
-
 from app.config import GlobalConfig
+from app.i18n import TranslatableEnum
 from app.schemas import UserConfig
 from app.schemas.fields import FieldKind, FieldPath, RawValue
 
@@ -9,7 +8,7 @@ from .proxy import model_proxy
 from .spec import FieldSpec
 
 
-class FieldGroup(StrEnum):
+class FieldGroup(TranslatableEnum, tr_prefix="config.group"):
     """Rendered configuration group; registry sequence drives form layout."""
 
     NETWORK = "network"

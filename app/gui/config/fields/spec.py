@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from typing import Literal, LiteralString
 
 from app.schemas.fields import FieldKind, FieldPath, RawValue
+lazy from app.i18n import LocalizedText, lang, tr, tr_lazy
 
 from .codecs import to_config, to_draft
 
@@ -37,17 +38,22 @@ class FieldSpec:
     def text_key(self, part: Literal["label", "help", "placeholder"], *child_path: LiteralString) -> LiteralString:
         return f"config.fields.{'.'.join(self.translation_path + child_path)}.{part}"
 
-    @property
-    def label_key(self) -> LiteralString:
-        return self.text_key("label")
+    def label(self, *child_path: LiteralString) -> LocalizedText:
+        return tr_lazy(self.text_key("label", *child_path))
 
-    @property
-    def help_key(self) -> LiteralString:
-        return self.text_key("help")
+    def help_text(self, *child_path: LiteralString) -> LocalizedText:
+        return tr_lazy(self.text_key("help", *child_path))
 
-    @property
-    def placeholder_key(self) -> LiteralString:
-        return self.text_key("placeholder")
+    def placeholder(self, *child_path: LiteralString) -> str:
+        key = self.text_key("placeholder", *child_path)
+        return tr(key) if lang.has_translation(key) else ""
+
+    def choice_text(self, value: str) -> str:
+        try:
+            index = self.choices.index(value)
+        except ValueError:
+            return tr("config.value.unknown", value=value)
+        return tr(self.choice_labels[index])
 
     @property
     def default(self) -> RawValue:

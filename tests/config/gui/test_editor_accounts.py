@@ -7,7 +7,8 @@ from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtWidgets import QApplication
 
 from app.gui.config.editor import ConfigEditorWidget
-from app.gui.config.persistence import SaveIntent, SaveResult, Section
+from app.gui.config.persistence import SaveIntent, SaveResult
+from app.gui.config.sections import Section
 from app.gui.widgets import ConfirmDialog
 from app.i18n import tr
 from app.schemas.fields import RawValue
@@ -214,10 +215,10 @@ def test_global_save_does_not_emit_accounts_changed(config_editor: tuple[QApplic
     editor.accounts_changed.connect(lambda: events.append(editor.accounts()))
     editor.global_form.set_value(("check_update",), False)
 
-    result = _save_scope(editor, "global")
+    result = _save_scope(editor, Section.GLOBAL)
 
     assert result.success
-    assert result.saved_scopes == {"global"}
+    assert result.saved_scopes == {Section.GLOBAL}
     assert events == []
 
 
@@ -267,7 +268,7 @@ def test_initial_users_load_failure_is_not_ready_until_reload(tmp_path: Path) ->
         assert not editor.user_detail_card.isEnabled()
 
         users_file.write_text(json.dumps({"users": [_raw_user("Alice")]}), encoding="utf-8")
-        editor.reload_from_disk("users")
+        editor.reload_from_disk(Section.USERS)
         editor.finish_pending_operations()
 
         assert editor.accounts_ready
@@ -282,12 +283,12 @@ def test_initial_users_load_failure_is_not_ready_until_reload(tmp_path: Path) ->
         _close_editor(app, editor)
 
 
-@pytest.mark.parametrize("section", ["global", "users"])
+@pytest.mark.parametrize("section", Section)
 def test_album_start_rejected_when_checked_section_failed_to_load(
     config_editor: tuple[QApplication, ConfigEditorWidget], section: Section
 ) -> None:
     app, editor = config_editor
-    if section == "global":
+    if section is Section.GLOBAL:
         editor.global_file.write_text("{", encoding="utf-8")
         expected_path = editor.global_file
     else:
@@ -345,7 +346,7 @@ def test_album_start_saves_dirty_users_through_editor(
     result = _save_scope(editor, "album_start")
 
     assert result.success
-    assert result.saved_scopes == {"users"}
+    assert result.saved_scopes == {Section.USERS}
     assert not editor.global_file.exists()
     assert editor.accounts() == {"user-1": "album-user"}
     assert editor.persisted_accounts() == {"user-1": "album-user"}
