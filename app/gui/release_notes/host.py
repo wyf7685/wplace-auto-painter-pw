@@ -2,7 +2,7 @@ from collections.abc import Callable
 
 lazy from PySide6.QtWidgets import QApplication, QWidget
 
-lazy from ..update import DownloadProgress, UpdateSnapshot
+lazy from ..update import DownloadProgress, UpdateSnapshot, UpdateState
 lazy from .dialog import ReleaseNotesDialog
 
 
@@ -70,7 +70,7 @@ class ReleaseNotesHost:
         else:
             dialog = ReleaseNotesDialog(self._parent, snapshot, installed_mode=installed, on_update=callback)
         dialog.set_dismissed_version(dismissed_version)
-        if not installed and snapshot.state == "downloading" and progress is not None:
+        if not installed and snapshot.state is UpdateState.DOWNLOADING and progress is not None:
             dialog.set_update_progress(progress)
         self._on_reading_update(not installed)
         if dialog is self._current:

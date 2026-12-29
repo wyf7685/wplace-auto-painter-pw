@@ -6,6 +6,7 @@ from app.gui.config.persistence import SaveIntent, SaveResult
 from app.gui.config.validation import ValidationIssue
 from app.gui.configuration_actions import ConfigurationActions, Confirmation
 from app.gui.runtime import RunRequest
+from app.gui.update import UpdateState
 from app.i18n import tr_lazy
 
 FAILURE = SaveResult((ValidationIssue(None, (), tr_lazy("config.save.unexpected_failure")),))
@@ -57,7 +58,7 @@ class Scenario:
     def __init__(self) -> None:
         self.editor = Editor()
         self.is_running = False
-        self.state = "ready"
+        self.state = UpdateState.READY
         self.restart_inline = False
         self.fail_install = False
         self.effects: list[str] = []
@@ -74,7 +75,7 @@ class Scenario:
 
     def install(self) -> None:
         self.effects.append("install")
-        self.state = "error" if self.fail_install else "applying"
+        self.state = UpdateState.ERROR if self.fail_install else UpdateState.APPLYING
         if self.restart_inline:
             self.actions.restart_for_update()
 

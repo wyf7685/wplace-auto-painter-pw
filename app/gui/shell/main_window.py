@@ -30,7 +30,7 @@ lazy from ..release_notes import ReleaseNotesDialog, ReleaseNotesHost
 lazy from ..runtime import RUN_MODES, RunMode, RuntimeState, runtime_active
 lazy from ..state import MainWindowState
 lazy from ..theme import colors
-lazy from ..update import DownloadProgress, UpdateSnapshot
+lazy from ..update import DownloadProgress, UpdateSnapshot, UpdateState
 lazy from ..widgets import NoticeBanner, retranslate_all
 lazy from .about_page import AboutPage
 lazy from .tool_row import ToolRowWidget
@@ -85,7 +85,7 @@ class MainWindow(FluentWindow):
             self, on_update, self.dismissal_changed.emit, self.shown.emit, self.reading_update_changed.emit
         )
         self._has_current_release_notes = False
-        self._update_state = UpdateSnapshot("idle")
+        self._update_state = UpdateSnapshot(UpdateState.IDLE)
         self._update_progress: DownloadProgress | None = None
         self._dismissed_version: str | None = None
 
@@ -368,7 +368,7 @@ class MainWindow(FluentWindow):
         state, version = self._update_state.state, self._update_state.version
         dismissed = bool(version) and self._dismissed_version == version
         visible = (
-            state in {"available", "downloading", "ready"}
+            state in (UpdateState.AVAILABLE, UpdateState.DOWNLOADING, UpdateState.READY)
             and not dismissed
             and self.stackedWidget.currentWidget() is not self.about_page
         )
@@ -409,22 +409,22 @@ class MainWindow(FluentWindow):
     def set_update_state(self, snapshot: UpdateSnapshot) -> None:
         state = snapshot.state
         # Prevent new drafts after the user has approved saving or discarding changes.
-        if state == "applying" or self._update_state.state == "applying":
-            self.config_page.setEnabled(state != "applying")
+        if state is UpdateState.APPLYING or self._update_state.state is UpdateState.APPLYING:
+            self.config_page.setEnabled(state is not UpdateState.APPLYING)
             if self.album_page is not None:
-                self.album_page.setEnabled(state != "applying")
+                self.album_page.setEnabled(state is not UpdateState.APPLYING)
         self._update_state = snapshot
         self._update_progress = None
         if self._about_content is not None:
             self._about_content.set_update_state(snapshot)
         self.release_notes.set_update_state(snapshot)
 
-        if state != "checking":
+        if state is not UpdateState.CHECKING:
             self._sync_update_badge()
 
     @slot
     def set_update_progress(self, progress: DownloadProgress) -> None:
-        if self._update_state.state != "downloading":
+        if self._update_state.state is not UpdateState.DOWNLOADING:
             return
         self._update_progress = progress
         if self._about_content is not None:

@@ -3,7 +3,6 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from time import monotonic
-from typing import LiteralString
 
 from PySide6.QtCore import QObject, QTimer, Signal
 lazy from packaging.version import Version
@@ -30,7 +29,7 @@ lazy from app.update import (
 lazy from app.version import UNKNOWN_VERSION, BuildInfo, get_build_info, get_version_display
 
 from ..signals import TypedSignal, slot
-lazy from .model import DownloadProgress, UpdateErrorDetail, UpdateSnapshot, UpdateState
+lazy from .model import CHECKABLE_UPDATE_STATES, DownloadProgress, UpdateErrorDetail, UpdateSnapshot, UpdateState
 lazy from .network import Download, Metadata, RangeDownload, create_manager
 lazy from .progress import format_bytes
 
@@ -49,26 +48,23 @@ def _is_not_found(result: bool | Exception) -> bool:
     )
 
 
-def _error_key(error: UpdateError) -> LiteralString:
-    return f"update.error.{error.code.value}"
-
-
 def _localized_error(error: UpdateError) -> LocalizedText:
+    key = error.code.tr_key()
     if error.code is UpdateErrorCode.HTTP_STATUS:
-        return tr_lazy(_error_key(error), status=error.context["status"])
+        return tr_lazy(key, status=error.context["status"])
     if error.code is UpdateErrorCode.INSUFFICIENT_SPACE:
         return tr_lazy(
-            _error_key(error),
+            key,
             required=format_bytes(error.context["required"]),
             available=format_bytes(error.context["available"]),
         )
-    return tr_lazy(_error_key(error))
+    return tr_lazy(key)
 
 
 def _error_detail(exc: Exception) -> UpdateErrorDetail:
     if isinstance(exc, UpdateError):
         return _localized_error(exc)
-    return tr_lazy("update.error.unexpected")
+    return tr_lazy(UpdateErrorCode.UNEXPECTED.tr_key())
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,7 +93,7 @@ class GuiUpdateController(QObject):
 
     def __init__(self) -> None:
         super().__init__()
-        self._state: UpdateState = "idle" if IS_FROZEN else "unsupported"
+        self._state: UpdateState = UpdateState.IDLE if IS_FROZEN else UpdateState.UNSUPPORTED
         self._info: UpdateInfo | None = None
         self._prepared: PreparedUpdate | None = None
         self._service = UpdateService()
@@ -173,20 +169,20 @@ class GuiUpdateController(QObject):
 
     def check(self, *, notify_errors: bool) -> None:
         if not IS_FROZEN:
-            self._set_state("unsupported")
+            self._set_state(UpdateState.UNSUPPORTED)
             return
         if self._reading_update and not notify_errors:
             self._refresh_due = True
             return
         self._refresh_due = False
-        if self._state == "available":
+        if self._state is UpdateState.AVAILABLE:
             if self._refresh is None and self._local is not None and not self._busy():
                 self._refresh = Metadata(self._manager, check_release(self._local))
                 self._refresh.completed.connect(self._finish_refresh)
                 self._refresh.run()
             return
         self._start_operation(
-            "update-check", "checking", lambda: self._check_worker(notify_errors), notify_errors=notify_errors
+            "update-check", UpdateState.CHECKING, lambda: self._check_worker(notify_errors), notify_errors=notify_errors
         )
 
     def cancel_refresh(self) -> None:
@@ -203,7 +199,7 @@ class GuiUpdateController(QObject):
             self._refresh_due = True
         elif not reading and self._refresh_due:
             self._refresh_due = False
-            if self._state in {"available", "error", "idle", "current"}:
+            if self._state in CHECKABLE_UPDATE_STATES:
                 self.check(notify_errors=False)
 
     @slot
@@ -257,7 +253,7 @@ class GuiUpdateController(QObject):
                 self._finish_check(bridge, False)
             else:
                 self._info = None
-                self._set_state("idle")
+                self._set_state(UpdateState.IDLE)
 
     def download(self) -> None:
         info = self._info
@@ -271,10 +267,12 @@ class GuiUpdateController(QObject):
         ranges = RangeDownload(self._manager) if info.update_data_url is not None else None
         self._download = transfer
         self._ranges = ranges
-        self._start_operation("update-download", "downloading", lambda: self._download_worker(info, transfer, ranges))
+        self._start_operation(
+            "update-download", UpdateState.DOWNLOADING, lambda: self._download_worker(info, transfer, ranges)
+        )
 
     def install(self) -> None:
-        if self._state != "ready":
+        if self._state is not UpdateState.READY:
             return
         prepared = self._prepared
         if prepared is None:
@@ -282,14 +280,14 @@ class GuiUpdateController(QObject):
                 "Cannot install GUI update: prepared update is unavailable; code=not_prepared, target_version={!r}",
                 self.snapshot.version,
             )
-            self._set_state("error")
+            self._set_state(UpdateState.ERROR)
             self.error_occurred.emit(tr_lazy("update.error.not_prepared"))
             return
 
         if self._notes is not None:
             notes, self._notes = self._notes, None
             notes.cancel()
-        self._start_operation("update-install", "applying", lambda: self._install_worker(prepared))
+        self._start_operation("update-install", UpdateState.APPLYING, lambda: self._install_worker(prepared))
 
     def _install_worker(self, prepared: PreparedUpdate) -> _Failed | None:
         try:
@@ -299,7 +297,7 @@ class GuiUpdateController(QObject):
             logger.opt(exception=safe_update_exception(exc)).error(
                 "Failed to launch update helper; code={}, state={}, current_version={}, target_version={}",
                 _error_code(exc),
-                "applying",
+                UpdateState.APPLYING.value,
                 get_version_display(),
                 prepared.info.manifest.version,
             )
@@ -308,7 +306,10 @@ class GuiUpdateController(QObject):
 
     def _busy(self) -> bool:
         return (
-            self._closing.is_set() or self._thread is not None or self._check is not None or self._state == "applying"
+            self._closing.is_set()
+            or self._thread is not None
+            or self._check is not None
+            or self._state is UpdateState.APPLYING
         )
 
     def _start_operation(
@@ -357,9 +358,9 @@ class GuiUpdateController(QObject):
             self._check.run()
         elif isinstance(result, PreparedUpdate):
             self._prepared = result
-            self._set_state("ready")
+            self._set_state(UpdateState.READY)
         elif isinstance(result, _Failed):
-            self._set_state("error")
+            self._set_state(UpdateState.ERROR)
             if result.detail is not None:
                 self.error_occurred.emit(result.detail)
         else:
@@ -376,7 +377,7 @@ class GuiUpdateController(QObject):
             logger.opt(exception=safe_update_exception(exc)).error(
                 "GUI update check failed; code={}, state={}, current_version={}, notify_errors={}, thread={}",
                 _error_code(exc),
-                "checking",
+                UpdateState.CHECKING.value,
                 get_version_display(),
                 notify_errors,
                 threading.current_thread().name,
@@ -399,7 +400,7 @@ class GuiUpdateController(QObject):
             return
         self._info = result
         self._prepared = None
-        self._set_state("available" if result is not None else "current")
+        self._set_state(UpdateState.AVAILABLE if result is not None else UpdateState.CURRENT)
 
     def _report_progress(self, phase: DownloadPhase, downloaded: int, total: int) -> None:
         self._bytes_received.emit((phase, downloaded, total))
@@ -463,7 +464,7 @@ class GuiUpdateController(QObject):
                 "GUI update download failed; code={}, state={}, target_version={}, "
                 "expected_size={}, expected_sha256={}, thread={}",
                 _error_code(exc),
-                "downloading",
+                UpdateState.DOWNLOADING.value,
                 info.manifest.version,
                 info.asset.size,
                 info.asset.sha256,
@@ -477,7 +478,7 @@ class GuiUpdateController(QObject):
         self.emit_current_state()
 
     def fetch_installed_release_notes(self, version: str) -> None:
-        if self._closing.is_set() or self._state == "applying" or not version or self._notes is not None:
+        if self._closing.is_set() or self._state is UpdateState.APPLYING or not version or self._notes is not None:
             return
         self._notes_version = version
         self._notes = Metadata(self._manager, release_notes(version))

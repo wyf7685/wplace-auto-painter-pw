@@ -28,6 +28,7 @@ from app.gui.runtime import RunRequest, RuntimeState, TaskRuntime
 from app.gui.shell import ToolRowWidget
 from app.gui.state import GUIState
 from app.gui.theme import apply_configured_theme
+from app.gui.update import UpdateState
 from app.gui.update.controller import GuiUpdateController
 from app.gui.update.scheduler import AutoUpdateScheduler
 from app.gui.widgets import ConfirmDialog, UnsavedChangesDialog
@@ -42,7 +43,7 @@ from tests.config.persistence.helpers import make_png, make_session, save_all
 class LocalUpdater(GuiUpdateController):
     def __init__(self) -> None:
         super().__init__()
-        self._state = "idle"
+        self._state = UpdateState.IDLE
         self.checks: list[bool] = []
 
     @override
@@ -51,7 +52,7 @@ class LocalUpdater(GuiUpdateController):
 
     @override
     def install(self) -> None:
-        self._set_state("applying")
+        self._set_state(UpdateState.APPLYING)
         self.restart_requested.emit()
 
 
@@ -731,7 +732,7 @@ def test_album_only_draft_blocks_update_until_saved(
     page = controller.window.album_editor
     assert page is not None
     page.settings_panel.min_energy_edit.setText("89")
-    updater._set_state("ready")
+    updater._set_state(UpdateState.READY)
     controller.updates.handle_update_action()
     _dialog().cancel_button.click()
     assert not exits
@@ -1065,7 +1066,7 @@ def test_successful_save_and_inline_update_restart(
 ) -> None:
     editor = controller.window.config_editor
     _configure(editor, tmp_path)
-    updater._set_state("ready")
+    updater._set_state(UpdateState.READY)
     controller.updates.handle_update_action()
     assert not exits
     result = _save_result(editor, _dialog().save_button.click)

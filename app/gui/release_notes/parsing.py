@@ -1,13 +1,20 @@
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Literal, cast
 lazy from urllib.parse import unquote
 
+from app.i18n import TranslatableEnum
 lazy from app.const import REPOSITORY_URL
 lazy from app.i18n import tr
 
-type AlertKind = Literal["note", "tip", "important", "warning", "caution"]
+
+class AlertKind(TranslatableEnum, tr_prefix="update.alert"):
+    NOTE = "note"
+    TIP = "tip"
+    IMPORTANT = "important"
+    WARNING = "warning"
+    CAUTION = "caution"
+
 
 MAX_RELEASE_NOTES_CHARS = 256_000
 _NEW_MARKER = "(NEW!!!)"
@@ -15,7 +22,7 @@ _COMMENT_ANCHOR_PREFIXES = ("issuecomment-", "discussion_r", "pullrequestreview-
 _TRAILING_URL_PUNCTUATION = ".,;:!?，。；：！？）)】"
 _FENCE_RE = re.compile(r"^\s*(?:>\s*)*(`{3,}|~{3,})")
 _HEADING_RE = re.compile(r"^(#{1,3})\s+(.+?)\s*$")
-_ALERT_RE = re.compile(r"^(\s*>\s*)\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$", re.IGNORECASE)
+_ALERT_RE = re.compile(rf"^(\s*>\s*)\[!(?ai:({'|'.join(AlertKind)}))\]\s*(.*)$")
 _QUOTE_RE = re.compile(r"^\s*>")
 _GITHUB_REPO_RE = re.compile(r"^https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$", re.IGNORECASE)
 _GITHUB_URL_RE = re.compile(
@@ -143,8 +150,8 @@ def _strip_new_marker(title: str) -> str:
 def _transform_unfenced_line(raw_line: str, repo_url: str) -> tuple[str, AlertKind | None]:
     if (alert_match := _ALERT_RE.match(raw_line)) is not None:
         prefix, raw_kind, rest = alert_match.groups()
-        typed_kind = cast("AlertKind", raw_kind.lower())
-        label = tr(f"update.alert.{typed_kind}")
+        typed_kind = AlertKind(raw_kind.lower())
+        label = tr(typed_kind.tr_key())
         tail = _linkify_line(rest.strip(), repo_url) if rest.strip() else ""
         return f"{prefix}**[{label}]** {tail}".rstrip(), typed_kind
 

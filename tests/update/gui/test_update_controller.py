@@ -21,12 +21,13 @@ from app.gui.logging import LogBridge
 from app.gui.runtime import TaskRuntime
 from app.gui.state import GUIState
 from app.gui.update.controller import GuiUpdateController
-from app.gui.update.model import DownloadProgress, UpdateErrorDetail, UpdateSnapshot
+from app.gui.update.model import DownloadProgress, UpdateErrorDetail, UpdateSnapshot, UpdateState
 from app.gui.update.network import Metadata
 from app.gui.update.scheduler import AutoUpdateScheduler
 from app.i18n import LocalizedText, lang, tr
 from app.log import logger
 from app.update import (
+    DownloadPhase,
     IncrementalErrorCode,
     UpdateCancelled,
     UpdateError,
@@ -103,7 +104,7 @@ def available(monkeypatch: pytest.MonkeyPatch, prepared: PreparedUpdate) -> Iter
 
 def _refresh(updater: GuiUpdateController) -> Metadata[UpdateInfo | None]:
     updater.check(notify_errors=False)
-    assert updater.state == "available"
+    assert updater.state is UpdateState.AVAILABLE
     request = updater._refresh
     assert request is not None
     return cast("Metadata[UpdateInfo | None]", request)
@@ -178,7 +179,7 @@ def test_failed_bridge_refresh_rechecks_previous_tag(
         probe._fail(UpdateErrorCode.HTTP_STATUS.error(status=404 if publication == "missing" else 503))
     assert available._refresh is None
     if publication in {"missing", "prerelease"}:
-        assert available.state == "idle"
+        assert available.state is UpdateState.IDLE
         assert available._info is None
         assert events == [available.snapshot]
     else:
@@ -198,7 +199,7 @@ def test_regressed_target_requires_confirmed_withdrawal(
     else:
         probe._fail(UpdateErrorCode.HTTP_STATUS.error(status=status))
     if status == 404:
-        assert available.state == "idle"
+        assert available.state is UpdateState.IDLE
         assert available._info is None
     else:
         assert available._info is prepared.info
@@ -241,7 +242,7 @@ def test_publication_probe_cannot_override_download_or_close(
     else:
         available.close()
     probe.completed.emit(False)
-    assert available.snapshot == (replace(previous, state="downloading") if download else previous)
+    assert available.snapshot == (replace(previous, state=UpdateState.DOWNLOADING) if download else previous)
     if download:
         _finish_worker(available)
         assert available._prepared is prepared
@@ -255,16 +256,16 @@ def test_failed_download_defers_only_automatic_checks_while_reading(
     available.set_reading_update(True)
     available.download()
     _finish_worker(available)
-    assert available.state == "error"
+    assert available.state is UpdateState.ERROR
     available.check(notify_errors=False)
     available.check(notify_errors=False)
-    assert available.state == "error"
+    assert available.state is UpdateState.ERROR
     assert available._info is prepared.info
     if manual_retry:
         available.check(notify_errors=True)
     else:
         available.set_reading_update(False)
-    assert available.state == "checking"
+    assert available.state is UpdateState.CHECKING
     _finish_worker(available)
     assert available._check is not None
     available._check._finish(_candidate(prepared.info, "0.5.2"))
@@ -296,10 +297,10 @@ def test_download_preempts_refresh_and_ignores_late_results(
     monkeypatch.setattr(available, "_download_worker", lambda *_args: prepared)
     available.download()
     request.completed.emit(_candidate(prepared.info, "0.5.2"))
-    assert available.state == "downloading"
+    assert available.state is UpdateState.DOWNLOADING
     assert available.snapshot.version == "0.4.0"
     _finish_worker(available)
-    assert available.state == "ready"
+    assert available.state is UpdateState.READY
     assert available._prepared is prepared
 
 
@@ -316,27 +317,27 @@ def test_download_speed_stall_recovery_and_retry(monkeypatch: pytest.MonkeyPatch
     try:
         updater.download()
         assert events == []
-        updater._report_progress("full", 0, 1000)
+        updater._report_progress(DownloadPhase.FULL, 0, 1000)
         assert events == [DownloadProgress(0, 1000)]
-        updater._report_progress("full", 200, 1000)
+        updater._report_progress(DownloadPhase.FULL, 200, 1000)
         updater._sample_progress()
         assert events[-1].bytes_per_second == 400
         updater._sample_progress()
         assert events[-1].bytes_per_second == 200
         updater._sample_progress()
         assert events[-1].bytes_per_second == 0
-        updater._report_progress("full", 600, 1000)
+        updater._report_progress(DownloadPhase.FULL, 600, 1000)
         updater._sample_progress()
         assert events[-1].bytes_per_second == 200
-        updater._report_progress("full", 1000, 1000)
+        updater._report_progress(DownloadPhase.FULL, 1000, 1000)
         assert events[-1].verifying
         assert not updater._progress_timer.isActive()
         updater._finish_operation(update_module._Failed(None))
         updater.download()
         assert events[-1] == DownloadProgress(1000, 1000)
-        updater._report_progress("full", 0, 1000)
+        updater._report_progress(DownloadPhase.FULL, 0, 1000)
         assert events[-1] == DownloadProgress(0, 1000)
-        updater._report_progress("full", 25, 1000)
+        updater._report_progress(DownloadPhase.FULL, 25, 1000)
         updater._sample_progress()
         assert events[-1].bytes_per_second == 100
     finally:
@@ -371,7 +372,7 @@ def test_metadata_does_not_retain_controller_until_deferred_delete(
             if notes:
                 assert loaded == ["0.3.5"]
             else:
-                assert controller.state == "current"
+                assert controller.state is UpdateState.CURRENT
             controller.close()
 
     if notes:
@@ -399,7 +400,7 @@ def test_incompatible_check_localizes_only_manual_errors(monkeypatch: pytest.Mon
     updater.error_occurred.connect(errors.append)
     updater.check(notify_errors=False)
     _finish_worker(updater)
-    assert updater.state == "error"
+    assert updater.state is UpdateState.ERROR
     assert not errors
     updater.check(notify_errors=True)
     _finish_worker(updater)
@@ -462,7 +463,7 @@ def test_queued_worker_error_uses_language_at_delivery(monkeypatch: pytest.Monke
     previous = lang.get_language()
     try:
         lang.set_language("zh_CN")
-        updater._start_operation("check", "checking", lambda: updater._check_worker(True))
+        updater._start_operation("check", UpdateState.CHECKING, lambda: updater._check_worker(True))
         worker = updater._thread
         assert worker is not None
         worker.join(timeout=5)
@@ -488,7 +489,7 @@ def test_check_reports_local_build_unavailable(monkeypatch: pytest.MonkeyPatch) 
     try:
         updater.check(notify_errors=True)
         _finish_worker(updater)
-        assert updater.state == "error"
+        assert updater.state is UpdateState.ERROR
         assert [str(error) for error in errors] == [tr("update.error.local_build_unavailable")]
     finally:
         updater.close()
@@ -511,7 +512,7 @@ def test_error_details_localize_all_codes(language: str) -> None:
                 expected.update(required="2.00 GiB", available="512.00 MiB")
             detail = update_module._error_detail(code.error(**context))
             assert isinstance(detail, LocalizedText)
-            assert str(detail) == tr(f"update.error.{code.value}", **expected)
+            assert str(detail) == tr(code.tr_key(), **expected)
             assert "{" not in str(detail)
         for code in IncrementalErrorCode:
             detail = update_module._error_detail(code.error())
@@ -546,7 +547,7 @@ def test_terminal_update_logs_stable_code_without_raw_details(monkeypatch: pytes
     try:
         updater.check(notify_errors=True)
         _finish_worker(updater)
-        assert updater.state == "error"
+        assert updater.state is UpdateState.ERROR
     finally:
         logger.remove(sink)
         updater.close()
@@ -648,23 +649,25 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
         window.switchTo(window.about_page)
         page = window._about_content
         assert page is not None
+        button = page.update_card.button
         for attempt in range(2):
-            controller.updates.handle_update_action()
+            button.click()
             _finish_worker(updater)
-            assert "0.4.0" in page.update_card.button.text()
+            assert button.text() == tr("update.action.download", version="0.4.0")
             assert "0.5.0" in page.update_card.contentLabel.text()
-            controller.updates.handle_update_action()
+            button.click()
             _finish_worker(updater)
-            assert updater.state == "ready"
+            assert updater.state is UpdateState.READY
+            assert button.text() == tr("update.action.restart")
             if attempt == 1:
                 monkeypatch.setattr(Metadata, "start", lambda _job, _url: None)
                 updater.fetch_installed_release_notes("0.3.0")
                 assert updater._notes is not None
                 monkeypatch.setattr(updater._notes, "cancel", notes_cancelled.set)
-            controller.updates.handle_update_action()
+            button.click()
             assert not editor.isEnabled()
             assert not album.isEnabled()
-            assert not page.update_card.button.isEnabled()
+            assert not button.isEnabled()
             if attempt == 0:
                 assert entered.wait(timeout=5)
                 window.goto_album_page()
@@ -683,7 +686,8 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
                 assert not exits
                 assert editor.isEnabled()
                 assert album.isEnabled()
-                assert page.update_card.button.isEnabled()
+                assert button.isEnabled()
+                assert button.text() == tr("update.action.retry")
         _finish_worker(updater)
         assert len(attempts) == 2
         assert gui_thread not in attempts
@@ -703,7 +707,7 @@ def test_closing_updater_waits_for_download_and_rejects_new_work() -> None:
     def download() -> update_module._Failed:
         started.set()
         assert updater._closing.wait(5)
-        updater._report_progress("full", 1, 2)
+        updater._report_progress(DownloadPhase.FULL, 1, 2)
         try:
             checkpoint()
         except UpdateCancelled:
@@ -711,12 +715,12 @@ def test_closing_updater_waits_for_download_and_rejects_new_work() -> None:
             raise
         raise AssertionError("Closing must cancel local processing")
 
-    updater._start_operation("test-download", "downloading", download)
+    updater._start_operation("test-download", UpdateState.DOWNLOADING, download)
     assert started.wait(5)
     updater.close()
     assert finished.is_set()
     app.processEvents()
-    updater._start_operation("unexpected", "checking", download)
+    updater._start_operation("unexpected", UpdateState.CHECKING, download)
     assert updater._thread is None
 
 
@@ -726,7 +730,7 @@ def test_close_during_helper_handoff_preserves_staging(
     app = QApplication.instance() or QApplication([])
     updater = GuiUpdateController()
     updater._prepared = updater._owned_update = prepared
-    updater._state = "ready"
+    updater._state = UpdateState.READY
     started = threading.Event()
     discarded: list[PreparedUpdate] = []
 

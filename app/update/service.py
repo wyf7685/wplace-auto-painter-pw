@@ -74,7 +74,7 @@ def _download_archive(
 ) -> None:
     digest = hashlib.sha256()
     downloaded = 0
-    progress("full", 0, info.asset.size)
+    progress(DownloadPhase.FULL, 0, info.asset.size)
     partial_path = archive_path.with_suffix(f"{archive_path.suffix}.part")
     with partial_path.open("wb") as output:
         for chunk in chunks:
@@ -84,7 +84,7 @@ def _download_archive(
                 raise UpdateErrorCode.DOWNLOAD_SIZE_MISMATCH.error()
             output.write(chunk)
             digest.update(chunk)
-            progress("full", downloaded, info.asset.size)
+            progress(DownloadPhase.FULL, downloaded, info.asset.size)
             checkpoint()
         output.flush()
         os.fsync(output.fileno())
@@ -218,7 +218,7 @@ class UpdateService:
             raise IncrementalErrorCode.DATA_UNAVAILABLE.error() from exc
 
         index_buffer = bytearray()
-        for chunk in _iter_range(fetch_range, url, 0, data.index.size, data.size, "index", progress):
+        for chunk in _iter_range(fetch_range, url, 0, data.index.size, data.size, DownloadPhase.INDEX, progress):
             index_buffer.extend(chunk)
         index = decode_index(bytes(index_buffer), info.manifest)
         plan = select_plan(index, platform_key, local.version, local.commit)
@@ -236,7 +236,7 @@ class UpdateService:
                 data.index.size + plan.payload_offset,
                 plan.payload_size,
                 data.size,
-                "payload",
+                DownloadPhase.PAYLOAD,
                 progress,
             )
             with contextlib.closing(stream):

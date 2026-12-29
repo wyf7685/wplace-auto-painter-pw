@@ -14,7 +14,7 @@ lazy from ..signals import BoundSignal
 lazy from ..state import GUIState
 lazy from .cache import ReleaseNotesCache
 lazy from .controller import GuiUpdateController
-lazy from .model import DownloadProgress, UpdateErrorDetail, UpdateSnapshot
+lazy from .model import DownloadProgress, UpdateErrorDetail, UpdateSnapshot, UpdateState
 
 
 class NotesStatus(Protocol):
@@ -105,7 +105,10 @@ class UpdateCoordinator:
             return
         if self._waiting_for_banner and self.notifications.has_reminder and not self._first_boot_pending:
             return
-        if not self._view.can_show_notification or self.updater.state in {"downloading", "applying"}:
+        if not self._view.can_show_notification or self.updater.state in (
+            UpdateState.DOWNLOADING,
+            UpdateState.APPLYING,
+        ):
             return
         if self._cache.installed(get_app_version()) is not None:
             self.show_release_notes(installed=True)
@@ -143,7 +146,7 @@ class UpdateCoordinator:
         if url is None:
             url = f"{REPOSITORY_RELEASES_URL}/tag/v{version}"
         dialog = self._view.show_release_notes_dialog(
-            UpdateSnapshot("current", version, notes or "", release_url=url), installed_mode=True
+            UpdateSnapshot(UpdateState.CURRENT, version, notes or "", release_url=url), installed_mode=True
         )
         if notes is None:
             dialog.set_installed_status(error)
@@ -165,12 +168,12 @@ class UpdateCoordinator:
         self._view.set_dismissed_version(self._cache.dismissed_version)
 
     def _handle_update_state(self, snapshot: UpdateSnapshot) -> None:
-        if self._snapshot.state == "available" and snapshot.state == "idle":
+        if self._snapshot.state is UpdateState.AVAILABLE and snapshot.state is UpdateState.IDLE:
             self._cache.forget_update()
         self._snapshot = snapshot
         self._view.set_update_state(snapshot)
         self._cache.remember_update(snapshot)
-        if snapshot.state in {"downloading", "applying"}:
+        if snapshot.state in (UpdateState.DOWNLOADING, UpdateState.APPLYING):
             self._startup_notes_pending = False
         elif self._first_boot_pending:
             self._open_startup_notes()
@@ -204,7 +207,7 @@ class UpdateCoordinator:
         self._view.show_release_notes_dialog(snapshot)
 
     def show_release_notes(self, *, installed: bool = False) -> None:
-        if self.updater.state == "applying":
+        if self.updater.state is UpdateState.APPLYING:
             return
         if installed:
             self.notifications.defer(requeue_active_banner=True)
@@ -219,11 +222,11 @@ class UpdateCoordinator:
 
     def handle_update_action(self) -> None:
         match self.updater.state:
-            case "unsupported":
+            case UpdateState.UNSUPPORTED:
                 open_safe_https_url(REPOSITORY_RELEASES_URL)
-            case "idle" | "current" | "error":
+            case UpdateState.IDLE | UpdateState.CURRENT | UpdateState.ERROR:
                 self.updater.check(notify_errors=True)
-            case "available":
+            case UpdateState.AVAILABLE:
                 self.updater.download()
-            case "ready":
+            case UpdateState.READY:
                 self.actions.install_update()
