@@ -285,6 +285,57 @@ def test_liquidation_drains_tail_before_buying(
     assert sink.stats().dropped == 0
 
 
+def test_liquidation_carries_premium_energy_into_next_album(
+    sink: Feedback, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sink.set_enabled(True)
+    config = AlbumConfig.model_validate({"auto_purchase": {"type": "balanced", "target_hours": 8, "retain_gold": 50}})
+    stamp = int((START + timedelta(days=4)).timestamp() * 1000)
+    skills = ["tools", "luck", "recharge", "coins", "bonus", "festive"]
+
+    def snapshot(cells: int, gold: int, energy: int, copies: int = 10, clicks: int = 0) -> AlbumResponse:
+        state = album_state(
+            stamp + clicks,
+            energy=energy,
+            clicks=clicks,
+            copies=copies,
+            gold=gold,
+            mice=2,
+            placed=tuple(STICKER_RARITY)[:49] if copies == 10 else (),
+            upgrades=[*skills, *(["cell"] * cells)],
+        )
+        state.day = 5
+        return state
+
+    reset = snapshot(61, 0, 30, 11)
+    reset.result = {"opens": [{"albums": 1}]}
+    final = snapshot(61, 0, 0, 11, 30)
+    page = AlbumPage(cast("Any", _FakeHoldPage([final])), context=Mock())
+    monkeypatch.setattr(page, "open", AsyncMock(return_value=snapshot(59, 1685, 0)))
+    monkeypatch.setattr(page, "_close", AsyncMock())
+    responses = iter([snapshot(60, 1370, 15), snapshot(61, 1050, 30), reset])
+
+    async def buy(player: Player, order: Purchase) -> AlbumResponse:
+        result = next(responses)
+        order.verify(player, result)
+        return result
+
+    monkeypatch.setattr(page, "_buy", buy)
+    with recording(sink, "album_once"), trace_cycle(config, initial=True, early=False):
+        result = anyio.run(lambda: page.cycle(config, combined=False, early=False, initial=True))
+    assert result == final
+    events = read_events(sink, tmp_path / "premium.zip")
+    orders = [e for e in events if e.event == "decision" and e.action == "purchase"]
+    assert [(e.reason, e.price) for e in orders] == [
+        ("capacity_liquidation_premium", 315),
+        ("capacity_liquidation_premium", 320),
+        ("buy_bulk_packs", 1000),
+    ]
+    hold = next(e for e in events if e.event == "hold_started")
+    assert hold.state is not None
+    assert (hold.state.copies, hold.state.energy) == (11, 30)
+
+
 def test_recovered_hold_replays_fever_and_automatic_packs(
     sink: Feedback, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

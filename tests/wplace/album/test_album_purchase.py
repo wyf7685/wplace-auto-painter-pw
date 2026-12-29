@@ -213,6 +213,55 @@ def test_shop_requires_completed_album_and_respects_budget_and_targets() -> None
     )
 
 
+@pytest.mark.parametrize(
+    ("placed", "limit", "reserve"), [(45, 375, 1500), (47, 375, 1500), (48, 500, 1000), (49, 500, 1000)]
+)
+def test_premium_cell_price_and_pack_budget(placed: int, limit: int, reserve: int) -> None:
+    config = policy("balanced", retain_gold=50, target_hours=8)
+    state = snapshot(
+        copies=10,
+        placed=list(map(str, range(placed))),
+        upgrades=[*CORE, *(["cell"] * ((limit - 25) // 5))],
+        gold=limit + reserve + 50,
+    )
+    assert state.me is not None
+    bulk = Purchase(item="packs", price=1000, count=10)
+    assert plan_purchase(config, state, "liquidation") == Purchase(item="cell", price=limit)
+    state.me.gold -= 1
+    assert plan_purchase(config, state, "liquidation") == bulk
+    state.me.gold += 1000
+    state.me.upgrades.append("cell")
+    assert plan_purchase(config, state, "liquidation") == bulk
+
+
+def test_premium_requires_late_book_and_respects_production_and_deadline() -> None:
+    config = policy("balanced", target_hours=8)
+    state = snapshot(copies=10, placed=list(map(str, range(44))), upgrades=[*CORE, *(["cell"] * 58)], gold=3000)
+    player = state.me
+    assert player is not None
+    bulk = Purchase(item="packs", price=1000, count=10)
+    assert plan_purchase(config, state, "liquidation") == bulk
+    player.placed.add("44")
+    assert plan_purchase(policy("balanced", target_mice=3), state, "liquidation") == Purchase(item="mouse", price=250)
+    player.copies = 5
+    assert plan_purchase(config, state, "liquidation") == bulk
+    player.copies = 10
+    assert plan_purchase(config, state, "production") is None
+    assert plan_purchase(config, state, "surplus") == bulk
+    assert plan_purchase(policy("packs"), state, "liquidation") == bulk
+    assert plan_purchase(policy("capacity", target_max=985), state, "liquidation") == bulk
+    player.fever_energy = 150
+    assert plan_purchase(config, state, "liquidation") is None
+    player.fever_until = state.now + 10000
+    assert plan_purchase(config, state, "liquidation") is None
+    player.fever_energy = 0
+    state.now = int(FINAL_ROUND.timestamp() * 1000) - 1
+    assert plan_purchase(policy("balanced", target_hours=9), state, "liquidation") == bulk
+    assert plan_purchase(config, state, "liquidation") == Purchase(item="cell", price=315)
+    state.now += 1
+    assert plan_purchase(config, state, "liquidation") == bulk
+
+
 @pytest.mark.parametrize(("copies", "cells"), [(1, 40), (3, 26)])
 def test_later_books_prefer_packs_over_expensive_capacity(copies: int, cells: int) -> None:
     config = policy("balanced", retain_gold=50)

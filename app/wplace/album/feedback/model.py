@@ -19,6 +19,7 @@ type Reason = Literal[
     "upgrade_profitable",
     "capacity_below_target",
     "capacity_cost_efficient",
+    "capacity_liquidation_premium",
     "capacity_too_expensive",
     "reserve_for_upgrade",
     "retain_gold",
