@@ -64,16 +64,10 @@ def range_headers() -> list[tuple[str, str | None]]:
 
 
 @pytest.fixture
-def partial_gate() -> threading.Event:
-    return threading.Event()
-
-
-@pytest.fixture
 def server(
     monkeypatch: pytest.MonkeyPatch,
     request_paths: list[str],
     range_headers: list[tuple[str, str | None]],
-    partial_gate: threading.Event,
 ) -> Iterator[str]:
     release = threading.Event()
 
@@ -145,13 +139,7 @@ def server(
                     self.send_header("Content-Length", str(content_length))
                 self.send_header("Connection", "close")
                 self.end_headers()
-                if path == "/range-partial":
-                    self.wfile.write(body[: min(5, len(body))])
-                    self.wfile.flush()
-                    partial_gate.wait(timeout=5)
-                    self.close_connection = True
-                    return
-                self.wfile.write(body)
+                self.wfile.write(body[:5] if path == "/range-partial" else body)
                 return
             if path == "/range-200":
                 self.send_response(200)
@@ -193,7 +181,6 @@ def server(
             yield base
         finally:
             release.set()
-            partial_gate.set()
             httpd.shutdown()
             thread.join()
 
@@ -333,9 +320,9 @@ def test_cancel_active_download(server: str) -> None:
 
 def _collect_range(
     job: network.RangeDownload, url: str, offset: int, length: int, total: int
-) -> tuple[bytes, Exception | None, set[int], list[int]]:
+) -> tuple[bytes, Exception | UpdateCancelled | None, set[int], list[int]]:
     received = bytearray()
-    errors: list[Exception] = []
+    errors: list[Exception | UpdateCancelled] = []
     buffers: set[int] = set()
     sizes: list[int] = []
 
@@ -345,18 +332,18 @@ def _collect_range(
                 buffers.add(id(chunk.obj))
                 sizes.append(len(chunk))
                 received.extend(chunk)
-        except Exception as exc:
+        except (Exception, UpdateCancelled) as exc:
             errors.append(exc)
 
     worker = threading.Thread(target=read)
     worker.start()
     try:
         _wait_until(lambda: not worker.is_alive())
+        assert not worker.is_alive(), "Range download timed out"
     finally:
         if worker.is_alive():
             job.cancel()
-    worker.join(timeout=2)
-    assert not worker.is_alive()
+        worker.join(timeout=2)
     return bytes(received), errors[0] if errors else None, buffers, sizes
 
 
@@ -440,13 +427,11 @@ def test_range_download_rejects_untrusted_or_looping_redirect(server: str, reque
         manager.deleteLater()
 
 
-def test_range_download_partial_failure_after_chunks(
-    server: str, partial_gate: threading.Event, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_range_download_queues_failure_while_chunk_is_held(server: str, monkeypatch: pytest.MonkeyPatch) -> None:
     app = QApplication.instance() or QApplication([])
     manager = network.create_manager(app)
     job = network.RangeDownload(manager)
-    offset, length = 10, 100
+    url = f"{server}/range-pending"
     first = threading.Event()
     resume = threading.Event()
     starts: list[str] = []
@@ -458,15 +443,15 @@ def test_range_download_partial_failure_after_chunks(
 
     monkeypatch.setattr(job, "start", record_start)
     data = bytearray()
-    errors: list[Exception] = []
+    errors: list[Exception | UpdateCancelled] = []
 
     def read() -> None:
         try:
-            for chunk in job.chunks(f"{server}/range-partial", offset, length, len(_PAYLOAD)):
-                data.extend(chunk)
+            for chunk in job.chunks(url, 10, 100, len(_PAYLOAD)):
                 first.set()
-                resume.wait(timeout=5)
-        except Exception as exc:
+                resume.wait()
+                data.extend(chunk)
+        except (Exception, UpdateCancelled) as exc:
             errors.append(exc)
 
     worker = threading.Thread(target=read)
@@ -474,27 +459,46 @@ def test_range_download_partial_failure_after_chunks(
     try:
         _wait_until(first.is_set)
         assert first.is_set()
-        partial_gate.set()
-        # Let Qt release the reply and enqueue the error before the next read.
+        # Abort the live reply, not the job, so the worker must receive the queued network error.
+        reply = job.reply
+        assert reply is not None
+        assert not reply.isFinished()
+        reply.abort()
         _wait_until(lambda: job.reply is None)
         assert job.reply is None
         resume.set()
         _wait_until(lambda: not worker.is_alive())
+        assert not worker.is_alive()
         QApplication.processEvents()
-        assert starts == [f"{server}/range-partial"]
+        assert starts == [url]
     finally:
-        partial_gate.set()
         resume.set()
-        if worker.is_alive():
-            job.cancel()
+        job.cancel()
         worker.join(timeout=2)
         manager.deleteLater()
-    assert not worker.is_alive()
-    assert bytes(data) == _PAYLOAD[offset : offset + 5]
+    assert data == b"a"
     assert len(errors) == 1
     assert isinstance(errors[0], UpdateError)
     assert errors[0].code is UpdateErrorCode.NETWORK_FAILED
     assert errors[0].context == {}
+
+
+def test_range_download_rejects_truncated_response(server: str) -> None:
+    app = QApplication.instance() or QApplication([])
+    manager = network.create_manager(app)
+    job = network.RangeDownload(manager)
+    offset, length = 10, 100
+    try:
+        data, failure, _, _ = _collect_range(job, f"{server}/range-partial", offset, length, len(_PAYLOAD))
+        # The disconnect can reach Qt before the worker receives any bytes.
+        assert _PAYLOAD[offset : offset + 5].startswith(data)
+        assert isinstance(failure, UpdateError)
+        assert failure.code is UpdateErrorCode.NETWORK_FAILED
+        assert failure.context == {}
+        assert job.reply is None
+    finally:
+        job.cancel()
+        manager.deleteLater()
 
 
 def test_range_download_retry_after_failure_and_no_signed_url_leak(server: str) -> None:
