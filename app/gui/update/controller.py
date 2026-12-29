@@ -29,6 +29,7 @@ lazy from app.update import (
 )
 lazy from app.version import UNKNOWN_VERSION, BuildInfo, get_build_info, get_version_display
 
+from ..signals import TypedSignal
 lazy from .model import DownloadProgress, UpdateErrorDetail, UpdateSnapshot, UpdateState
 lazy from .network import Download, Metadata, RangeDownload, create_manager
 lazy from .progress import format_bytes
@@ -40,7 +41,7 @@ def _error_code(exc: Exception) -> str:
     return UpdateErrorCode.UNEXPECTED.value
 
 
-def _is_not_found(result: object) -> bool:
+def _is_not_found(result: bool | Exception) -> bool:
     return (
         isinstance(result, UpdateError)
         and result.code is UpdateErrorCode.HTTP_STATUS
@@ -85,13 +86,13 @@ type _Result = _CheckReady | PreparedUpdate | _Failed | None
 
 
 class GuiUpdateController(QObject):
-    state_changed = Signal(object)
-    _operation_finished = Signal(object)
-    installed_notes_loaded = Signal(str, str, str)
-    installed_notes_failed = Signal(str, object)
-    _bytes_received = Signal(object)
-    progress_changed = Signal(object)
-    error_occurred = Signal(object)
+    state_changed = TypedSignal["UpdateSnapshot"]()
+    _operation_finished = TypedSignal[_Result]()
+    installed_notes_loaded = TypedSignal[str, str, str]()
+    installed_notes_failed = TypedSignal[str, "UpdateErrorDetail"]()
+    _bytes_received = TypedSignal["tuple[DownloadPhase, int, int]"]()
+    progress_changed = TypedSignal["DownloadProgress"]()
+    error_occurred = TypedSignal["UpdateErrorDetail"]()
     restart_requested = Signal()
 
     def __init__(self) -> None:
@@ -106,14 +107,14 @@ class GuiUpdateController(QObject):
         self._thread: threading.Thread | None = None
         self._manager = create_manager(self)
         # Metadata is a QObject descendant. Its callbacks must not keep this parent alive.
-        self._check: Metadata | None = None
+        self._check: Metadata[UpdateInfo | None] | None = None
         self._notify_check_errors = False
         self._local: BuildInfo | None = None
-        self._refresh: Metadata | None = None
+        self._refresh: Metadata[UpdateInfo | None] | Metadata[bool] | None = None
         self._pending_bridge: UpdateInfo | None = None
         self._reading_update = False
         self._refresh_due = False
-        self._notes: Metadata | None = None
+        self._notes: Metadata[tuple[str, str]] | None = None
         self._notes_version = ""
         self._download: Download | None = None
         self._ranges: RangeDownload | None = None

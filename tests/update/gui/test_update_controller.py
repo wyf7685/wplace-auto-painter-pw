@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 
 import loguru
 import pytest
@@ -20,7 +21,7 @@ from app.gui.logging import LogBridge
 from app.gui.runtime import TaskRuntime
 from app.gui.state import GUIState
 from app.gui.update.controller import GuiUpdateController
-from app.gui.update.model import DownloadProgress
+from app.gui.update.model import DownloadProgress, UpdateErrorDetail, UpdateSnapshot
 from app.gui.update.network import Metadata
 from app.gui.update.scheduler import AutoUpdateScheduler
 from app.i18n import LocalizedText, lang, tr
@@ -100,12 +101,18 @@ def available(monkeypatch: pytest.MonkeyPatch, prepared: PreparedUpdate) -> Iter
         app.processEvents()
 
 
-def _refresh(updater: GuiUpdateController) -> Metadata:
+def _refresh(updater: GuiUpdateController) -> Metadata[UpdateInfo | None]:
     updater.check(notify_errors=False)
     assert updater.state == "available"
     request = updater._refresh
     assert request is not None
-    return request
+    return cast("Metadata[UpdateInfo | None]", request)
+
+
+def _publication_probe(updater: GuiUpdateController) -> Metadata[bool]:
+    probe = updater._refresh
+    assert probe is not None
+    return cast("Metadata[bool]", probe)
 
 
 def _candidate(info: UpdateInfo, version: str) -> UpdateInfo:
@@ -117,7 +124,7 @@ def test_refresh_preserves_verified_target_on_failure_or_mutation(
     available: GuiUpdateController, prepared: PreparedUpdate
 ) -> None:
     info = prepared.info
-    events: list[object] = []
+    events: list[UpdateSnapshot | UpdateErrorDetail] = []
     available.state_changed.connect(events.append)
     available.error_occurred.connect(events.append)
     request = _refresh(available)
@@ -146,14 +153,13 @@ def test_failed_bridge_refresh_rechecks_previous_tag(
     publication: str,
 ) -> None:
     urls: list[str] = []
-    events: list[object] = []
+    events: list[UpdateSnapshot | UpdateErrorDetail] = []
     monkeypatch.setattr(Metadata, "start", lambda _job, url: urls.append(url))
     available.state_changed.connect(events.append)
     available.error_occurred.connect(events.append)
     request = _refresh(available)
     request._fail(failure.error(status=404) if failure is UpdateErrorCode.HTTP_STATUS else failure.error())
-    probe = available._refresh
-    assert probe is not None
+    probe = _publication_probe(available)
     assert urls[-1].endswith("/releases/tags/v0.4.0")
     assert available._info is prepared.info
     assert not events
@@ -186,8 +192,7 @@ def test_regressed_target_requires_confirmed_withdrawal(
     available: GuiUpdateController, prepared: PreparedUpdate, status: int, no_update: bool
 ) -> None:
     _refresh(available)._finish(None if no_update else _candidate(prepared.info, "0.3.9"))
-    probe = available._refresh
-    assert probe is not None
+    probe = _publication_probe(available)
     if status == 200:
         probe._finish(True)
     else:
@@ -210,8 +215,7 @@ def test_latest_regression_preserves_bridge_until_confirmed(
     _refresh(available)._finish(replace(prepared.info, latest_version=latest))
     assert urls[-1].endswith("/releases/tags/v0.5.0")
     assert available.snapshot == before
-    probe = available._refresh
-    assert probe is not None
+    probe = _publication_probe(available)
     if status == 200:
         probe._finish(True)
     else:
@@ -230,8 +234,7 @@ def test_publication_probe_cannot_override_download_or_close(
 ) -> None:
     previous = available.snapshot
     _refresh(available)._finish(replace(prepared.info, latest_version="0.4.0") if bridge else None)
-    probe = available._refresh
-    assert probe is not None
+    probe = _publication_probe(available)
     if download:
         monkeypatch.setattr(available, "_download_worker", lambda *_args: prepared)
         available.download()
@@ -351,34 +354,36 @@ def test_metadata_does_not_retain_controller_until_deferred_delete(
     updater = GuiUpdateController()
     loaded: list[str] = []
     updater.installed_notes_loaded.connect(lambda version, *_: loaded.append(version))
-    if notes:
-        updater.fetch_installed_release_notes("0.3.5")
-        job = updater._notes
-    else:
-        updater._finish_operation(update_module._CheckReady(BuildInfo("0.3.5", "v0.3.5", None, 2), False))
-        job = updater._check
-    assert job is not None
     destroyed: list[str] = []
     updater.destroyed.connect(lambda: destroyed.append("controller"))
-    job.destroyed.connect(lambda: destroyed.append("metadata"))
-    result = ("notes", "url") if notes else None
-    if cancel:
-        previous = updater.snapshot
-        updater.close()
-        job.completed.emit(result)
-        assert updater.snapshot == previous
-        assert not loaded
-    else:
-        job._finish(result)
-        if notes:
-            assert loaded == ["0.3.5"]
+
+    def complete[T](controller: GuiUpdateController, job: Metadata[T] | None, result: T) -> None:
+        assert job is not None
+        job.destroyed.connect(lambda: destroyed.append("metadata"))
+        if cancel:
+            previous = controller.snapshot
+            controller.close()
+            job.completed.emit(result)
+            assert controller.snapshot == previous
+            assert not loaded
         else:
-            assert updater.state == "current"
-        updater.close()
+            job._finish(result)
+            if notes:
+                assert loaded == ["0.3.5"]
+            else:
+                assert controller.state == "current"
+            controller.close()
+
+    if notes:
+        updater.fetch_installed_release_notes("0.3.5")
+        complete(updater, updater._notes, ("notes", "url"))
+    else:
+        updater._finish_operation(update_module._CheckReady(BuildInfo("0.3.5", "v0.3.5", None, 2), False))
+        complete(updater, updater._check, None)
 
     # Releasing the last controller reference inside its child's destructor can crash Qt.
     owner = weakref.ref(updater)
-    del job, updater
+    del updater
     assert owner() is None
     # Observe this object tree without flushing unrelated deferred deletes in the worker.
     assert destroyed == ["controller", "metadata"]
@@ -390,7 +395,7 @@ def test_incompatible_check_localizes_only_manual_errors(monkeypatch: pytest.Mon
     monkeypatch.setattr(update_module, "get_build_info", lambda: BuildInfo("0.3.0", "v0.3.0", None, 2))
     monkeypatch.setattr(Metadata, "start", lambda job, _url: job._fail(UpdateErrorCode.NO_UPGRADE_PATH.error()))
     updater = GuiUpdateController()
-    errors: list[object] = []
+    errors: list[UpdateErrorDetail] = []
     updater.error_occurred.connect(errors.append)
     updater.check(notify_errors=False)
     _finish_worker(updater)
@@ -447,7 +452,7 @@ def test_download_discards_only_unclaimed_staging(
 def test_queued_worker_error_uses_language_at_delivery(monkeypatch: pytest.MonkeyPatch) -> None:
     app = QApplication.instance() or QApplication([])
     updater = GuiUpdateController()
-    errors: list[object] = []
+    errors: list[UpdateErrorDetail] = []
     updater.error_occurred.connect(errors.append)
 
     def fail() -> BuildInfo:
@@ -478,7 +483,7 @@ def test_check_reports_local_build_unavailable(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(update_module, "IS_FROZEN", True)
     monkeypatch.setattr(update_module, "get_build_info", lambda: None)
     updater = GuiUpdateController()
-    errors: list[object] = []
+    errors: list[UpdateErrorDetail] = []
     updater.error_occurred.connect(errors.append)
     try:
         updater.check(notify_errors=True)
@@ -535,7 +540,7 @@ def test_terminal_update_logs_stable_code_without_raw_details(monkeypatch: pytes
     monkeypatch.setattr(update_module, "get_build_info", fail)
     updater = GuiUpdateController()
     messages: list[loguru.Message] = []
-    errors: list[object] = []
+    errors: list[UpdateErrorDetail] = []
     sink = logger.add(messages.append, level="ERROR", diagnose=False, backtrace=False)
     updater.error_occurred.connect(errors.append)
     try:
@@ -621,7 +626,7 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
     monkeypatch.setattr(main_window, "END", datetime.max.replace(tzinfo=UTC))
     updater = GuiUpdateController()
     exits: list[tuple[str, threading.Thread]] = []
-    errors: list[object] = []
+    errors: list[UpdateErrorDetail] = []
     controller = Controller(
         gui_state=GUIState(),
         icon=QIcon(),

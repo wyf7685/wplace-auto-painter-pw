@@ -20,6 +20,7 @@ lazy from app.update import (
     validate_url,
 )
 
+from ..signals import TypedSignal
 lazy from .proxy import network_proxy
 
 DOWNLOAD_BUFFER_SIZE = 1024 * 1024
@@ -148,10 +149,10 @@ class _Transfer(QObject):
         raise NotImplementedError
 
 
-class Metadata(_Transfer):
-    completed = Signal(object)
+class Metadata[T](_Transfer):
+    completed = TypedSignal[T | Exception]()
 
-    def __init__(self, manager: QNetworkAccessManager, workflow: ReleaseWorkflow[object]) -> None:
+    def __init__(self, manager: QNetworkAccessManager, workflow: ReleaseWorkflow[T]) -> None:
         super().__init__(manager)
         self._workflow = workflow
         self._data = bytearray()
@@ -189,7 +190,7 @@ class Metadata(_Transfer):
     def _fail(self, error: Exception) -> None:
         self._finish(error)
 
-    def _finish(self, result: object) -> None:
+    def _finish(self, result: T | Exception) -> None:
         self.cancel()
         self.completed.emit(result)
 
@@ -275,8 +276,8 @@ class _RangeRequest:
 
 class RangeDownload(_Transfer):
     expected_status = 206
-    _requested = Signal(object)
-    _abandoned = Signal(object)
+    _requested = TypedSignal[_RangeRequest]()
+    _abandoned = TypedSignal[_RangeRequest]()
 
     def __init__(self, manager: QNetworkAccessManager) -> None:
         super().__init__(manager)
