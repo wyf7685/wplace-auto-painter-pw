@@ -214,13 +214,13 @@ def test_metadata(
         second = yield f"{server}/ok"
         return first + second
 
-    results: list[object] = []
+    results: list[bytes | Exception] = []
     loop = QEventLoop()
     timer = QTimer(loop)
     timer.setSingleShot(True)
     timer.timeout.connect(loop.quit)
 
-    def on_completed(result: object) -> None:
+    def on_completed(result: bytes | Exception) -> None:
         results.append(result)
         loop.quit()
 

@@ -2,7 +2,7 @@ import threading
 from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, model_validator
-from PySide6.QtCore import QObject, Signal, Slot
+from PySide6.QtCore import QObject
 lazy import anyio
 lazy import anyio.to_thread
 
@@ -13,6 +13,8 @@ lazy from app.wplace import run_painter
 lazy from app.wplace.album import run_album
 lazy from app.wplace.album.feedback import recording
 lazy from app.wplace.album.progress import UserRunSnapshot
+
+from .signals import TypedSignal, slot
 
 if TYPE_CHECKING:
     from app.wplace.album.feedback import Feedback
@@ -33,6 +35,7 @@ class RunRequest(BaseModel, frozen=True):
 
 
 type RuntimeState = Literal["stopped", "running", "stopping", "error"]
+type _TerminalState = Literal["stopped", "error"]
 
 
 def runtime_active(state: RuntimeState) -> bool:
@@ -46,12 +49,12 @@ def can_stop(state: RuntimeState) -> bool:
 class TaskRuntime(QObject):
     """Own lifecycle transitions on the GUI thread and dispatch a single run at a time."""
 
-    state_changed = Signal(str)
-    config_error_occurred = Signal(ConfigError)
-    user_failed = Signal(str)
-    progress = Signal(object)
-    _progress = Signal(int, object)
-    _finished = Signal(str)
+    state_changed = TypedSignal[RuntimeState]()
+    config_error_occurred = TypedSignal[ConfigError]()
+    user_failed = TypedSignal[str]()
+    progress = TypedSignal["UserRunSnapshot"]()
+    _progress = TypedSignal[int, "UserRunSnapshot"]()
+    _finished = TypedSignal[_TerminalState]()
 
     def __init__(self) -> None:
         super().__init__()
@@ -75,7 +78,7 @@ class TaskRuntime(QObject):
         self._state = state
         self.state_changed.emit(state)
 
-    @Slot(int, object)
+    @slot
     def _deliver_progress(self, generation: int, snapshot: UserRunSnapshot) -> None:
         if generation == self._generation and self.is_running:
             self.progress.emit(snapshot)
@@ -113,8 +116,8 @@ class TaskRuntime(QObject):
         if thread is not None:
             thread.join(timeout=timeout)
 
-    @Slot(str)
-    def _finish(self, state: Literal["stopped", "error"]) -> None:
+    @slot
+    def _finish(self, state: _TerminalState) -> None:
         # Reserve the run until Qt delivery, then allow restart from a terminal callback.
         self._thread = None
         self._set_state(state)
@@ -158,7 +161,7 @@ class TaskRuntime(QObject):
                 finally:
                     tg.cancel_scope.cancel()
 
-        state = "stopped"
+        state: _TerminalState = "stopped"
         try:
             if self.feedback is not None and request.mode != "paint":
                 with recording(self.feedback, request.mode) as run:

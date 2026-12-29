@@ -2,18 +2,19 @@ from collections import deque
 from collections.abc import Callable
 from threading import Lock
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QObject, Qt
 lazy import loguru
 
 lazy from app.log import log_format, logger
 
+from ..signals import TypedSignal
 lazy from .log_entry import LogEntry
 
 
 class LogBridge(QObject):
     """Bridge loguru output to Qt signal with a bounded replay buffer."""
 
-    new_entry = Signal(object)
+    new_entry = TypedSignal["LogEntry"]()
 
     def __init__(self, max_entries: int = 2000) -> None:
         super().__init__()

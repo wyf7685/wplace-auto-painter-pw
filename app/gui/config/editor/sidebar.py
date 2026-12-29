@@ -14,6 +14,7 @@ from qfluentwidgets import (
 
 from app.i18n import tr
 
+from ...signals import TypedSignal
 from ...theme import ThemeContext, bind_theme, colors, set_label_color
 from ..session import UserDraft
 from .navigation import GlobalSettingsButton, UserErrorDelegate
@@ -23,7 +24,7 @@ class NavigationSidebar(SimpleCardWidget):
     """Sidebar card holding the global settings entry, users list, and add/remove controls."""
 
     globals_selected = Signal()
-    user_selected = Signal(str)
+    user_selected = TypedSignal[str]()
     add_user_requested = Signal()
     remove_user_requested = Signal()
 

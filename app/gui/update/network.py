@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from queue import SimpleQueue
 from typing import cast, override
 
-from PySide6.QtCore import QObject, QUrl, Signal, Slot
+from PySide6.QtCore import QObject, QUrl, Signal
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
 from app.const import UPDATER_NAME
@@ -20,6 +20,7 @@ lazy from app.update import (
     validate_url,
 )
 
+from ..signals import TypedSignal, slot
 lazy from .proxy import network_proxy
 
 DOWNLOAD_BUFFER_SIZE = 1024 * 1024
@@ -108,7 +109,7 @@ class _Transfer(QObject):
         self._release()
         self.deleteLater()
 
-    @Slot()
+    @slot
     def _pump(self) -> None:
         reply = self.reply
         if reply is None:
@@ -148,10 +149,10 @@ class _Transfer(QObject):
         raise NotImplementedError
 
 
-class Metadata(_Transfer):
-    completed = Signal(object)
+class Metadata[T](_Transfer):
+    completed = TypedSignal[T | Exception]()
 
-    def __init__(self, manager: QNetworkAccessManager, workflow: ReleaseWorkflow[object]) -> None:
+    def __init__(self, manager: QNetworkAccessManager, workflow: ReleaseWorkflow[T]) -> None:
         super().__init__(manager)
         self._workflow = workflow
         self._data = bytearray()
@@ -189,7 +190,7 @@ class Metadata(_Transfer):
     def _fail(self, error: Exception) -> None:
         self._finish(error)
 
-    def _finish(self, result: object) -> None:
+    def _finish(self, result: T | Exception) -> None:
         self.cancel()
         self.completed.emit(result)
 
@@ -219,7 +220,7 @@ class Download(_Transfer):
                 with view[:size] as chunk:
                     yield chunk
 
-    @Slot()
+    @slot
     def _request(self) -> None:
         if self._closed:
             return
@@ -275,8 +276,8 @@ class _RangeRequest:
 
 class RangeDownload(_Transfer):
     expected_status = 206
-    _requested = Signal(object)
-    _abandoned = Signal(object)
+    _requested = TypedSignal[_RangeRequest]()
+    _abandoned = TypedSignal[_RangeRequest]()
 
     def __init__(self, manager: QNetworkAccessManager) -> None:
         super().__init__(manager)
@@ -324,7 +325,7 @@ class RangeDownload(_Transfer):
                 if not completed and not self._closed:
                     self._abandoned.emit(request)
 
-    @Slot(object)
+    @slot
     def _handle_request(self, request: _RangeRequest) -> None:
         # A failure can be queued while the worker still holds the previous chunk.
         if request.terminal:
@@ -348,7 +349,7 @@ class RangeDownload(_Transfer):
         if self.reply.bytesAvailable() or self.reply.isFinished():
             self._pump()
 
-    @Slot(object)
+    @slot
     def _abandon_request(self, request: _RangeRequest) -> None:
         request.terminal = True
         if self._request is request:

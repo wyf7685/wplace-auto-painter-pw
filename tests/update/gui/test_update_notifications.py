@@ -369,7 +369,7 @@ def test_refresh_waits_for_notes_and_replaces_only_the_latest_notification(
     app = QApplication.instance() or QApplication([])
     _patch_controller_env(monkeypatch, tmp_path, version="0.3.6", check_update=False)
     monkeypatch.setattr(update_module, "IS_FROZEN", True)
-    requests: list[Metadata] = []
+    requests: list[Metadata[UpdateInfo | bool | None]] = []
     monkeypatch.setattr(Metadata, "start", lambda job, _url: requests.append(job))
     updater = GuiUpdateController()
     updater._local = BuildInfo("0.3.6", "v0.3.6", None, 2)

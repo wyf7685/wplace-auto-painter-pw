@@ -1,6 +1,6 @@
 from typing import Literal
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QWidget
 from qfluentwidgets import (
     FluentIcon,
@@ -11,8 +11,10 @@ from qfluentwidgets import (
 
 from app.i18n import tr
 
+from ...signals import TypedSignal
 from ...theme import ThemeContext, bind_theme, colors
 from ...widgets import StatusPill
+from ..persistence import Section
 
 type EditorStatus = Literal["saved", "modified", "saving", "saved_invalid", "modified_invalid"]
 type StatusGroup = Literal["saved", "modified", "saving", "invalid"]
@@ -28,8 +30,8 @@ _STATUS_PILL_TONES: dict[StatusGroup, colors.SemanticTone] = {
 class EditorHeader(QWidget):
     """Top toolbar with page title, status pill, and per-section save/reload actions."""
 
-    save_requested = Signal(str)
-    reload_requested = Signal(str)
+    save_requested = TypedSignal[Section]()
+    reload_requested = TypedSignal[Section]()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)

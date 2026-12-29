@@ -3,6 +3,9 @@ root = ["."]
 python-version = "3.15"
 python-platform = "all"
 
+[rules]
+unused-ignore-comment = "error"
+
 [[overrides]]
 include = ["app/utils/toast.py"]
 
