@@ -47,6 +47,7 @@ __all__ = [
 ]
 
 STICKER_TOTAL = 50
+_REWARD_LIMIT = 25
 _CHECKBOX_COLUMN_WIDTH = 29
 _COLUMN_STRETCH = (0, 6, 5, 3, 2, 2, 3, 5)
 _UPGRADE_KEYS: dict[str, LiteralString] = {
@@ -682,6 +683,8 @@ class AccountDetails(QWidget):
             self.updated_label.setText(tr("album.page.details.updated", time=format_observed(album.observed_at)))
             self.updated_label.show()
             notes = []
+            if album.copies >= _REWARD_LIMIT:
+                notes.append(tr("album.page.details.reward_limit", copies=album.copies))
         if historical:
             notes.append(tr("album.page.details.history_hint"))
         elif stale:
@@ -788,6 +791,9 @@ class ProgressView(QWidget):
         self.accounts_hint.setTextFormat(Qt.TextFormat.PlainText)
         set_label_color(self.accounts_hint, colors.TEXT_MUTED)
         accounts_layout.addWidget(self.accounts_hint)
+
+        self.reward_banner = NoticeBanner("info", self.accounts_card)
+        accounts_layout.addWidget(self.reward_banner)
 
         self._header = QWidget(self.accounts_card)
         self._header.setObjectName("albumAccountsHeader")
@@ -1065,6 +1071,7 @@ class ProgressView(QWidget):
             self.accounts_feedback.hide()
 
     def _translate_static(self) -> None:
+        self.reward_banner.label.setText(tr("album.page.accounts.rewards", limit=_REWARD_LIMIT))
         for label, key in self._static_labels:
             label.setText(tr(key))
         self.details.retranslate()

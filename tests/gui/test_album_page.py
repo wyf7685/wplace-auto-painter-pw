@@ -904,6 +904,28 @@ def test_history_preserves_live_task_and_falls_back_after_album_failure(page: Al
     assert row.energy_label.text() == "95 / 235"
 
 
+def test_reward_limit_tracks_history_and_live_progress(page: AlbumPage) -> None:
+    page.set_accounts({"u1": "alice"})
+    page.load_config(AlbumConfig())
+    page.set_history({"u1": make_album(copies=29)})
+    view = page.progress_view
+    note = view.details.note_label
+    for code in ("zh_CN", "lzh", "en_US"):
+        lang.set_language(code)
+        page.retranslate()
+        assert view.reward_banner.label.text() == tr("album.page.accounts.rewards", limit=25)
+        assert tr("album.page.details.reward_limit", copies=29) in note.text()
+        assert tr("album.page.details.history_hint") in note.text()
+        assert stat_text(page, "copies") == "29"
+
+    page.set_runtime_active(True)
+    page.set_snapshot(make_snapshot(album=make_album(copies=24)))
+    assert note.isHidden()
+    page.set_snapshot(make_snapshot(album=make_album(copies=25)))
+    assert not note.isHidden()
+    assert note.text() == tr("album.page.details.reward_limit", copies=25)
+
+
 def test_history_follows_draft_only_until_rebind(page: AlbumPage, qt_app: QApplication) -> None:
     page.set_accounts({"u1": "alice", "u2": "bob"})
     page.set_history({"u1": make_album()})
