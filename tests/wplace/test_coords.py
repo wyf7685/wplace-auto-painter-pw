@@ -80,3 +80,26 @@ def test_coordinate_offsets_remain_available_outside_config_bounds() -> None:
     assert coords.as_tuple() == (2048, 0, 0, 0)
     with pytest.raises(ValueError, match="Invalid coords"):
         coords.validate_bounds()
+
+
+def test_bounding_box_uses_independent_extrema_of_a_single_pass_input() -> None:
+    points = [(817565, 794947), (817697, 794942), (817622, 794826), (817565, 794947)]
+    start, end = WplacePixelCoords.bounding_box(WplacePixelCoords.from_abs(x, y) for x, y in points)
+    assert start.to_abs() == (817565, 794826)
+    assert end.to_abs() == (817697, 794947)
+    assert start.size_with(end) == (133, 122)
+
+
+def test_bounding_box_crosses_tiles_in_both_directions() -> None:
+    points = [WplacePixelCoords(4, 5, 0, 999), WplacePixelCoords(3, 6, 999, 0)]
+    start, end = WplacePixelCoords.bounding_box(points)
+    assert start.as_tuple() == (3, 5, 999, 999)
+    assert end.as_tuple() == (4, 6, 0, 0)
+    assert start.size_with(end) == (2, 2)
+
+
+def test_bounding_box_handles_single_and_empty_inputs() -> None:
+    point = WplacePixelCoords(1, 2, 3, 4)
+    assert WplacePixelCoords.bounding_box([point]) == (point, point)
+    with pytest.raises(ValueError, match="empty"):
+        WplacePixelCoords.bounding_box([])

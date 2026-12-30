@@ -1,0 +1,121 @@
+from typing import override
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QKeyEvent
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QVBoxLayout, QWidget
+from qfluentwidgets import CaptionLabel, PlainTextEdit, PrimaryPushButton, PushButton
+
+from app.i18n import tr
+from app.schemas.coords import WplacePixelCoords
+
+from ..theme import colors, set_label_color
+from .region import Locations
+
+
+class _Lines(PlainTextEdit):
+    submitted = Signal()
+
+    @override
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        submit_key = event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+        if submit_key and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self.submitted.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
+class PositionInput(QWidget):
+    """Editing previews the request. Only explicit submission changes the canvas."""
+
+    requested = Signal()
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.locations: Locations | None = None
+        self._file = False
+        self._ready = True
+        self._invalid_line = 0
+        self.edit = _Lines(self)
+        self.edit.setLineWrapMode(PlainTextEdit.LineWrapMode.NoWrap)
+        self.edit.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.append = PushButton(self)
+        self.clear = PushButton(self)
+        self.apply = PrimaryPushButton(self)
+        self.summary = CaptionLabel(self)
+        self.summary.setWordWrap(True)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(3)
+        row = QHBoxLayout()
+        row.addWidget(self.edit, 1)
+        for button in (self.append, self.clear, self.apply):
+            row.addWidget(button, 0, Qt.AlignmentFlag.AlignTop)
+        layout.addLayout(row)
+        layout.addWidget(self.summary)
+        self.append.clicked.connect(self._append)
+        self.clear.clicked.connect(self.edit.clear)
+        self.apply.clicked.connect(self.requested.emit)
+        self.edit.submitted.connect(self.apply.click)
+        self.edit.textChanged.connect(self._parse)
+        self._parse()
+        self.retranslate()
+
+    def retranslate(self) -> None:
+        self.edit.setPlaceholderText(tr("capture.positions"))
+        self.edit.setAccessibleName(tr("capture.positions"))
+        self.append.setText(tr("capture.append"))
+        self.clear.setText(tr("config.template_source.clear"))
+        self.apply.setToolTip("Ctrl+Enter")
+        self._feedback()
+
+    def set_source(self, *, file: bool, ready: bool) -> None:
+        self._file = file
+        self._ready = ready
+        self._feedback()
+
+    def _append(self) -> None:
+        text = QApplication.clipboard().text().strip()
+        if text:
+            self.edit.appendPlainText(text)
+            self.edit.setFocus()
+
+    def _parse(self) -> None:
+        lines = self.edit.toPlainText().split("\n")
+        line_height = self.edit.fontMetrics().height()
+        self.edit.setFixedHeight(max(36, line_height * min(len(lines), 5) + 18))
+        self.setFixedHeight(self.edit.height() + self.summary.fontMetrics().height() + 6)
+        points: list[WplacePixelCoords] = []
+        self._invalid_line = 0
+        for number, line in enumerate(lines, start=1):
+            if not line.strip():
+                continue
+            try:
+                points.append(WplacePixelCoords.parse(line))
+            except ValueError:
+                self._invalid_line = number
+                break
+        self.locations = None
+        if points and not self._invalid_line:
+            self.locations = Locations(len(points), *WplacePixelCoords.bounding_box(points))
+        self._feedback()
+
+    def _feedback(self) -> None:
+        loc = self.locations
+        if loc and not loc.single:
+            self.apply.setText(tr("capture.select") if self._file else tr("capture.load_area"))
+        else:
+            self.apply.setText(tr("capture.locate") if self._file else tr("capture.load_nearby"))
+        self.apply.setEnabled(loc is not None and self._ready)
+        self.clear.setEnabled(not self.edit.document().isEmpty())
+        set_label_color(self.summary, colors.ERROR_ACCENT if self._invalid_line else colors.TEXT_MUTED)
+        if self._invalid_line:
+            text = tr("capture.invalid_line", line=self._invalid_line)
+        elif not loc:
+            text = tr("capture.input_hint")
+        elif loc.single:
+            text = tr("capture.point", point=loc.start.human_repr())
+        else:
+            width, height = loc.start.size_with(loc.end)
+            text = tr("capture.points", count=loc.count, point=loc.start.human_repr(), width=width, height=height)
+        self.summary.setText(text)

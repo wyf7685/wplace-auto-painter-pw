@@ -94,6 +94,86 @@ def test_canvas_preserves_original_selection_across_view_changes(qt_app: QApplic
         qt_app.processEvents()
 
 
+def test_capture_canvas_edits_in_source_pixels(qt_app: QApplication) -> None:
+    canvas = ImageSelectionCanvas(capture=True)
+    canvas.resize(240, 180)
+    canvas.show()
+    edits: list[Area | None] = []
+    canvas.selection_changed.connect(lambda: edits.append(canvas.selection()))
+    image = QImage(24, 18, QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.transparent)
+
+    def drag(start: QPoint, end: QPoint) -> None:
+        QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=start)
+        QTest.mouseMove(canvas, end)
+        QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=end)
+
+    try:
+        canvas.set_pixels(image)
+        # Pixel interiors include both endpoints, even in a reverse drag.
+        drag(QPoint(119, 97), QPoint(41, 25))
+        assert edits == [(4, 2, 8, 8)]
+        drag(QPoint(80, 60), QPoint(230, 170))
+        assert canvas.selection() == (16, 10, 8, 8)
+        drag(QPoint(160, 100), QPoint(130, 60))
+        assert canvas.selection() == (13, 6, 11, 12)
+        drag(QPoint(130, 120), QPoint(239, 90))
+        assert canvas.selection() == (23, 6, 1, 12)
+        QTest.keyClick(canvas, Qt.Key.Key_Right)
+        assert len(edits) == 4
+        QTest.keyClick(canvas, Qt.Key.Key_Up)
+        QTest.keyClick(canvas, Qt.Key.Key_Left, Qt.KeyboardModifier.ShiftModifier)
+        assert canvas.selection() == (13, 5, 1, 12)
+        QTest.keyClick(canvas, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+        QTest.keyClick(canvas, Qt.Key.Key_Escape)
+        assert edits[-2:] == [(0, 0, 24, 18), None]
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=QPoint(239, 179))
+        assert edits[-1] == (23, 17, 1, 1)
+        canvas.set_pixels(image)
+        assert canvas.selection() is None
+        assert edits[-1] == (23, 17, 1, 1)
+    finally:
+        canvas.close()
+        canvas.deleteLater()
+        qt_app.processEvents()
+
+
+def test_capture_canvas_keeps_virtual_focus_at_image_boundary(qt_app: QApplication) -> None:
+    canvas = ImageSelectionCanvas(capture=True)
+    canvas.resize(200, 200)
+    canvas.show()
+    requests: list[bool] = []
+    canvas.image_requested.connect(lambda: requests.append(True))
+    scales: list[float] = []
+    canvas.view_changed.connect(lambda: scales.append(canvas.scale))
+    try:
+        placeholder = canvas.accessibleName()
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton)
+        assert not requests
+        assert not canvas.acceptDrops()
+        image = QImage(100, 100, QImage.Format.Format_ARGB32)
+        image.fill(Qt.GlobalColor.blue)
+        canvas.set_pixels(image)
+        canvas.set_marker((0, 0))
+        canvas.focus_area((-5, -5, 10, 10))
+        canvas.zoom_by(2)
+        assert scales[-2:] == [20, 40]
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=QPoint(99, 99))
+        assert canvas.selection() is None
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=QPoint(139, 139))
+        assert canvas.selection() == (0, 0, 1, 1)
+        canvas.focus_area(None)
+        assert canvas.scale == 2
+        assert canvas.selection() == (0, 0, 1, 1)
+        canvas.set_pixels(QImage())
+        assert canvas.selection() is None
+        assert canvas.accessibleName() == placeholder
+    finally:
+        canvas.close()
+        canvas.deleteLater()
+        qt_app.processEvents()
+
+
 def test_area_editor_resets_selection_when_image_changes(
     qt_app: QApplication,
     tmp_path: Path,

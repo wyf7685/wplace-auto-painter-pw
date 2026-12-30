@@ -124,10 +124,21 @@ class WplacePixelCoords:
         tlx, tly, pxx, pxy = (int(value) for value in number_texts)
         return cls(tlx, tly, pxx, pxy).validate_bounds()
 
+    @classmethod
+    def bounding_box(cls, points: Iterable[WplacePixelCoords]) -> tuple[Self, Self]:
+        iterator = iter(points)
+        first = next(iterator, None)
+        if first is None:
+            raise ValueError("Cannot bound an empty set of pixels")
+        left, top = right, bottom = first.to_abs()
+        for point in iterator:
+            x, y = point.to_abs()
+            left, top = min(left, x), min(top, y)
+            right, bottom = max(right, x), max(bottom, y)
+        return cls.from_abs(left, top), cls.from_abs(right, bottom)
+
     def fix_with(self, other: WplacePixelCoords) -> tuple[WplacePixelCoords, WplacePixelCoords]:
-        (x1, y1), (x2, y2) = self.to_abs(), other.to_abs()
-        (x1, x2), (y1, y2) = sorted((x1, x2)), sorted((y1, y2))
-        return WplaceAbsCoords(x1, y1).to_pixel(), WplaceAbsCoords(x2, y2).to_pixel()
+        return self.bounding_box((self, other))
 
     def all_tile_coords(self, other: WplacePixelCoords) -> Iterable[tuple[int, int]]:
         coord1, coord2 = self.fix_with(other)
