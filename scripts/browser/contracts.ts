@@ -17,8 +17,32 @@ export interface ModuleReference<T> {
   readonly __type?: T;
 }
 
-export interface ScriptModules {
+export interface MapLocation {
+  lat: number;
+  lng: number;
+  zoom: number;
+}
+
+export interface PaintMap {
+  getCanvas(): HTMLCanvasElement;
+  getZoom(): number;
+  isMoving(): boolean;
+  loaded(): boolean;
+  getSource(id: string): unknown;
+  isSourceLoaded(id: string): boolean;
+  project(center: [number, number]): { x: number; y: number };
+  jumpTo(options: { center: [number, number]; zoom: number }): void;
+  on(event: "idle", listener: () => void): void;
+  off(event: "idle", listener: () => void): void;
+}
+
+export interface SubmitModules {
   painter: ModuleReference<Painter>;
   worker: ModuleReference<WorkerPaintFunction>;
   season: ModuleReference<number>;
+}
+
+export interface ScriptModules {
+  submit: SubmitModules;
+  mapState: ModuleReference<{ map: PaintMap | null }>;
 }

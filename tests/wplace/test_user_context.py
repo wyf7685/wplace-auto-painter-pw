@@ -7,13 +7,20 @@ from unittest.mock import AsyncMock, Mock
 
 import anyio
 import pytest
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import TimeoutError as PlaywrightTimeout
 
 import app.wplace.page.context as context_module
-from app.exception import TokenExpired
-from app.schemas import UserConfig, WplaceCredentials
+import app.wplace.paint as paint_module
+from app.const import assets
+from app.exception import ElementNotFound, PaintRequestFailed, RetryableError, ShouldQuit, TokenExpired
+from app.schemas import PaintInputMode, UserConfig, WplaceCredentials, WplacePixelCoords
 from app.wplace.album import AlbumConfig, task
 from app.wplace.album.progress import AlbumStatus, RunPhase, UserRunSnapshot
-from app.wplace.page import UserContext
+from app.wplace.page import UserContext, WplacePage
+from app.wplace.page.page import PAINT_OPEN_SELECTOR, PAINT_REQUEST_URL
+from app.wplace.paint_input.common import Pixel
+from app.wplace.script_data import ModuleReference, PaintBatch, ResolvedJs, ScriptModules, SubmitModules
 from app.wplace.session import UserSession
 
 _USER_INFO = json.dumps(
@@ -47,7 +54,36 @@ def browser(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     )
 
     async def new_page() -> SimpleNamespace:
-        page = SimpleNamespace(context=browser, goto=AsyncMock(return_value=browser.response))
+        listeners: dict[str, set] = {}
+        page = SimpleNamespace(
+            context=browser,
+            goto=AsyncMock(return_value=browser.response),
+            url="https://wplace.live/",
+            is_closed=Mock(return_value=False),
+            add_init_script=AsyncMock(),
+            bring_to_front=AsyncMock(),
+            wait_for_selector=AsyncMock(),
+            evaluate=AsyncMock(),
+            listeners=listeners,
+            on=lambda event, fn: listeners.setdefault(event, set()).add(fn),
+            remove_listener=lambda event, fn: listeners[event].remove(fn),
+        )
+
+        def locator(selector: str) -> SimpleNamespace:
+            if selector.endswith("button.paint-panel-action") and page.dismiss is not None:
+                page.dismiss.count.return_value = 1
+                return page.dismiss
+            return SimpleNamespace(
+                wait_for=lambda **kwargs: page.wait_for_selector(selector, **kwargs),
+                count=AsyncMock(return_value=0),
+                click=AsyncMock(),
+                element_handle=page.bridge_handle,
+            )
+
+        page.trigger = AsyncMock(side_effect=lambda _expr, **_kwargs: _submit_success(page))
+        page.bridge_handle = AsyncMock(return_value=SimpleNamespace(evaluate=page.trigger, dispose=AsyncMock()))
+        page.dismiss = None
+        page.locator = locator
         page.close = AsyncMock(side_effect=lambda: browser.pages.remove(page))
         browser.pages.append(page)
         return page
@@ -123,6 +159,392 @@ def test_first_fetch_and_subsequent_page_share_one_visible_profile(browser: Simp
     assert "expires_in=" in output
     assert "matches=False" in output
     assert "secret" not in output
+
+
+_TILE_CORNER = WplacePixelCoords(602, 769, 999, 999)
+
+
+def _batch(location: WplacePixelCoords = _TILE_CORNER) -> PaintBatch:
+    return PaintBatch(location=location, paint_args=[((1, 2), (3, 4), 5)])
+
+
+def _resolved_js(version: str = "1.2.3", map_export: str = "state") -> ResolvedJs:
+    def ref(name: str) -> ModuleReference:
+        return ModuleReference(export_name=name, module_path="https://wplace.live/state.js")
+
+    return ResolvedJs(
+        modules=ScriptModules(
+            submit=SubmitModules(painter=ref("p"), worker=ref("w"), season=ref("s")),
+            map_state=ref(map_export),
+        ),
+        patch_version=version,
+    )
+
+
+def _emit(page: SimpleNamespace, event: str, message: object) -> None:
+    for callback in page.listeners[event]:
+        callback(message)
+
+
+def _unauthorized_response(method: str) -> SimpleNamespace:
+    request = SimpleNamespace(method=method)
+    return SimpleNamespace(url=PAINT_REQUEST_URL, request=request, status=401, ok=False, headers={})
+
+
+def _submit_success(page: SimpleNamespace) -> None:
+    channel = page.evaluate.await_args.args[1]["channelId"]
+    _emit(page, "console", SimpleNamespace(type="log", text=f"{channel} submit-success 1"))
+
+
+async def _submit(batch: WplacePage) -> None:
+    async with batch.open_paint_panel() as panel:
+        await panel.submit()
+
+
+def test_initial_page_waits_for_canvas_before_importing_map(browser: SimpleNamespace) -> None:
+    async def run() -> None:
+        page = await browser.new_page()
+        browser.new_page = AsyncMock(return_value=page)
+        canvas = AsyncMock()
+        waiting = anyio.Event()
+        mounted = anyio.Event()
+
+        async def wait_for(selector: str, **_kwargs: object) -> AsyncMock | None:
+            if selector != ".maplibregl-canvas":
+                return None
+            waiting.set()
+            await mounted.wait()
+            return canvas
+
+        async def mount_after_opener() -> None:
+            with anyio.fail_after(2):
+                await waiting.wait()
+            page.evaluate.assert_not_awaited()
+            mounted.set()
+
+        page.wait_for_selector.side_effect = wait_for
+        async with UserContext.create(_user()) as context:
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(mount_after_opener)
+                async with context.open_user_page(_batch(), _resolved_js()) as first:
+                    canvas.dispose.assert_awaited_once()
+                    await _submit(first)
+            async with context.open_user_page(_batch(), _resolved_js()) as second:
+                assert second.page is page
+                await _submit(second)
+            canvas.dispose.assert_awaited_once()
+
+    anyio.run(run)
+
+
+def test_missing_initial_canvas_discards_page_before_map_import(browser: SimpleNamespace) -> None:
+    async def run() -> None:
+        page = await browser.new_page()
+        browser.new_page = AsyncMock(return_value=page)
+
+        async def wait_for(selector: str, **_kwargs: object) -> None:
+            if selector == ".maplibregl-canvas":
+                raise PlaywrightTimeout("Map canvas never mounted")
+
+        page.wait_for_selector.side_effect = wait_for
+        async with UserContext.create(_user()) as context:
+            with pytest.raises(ElementNotFound, match="Map canvas"):
+                async with context.open_user_page(_batch(), _resolved_js()):
+                    pytest.fail("Input must not start without a map canvas")
+            page.evaluate.assert_not_awaited()
+            page.close.assert_awaited_once()
+            assert not any(page.listeners.values())
+
+    anyio.run(run)
+
+
+def test_reuse_survives_user_info_fetch_but_isolates_batch_and_context(browser: SimpleNamespace) -> None:
+    async def run() -> None:
+        user = _user()
+        async with UserContext.create(user) as context:
+            first_data = _batch()
+            async with context.open_user_page(first_data, _resolved_js()) as first:
+                page = browser.pages[0]
+                old_channel = page.evaluate.await_args.args[1]["channelId"]
+                await _submit(first)
+                assert first.challenge_finished.is_set()
+            assert not any(page.listeners.values())
+            await context.fetch_user_info()
+            # Cross both tile boundaries without changing the submitted pixels.
+            second_data = _batch(location=first_data.location.offset(1, 1))
+            async with context.open_user_page(second_data, _resolved_js()) as second:
+                assert second.page is page
+                assert not second.challenge_finished.is_set()
+                channel = page.evaluate.await_args.args[1]["channelId"]
+                assert second.submit_bridge_selector == f"#bridge-{channel}"
+                _emit(page, "console", SimpleNamespace(type="log", text=f"{old_channel} submit-success 2"))
+                with pytest.raises(PaintRequestFailed, match="did not report success"):
+                    second.ensure_submit_succeeded()
+                _emit(page, "response", _unauthorized_response("OPTIONS"))
+                await second.wait_for_paint_responses()
+                await _submit(second)
+            assert not any(page.listeners.values())
+            assert page.goto.await_args.args[0] == first_data.location.to_share_url(zoom=15)
+            assert page.goto.await_count == 1
+            moves = [call.args[1] for call in page.evaluate.await_args_list if call.args[0] == assets.position_map()]
+            assert [move["jump"] for move in moves] == [False, True]
+            submits = [call.args[1] for call in page.evaluate.await_args_list if call.args[0] == assets.submit_bridge()]
+            for move, payload, data in zip(moves, submits, (first_data, second_data), strict=True):
+                lat, lng = data.location.to_lat_lon()
+                assert move["location"] == {"lat": lat, "lng": lng, "zoom": 15}
+                assert move["mapState"]["exportName"] == "state"
+                assert payload.keys() == {"channelId", "paintArgs", "modules"}
+                assert payload["paintArgs"] == data.paint_args
+                assert payload["modules"].keys() == {"painter", "worker", "season"}
+        async with UserContext.create(user) as another, another.open_user_page(first_data, _resolved_js()) as fresh:
+            assert fresh.page is not page
+            await _submit(fresh)
+
+    anyio.run(run)
+
+
+def test_reexecuting_the_same_batch_uses_a_fresh_channel(browser: SimpleNamespace) -> None:
+    async def run() -> None:
+        batch, resolved = _batch(), _resolved_js()
+        async with UserContext.create(_user()) as context:
+            async with context.open_user_page(batch, resolved) as first:
+                dismiss = AsyncMock()
+                browser.pages[0].dismiss = dismiss
+                await _submit(first)
+                dismiss.click.assert_awaited_once()
+            async with context.open_user_page(batch, resolved) as second:
+                assert second.page is first.page
+                assert second.submit_bridge_selector != first.submit_bridge_selector
+                await _submit(second)
+
+    anyio.run(run)
+
+
+@pytest.mark.parametrize("failure", ["click", "detach", "opener"])
+def test_cleanup_failure_keeps_paint_success_and_refreshes_user_info(
+    browser: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    user = _user()
+    user.min_paint_charges = 1
+    user.auto_purchase = None
+    user.paint_input_mode = PaintInputMode.CLICK
+    painter = paint_module.Painter(user)
+    template = SimpleNamespace(get_coords=lambda: (_TILE_CORNER, _TILE_CORNER))
+    selection = template, [SimpleNamespace(name="black")]
+    monkeypatch.setattr(painter, "select_paint_color", AsyncMock(return_value=selection))
+    monkeypatch.setattr(painter, "prepare_pixels", AsyncMock(return_value=[Pixel(0, 0, 5)]))
+    monkeypatch.setattr(paint_module, "is_token_expired", lambda _: False)
+    monkeypatch.setattr(paint_module, "resolve_js", AsyncMock(return_value=_resolved_js()))
+    monkeypatch.setattr(paint_module, "anyio", SimpleNamespace(sleep=AsyncMock()))
+    discarded = []
+
+    async def prepare_panel(*_args: object) -> None:
+        page = browser.pages[0]
+        discarded.append(page)
+        page.dismiss = AsyncMock()
+        if failure == "click":
+            page.dismiss.click.side_effect = PlaywrightError("Detached button")
+        else:
+            target = ".paint-panel" if failure == "detach" else PAINT_OPEN_SELECTOR
+
+            async def wait_for(selector: str, **_kwargs: object) -> None:
+                if selector == target:
+                    raise PlaywrightTimeout("Panel did not settle")
+
+            page.wait_for_selector.side_effect = wait_for
+
+    monkeypatch.setitem(paint_module.PAINT_INPUT_HANDLERS, user.paint_input_mode, prepare_panel)
+    updated = json.loads(_USER_INFO)
+    updated["charges"]["count"] = 29
+    browser.response.text.side_effect = [_USER_INFO, json.dumps(updated)]
+
+    async def run() -> None:
+        async with UserContext.create(user) as context:
+            assert await painter.run_cycle(context, first_cycle=False) == "continue"
+            assert (await painter.get_user_info(context)).charges.count == 29
+            [old_page] = discarded
+            old_page.close.assert_awaited_once()
+            async with context.open_user_page(_batch(), _resolved_js()) as fresh:
+                assert fresh.page is not old_page
+                await _submit(fresh)
+
+    anyio.run(run)
+
+
+def test_cancellation_during_panel_cleanup_propagates_and_discards_page(browser: SimpleNamespace) -> None:
+    async def run() -> None:
+        async with UserContext.create(_user()) as context:
+            with anyio.CancelScope() as scope:
+
+                async def cancel_click(**_kwargs: object) -> None:
+                    scope.cancel()
+                    await anyio.lowlevel.checkpoint()
+
+                async with context.open_user_page(_batch(), _resolved_js()) as batch:
+                    page = browser.pages[0]
+                    page.dismiss = AsyncMock()
+                    page.dismiss.click.side_effect = cancel_click
+                    await _submit(batch)
+            assert scope.cancelled_caught
+            page.dismiss.click.assert_awaited_once()
+            page.close.assert_awaited_once()
+            assert not any(page.listeners.values())
+
+    anyio.run(run)
+
+
+def test_document_replacement_during_open_retries_only_a_fresh_page(browser: SimpleNamespace) -> None:
+    async def run() -> None:
+        async with UserContext.create(_user()) as context:
+            batch, resolved = _batch(), _resolved_js()
+
+            discarded = []
+
+            async def open_after_reload() -> None:
+                async with context.open_user_page(batch, resolved) as paint_page:
+                    page = browser.pages[0]
+                    discarded.append(page)
+
+                    async def reload_on_bridge_wait(selector: str, **_kwargs: object) -> None:
+                        if selector == paint_page.submit_bridge_selector:
+                            _emit(page, "domcontentloaded", page)
+                            raise PlaywrightTimeout("Lost document")
+
+                    page.wait_for_selector.side_effect = reload_on_bridge_wait
+                    await _submit(paint_page)
+
+            with pytest.raises(RetryableError, match="before submission"):
+                await open_after_reload()
+            [old_page] = discarded
+            old_page.trigger.assert_not_awaited()
+            async with context.open_user_page(batch, resolved) as fresh:
+                assert fresh.page is not old_page
+                await _submit(fresh)
+
+    anyio.run(run)
+
+
+@pytest.mark.parametrize("reloaded", [False, True])
+def test_missing_bridge_before_dispatch_never_submits(browser: SimpleNamespace, reloaded: bool) -> None:
+    async def run() -> None:
+        async with UserContext.create(_user()) as context:
+            discarded = []
+
+            async def dispatch() -> None:
+                async with context.open_user_page(_batch(), _resolved_js()) as batch:
+                    page = browser.pages[0]
+                    discarded.append(page)
+
+                    async def timeout(**_kwargs: object) -> None:
+                        if reloaded:
+                            _emit(page, "domcontentloaded", page)
+                        raise PlaywrightTimeout("Bridge did not reattach")
+
+                    page.bridge_handle.side_effect = timeout
+                    await _submit(batch)
+
+            with pytest.raises(RetryableError if reloaded else ElementNotFound):
+                await dispatch()
+            [page] = discarded
+            page.trigger.assert_not_awaited()
+            page.close.assert_awaited_once()
+
+    anyio.run(run)
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+@pytest.mark.parametrize("closed", [False, True])
+def test_document_loss_after_dispatch_never_replays_or_reuses_the_page(
+    browser: SimpleNamespace, confirmed: bool, closed: bool
+) -> None:
+    async def run() -> None:
+        async with UserContext.create(_user()) as context:
+            async with context.open_user_page(_batch(), _resolved_js()) as first:
+                page = browser.pages[0]
+                await _submit(first)
+
+            async def dispatch() -> None:
+                async with context.open_user_page(_batch(), _resolved_js()) as current:
+                    await _submit(current)
+
+            async def interrupt_on_detach(selector: str, *, state: str, **_kwargs: object) -> None:
+                if selector.startswith("#bridge-") and state == "detached":
+                    if closed:
+                        browser.pages.remove(page)
+                        page.is_closed.return_value = True
+                        _emit(page, "close", page)
+                        raise PlaywrightError("Target page closed")
+                    _emit(page, "domcontentloaded", page)
+
+            page.wait_for_selector.side_effect = interrupt_on_detach
+            page.trigger.reset_mock()
+            if not confirmed:
+                page.trigger.side_effect = None
+            if confirmed:
+                await dispatch()
+            else:
+                with pytest.raises(ShouldQuit, match="result unknown"):
+                    await dispatch()
+            page.trigger.assert_awaited_once()
+            assert all(tab is not page for tab in browser.pages)
+            assert not any(page.listeners.values())
+
+    anyio.run(run)
+
+
+@pytest.mark.parametrize("failure", ["position", "cancel", "response", "missing_success"])
+def test_failed_batch_discards_its_page_and_listeners(browser: SimpleNamespace, failure: str) -> None:
+    async def run() -> None:
+        async with UserContext.create(_user()) as context:
+            batch, resolved = _batch(), _resolved_js()
+            async with context.open_user_page(batch, resolved) as first:
+                page = browser.pages[0]
+                await _submit(first)
+            if failure == "position":
+                page.evaluate.side_effect = TimeoutError("Map idle timed out")
+                with pytest.raises(TimeoutError, match="Map idle"):
+                    async with context.open_user_page(batch, resolved):
+                        pytest.fail("Unpositioned input must not start")
+            elif failure == "cancel":
+                with anyio.CancelScope() as scope:
+                    async with context.open_user_page(batch, resolved):
+                        scope.cancel()
+                        await anyio.lowlevel.checkpoint()
+                assert scope.cancelled_caught
+            elif failure == "response":
+
+                async def receive_failure() -> None:
+                    async with context.open_user_page(batch, resolved):
+                        _emit(page, "response", _unauthorized_response("POST"))
+
+                with pytest.raises(TokenExpired):
+                    await receive_failure()
+            else:
+                with pytest.raises(PaintRequestFailed, match="did not report success"):
+                    async with context.open_user_page(batch, resolved):
+                        pass
+            assert not any(page.listeners.values())
+            assert all(tab is not page for tab in browser.pages)
+            async with context.open_user_page(batch, resolved) as retry:
+                assert retry.page is not page
+                await _submit(retry)
+
+    anyio.run(run)
+
+
+@pytest.mark.parametrize("changed", [_resolved_js(version="1.2.4"), _resolved_js(map_export="newMap")])
+def test_resolver_change_opens_a_new_document(browser: SimpleNamespace, changed: ResolvedJs) -> None:
+    async def run() -> None:
+        async with UserContext.create(_user()) as context:
+            batch, resolved = _batch(), _resolved_js()
+            async with context.open_user_page(batch, resolved) as first:
+                page = browser.pages[0]
+                await _submit(first)
+            async with context.open_user_page(batch, changed) as next_page:
+                assert next_page.page is not page
+                await _submit(next_page)
+
+    anyio.run(run)
 
 
 @pytest.mark.parametrize(

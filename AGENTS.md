@@ -68,7 +68,7 @@
 - 用户信息查询、绘制和购买共用账号的持久化浏览器上下文。优先保留浏览器已有的有效 `cf_clearance`；仅在 `/me` 校验通过后刷新凭据，且只回写 `.wplace.live` 根路径的未分区 `cf_clearance`。
 - 原子认领颜色，冲突跳过，`finally` 释放。保留选区回退，受阻不忙等。异常组取最晚 `RetryableError.retry_at`，先关上下文再等待，不计失败；`PaintFinished` 优先于重试，其他 `ShouldQuit` 上抛。
 - `paint_input_mode` 同步 GUI、分发、翻译和测试。回溯只重复移动，计费与提交只算原始目标。购买从浏览器上下文发起，不显式设置 `Content-Type`。绘制或购买成功后清除用户信息缓存。
-- `script_data.py` 的具名模型与 `contracts.ts`、`paint_btn.ts`、Resolver 及 `WplacePage` 消息保持一致。先等绘制入口，面板打开后等提交桥，每个 payload 仅提交一次。以 `submit-success` 判定完成，验证挑战结束不代表提交成功。
+- `script_data.py` 的具名模型与 `contracts.ts`、`submit_bridge.ts`、Resolver 及 `WplacePage` 消息保持一致。先等绘制入口，面板打开后等提交桥，每个 payload 仅提交一次。以 `submit-success` 判定完成，验证挑战结束不代表提交成功。
 - `scripts/browser/` 入口同步 `spec.json`。`app/assets/js/` 为生成目录，不手改、不提交。直接运行 Python 前用 `uv run poe build-browser-scripts`；脚本改动用 `uv run poe verify-browser-scripts` 做类型检查和 Node 离线测试，站点契约另行验证。
 
 ## Resolver

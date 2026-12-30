@@ -5,12 +5,13 @@ import math
 import random
 import re
 import time
+import uuid
 from collections.abc import AsyncGenerator, Sequence
-from typing import Self
+from typing import Literal, Self
 lazy import asyncio
 
 lazy import anyio
-lazy from playwright.async_api import ConsoleMessage, ElementHandle, Error, Page, Request, Response
+lazy from playwright.async_api import ConsoleMessage, Error, Locator, Page, Request, Response
 
 lazy from app.browser import pw_timeout_error
 lazy from app.const import APP_NAME_HUMAN_READABLE, assets
@@ -19,21 +20,22 @@ lazy from app.exception import (
     PaintAccountBanned,
     PaintRequestBlocked,
     PaintRequestFailed,
+    RetryableError,
+    ShouldQuit,
     TokenExpired,
 )
 lazy from app.i18n import tr
 lazy from app.log import escape_tag
 lazy from app.utils import toast
 
-lazy from ..script_data import ScriptData
+lazy from ..script_data import PaintBatch, ResolvedJs
 lazy from .context import UserContext
 lazy from .panel import PaintPanel
 
 PAINT_OPEN_SELECTOR = ".disable-pinch-zoom > div.absolute button:has(> .paint-button-content):not(.paint-panel *)"
 PAINT_REQUEST_URL = "https://backend.wplace.live/paint"
 
-# Map zoom level the injected script writes into `localStorage.location`. Passed
-# through `script_data`, so this stays the single source of truth for both sides.
+# Both initial navigation and subsequent camera jumps use the same projection.
 CANVAS_ZOOM = 15
 
 # CSS pixels covered by one canvas pixel at `CANVAS_ZOOM`, measured against the
@@ -52,53 +54,137 @@ def _captcha_provider(url: str) -> str | None:
 
 
 class WplacePage:
+    """One batch's controls and response state on a context-owned browser page."""
+
     page: Page
 
-    def __init__(self, context: UserContext, channel_id: str) -> None:
+    def __init__(self, context: UserContext) -> None:
         self.log = context.log
-        self._console_prefix = f"{channel_id} "
-        self._bridge_id = f"bridge-{channel_id}"
+        self._channel_id = uuid.uuid4().hex[:8]
+        self._console_prefix = f"{self._channel_id} "
         self.has_captcha = False
         self.challenge_finished = anyio.Event()
         self._challenge_started: float | None = None
         self._unknown_challenge_errors: dict[str, int] = {}
         self._paint_response_tasks: set[asyncio.Task[None]] = set()
         self._paint_error: Exception | None = None
+        self.document_lost = False
+        self._submit_started = False
         # Set only after the injected script completes the whole batch.
         self._submit_succeeded = False
+        self.reusable = False
 
     @property
     def submit_bridge_selector(self) -> str:
-        return f"#{self._bridge_id}"
+        return f"#bridge-{self._channel_id}"
 
     @classmethod
     @contextlib.asynccontextmanager
-    async def create(cls, context: UserContext, script_data: ScriptData) -> AsyncGenerator[Self]:
-        self = cls(context, script_data.channel_id)
+    async def create(
+        cls,
+        context: UserContext,
+        page: Page,
+        batch: PaintBatch,
+        resolved_js: ResolvedJs,
+        *,
+        reuse: bool,
+    ) -> AsyncGenerator[Self]:
+        self = cls(context)
+        self.page = page
+        self.log.debug(f"Using submit bridge: <c>{self.submit_bridge_selector}</>")
+        if reuse:
+            await page.bring_to_front()
+        else:
+            self.log.info(f"WPlace Version: <y>{escape_tag(resolved_js.patch_version)}</>")
+            await page.add_init_script(assets.paint_init(resolved_js.patch_version))
+            await page.goto(
+                batch.location.to_share_url(zoom=CANVAS_ZOOM), timeout=60_000, wait_until="domcontentloaded"
+            )
 
-        self.log.debug(f"Using submit bridge ID: <c>{escape_tag(self._bridge_id)}</>")
-
-        async with context.new_page() as page:
-            page.on("console", self._on_console_log)
-            page.on("response", self._on_response)
-            page.on("requestfailed", self._on_request_failed)
-            page.on("pageerror", self._on_page_error)
-            await page.add_init_script(assets.paint_btn(script_data.encode()))
-            del script_data
-            await page.goto("https://wplace.live/", timeout=60_000, wait_until="domcontentloaded")
-
-            try:
-                await page.wait_for_selector(PAINT_OPEN_SELECTOR, timeout=10_000, state="visible")
-            except pw_timeout_error() as exc:
-                raise ElementNotFound("Required paint opener not found, is the injected script broken?") from exc
-
-            self.page = page
-            try:
-                yield self
-            finally:
+        # Closing the tab or browser destroys the bridge just like a reload, even during a manual challenge.
+        page.on("close", self._on_document_lost)
+        page.on("domcontentloaded", self._on_document_lost)
+        page.on("console", self._on_console_log)
+        page.on("response", self._on_response)
+        page.on("requestfailed", self._on_request_failed)
+        page.on("pageerror", self._on_page_error)
+        try:
+            await self._prepare_batch(batch, resolved_js, reuse=reuse)
+            yield self
+        except ElementNotFound, Error:
+            # Document loss can interrupt an in-flight locator operation.
+            self.check_document()
+            raise
+        finally:
+            page.remove_listener("close", self._on_document_lost)
+            page.remove_listener("domcontentloaded", self._on_document_lost)
+            page.remove_listener("console", self._on_console_log)
+            page.remove_listener("response", self._on_response)
+            page.remove_listener("requestfailed", self._on_request_failed)
+            page.remove_listener("pageerror", self._on_page_error)
+            with anyio.CancelScope(shield=True):
                 await self.wait_for_paint_responses()
-                self._finish_challenge("page closed")
-                del self.page
+            self._finish_challenge("batch ended")
+        self.raise_for_paint_error()
+        self.ensure_submit_succeeded()
+
+    async def _prepare_batch(self, batch: PaintBatch, resolved_js: ResolvedJs, *, reuse: bool) -> None:
+        location = batch.location
+        modules = resolved_js.modules
+        await self.find_paint_open_button()
+        if not reuse:
+            # The opener can precede locale initialization, but the map module reads translations on import.
+            try:
+                await self.wait_for_control(".maplibregl-canvas", "attached", timeout_ms=30_000)
+            except pw_timeout_error() as exc:
+                raise ElementNotFound("Map canvas did not attach before initial positioning") from exc
+        lat, lng = location.to_lat_lon()
+        with anyio.fail_after(30):
+            await self.page.evaluate(
+                assets.position_map(),
+                {
+                    "mapState": modules.map_state.model_dump(by_alias=True),
+                    "location": {"lat": lat, "lng": lng, "zoom": CANVAS_ZOOM},
+                    "jump": reuse,
+                    "timeoutMs": 25_000,
+                },
+            )
+        await self.page.evaluate(
+            assets.submit_bridge(),
+            {
+                "channelId": self._channel_id,
+                "paintArgs": batch.paint_args,
+                "modules": modules.submit.model_dump(by_alias=True),
+            },
+        )
+
+    def _on_document_lost(self, page: Page) -> None:
+        self.document_lost = True
+        self.reusable = False
+        self._finish_challenge("page closed" if page.is_closed() else "page reloaded")
+
+    def check_document(self) -> None:
+        if not self.document_lost or self._submit_succeeded:
+            return
+        self.raise_for_paint_error()
+        reason = "closed" if self.page.is_closed() else "reloaded"
+        if self._submit_started:
+            raise ShouldQuit(f"Paint page {reason} during submission; result unknown, stopping to avoid replay")
+        raise RetryableError(f"Paint page {reason} before submission", retry_at=time.monotonic() + 1)
+
+    async def trigger_submit(self, bridge: Locator) -> None:
+        self.check_document()
+        # The panel may remount between color selection and submission.
+        try:
+            handle = await bridge.element_handle(timeout=10_000)
+        except pw_timeout_error() as exc:
+            raise ElementNotFound("Submit bridge not found before submission") from exc
+        try:
+            self.check_document()
+            self._submit_started = True
+            await handle.evaluate("(element) => element.runSubmit()")
+        finally:
+            await handle.dispose()
 
     def _start_challenge(self, response: Response, kind: str) -> None:
         ray = response.headers.get("cf-ray", "")
@@ -161,8 +247,6 @@ class WplacePage:
         topic, _, message = text.removeprefix(self._console_prefix).partition(" ")
         message = re.sub(r"[\x00-\x1f\x7f]+", " ", message).strip()[:500]
         match topic:
-            case "version":
-                self.log.info(f"WPlace Version: <y>{escape_tag(message)}</>")
             case "submit-success":
                 self.log.success(f"Paint submit <g>success</>, charges recovered: <g>{escape_tag(message)}</>")
                 self._submit_succeeded = True
@@ -288,22 +372,30 @@ class WplacePage:
 
     def ensure_submit_succeeded(self) -> None:
         if not self._submit_succeeded:
+            self.check_document()
             raise PaintRequestFailed("Paint submit did not report success")
 
-    async def find_paint_open_button(self) -> ElementHandle:
+    async def wait_for_control(
+        self, selector: str, state: Literal["attached", "visible"], *, timeout_ms: int = 10_000
+    ) -> None:
+        # Playwright Python 1.55's Locator.wait_for discards the handle from positive waits without disposing it.
+        handle = await self.page.wait_for_selector(selector, strict=True, state=state, timeout=timeout_ms)
+        if handle is not None:
+            await handle.dispose()
+
+    async def find_paint_open_button(self) -> Locator:
         try:
-            paint_btn = await self.page.wait_for_selector(PAINT_OPEN_SELECTOR, timeout=10_000, state="visible")
+            await self.wait_for_control(PAINT_OPEN_SELECTOR, "visible")
         except pw_timeout_error() as exc:
             raise ElementNotFound("No visible paint opener found on the page") from exc
-        if paint_btn is None:
-            raise ElementNotFound("No visible paint opener found on the page")
-        return paint_btn
+        return self.page.locator(PAINT_OPEN_SELECTOR)
 
     async def find_and_close_modal(self) -> None:
-        if modal := await self.page.query_selector(".modal[open]"):
+        modal = self.page.locator(".modal[open]")
+        if await modal.count():
             self.log.info("Found modal dialog")
-            close_btn = await modal.query_selector('button[aria-label="Close"]')
-            if close_btn is not None:
+            close_btn = modal.locator('button[aria-label="Close"]')
+            if await close_btn.count():
                 await close_btn.click()
                 self.log.info("Closed modal dialog")
                 return
@@ -311,6 +403,7 @@ class WplacePage:
 
     @contextlib.asynccontextmanager
     async def open_paint_panel(self) -> AsyncGenerator[PaintPanel]:
+        self.check_document()
         await self.find_and_close_modal()
         async with PaintPanel(self) as panel:
             yield panel

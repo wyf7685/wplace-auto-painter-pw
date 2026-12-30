@@ -1,10 +1,10 @@
 from typing import Self
 
 lazy from bot7685_ext.wplace.consts import COLORS_NAME
+lazy from playwright.async_api import Error as PlaywrightError
 
 lazy from app.browser import pw_timeout_error
 lazy from app.exception import ElementNotFound
-lazy from app.log import escape_tag
 
 lazy from .page import WplacePage
 
@@ -14,13 +14,21 @@ class PaintPanel:
         self.wplace_page = wplace_page
         self.page = wplace_page.page
         self.log = wplace_page.log
+        self.bridge = self.page.locator(wplace_page.submit_bridge_selector)
 
     async def __aenter__(self) -> Self:
         await self.open()
         return self
 
     async def __aexit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
-        await self.close()
+        if exc_type is not None or self.wplace_page.document_lost:
+            return
+        try:
+            await self.close()
+        except PlaywrightError, ElementNotFound:
+            self.log.opt(exception=True).warning("Paint succeeded but panel cleanup failed; discarding page")
+        else:
+            self.wplace_page.reusable = not self.wplace_page.document_lost
 
     async def open(self) -> None:
         paint_open_btn = await self.wplace_page.find_paint_open_button()
@@ -29,57 +37,51 @@ class PaintPanel:
         self.log.info("Clicked paint opener")
 
         try:
-            await self.page.wait_for_selector(
-                self.wplace_page.submit_bridge_selector,
-                timeout=10_000,
-                state="attached",
-            )
+            await self.wplace_page.wait_for_control(self.wplace_page.submit_bridge_selector, "attached")
         except pw_timeout_error() as exc:
             raise ElementNotFound("Submit bridge not found after opening the paint panel") from exc
 
     async def close(self) -> None:
-        close_btn = await self.page.query_selector('.paint-panel button.paint-panel-action[aria-label="Close"]')
-        if close_btn is None:
-            self.log.warning("No close button found on the paint panel")
-            return
-        self.log.debug("Found close button")
-        await close_btn.click()
+        close_btn = self.page.locator(".paint-panel .paint-layout-dismiss > button.paint-panel-action")
+        if await close_btn.count():
+            # Locator.click is strict: ambiguous candidates must never be clicked.
+            await close_btn.click(timeout=10_000)
+        # The site clears its preview asynchronously before returning to the map.
+        await self.page.locator(".paint-panel").wait_for(state="detached", timeout=10_000)
+        await self.wplace_page.find_paint_open_button()
         self.log.info("Closed paint panel")
 
     async def select_color(self, color_id: int) -> None:
-        color_btn = await self.page.wait_for_selector(f"#color-{color_id}", timeout=5_000, state="visible")
-        if color_btn is None:
-            raise ElementNotFound(f"Color button with ID {color_id} not found on the page")
-
-        self.log.debug("Found color button")
-        await color_btn.click()
+        color_btn = self.page.locator(f"#color-{color_id}")
+        try:
+            await color_btn.click(timeout=5_000)
+        except pw_timeout_error() as exc:
+            raise ElementNotFound(f"Color button with ID {color_id} not found on the page") from exc
         self.log.debug(f"Selected color <g>{COLORS_NAME[color_id]}</>(id=<c>{color_id}</>)")
 
-    async def _await_bridge_detached(self, selector: str, *, timeout_ms: int, timeout_warning: str) -> bool:
-        try:
-            await self.page.wait_for_selector(selector, timeout=timeout_ms, state="detached")
-        except pw_timeout_error():
-            self.log.warning(timeout_warning)
-            detached = False
-        else:
-            detached = True
+    async def _await_bridge_detached(self, *, timeout_ms: int, timeout_warning: str) -> bool:
+        detached = False
+        if not self.wplace_page.document_lost:
+            try:
+                await self.bridge.wait_for(timeout=timeout_ms, state="detached")
+                detached = True
+            except pw_timeout_error():
+                self.log.warning(timeout_warning)
+            except PlaywrightError:
+                if not self.wplace_page.document_lost:
+                    raise
         await self.wplace_page.wait_for_paint_responses()
         self.wplace_page.raise_for_paint_error()
+        self.wplace_page.check_document()
         return detached
 
     async def submit(self) -> None:
-        selector = self.wplace_page.submit_bridge_selector
-        bridge = await self.page.query_selector(selector)
-        if bridge is None:
-            raise ElementNotFound("Submit bridge not found, is the injected script broken?")
-
-        self.log.debug(f"Found submit bridge <c>{selector}</>: {escape_tag(repr(bridge))}")
-        await bridge.evaluate("(element) => element.runSubmit()")
+        await self.wplace_page.trigger_submit(self.bridge)
         self.log.info("Triggered submit bridge")
 
         self.log.debug("Waiting for submit to complete...")
         if await self._await_bridge_detached(
-            selector, timeout_ms=10_000, timeout_warning="Submit bridge still present after timeout"
+            timeout_ms=10_000, timeout_warning="Submit bridge still present after timeout"
         ):
             self.wplace_page.ensure_submit_succeeded()
             self.log.info("Submit completed")
@@ -90,7 +92,6 @@ class PaintPanel:
             await self.wplace_page.challenge_finished.wait()
         self.log.debug("Checking submit result after challenge flow ended...")
         detached = await self._await_bridge_detached(
-            selector,
             timeout_ms=5_000,
             timeout_warning="Submit bridge still present after challenge flow ended",
         )

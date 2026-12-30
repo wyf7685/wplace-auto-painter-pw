@@ -50,9 +50,13 @@ async def check(output_dir: Path) -> int:
         async with create_playwright_context():
             result = await resolve_js()
         modules = result.modules
+        submit = modules.submit
         report.update(
             status="passed",
-            modules=[(ref.export_name, ref.module_path) for ref in (modules.painter, modules.worker, modules.season)],
+            modules=[
+                (ref.export_name, ref.module_path)
+                for ref in (submit.painter, submit.worker, submit.season, modules.map_state)
+            ],
             patch_version=result.patch_version,
         )
         logger.info("Resolver check passed: {}", result)

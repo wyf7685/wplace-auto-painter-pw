@@ -66,6 +66,7 @@ def login(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             set_default_timeout=Mock(),
             expect_response=expect,
             goto=AsyncMock(),
+            is_closed=Mock(return_value=False),
             close=AsyncMock(),
         )
         browser.new_page = AsyncMock(return_value=page)

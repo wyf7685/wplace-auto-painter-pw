@@ -81,8 +81,14 @@ class Assets:
     def page_init(self) -> str:
         return self._read("js", "page_init.js")
 
-    def paint_btn(self, encoded_data: str) -> str:
-        return self._read("js", "paint_btn.js").replace("{{script_data}}", encoded_data)
+    def paint_init(self, patch_version: str) -> str:
+        return self._read("js", "paint_init.js").replace("{{patch_version}}", patch_version)
+
+    def position_map(self) -> str:
+        return self._read("js", "position_map.js")
+
+    def submit_bridge(self) -> str:
+        return self._read("js", "submit_bridge.js")
 
 
 assets = Assets()

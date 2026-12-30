@@ -1,4 +1,4 @@
 {
-  "init": ["page_init", "paint_btn"],
-  "evaluate": ["album_hold", "chunk_discovery", "module_verify", "purchase"]
+  "init": ["page_init", "paint_init"],
+  "evaluate": ["album_hold", "chunk_discovery", "module_verify", "position_map", "purchase", "submit_bridge"]
 }
