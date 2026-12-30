@@ -21,7 +21,7 @@
   "album.page.accounts.empty": "用户配置中暂无账号。",
   "album.page.accounts.hint.all": "所有账号均参与，之后新增的账号也会自动参与。",
   "album.page.accounts.hint.specified": "仅勾选的账号参与。",
-  "album.page.accounts.rewards": "每完成 5 册可领取 5,000 水滴，最多计至第 {limit} 册。请在活动结束前到游戏奖励页手动领取水滴。",
+  "album.page.accounts.rewards": "每完成 5 册奖励 5,000 水滴，最多计至第 {limit} 册。可在游戏奖励页提前领取，未领取的水滴会在活动结束时自动到账。",
   "album.page.accounts.missing": "账号不存在：{identifier}",
   "album.page.accounts.remove_missing": "移除",
   "album.page.accounts.title": "账号与进度",

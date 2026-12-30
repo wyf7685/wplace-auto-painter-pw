@@ -21,7 +21,7 @@
   "album.page.accounts.empty": "No accounts in the user configuration.",
   "album.page.accounts.hint.all": "Every account participates, including accounts added later.",
   "album.page.accounts.hint.specified": "Only checked accounts participate.",
-  "album.page.accounts.rewards": "Earn 5,000 Droplets every 5 albums, up to {limit} albums. Claim your Droplets manually on the in-game Prizes screen before the event ends.",
+  "album.page.accounts.rewards": "Earn 5,000 Droplets every 5 albums, up to {limit} albums. You can collect them early on the in-game Prizes screen. Unclaimed Droplets are credited automatically when the event ends.",
   "album.page.accounts.missing": "Missing account: {identifier}",
   "album.page.accounts.remove_missing": "Remove",
   "album.page.accounts.title": "Accounts",

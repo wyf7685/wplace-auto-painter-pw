@@ -21,7 +21,7 @@
   "album.page.accounts.empty": "用戶配置中尚無帳號。",
   "album.page.accounts.hint.all": "諸帳號皆與，後添者亦自與。",
   "album.page.accounts.hint.specified": "唯勾選之帳號與焉。",
-  "album.page.accounts.rewards": "每成五冊，可領水滴五千，至第 {limit} 冊為止。請於事畢前親赴遊戲獎賞頁領取水滴。",
+  "album.page.accounts.rewards": "每成五冊，賞水滴五千，至第 {limit} 冊為止。可先於遊戲獎賞頁領取，未領者事畢自入帳。",
   "album.page.accounts.missing": "無此帳號：{identifier}",
   "album.page.accounts.remove_missing": "移除",
   "album.page.accounts.title": "帳號與進度",
