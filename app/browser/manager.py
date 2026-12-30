@@ -46,6 +46,7 @@ lazy from playwright.async_api import (
     ViewportSize,
     async_playwright,
 )
+lazy from playwright.async_api import Error as PlaywrightError
 
 lazy from app.config import BrowserType as ConfigBrowserType
 lazy from app.config import GlobalConfig
@@ -55,6 +56,7 @@ lazy from app.proxy import parse_proxy
 
 lazy from .const import PLAYWRIGHT_IDLE_TIMEOUT
 lazy from .install import install_playwright_browser, setup_playwright_env
+lazy from .profile import prepare_profile
 
 if TYPE_CHECKING:
     from playwright.async_api import Playwright
@@ -65,6 +67,7 @@ else:
 @dataclasses.dataclass
 class _PlaywrightState:
     instance: Playwright | None = None
+    ready_browser: tuple[str, str | None] | None = None
     in_use: int = 0
     last_use_ended: float = 0.0
     instance_lock: asyncio.Lock = dataclasses.field(default_factory=asyncio.Lock)
@@ -107,42 +110,22 @@ def _get_state() -> _PlaywrightState:
     return _pw_states[loop]
 
 
-async def _ensure_playwright() -> Playwright:
-    """Return the shared Playwright instance, starting and probing/installing the browser if needed."""
-    state = _get_state()
-    async with state.instance_lock:
-        if state.instance is not None:
-            return state.instance
-
-        setup_playwright_env()
-        logger.debug("Starting Playwright...")
-        pw: Playwright | None = await async_playwright().start()
-        try:
-            browser_name, _ = _resolve_browser_type()
-            browser_type: BrowserType = getattr(pw, browser_name)
-            try:
-                probe = await browser_type.launch(headless=True)
-                await probe.close()
-                logger.debug(f"Playwright browser {browser_name!r} is available.")
-            except Exception as exc:
-                logger.warning(f"Browser {browser_name!r} not found\n{exc}")
-                logger.warning("Attempting automatic installation...")
-                with anyio.CancelScope(shield=True):
-                    await pw.stop()
-                pw = None
-                if not await install_playwright_browser(browser_name):
-                    raise BrowserNotAvailable(f"Failed to install Playwright browser: {browser_name!r}") from exc
-                pw = await async_playwright().start()
-                logger.debug(f"Playwright restarted after installing {browser_name!r}.")
-
-        except BaseException:
-            if pw is not None and state.instance is not pw:
-                with anyio.CancelScope(shield=True), contextlib.suppress(Exception):
-                    await pw.stop()
-            raise
-        else:
-            state.instance = pw
-            return pw
+async def _probe_browser(browser_type: BrowserType, name: str, channel: str | None) -> str | None:
+    """Return an installable failure, or raise if installation cannot fix the launch."""
+    # A successful headless shell launch does not guarantee the account browser is installed.
+    if channel is None and name == "chromium" and not await anyio.Path(browser_type.executable_path).is_file():
+        return f"Missing Chromium executable: {browser_type.executable_path}"
+    try:
+        probe = await browser_type.launch(channel=channel, headless=True)
+    except PlaywrightError as exc:
+        if channel is not None:
+            raise BrowserNotAvailable(f"Cannot launch system browser {channel!r}: {exc}") from exc
+        if "Executable doesn't exist" in exc.message or "Host system is missing dependencies" in exc.message:
+            return exc.message
+        raise BrowserNotAvailable(f"Cannot launch {name!r}: {exc}") from exc
+    with anyio.CancelScope(shield=True):
+        await probe.close()
+    return None
 
 
 def _resolve_browser_type() -> tuple[str, str | None]:
@@ -177,27 +160,37 @@ def proxy_settings() -> ProxySettings | None:
 
 
 async def _get_browser_type() -> tuple[BrowserType, str, str | None]:
-    pw = await _ensure_playwright()
-    name, channel = _resolve_browser_type()
-    return getattr(pw, name), name, channel
-
-
-async def _acquire_browser_type(caller: str) -> tuple[BrowserType, str, str | None, str]:
-    playwright_context = _playwright_context.get()
-    if playwright_context is None or not playwright_context.active or playwright_context.state is not _get_state():
-        raise RuntimeError(f"{caller}() must be called inside create_playwright_context()")
-    browser_type, name, channel = await _get_browser_type()
-    display = f"{name} ({channel})" if channel else name
-    return browser_type, name, channel, display
+    state = _get_state()
+    async with state.instance_lock:
+        name, channel = _resolve_browser_type()
+        if state.instance is None:
+            setup_playwright_env()
+            logger.debug("Starting Playwright...")
+            state.instance = await async_playwright().start()
+        browser_type: BrowserType = getattr(state.instance, name)
+        if state.ready_browser != (name, channel):
+            if missing := await _probe_browser(browser_type, name, channel):
+                logger.warning(f"{missing}\nAttempting automatic installation...")
+                if not await install_playwright_browser(name):
+                    raise BrowserNotAvailable(f"Failed to install Playwright browser: {name!r}")
+                if missing := await _probe_browser(browser_type, name, channel):
+                    raise BrowserNotAvailable(f"Browser {name!r} still unavailable after installation: {missing}")
+            state.ready_browser = name, channel
+        return browser_type, name, channel
 
 
 @contextlib.asynccontextmanager
-async def _hold_browser() -> AsyncGenerator[None]:
-    """Increment the active browser counter for the duration of the context."""
-    state = _get_state()
+async def _acquire_browser_type(caller: str) -> AsyncGenerator[tuple[BrowserType, str, str | None, str]]:
+    playwright_context = _playwright_context.get()
+    if playwright_context is None or not playwright_context.active or playwright_context.state is not _get_state():
+        raise RuntimeError(f"{caller}() must be called inside create_playwright_context()")
+    # A new channel may need a long installation even if the driver was previously idle.
+    state = playwright_context.state
     state.in_use += 1
     try:
-        yield
+        browser_type, name, channel = await _get_browser_type()
+        display = f"{name} ({channel})" if channel else name
+        yield browser_type, name, channel, display
     finally:
         state.in_use -= 1
         state.last_use_ended = time.monotonic()
@@ -208,16 +201,10 @@ async def _hold_browser() -> AsyncGenerator[None]:
 @contextlib.asynccontextmanager
 async def get_browser(*, headless: bool = False) -> AsyncGenerator[Browser]:
     """Yield a freshly launched Browser inside an active `create_playwright_context`."""
-    browser_type, _name, channel, display = await _acquire_browser_type("get_browser")
-    logger.opt(colors=True).debug(f"Launching browser <g>{display}</> with <c>headless</>=<y>{headless}</>")
-
-    browser: Browser = await browser_type.launch(
-        channel=channel,
-        headless=headless,
-        proxy=proxy_settings(),
-    )
-    async with _hold_browser(), browser:
-        yield browser
+    async with _acquire_browser_type("get_browser") as (browser_type, _name, channel, display):
+        logger.opt(colors=True).debug(f"Launching browser <g>{display}</> with <c>headless</>=<y>{headless}</>")
+        async with await browser_type.launch(channel=channel, headless=headless, proxy=proxy_settings()) as browser:
+            yield browser
 
 
 @contextlib.asynccontextmanager
@@ -228,22 +215,20 @@ async def get_persistent_context(
     headless: bool = False,
 ) -> AsyncGenerator[BrowserContext]:
     """Launch a persistent browser context inside an active Playwright lifecycle."""
-    browser_type, name, channel, display = await _acquire_browser_type("get_persistent_context")
-    user_data_dir = user_data_dir.joinpath(name if not channel else f"{name}_{channel}")
-    logger.opt(colors=True).debug(
-        f"Launching persistent context for <g>{display}</> at <i><y>{escape_tag(str(user_data_dir))}</></>"
-    )
-
-    context = await browser_type.launch_persistent_context(
-        user_data_dir=user_data_dir,
-        channel=channel,
-        headless=headless,
-        proxy=proxy_settings(),
-        viewport=viewport,
-        java_script_enabled=True,
-    )
-    async with _hold_browser(), context:
-        yield context
+    async with _acquire_browser_type("get_persistent_context") as (browser_type, name, channel, display):
+        user_data_dir = await prepare_profile(user_data_dir, name, channel, browser_type.executable_path)
+        logger.opt(colors=True).debug(
+            f"Launching persistent context for <g>{display}</> at <i><y>{escape_tag(str(user_data_dir))}</></>"
+        )
+        async with await browser_type.launch_persistent_context(
+            user_data_dir=user_data_dir,
+            channel=channel,
+            headless=headless,
+            proxy=proxy_settings(),
+            viewport=viewport,
+            java_script_enabled=True,
+        ) as context:
+            yield context
 
 
 async def shutdown_playwright() -> None:
@@ -253,6 +238,7 @@ async def shutdown_playwright() -> None:
         if state.instance is None:
             return
         pw, state.instance = state.instance, None
+        state.ready_browser = None
 
     logger.debug("Shutting down Playwright...")
     with contextlib.suppress(Exception):

@@ -1,16 +1,20 @@
 import asyncio
 import logging
+import os
 import socket
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast
+from unittest.mock import AsyncMock
 
 import anyio
 import pytest
-lazy from playwright.async_api import BrowserType, Playwright
+lazy from playwright.async_api import BrowserType, Error, Playwright
 
 import app.browser.install as install
 import app.browser.manager as manager
+from app.exception import BrowserNotAvailable
 from app.proxy import proxy_url
 
 
@@ -191,6 +195,139 @@ def test_concurrent_playwright_context_keeps_remaining_owner_alive(playwright_st
     anyio.run(run)
 
 
+def test_system_channels_are_probed_without_installing_chromium(
+    monkeypatch: pytest.MonkeyPatch, playwright_state: manager._PlaywrightState
+) -> None:
+    config = manager.GlobalConfig(browser=manager.ConfigBrowserType.CHROME)
+    monkeypatch.setattr(manager.GlobalConfig, "load", lambda: config)
+    install_browser = AsyncMock()
+    monkeypatch.setattr(manager, "install_playwright_browser", install_browser)
+    probe = AsyncMock()
+    launch = AsyncMock(return_value=probe)
+    driver = SimpleNamespace(chromium=SimpleNamespace(launch=launch))
+    playwright_state.instance = cast("Playwright", driver)
+
+    async def run() -> None:
+        await manager._get_browser_type()
+        launch.assert_awaited_once_with(channel="chrome", headless=True)
+        probe.close.assert_awaited_once()
+        config.browser = manager.ConfigBrowserType.MSEDGE
+        launch.side_effect = Error("Executable doesn't exist at system path")
+        with pytest.raises(BrowserNotAvailable, match="msedge"):
+            await manager._get_browser_type()
+        launch.assert_awaited_with(channel="msedge", headless=True)
+        install_browser.assert_not_awaited()
+
+    anyio.run(run)
+
+
+@pytest.mark.parametrize("missing", ["headed", "shell", "dependencies", "still-missing", "crash"])
+def test_managed_browser_install_and_reprobe(
+    monkeypatch: pytest.MonkeyPatch, playwright_state: manager._PlaywrightState, tmp_path: Path, missing: str
+) -> None:
+    monkeypatch.setattr(manager.GlobalConfig, "load", manager.GlobalConfig)
+    executable = tmp_path / "chromium"
+    probe = AsyncMock()
+    launch = AsyncMock(return_value=probe)
+    if missing != "headed":
+        executable.touch()
+        error = {
+            "dependencies": "Host system is missing dependencies to run browsers.",
+            "crash": "Browser process crashed",
+        }.get(missing, "Executable doesn't exist at headless-shell")
+        launch.side_effect = [Error(error), Error(error) if missing == "still-missing" else probe]
+    driver = SimpleNamespace(chromium=SimpleNamespace(executable_path=str(executable), launch=launch))
+    playwright_state.instance = cast("Playwright", driver)
+    installed: list[str] = []
+
+    async def install_browser(name: str) -> bool:
+        installed.append(name)
+        executable.touch()
+        return True
+
+    monkeypatch.setattr(manager, "install_playwright_browser", install_browser)
+
+    async def run() -> None:
+        if missing in {"still-missing", "crash"}:
+            with pytest.raises(BrowserNotAvailable):
+                await manager._get_browser_type()
+        else:
+            async with anyio.create_task_group() as group:
+                group.start_soon(manager._get_browser_type)
+                group.start_soon(manager._get_browser_type)
+            probe.close.assert_awaited_once()
+            assert launch.await_count == (1 if missing == "headed" else 2)
+        assert installed == ([] if missing == "crash" else ["chromium"])
+
+    anyio.run(run)
+
+
+@pytest.mark.parametrize(
+    ("failure", "override", "fallback"),
+    [
+        ("http", None, True),
+        ("dns", None, True),
+        ("disk", None, False),
+        ("deps", None, False),
+        ("http", "PLAYWRIGHT_DOWNLOAD_HOST", False),
+        ("http", "PLAYWRIGHT_CHROMIUM_DOWNLOAD_HOST", False),
+        ("http", "npm_config_playwright_download_host", False),
+    ],
+)
+def test_install_fallback_only_for_default_download_errors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str, override: str | None, fallback: bool
+) -> None:
+    driver = tmp_path / "installer.py"
+    driver.write_text(
+        """import os, sys
+from pathlib import Path
+
+host = os.environ.get('PLAYWRIGHT_DOWNLOAD_HOST', 'default')
+with Path(__file__).with_suffix('.log').open('a') as log:
+    print(host, *sys.argv[1:], file=log)
+if host.startswith('https://registry.npmmirror.com/'):
+    sys.exit(0)
+failure = os.environ['TEST_INSTALL_FAILURE']
+print('Downloading Chrome from https://example.invalid/?secret')
+print('|          |  10% of 300 MiB')
+if failure == 'http':
+    print("Error: Download failed: server returned code 404 body 'secret'. URL: https://test/", file=sys.stderr)
+elif failure == 'disk':
+    print('Error: ENOSPC: no space left on device', file=sys.stderr)
+else:
+    print('Error: getaddrinfo ENOTFOUND example.invalid', file=sys.stderr)
+if failure != 'deps':
+    print('Error: Failed to download Chrome, caused by')
+sys.exit(1)
+"""
+    )
+    for key in ("PLAYWRIGHT_DOWNLOAD_HOST", "PLAYWRIGHT_CHROMIUM_DOWNLOAD_HOST"):
+        monkeypatch.delenv(key, raising=False)
+        for prefix in ("npm_config_", "npm_package_config_"):
+            monkeypatch.delenv(prefix + key.lower(), raising=False)
+    if override:
+        monkeypatch.setenv(override, "https://custom.invalid")
+    monkeypatch.setenv("TEST_INSTALL_FAILURE", failure)
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))
+    monkeypatch.setattr(install, "PLAYWRIGHT_BROWSERS_PATH", tmp_path)
+    monkeypatch.setattr(install, "compute_driver_executable", lambda: (sys.executable, str(driver)))
+    messages: list[str] = []
+    monkeypatch.setattr(install.logger, "info", messages.append)
+    monkeypatch.setattr(install.logger, "warning", messages.append)
+    primary = os.environ.get("PLAYWRIGHT_DOWNLOAD_HOST", "default")
+    assert anyio.run(install.install_playwright_browser, "chromium") is fallback
+    assert os.environ.get("PLAYWRIGHT_DOWNLOAD_HOST", "default") == primary
+    attempts = driver.with_suffix(".log").read_text().splitlines()
+    hosts = [attempt.split()[0] for attempt in attempts]
+    assert hosts == ([primary, install.PLAYWRIGHT_DOWNLOAD_MIRROR] if fallback else [primary])
+    for index, attempt in enumerate(attempts):
+        args = attempt.split()[1:]
+        assert "--no-remove" in args
+        assert ("--with-deps" in args) == (index == 0)
+    assert "10% of 300 MiB" in messages
+    assert all("secret" not in message for message in messages)
+
+
 def test_cancel_install_stops_download_worker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     driver = tmp_path / "installer.py"
     worker = (
@@ -199,10 +336,6 @@ def test_cancel_install_stops_download_worker(monkeypatch: pytest.MonkeyPatch, t
     )
     driver.write_text(f"import subprocess, sys\nsubprocess.run([sys.executable, '-c', {worker!r}])\n")
 
-    async def no_mirror() -> None:
-        return None
-
-    monkeypatch.setattr(install, "find_best_mirror", no_mirror)
     monkeypatch.setattr(install, "PLAYWRIGHT_BROWSERS_PATH", tmp_path)
     monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))
     monkeypatch.setattr(install, "compute_driver_executable", lambda: (sys.executable, str(driver)))
