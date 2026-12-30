@@ -168,7 +168,7 @@ def _batch(location: WplacePixelCoords = _TILE_CORNER) -> PaintBatch:
     return PaintBatch(location=location, paint_args=[((1, 2), (3, 4), 5)])
 
 
-def _resolved_js(version: str = "1.2.3", map_export: str = "state") -> ResolvedJs:
+def _resolved_js(version: str = "1.2.3", map_export: str = "state", build_version: str | None = None) -> ResolvedJs:
     def ref(name: str) -> ModuleReference:
         return ModuleReference(export_name=name, module_path="https://wplace.live/state.js")
 
@@ -178,6 +178,7 @@ def _resolved_js(version: str = "1.2.3", map_export: str = "state") -> ResolvedJ
             map_state=ref(map_export),
         ),
         patch_version=version,
+        build_version=build_version,
     )
 
 
@@ -303,16 +304,18 @@ def test_reuse_survives_user_info_fetch_but_isolates_batch_and_context(browser: 
     anyio.run(run)
 
 
-def test_reexecuting_the_same_batch_uses_a_fresh_channel(browser: SimpleNamespace) -> None:
+@pytest.mark.parametrize("next_build", ["1700000000123", "1700000000456"])
+def test_reexecuting_the_same_batch_uses_a_fresh_channel(browser: SimpleNamespace, next_build: str) -> None:
     async def run() -> None:
-        batch, resolved = _batch(), _resolved_js()
+        batch = _batch()
         async with UserContext.create(_user()) as context:
-            async with context.open_user_page(batch, resolved) as first:
+            async with context.open_user_page(batch, _resolved_js(build_version="1700000000123")) as first:
+                assert "1700000000123" in str(browser.log.info.call_args_list)
                 dismiss = AsyncMock()
                 browser.pages[0].dismiss = dismiss
                 await _submit(first)
                 dismiss.click.assert_awaited_once()
-            async with context.open_user_page(batch, resolved) as second:
+            async with context.open_user_page(batch, _resolved_js(build_version=next_build)) as second:
                 assert second.page is first.page
                 assert second.submit_bridge_selector != first.submit_bridge_selector
                 await _submit(second)

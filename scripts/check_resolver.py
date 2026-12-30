@@ -58,6 +58,7 @@ async def check(output_dir: Path) -> int:
                 for ref in (submit.painter, submit.worker, submit.season, modules.map_state)
             ],
             patch_version=result.patch_version,
+            build_version=result.build_version,
         )
         logger.info("Resolver check passed: {}", result)
         exit_code = 0

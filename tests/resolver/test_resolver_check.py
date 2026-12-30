@@ -71,6 +71,7 @@ async def resolve_js():
             map_state=ModuleReference(export_name="m", module_path="https://wplace.live/m.js"),
         ),
         patch_version="1.10.0",
+        build_version="1700000000123",
     )
 
 script = runpy.run_path(str(Path.cwd() / "scripts" / "check_resolver.py"))
@@ -135,6 +136,7 @@ def test_resolver_check_isolates_accounts_and_preserves_diagnostics(
     assert "Resolver diagnostics:" in log_content
     if error_type is None:
         assert report["patch_version"] == "1.10.0"
+        assert report["build_version"] == "1700000000123"
         assert report["modules"] == [[name, f"https://wplace.live/{name}.js"] for name in ("p", "w", "s", "m")]
     else:
         assert report["error_type"] == error_type

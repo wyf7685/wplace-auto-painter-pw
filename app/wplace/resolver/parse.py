@@ -118,6 +118,18 @@ OBJECT_ASSIGN_OBJECT = re.compile(
 )
 OBJECT_STRING_KEY = re.compile(r"(?P<quote>['\"`])(?P<key>(?:\\.|(?!(?P=quote))[^\\\r\n])*)(?P=quote)\s*:")
 PATCH_VERSION_FILENAME = re.compile(r"(?P<version>[0-9]+\.[0-9]+\.[0-9]+)(?: - .+)?\.md\Z")
+_BUILD_VERSION = re.compile(r"""(?P<quote>['"`])Version:\s*(?P<version>[0-9]{13})(?P=quote)""")
+
+
+def find_build_version(chunks: Chunks, chunk_names: set[str]) -> str | None:
+    # The layout label belongs to this graph; /_app/version.json may already describe a newer deployment.
+    versions = {
+        match["version"]
+        for name in chunk_names
+        if name.startswith("nodes/")
+        for match in _BUILD_VERSION.finditer(chunks.read(name))
+    }
+    return versions.pop() if len(versions) == 1 else None
 
 
 def _object_entries(content: str, opening_brace: int) -> list[str] | None:

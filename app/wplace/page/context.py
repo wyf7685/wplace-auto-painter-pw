@@ -271,7 +271,9 @@ class UserContext:
             cached is not None
             and not cached[0].is_closed()
             and cached[0].url.startswith("https://wplace.live/")
-            and cached[1] == resolved_js
+            # Build metadata is diagnostic; only the injected patch and imports affect reuse.
+            and cached[1].patch_version == resolved_js.patch_version
+            and cached[1].modules == resolved_js.modules
         ):
             page = cached[0]
             reuse = True

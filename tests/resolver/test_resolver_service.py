@@ -320,10 +320,16 @@ def test_verify_modules_defers_on_import_failure(resolver_clock: SimpleNamespace
 
 
 @pytest.mark.usefixtures("resolver_clock")
+@pytest.mark.parametrize("build_version", ["1700000000123", None])
 def test_resolve_js_reuses_discovery_page_for_verification_and_caches(
-    monkeypatch: pytest.MonkeyPatch, make_chunks: MakeChunks
+    monkeypatch: pytest.MonkeyPatch, make_chunks: MakeChunks, build_version: str | None
 ) -> None:
     chunks = _resolvable_chunks(make_chunks)
+    names = ["chunks/fixture.js", "chunks/source.js"]
+    if build_version is not None:
+        (chunks.root / "nodes").mkdir()
+        (chunks.root / "nodes/2.layout.js").write_text(f"render(el, `Version: {build_version}`);", encoding="utf-8")
+        names.append("nodes/2.layout.js")
     browser_opens = 0
     scripts_run: list[str] = []
 
@@ -336,7 +342,7 @@ def test_resolve_js_reuses_discovery_page_for_verification_and_caches(
     async def evaluate(script: str, arg: object = None) -> object:
         scripts_run.append(script)
         if arg is None:
-            return {"chunk_names": ["chunks/fixture.js", "chunks/source.js"]}
+            return {"chunk_names": names}
         return {"failures": []}
 
     page = SimpleNamespace(goto=goto, wait_for_load_state=ready, wait_for_selector=ready, evaluate=evaluate)
@@ -360,6 +366,7 @@ def test_resolve_js_reuses_discovery_page_for_verification_and_caches(
         second = await service.resolve_js()
         assert first == second
         assert first.patch_version == "1.2.3"
+        assert first.build_version == build_version
 
     anyio.run(run)
 

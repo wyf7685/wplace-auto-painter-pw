@@ -4,9 +4,27 @@ import pytest
 
 from app.exception import ResolveFailed
 from app.wplace.resolver.cache import Chunks
-from app.wplace.resolver.parse import find_map_state, find_paint_fn, find_patch_version
+from app.wplace.resolver.parse import find_build_version, find_map_state, find_paint_fn, find_patch_version
 
 type MakeChunks = Callable[[str], Chunks]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ('render(label, "Version: 1700000000123");', "1700000000123"),
+        ("render(label, 'Version: 1.7.23'); const timestamp = 1700000000123;", None),
+        ("render(label, `Version: 17000000001234`);", None),
+        ("render(a, `Version: 1700000000123`); render(b, `Version: 1700000000456`);", None),
+    ],
+)
+def test_build_version_only_accepts_an_unambiguous_layout_label(
+    make_chunks: MakeChunks, source: str, expected: str | None
+) -> None:
+    chunks = make_chunks("const unrelated = `Version: 1700000000999`;")
+    (chunks.root / "nodes").mkdir()
+    (chunks.root / "nodes/0.layout.js").write_text(source, encoding="utf-8")
+    assert find_build_version(chunks, {"nodes/0.layout.js", "chunks/fixture.js"}) == expected
 
 
 def test_find_patch_version_uses_markdown_map_and_numeric_order(make_chunks: MakeChunks) -> None:

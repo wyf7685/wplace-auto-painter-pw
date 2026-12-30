@@ -29,6 +29,7 @@ class ScriptModules(_ScriptModel):
 class ResolvedJs(_ScriptModel):
     modules: ScriptModules
     patch_version: str
+    build_version: str | None = None
 
 
 class PaintBatch(_ScriptModel):
