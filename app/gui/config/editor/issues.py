@@ -4,7 +4,7 @@ from collections.abc import Iterable
 from app.schemas.errors import ValidationErrorCode
 from app.schemas.fields import FieldPath, RawValue
 
-from ..persistence import Section
+from ..sections import Section
 from ..session import ConfigEditSession
 from ..validation import ValidationIssue, duplicate_identifier_issues, validate_field
 
@@ -33,7 +33,7 @@ class IssueTracker:
         retained = tuple(
             issue
             for issue in self._issues
-            if issue.path and ("global" if issue.user_key is None else "users") not in sections
+            if issue.path and (Section.GLOBAL if issue.user_key is None else Section.USERS) not in sections
         )
         self._issues = tuple(new_issues) + retained
         self._index = 0

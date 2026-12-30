@@ -14,9 +14,9 @@ import app.wplace.page.context as context_module
 import app.wplace.paint as paint_module
 from app.const import assets
 from app.exception import ElementNotFound, PaintRequestFailed, RetryableError, ShouldQuit, TokenExpired
-from app.schemas import UserConfig, WplaceCredentials, WplacePixelCoords
+from app.schemas import PaintInputMode, UserConfig, WplaceCredentials, WplacePixelCoords
 from app.wplace.album import AlbumConfig, task
-from app.wplace.album.progress import UserRunSnapshot
+from app.wplace.album.progress import AlbumStatus, RunPhase, UserRunSnapshot
 from app.wplace.page import UserContext, WplacePage
 from app.wplace.page.page import PAINT_OPEN_SELECTOR, PAINT_REQUEST_URL
 from app.wplace.paint_input.common import Pixel
@@ -121,9 +121,9 @@ def test_paint_login_publishes_verified_identity_before_album(
     async def paint(context: UserContext, *, first_cycle: bool) -> Literal["finished"]:
         assert first_cycle
         await worker.painter.get_user_info(context)
-        assert snapshots[-1].phase == "painting"
+        assert snapshots[-1].phase is RunPhase.PAINTING
         assert snapshots[-1].album_user_id == 123
-        assert snapshots[-1].album_status == ("pending" if combined else "inactive")
+        assert snapshots[-1].album_status is (AlbumStatus.PENDING if combined else AlbumStatus.INACTIVE)
         return "finished"
 
     monkeypatch.setattr(worker.painter, "run_cycle", paint)
@@ -327,7 +327,7 @@ def test_cleanup_failure_keeps_paint_success_and_refreshes_user_info(
     user = _user()
     user.min_paint_charges = 1
     user.auto_purchase = None
-    user.paint_input_mode = "click"
+    user.paint_input_mode = PaintInputMode.CLICK
     painter = paint_module.Painter(user)
     template = SimpleNamespace(get_coords=lambda: (_TILE_CORNER, _TILE_CORNER))
     selection = template, [SimpleNamespace(name="black")]
@@ -353,7 +353,7 @@ def test_cleanup_failure_keeps_paint_success_and_refreshes_user_info(
 
             page.wait_for_selector.side_effect = wait_for
 
-    monkeypatch.setitem(paint_module.PAINT_INPUT_HANDLERS, "click", prepare_panel)
+    monkeypatch.setitem(paint_module.PAINT_INPUT_HANDLERS, user.paint_input_mode, prepare_panel)
     updated = json.loads(_USER_INFO)
     updated["charges"]["count"] = 29
     browser.response.text.side_effect = [_USER_INFO, json.dumps(updated)]

@@ -47,6 +47,7 @@ lazy from playwright.async_api import (
     async_playwright,
 )
 
+lazy from app.config import BrowserType as ConfigBrowserType
 lazy from app.config import GlobalConfig
 lazy from app.exception import BrowserNotAvailable
 lazy from app.log import escape_tag, logger
@@ -146,10 +147,10 @@ async def _ensure_playwright() -> Playwright:
 
 def _resolve_browser_type() -> tuple[str, str | None]:
     """Map channel aliases (chrome, msedge) to the underlying engine name."""
-    name = GlobalConfig.load().browser
-    if name in ("chrome", "msedge"):
-        return "chromium", name
-    return name, None
+    browser = GlobalConfig.load().browser
+    if browser in (ConfigBrowserType.CHROME, ConfigBrowserType.MSEDGE):
+        return ConfigBrowserType.CHROMIUM.value, browser.value
+    return browser.value, None
 
 
 def proxy_settings() -> ProxySettings | None:

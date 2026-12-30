@@ -46,9 +46,9 @@ def open_safe_https_url(url: str | QUrl) -> bool:
 
 
 def _quote_bar_color(kind: AlertKind | None, *, dark: bool) -> QColor:
-    if kind in {"warning", "caution"}:
+    if kind in (AlertKind.WARNING, AlertKind.CAUTION):
         return QColor("#d29922" if dark else "#bf8700")
-    if kind in {"important", "note", "tip"}:
+    if kind is not None:
         accent = QColor(themeColor())
         return accent.lighter(115) if dark else accent
     return QColor("#484f58" if dark else "#d0d7de")

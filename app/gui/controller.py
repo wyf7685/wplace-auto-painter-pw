@@ -16,7 +16,7 @@ lazy from .config import SaveResult
 lazy from .configuration_actions import ConfigurationActions, Confirmation
 lazy from .configuration_coordinator import ConfigurationCoordinator
 lazy from .logging import LogBridge
-lazy from .runtime import RuntimeState, TaskRuntime
+lazy from .runtime import RunMode, RuntimeState, TaskRuntime
 lazy from .shell import AppTrayIcon, MainWindow
 lazy from .state import GUIState
 lazy from .theme import apply_configured_theme
@@ -170,16 +170,16 @@ class Controller:
         )
 
     def _handle_runtime_state(self, state: RuntimeState) -> None:
-        if state == "running":
+        if state is RuntimeState.RUNNING:
             self._album_failures.clear()
         self.window.set_runtime_state(state)
         self.tray.set_runtime_state(state)
-        if state == "error" and self._window_backgrounded():
+        if state is RuntimeState.ERROR and self._window_backgrounded():
             self._show_tray_message(tr("controller.runtime.failed"), QSystemTrayIcon.MessageIcon.Warning, 10000)
 
     def _handle_progress(self, snapshot: UserRunSnapshot) -> None:
         if (
-            self.runtime.request.mode == "combined"
+            self.runtime.request.mode is RunMode.COMBINED
             and snapshot.isolated_album_failure
             and snapshot.identifier not in self._album_failures
         ):
@@ -189,7 +189,7 @@ class Controller:
     def _handle_user_failure(self, identifier: str) -> None:
         message = (
             tr("album.error.user", identifier=identifier)
-            if self.runtime.request.mode in ("album", "album_once")
+            if self.runtime.request.mode in (RunMode.ALBUM, "album_once")
             else tr("controller.runtime.user_failed", identifier=identifier)
         )
         self._notify_failure(message)
@@ -242,13 +242,13 @@ class Controller:
         self.window.config_editor.focus_save_error(result)
 
     def show_logs(self, started: bool) -> None:
-        if not started and self.runtime.state == "error":
+        if not started and self.runtime.state is RuntimeState.ERROR:
             self._show_top_bar("error", tr("controller.runtime.title"), tr("controller.runtime.failed"))
         elif not started:
             self._show_top_bar(
                 "info", tr("controller.runtime.title"), tr("controller.runtime.already_running"), duration=5000
             )
-        if started and self.runtime.request.mode != "paint":
+        if started and self.runtime.request.mode is not RunMode.PAINT:
             self.window.goto_album_page()
         else:
             self.window.goto_logs_page()

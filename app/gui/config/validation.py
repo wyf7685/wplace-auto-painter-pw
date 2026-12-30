@@ -1,7 +1,7 @@
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any, Literal, LiteralString
+from typing import Any, Literal
 
 from pydantic import ValidationError
 from pydantic_core import PydanticCustomError
@@ -60,54 +60,54 @@ def _field_for_location(specs: Iterable[FieldSpec], location: tuple[Any, ...]) -
     return max(candidates, key=lambda spec: len(spec.path), default=None)
 
 
-_ERROR_MESSAGES: dict[str, LiteralString] = {
-    code.value: f"config.validation.{code.value}" for code in ValidationErrorCode
-}
-
-_DECODE_MESSAGES: dict[FieldKind, LiteralString] = {
-    FieldKind.COORDS: _ERROR_MESSAGES[ValidationErrorCode.COORDS_FORMAT],
-    FieldKind.AREA: "config.validation.selected_area_format",
-    FieldKind.COLORS: "config.validation.colors_list",
-    FieldKind.BOOL: "config.validation.boolean_required",
-}
-
-_LABELED_DECODE_MESSAGES: dict[FieldKind, LiteralString] = {
-    FieldKind.ENUM: "config.validation.unknown_choice",
-    FieldKind.PURCHASE: "config.validation.unknown_choice",
-    FieldKind.INT: "config.validation.integer_required",
-    FieldKind.OPTIONAL_INT: "config.validation.integer_required",
-}
+def _schema_message(error_type: str) -> LocalizedText | None:
+    try:
+        code = ValidationErrorCode(error_type)
+    except ValueError:
+        return None
+    return tr_lazy(code.tr_key())
 
 
 def area_error_message(error_type: str) -> LocalizedText:
-    return tr_lazy(_ERROR_MESSAGES.get(error_type, "config.validation.selected_area_format"))
+    return _schema_message(error_type) or tr_lazy("config.validation.selected_area_format")
 
 
 def _decode_message(spec: FieldSpec, error: TypeError | ValueError) -> LocalizedText:
-    if isinstance(error, PydanticCustomError) and (key := _ERROR_MESSAGES.get(error.type)):
-        return tr_lazy(key)
+    if isinstance(error, PydanticCustomError) and (message := _schema_message(error.type)):
+        return message
     if spec.path == ("template", "file_id"):
-        return tr_lazy(_ERROR_MESSAGES[ValidationErrorCode.TEMPLATE_FILE_ID_INVALID])
-    if key := _DECODE_MESSAGES.get(spec.kind):
-        return tr_lazy(key)
-
-    key = _LABELED_DECODE_MESSAGES.get(spec.kind)
-    if key is None:
-        key = "config.validation.optional_text" if spec.nullable else "config.validation.text_required"
-    return tr_lazy(key, field=tr_lazy(spec.label_key))
+        return tr_lazy(ValidationErrorCode.TEMPLATE_FILE_ID_INVALID.tr_key())
+    match spec.kind:
+        case FieldKind.COORDS:
+            return tr_lazy(ValidationErrorCode.COORDS_FORMAT.tr_key())
+        case FieldKind.AREA:
+            return tr_lazy("config.validation.selected_area_format")
+        case FieldKind.COLORS:
+            return tr_lazy("config.validation.colors_list")
+        case FieldKind.BOOL:
+            return tr_lazy("config.validation.boolean_required")
+        case FieldKind.ENUM | FieldKind.PURCHASE:
+            return tr_lazy("config.validation.unknown_choice", field=spec.label())
+        case FieldKind.INT | FieldKind.OPTIONAL_INT:
+            return tr_lazy("config.validation.integer_required", field=spec.label())
+        case FieldKind.TEXT | FieldKind.MULTILINE | FieldKind.SOURCE:
+            return tr_lazy(
+                "config.validation.optional_text" if spec.nullable else "config.validation.text_required",
+                field=spec.label(),
+            )
 
 
 def _model_message(spec: FieldSpec, path: FieldPath, error_type: str) -> LocalizedText:
-    if (key := _ERROR_MESSAGES.get(error_type)) is not None:
-        return tr_lazy(key)
+    if message := _schema_message(error_type):
+        return message
     if error_type == "greater_than" and spec.path in _CHARGE_PATHS:
-        return tr_lazy("config.validation.positive_integer", field=tr_lazy(spec.label_key))
+        return tr_lazy("config.validation.positive_integer", field=spec.label())
     if spec.kind == FieldKind.PURCHASE and len(path) > len(spec.path):
-        label = tr_lazy(spec.text_key("label", path[-1]))
+        label = spec.label(path[-1])
         if error_type == "greater_than_equal":
             return tr_lazy("config.validation.nonnegative_integer", field=label)
         return tr_lazy("config.validation.integer_required", field=label)
-    return tr_lazy("config.validation.invalid_value", detail=tr_lazy(spec.label_key))
+    return tr_lazy("config.validation.invalid_value", detail=spec.label())
 
 
 def _fallback(spec: FieldSpec, user_index: int | None = None) -> RawValue:
@@ -184,7 +184,7 @@ def duplicate_identifier_issues(session: ConfigEditSession | SaveSnapshot) -> tu
     for identifier, keys in identifiers.items():
         if len(keys) > 1:
             code = ValidationErrorCode.IDENTIFIER_DUPLICATE
-            message = tr_lazy(_ERROR_MESSAGES[code], identifier=identifier)
+            message = tr_lazy(code.tr_key(), identifier=identifier)
             issues.extend(ValidationIssue(key, ("identifier",), message, code=code) for key in keys)
     return tuple(issues)
 
@@ -236,7 +236,7 @@ def _validate_users(
                 value = spec.to_config(raw)
             except PurchaseValueError as error:
                 for name in error.fields:
-                    message = tr_lazy("config.validation.integer_required", field=tr_lazy(spec.text_key("label", name)))
+                    message = tr_lazy("config.validation.integer_required", field=spec.label(name))
                     issues.append(ValidationIssue(user.key, (*spec.path, name), message))
                 value = error.decoded
             except (TypeError, ValueError) as error:

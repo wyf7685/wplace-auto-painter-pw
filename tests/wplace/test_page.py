@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import Mock
 
 import anyio
 import loguru
@@ -11,9 +12,12 @@ import pytest
 from playwright.async_api import Page, async_playwright
 
 from app.browser.const import PLAYWRIGHT_BROWSERS_PATH
+from app.const import APP_NAME_HUMAN_READABLE
 from app.exception import PaintRequestFailed, RetryableError, ShouldQuit
+from app.i18n import tr
 from app.log import logger
 from app.schemas import WplacePixelCoords
+from app.utils import toast
 from app.wplace.page import UserContext, WplacePage
 from app.wplace.script_data import ModuleReference, PaintBatch, ResolvedJs, ScriptModules, SubmitModules
 
@@ -166,6 +170,13 @@ def test_reused_document_releases_bridges_and_invalidates_batches_on_reload(
     anyio.run(run)
 
 
+@pytest.fixture
+def captcha_notify(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    notify = Mock()
+    monkeypatch.setattr(toast, "notify", notify)
+    return notify
+
+
 def test_page_callback_keeps_page_owner_without_changing_dispatcher_context() -> None:
     messages: list[loguru.Message] = []
 
@@ -189,7 +200,7 @@ def test_page_callback_keeps_page_owner_without_changing_dispatcher_context() ->
     assert after["extra"]["user_id"] == "dispatcher"
 
 
-def test_response_classification_uses_full_body_without_logging_it() -> None:
+def test_response_classification_uses_full_body_without_logging_it(captcha_notify: Mock) -> None:
     messages: list[str] = []
 
     async def text() -> str:
@@ -200,13 +211,14 @@ def test_response_classification_uses_full_body_without_logging_it() -> None:
         page = WplacePage(cast("Any", context))
         response = SimpleNamespace(ok=False, status=403, headers={}, text=text)
         await page._read_paint_response(cast("Any", response))
+        captcha_notify.assert_called_once()
         assert page.has_captcha
         assert all("private content" not in message for message in messages)
 
     anyio.run(run)
 
 
-def test_challenge_failure_logs_only_safe_browser_diagnostics() -> None:
+def test_challenge_failure_logs_only_safe_browser_diagnostics(captcha_notify: Mock) -> None:
     messages: list[str] = []
     log = SimpleNamespace(debug=messages.append, warning=messages.append, error=messages.append)
 
@@ -214,6 +226,9 @@ def test_challenge_failure_logs_only_safe_browser_diagnostics() -> None:
         page = WplacePage(cast("Any", SimpleNamespace(log=log)))
         headers = {"cf-mitigated": "challenge", "cf-ray": "0123456789abcdef-SJC"}
         page._handle_paint_response(cast("Any", SimpleNamespace(status=403, headers=headers)), {})
+        captcha_notify.assert_called_once_with(
+            APP_NAME_HUMAN_READABLE, tr("notification.captcha.body"), duration=toast.Duration.Long
+        )
         url = "https://challenges.cloudflare.com/private?token=private"
         console = SimpleNamespace(type="warning", location={"url": url}, text="Error: 600010. private")
         page._on_console_log(cast("Any", console))
@@ -248,7 +263,7 @@ def test_challenge_failure_logs_only_safe_browser_diagnostics() -> None:
     assert "private" not in output
 
 
-def test_challenge_success_ignores_unrelated_failures_and_invalid_ray() -> None:
+def test_challenge_success_ignores_unrelated_failures_and_invalid_ray(captcha_notify: Mock) -> None:
     messages: list[str] = []
     log = SimpleNamespace(debug=messages.append, warning=messages.append, success=messages.append)
 
@@ -256,6 +271,9 @@ def test_challenge_success_ignores_unrelated_failures_and_invalid_ray() -> None:
         page = WplacePage(cast("Any", SimpleNamespace(log=log)))
         response = SimpleNamespace(status=403, headers={"cf-ray": "private"})
         page._handle_paint_response(cast("Any", response), {"error": "challenge-required", "tier": 3})
+        captcha_notify.assert_called_once()
+        page._handle_paint_response(cast("Any", response), {"error": "challenge-required", "tier": 4})
+        captcha_notify.assert_called_once()
         request = SimpleNamespace(url="https://hcaptcha.com.example.org/", failure="net::ERR_FAILED")
         page._on_request_failed(cast("Any", request))
         page._on_console_log(cast("Any", SimpleNamespace(text=f"{page._channel_id} submit-success 1")))
@@ -269,3 +287,20 @@ def test_challenge_success_ignores_unrelated_failures_and_invalid_ray() -> None:
     assert "submit succeeded, elapsed=" in output
     assert "resource failed" not in output
     assert "private" not in output
+
+
+@pytest.mark.parametrize("result", ["submit-success 0", "submit-error failed"])
+def test_late_challenge_body_does_not_notify_after_submit_result(result: str, captcha_notify: Mock) -> None:
+    async def run() -> None:
+        page = WplacePage(UserContext(cast("Any", SimpleNamespace(identifier="test-user"))))
+
+        async def text() -> str:
+            page._on_console_log(cast("Any", SimpleNamespace(text=f"{page._channel_id} {result}")))
+            return '{"error":"challenge-required","tier":2}'
+
+        response = SimpleNamespace(ok=False, status=403, headers={}, text=text)
+        await page._read_paint_response(cast("Any", response))
+        captcha_notify.assert_not_called()
+        assert not page.has_captcha
+
+    anyio.run(run)

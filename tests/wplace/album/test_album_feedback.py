@@ -18,7 +18,7 @@ from app.wplace.album.feedback.storage import FeedbackStore
 from app.wplace.album.feedback.trace import Run, current, start_run, trace_cycle
 from app.wplace.album.model import START, AlbumResponse, Player
 from app.wplace.album.page import AlbumPage
-from app.wplace.album.progress import STICKER_RARITY, ProgressTracker
+from app.wplace.album.progress import STICKER_RARITY, AlbumStatus, ProgressTracker
 from app.wplace.album.purchase import Purchase, plan_purchase
 from tests.wplace.album.test_album_progress import _FakeHoldPage, album_state
 
@@ -385,7 +385,7 @@ def test_failed_resume_never_reports_recovery(
     if fault == "membership_lost":
         failed = next(e for e in events if e.event == "click_failed")
         assert (failed.reason, failed.clicks, failed.state) == ("unexpected_response", None, None)
-        assert progress.snapshot().album_status == "not_joined"
+        assert progress.snapshot().album_status is AlbumStatus.NOT_JOINED
     elif fault == "no_progress":
         failed = next(e for e in events if e.event == "click_failed")
         assert failed.before is not None

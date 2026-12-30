@@ -1,15 +1,33 @@
 """Immutable per-account progress snapshots for the Christmas Album."""
 
 from collections.abc import Callable, Iterable
-from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+
+from app.i18n import TranslatableEnum
 
 from .model import AlbumResponse
 from .task import AlbumWindow
 
-type RunPhase = Literal["starting", "painting", "album", "waiting", "finished", "error", "stopped"]
-type AlbumStatus = Literal["pending", "active", "finished", "not_joined", "error", "inactive"]
+
+class RunPhase(TranslatableEnum, tr_prefix="album.page.phase"):
+    STARTING = "starting"
+    PAINTING = "painting"
+    ALBUM = "album"
+    WAITING = "waiting"
+    FINISHED = "finished"
+    ERROR = "error"
+    STOPPED = "stopped"
+
+
+class AlbumStatus(TranslatableEnum, tr_prefix="album.page.album_status"):
+    PENDING = "pending"
+    ACTIVE = "active"
+    FINISHED = "finished"
+    NOT_JOINED = "not_joined"
+    ERROR = "error"
+    INACTIVE = "inactive"
+
 
 RARITY_ORDER = ("common", "rare", "epic", "legendary")
 # Sticker tiers from the downloaded site chunk (Bon0XJCU.js, `sections[].stickers`).
@@ -103,7 +121,7 @@ class UserRunSnapshot(BaseModel, frozen=True):
     paint_at: float | None = Field(default=None, allow_inf_nan=False)
     album_window: AlbumWindow | None = None
     album: AlbumProgress | None = None
-    album_status: AlbumStatus = "inactive"
+    album_status: AlbumStatus = AlbumStatus.INACTIVE
     album_user_id: int | None = None
     album_cycle_completed: bool = False
     isolated_album_failure: bool = False
@@ -158,12 +176,12 @@ class ProgressTracker:
     def __init__(self, identifier: str, callback: ProgressCallback | None = None, *, album: bool = False) -> None:
         self.identifier = identifier
         self._callback = callback
-        self._phase: RunPhase = "starting"
+        self._phase = RunPhase.STARTING
         self._paint_at: float | None = None
         self._album_window: AlbumWindow | None = None
         self._album: AlbumProgress | None = None
         self._album_user_id: int | None = None
-        self._album_status: AlbumStatus = "pending" if album else "inactive"
+        self._album_status = AlbumStatus.PENDING if album else AlbumStatus.INACTIVE
         self._isolated_album_failure = False
         self._paint_retry = False
 
@@ -186,22 +204,22 @@ class ProgressTracker:
             self._callback(self.snapshot())
 
     def starting(self) -> None:
-        self._phase = "starting"
+        self._phase = RunPhase.STARTING
         self._paint_at = None
         self._paint_retry = False
         self._emit()
 
     def begin_paint(self) -> None:
-        self._phase = "painting"
+        self._phase = RunPhase.PAINTING
         self._paint_at = None
         self._paint_retry = False
         self._emit()
 
     def begin_album(self) -> None:
-        self._phase = "album"
+        self._phase = RunPhase.ALBUM
         self._album_window = None
         self._album = None
-        self._album_status = "pending"
+        self._album_status = AlbumStatus.PENDING
         self._emit()
 
     def confirm_identity(self, user_id: int) -> None:
@@ -224,7 +242,7 @@ class ProgressTracker:
         trades: int = 0,
         spent: int = 0,
     ) -> None:
-        self._album_status = "active"
+        self._album_status = AlbumStatus.ACTIVE
         if self._callback is None:
             return
         self._album = build_album_progress(
@@ -241,7 +259,7 @@ class ProgressTracker:
 
     def not_joined(self) -> None:
         self._album = None
-        self._album_status = "not_joined"
+        self._album_status = AlbumStatus.NOT_JOINED
         self._emit()
 
     def waiting(
@@ -251,7 +269,7 @@ class ProgressTracker:
         album_window: AlbumWindow | None,
         paint_retry: bool = False,
     ) -> None:
-        self._phase = "waiting"
+        self._phase = RunPhase.WAITING
         self._paint_at = paint_at
         self._album_window = album_window
         self._paint_retry = paint_retry
@@ -265,16 +283,16 @@ class ProgressTracker:
 
     def album_ended(self) -> None:
         self._album_window = None
-        if self._album_status in {"pending", "active"}:
-            self._album_status = "finished"
+        if self._album_status in (AlbumStatus.PENDING, AlbumStatus.ACTIVE):
+            self._album_status = AlbumStatus.FINISHED
 
     def finish(self) -> None:
-        self._phase = "finished"
+        self._phase = RunPhase.FINISHED
         self._paint_at = None
         self._album_window = None
         self._paint_retry = False
-        if self._album_status in {"pending", "active"}:
-            self._album_status = "finished"
+        if self._album_status in (AlbumStatus.PENDING, AlbumStatus.ACTIVE):
+            self._album_status = AlbumStatus.FINISHED
         self._emit()
 
     def isolated_album_error(self) -> None:
@@ -283,16 +301,16 @@ class ProgressTracker:
         self.error(album=True)
 
     def error(self, *, album: bool = False) -> None:
-        self._phase = "error"
+        self._phase = RunPhase.ERROR
         self._paint_at = None
         self._album_window = None
         self._paint_retry = False
         if album:
-            self._album_status = "error"
+            self._album_status = AlbumStatus.ERROR
         self._emit()
 
     def stopped(self) -> None:
-        self._phase = "stopped"
+        self._phase = RunPhase.STOPPED
         self._paint_at = None
         self._album_window = None
         self._paint_retry = False

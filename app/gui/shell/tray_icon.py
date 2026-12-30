@@ -45,7 +45,7 @@ class AppTrayIcon(QSystemTrayIcon):
         self._exit_action.triggered.connect(exit_triggered)
         menu.addAction(self._exit_action)
         self.setContextMenu(menu)
-        self.set_runtime_state("stopped")
+        self.set_runtime_state(RuntimeState.STOPPED)
         self.activated.connect(self._on_activated)
 
     def retranslate(self) -> None:

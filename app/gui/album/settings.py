@@ -2,7 +2,7 @@
 
 import math
 from dataclasses import dataclass
-from typing import Literal, LiteralString
+from typing import LiteralString
 
 from pydantic import ValidationError
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
@@ -17,7 +17,7 @@ from qfluentwidgets import (
     SwitchButton,
 )
 
-from app.i18n import tr, tr_lazy
+from app.i18n import TranslatableEnum, tr, tr_lazy
 from app.wplace.album.config import AlbumConfig, Balanced, Capacity, Packs
 from app.wplace.album.progress import AlbumProgress
 from app.wplace.album.purchase import energy_goal, threshold
@@ -26,24 +26,26 @@ from ..config.forms.feedback import ErrorLabel, set_control_error
 from ..theme import ThemeContext, bind_theme, colors, set_label_color
 from .accounts import AlbumIssue
 
-__all__ = ["AlbumSettingsDraft", "PolicyMode", "SettingsPanel", "SettingsParse", "purchase_explanation"]
+__all__ = ["AlbumSettingsDraft", "CapacityKind", "PolicyMode", "SettingsPanel", "SettingsParse", "purchase_explanation"]
 
-type PolicyMode = Literal["none", "balanced", "capacity", "packs"]
-type CapacityKind = Literal["hours", "max"]
 
-POLICY_MODES: tuple[PolicyMode, ...] = ("none", "balanced", "capacity", "packs")
-CAPACITY_KINDS: tuple[CapacityKind, ...] = ("hours", "max")
+class PolicyMode(TranslatableEnum, tr_prefix="album.page.policy"):
+    NONE = "none"
+    BALANCED = "balanced"
+    CAPACITY = "capacity"
+    PACKS = "packs"
 
-_POLICY_LABELS: tuple[LiteralString, ...] = (
-    "album.page.policy.none",
-    "album.page.policy.balanced",
-    "album.page.policy.capacity",
-    "album.page.policy.packs",
-)
-_CAPACITY_KIND_LABELS: tuple[LiteralString, ...] = (
-    "album.page.purchase.target_kind.hours",
-    "album.page.purchase.target_kind.max",
-)
+    def summary_tr_key(self) -> LiteralString:
+        return self.tr_key() + ".summary"
+
+
+class CapacityKind(TranslatableEnum, tr_prefix="album.page.purchase.target_kind"):
+    HOURS = "hours"
+    MAX = "max"
+
+
+POLICY_MODES = tuple(PolicyMode)
+CAPACITY_KINDS = tuple(CapacityKind)
 
 
 @dataclass(slots=True)
@@ -59,7 +61,7 @@ class _BalancedBranch(_PurchaseBase):
 
 @dataclass(slots=True)
 class _CapacityBranch(_PurchaseBase):
-    target_kind: CapacityKind = "hours"
+    target_kind: CapacityKind = CapacityKind.HOURS
     target_hours: str = "3"
     target_max: str = "200"
     buy_packs_after_target: bool = True
@@ -85,7 +87,7 @@ class AlbumSettingsDraft:
         self.open_packs = True
         self.place_stickers = True
         self.trade_duplicates = False
-        self.mode: PolicyMode = "none"
+        self.mode = PolicyMode.NONE
         self.balanced = _BalancedBranch()
         self.capacity = _CapacityBranch()
         self.packs = _PurchaseBase()
@@ -98,49 +100,49 @@ class AlbumSettingsDraft:
         self.open_packs = config.open_packs
         self.place_stickers = config.place_stickers
         self.trade_duplicates = config.trade_duplicates
-        self.mode = "none"
+        self.mode = PolicyMode.NONE
         self.balanced = _BalancedBranch()
         self.capacity = _CapacityBranch()
         self.packs = _PurchaseBase()
         policy = config.auto_purchase
         if isinstance(policy, Balanced):
-            self.mode = "balanced"
+            self.mode = PolicyMode.BALANCED
             self.balanced = _BalancedBranch(
                 target_mice=str(policy.target_mice),
                 retain_gold=str(policy.retain_gold),
                 target_hours=_number_text(policy.target_hours),
             )
         elif isinstance(policy, Capacity):
-            self.mode = "capacity"
+            self.mode = PolicyMode.CAPACITY
             branch = _CapacityBranch(
                 target_mice=str(policy.target_mice),
                 retain_gold=str(policy.retain_gold),
                 buy_packs_after_target=policy.buy_packs_after_target,
             )
             if policy.target_hours is not None:
-                branch.target_kind = "hours"
+                branch.target_kind = CapacityKind.HOURS
                 branch.target_hours = _number_text(policy.target_hours)
             else:
                 assert policy.target_max is not None
-                branch.target_kind = "max"
+                branch.target_kind = CapacityKind.MAX
                 branch.target_max = str(policy.target_max)
             self.capacity = branch
         elif isinstance(policy, Packs):
-            self.mode = "packs"
+            self.mode = PolicyMode.PACKS
             self.packs = _PurchaseBase(
                 target_mice=str(policy.target_mice),
                 retain_gold=str(policy.retain_gold),
             )
 
     def raw_state(self) -> tuple[object, ...]:
-        if self.mode == "none":
+        if self.mode is PolicyMode.NONE:
             policy: tuple[object, ...] = ()
-        elif self.mode == "balanced":
+        elif self.mode is PolicyMode.BALANCED:
             branch = self.balanced
             policy = (branch.target_hours, branch.target_mice, branch.retain_gold)
-        elif self.mode == "capacity":
+        elif self.mode is PolicyMode.CAPACITY:
             branch = self.capacity
-            target = branch.target_hours if branch.target_kind == "hours" else branch.target_max
+            target = branch.target_hours if branch.target_kind is CapacityKind.HOURS else branch.target_max
             policy = (
                 branch.target_kind,
                 target,
@@ -163,7 +165,7 @@ class AlbumSettingsDraft:
 
     def parse(self) -> SettingsParse:
         issues: list[AlbumIssue] = []
-        if self.mode in ("none", "packs"):
+        if self.mode in (PolicyMode.NONE, PolicyMode.PACKS):
             min_energy = _parse_integer(
                 self.min_energy,
                 issues,
@@ -178,9 +180,9 @@ class AlbumSettingsDraft:
             # for switching back while persisting the last valid value for the disabled field.
             min_energy = self._last_valid_min_energy
         policy: Balanced | Capacity | Packs | None = None
-        if self.mode != "none":
+        if self.mode is not PolicyMode.NONE:
             target_mice, retain_gold = self._parse_purchase_base(issues)
-            if self.mode == "balanced":
+            if self.mode is PolicyMode.BALANCED:
                 hours = _parse_hours(self.balanced.target_hours, issues)
                 if hours is not None and target_mice is not None and retain_gold is not None:
                     policy = Balanced(
@@ -189,10 +191,10 @@ class AlbumSettingsDraft:
                         target_mice=target_mice,
                         retain_gold=retain_gold,
                     )
-            elif self.mode == "capacity":
+            elif self.mode is PolicyMode.CAPACITY:
                 branch = self.capacity
                 buy_after = branch.buy_packs_after_target
-                if branch.target_kind == "hours":
+                if branch.target_kind is CapacityKind.HOURS:
                     hours = _parse_hours(branch.target_hours, issues)
                     if hours is not None and target_mice is not None and retain_gold is not None:
                         policy = Capacity(
@@ -232,13 +234,13 @@ class AlbumSettingsDraft:
                 auto_purchase=policy,
             )
         except ValidationError:
-            return SettingsParse(None, (AlbumIssue("album.page.error.invalid_config"),))
+            return SettingsParse(None, (AlbumIssue(tr_lazy("album.page.error.invalid_config")),))
         return SettingsParse(config, ())
 
     def _parse_purchase_base(self, issues: list[AlbumIssue]) -> tuple[int | None, int | None]:
-        if self.mode == "balanced":
+        if self.mode is PolicyMode.BALANCED:
             branch: _PurchaseBase = self.balanced
-        elif self.mode == "capacity":
+        elif self.mode is PolicyMode.CAPACITY:
             branch = self.capacity
         else:
             branch = self.packs
@@ -259,10 +261,6 @@ class AlbumSettingsDraft:
         return target_mice, retain_gold
 
 
-def _label_params(label_key: LiteralString) -> tuple[tuple[str, object], ...]:
-    return (("field", tr_lazy(label_key)),)
-
-
 def _parse_integer(
     raw: str,
     issues: list[AlbumIssue],
@@ -271,21 +269,16 @@ def _parse_integer(
     label_key: LiteralString,
     minimum: int | None = None,
 ) -> int | None:
-    text = raw.strip()
-    if not text:
-        issues.append(AlbumIssue("album.page.error.integer", field=field, params=_label_params(label_key)))
-        return None
     try:
-        value = int(text)
+        value = int(raw.strip())
     except ValueError:
-        issues.append(AlbumIssue("album.page.error.integer", field=field, params=_label_params(label_key)))
+        issues.append(AlbumIssue(tr_lazy("album.page.error.integer", field=tr_lazy(label_key)), field=field))
         return None
     if minimum is not None and value < minimum:
         issues.append(
             AlbumIssue(
-                "album.page.error.too_small",
+                tr_lazy("album.page.error.too_small", field=tr_lazy(label_key), minimum=minimum),
                 field=field,
-                params=(*_label_params(label_key), ("minimum", minimum)),
             )
         )
         return None
@@ -293,23 +286,18 @@ def _parse_integer(
 
 
 def _parse_hours(raw: str, issues: list[AlbumIssue]) -> float | None:
-    params = _label_params("album.page.purchase.target_hours")
-    text = raw.strip()
-    if not text:
-        issues.append(AlbumIssue("album.page.error.number", field="purchase.target_hours", params=params))
-        return None
     try:
-        value = float(text)
+        value = float(raw.strip())
     except ValueError:
-        issues.append(AlbumIssue("album.page.error.number", field="purchase.target_hours", params=params))
-        return None
-    if not math.isfinite(value):
-        issues.append(AlbumIssue("album.page.error.number", field="purchase.target_hours", params=params))
-        return None
-    if not 0 < value <= 168:
-        issues.append(AlbumIssue("album.page.error.hours", field="purchase.target_hours", params=params))
-        return None
-    return value
+        value = None
+    if value is not None and 0 < value <= 168:
+        return value
+    message = tr_lazy(
+        "album.page.error.number" if value is None or not math.isfinite(value) else "album.page.error.hours",
+        field=tr_lazy("album.page.purchase.target_hours"),
+    )
+    issues.append(AlbumIssue(message, field="purchase.target_hours"))
+    return None
 
 
 def purchase_explanation(
@@ -321,8 +309,8 @@ def purchase_explanation(
 ) -> tuple[str, ...]:
     """Build the localized policy summary and current energy-goal explanation."""
     policy = config.auto_purchase
-    mode: PolicyMode = "none" if policy is None else policy.type
-    lines = [tr(f"album.page.policy.{mode}.summary")]
+    mode = PolicyMode.NONE if policy is None else PolicyMode(policy.type)
+    lines = [tr(mode.summary_tr_key())]
     if album is None:
         key = "album.page.explanation.waiting_snapshot" if account_selected else "album.page.explanation.select_account"
         lines.append(tr(key))
@@ -518,16 +506,16 @@ class SettingsPanel(QWidget):
 
         self.purchase_mode_combo = ComboBox(card)
         self.purchase_mode_combo.setObjectName("albumPurchaseModeCombo")
-        for key in _POLICY_LABELS:
-            self.purchase_mode_combo.addItem(tr(key))
+        for mode in POLICY_MODES:
+            self.purchase_mode_combo.addItem(tr(mode.tr_key()))
         self.purchase_mode_row, self.purchase_mode_label = self._field_row(
             card, layout, "album.page.purchase.mode", self.purchase_mode_combo
         )
 
         self.capacity_kind_combo = ComboBox(card)
         self.capacity_kind_combo.setObjectName("albumCapacityKindCombo")
-        for key in _CAPACITY_KIND_LABELS:
-            self.capacity_kind_combo.addItem(tr(key))
+        for kind in CAPACITY_KINDS:
+            self.capacity_kind_combo.addItem(tr(kind.tr_key()))
         self.capacity_kind_row, _ = self._field_row(
             card, layout, "album.page.purchase.target_kind", self.capacity_kind_combo
         )
@@ -645,30 +633,30 @@ class SettingsPanel(QWidget):
                 combo.setCurrentIndex(index)
 
     def _target_hours_text(self) -> str:
-        if self.draft.mode == "balanced":
+        if self.draft.mode is PolicyMode.BALANCED:
             return self.draft.balanced.target_hours
         return self.draft.capacity.target_hours
 
     def _target_mice_text(self) -> str:
-        if self.draft.mode == "balanced":
+        if self.draft.mode is PolicyMode.BALANCED:
             return self.draft.balanced.target_mice
-        if self.draft.mode == "capacity":
+        if self.draft.mode is PolicyMode.CAPACITY:
             return self.draft.capacity.target_mice
         return self.draft.packs.target_mice
 
     def _retain_gold_text(self) -> str:
-        if self.draft.mode == "balanced":
+        if self.draft.mode is PolicyMode.BALANCED:
             return self.draft.balanced.retain_gold
-        if self.draft.mode == "capacity":
+        if self.draft.mode is PolicyMode.CAPACITY:
             return self.draft.capacity.retain_gold
         return self.draft.packs.retain_gold
 
     def _sync_dynamic_view(self) -> None:
         mode = self.draft.mode
-        capacity = mode == "capacity"
-        hours = mode == "balanced" or (capacity and self.draft.capacity.target_kind == "hours")
-        target_max = capacity and self.draft.capacity.target_kind == "max"
-        purchase = mode != "none"
+        capacity = mode is PolicyMode.CAPACITY
+        hours = mode is PolicyMode.BALANCED or (capacity and self.draft.capacity.target_kind is CapacityKind.HOURS)
+        target_max = capacity and self.draft.capacity.target_kind is CapacityKind.MAX
+        purchase = mode is not PolicyMode.NONE
 
         self.capacity_kind_row.setVisible(capacity)
         self.target_hours_row.setVisible(hours)
@@ -677,7 +665,7 @@ class SettingsPanel(QWidget):
         self.retain_gold_row.setVisible(purchase)
         self.buy_packs_row.setVisible(capacity)
 
-        uses_min_energy = mode in ("none", "packs")
+        uses_min_energy = mode in (PolicyMode.NONE, PolicyMode.PACKS)
         self.min_energy_edit.setEnabled(self._editable and uses_min_energy)
         hint_key: LiteralString = (
             "album.page.automation.min_energy.hint"
@@ -728,7 +716,7 @@ class SettingsPanel(QWidget):
     @staticmethod
     def _set_feedback(label: ErrorLabel, issues: list[AlbumIssue]) -> None:
         if issues:
-            label.setText("\n".join(issue.message() for issue in issues))
+            label.setText("\n".join(issue.text.resolve() for issue in issues))
             label.show()
         else:
             label.clear()
@@ -767,25 +755,25 @@ class SettingsPanel(QWidget):
         if field == "min_energy":
             draft.min_energy = text
         elif field == "purchase.target_hours":
-            if draft.mode == "balanced":
+            if draft.mode is PolicyMode.BALANCED:
                 draft.balanced.target_hours = text
-            elif draft.mode == "capacity":
+            elif draft.mode is PolicyMode.CAPACITY:
                 draft.capacity.target_hours = text
         elif field == "purchase.target_max":
             draft.capacity.target_max = text
         elif field == "purchase.target_mice":
-            if draft.mode == "balanced":
+            if draft.mode is PolicyMode.BALANCED:
                 draft.balanced.target_mice = text
-            elif draft.mode == "capacity":
+            elif draft.mode is PolicyMode.CAPACITY:
                 draft.capacity.target_mice = text
-            elif draft.mode == "packs":
+            elif draft.mode is PolicyMode.PACKS:
                 draft.packs.target_mice = text
         elif field == "purchase.retain_gold":
-            if draft.mode == "balanced":
+            if draft.mode is PolicyMode.BALANCED:
                 draft.balanced.retain_gold = text
-            elif draft.mode == "capacity":
+            elif draft.mode is PolicyMode.CAPACITY:
                 draft.capacity.retain_gold = text
-            elif draft.mode == "packs":
+            elif draft.mode is PolicyMode.PACKS:
                 draft.packs.retain_gold = text
 
     def _on_purchase_mode_changed(self, index: int) -> None:
@@ -797,7 +785,7 @@ class SettingsPanel(QWidget):
         if not 0 <= index < len(POLICY_MODES):
             return
         mode = POLICY_MODES[index]
-        if mode == self.draft.mode:
+        if mode is self.draft.mode:
             return
         self.draft.mode = mode
         self._loading = True
@@ -819,7 +807,7 @@ class SettingsPanel(QWidget):
         if not 0 <= index < len(CAPACITY_KINDS):
             return
         kind = CAPACITY_KINDS[index]
-        if kind == self.draft.capacity.target_kind:
+        if kind is self.draft.capacity.target_kind:
             return
         self.draft.capacity.target_kind = kind
         self._sync_dynamic_view()
@@ -842,11 +830,11 @@ class SettingsPanel(QWidget):
         for widget, key in self._tooltips:
             widget.setToolTip(tr(key))
         with QSignalBlocker(self.purchase_mode_combo):
-            for index, key in enumerate(_POLICY_LABELS):
-                self.purchase_mode_combo.setItemText(index, tr(key))
+            for index, mode in enumerate(POLICY_MODES):
+                self.purchase_mode_combo.setItemText(index, tr(mode.tr_key()))
         with QSignalBlocker(self.capacity_kind_combo):
-            for index, key in enumerate(_CAPACITY_KIND_LABELS):
-                self.capacity_kind_combo.setItemText(index, tr(key))
+            for index, kind in enumerate(CAPACITY_KINDS):
+                self.capacity_kind_combo.setItemText(index, tr(kind.tr_key()))
         self._sync_dynamic_view()
         self._render_issues()
 

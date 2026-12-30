@@ -45,6 +45,7 @@ def main() -> None:
     from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QWidget
 
     from app.gui import application
+    from app.gui.update import UpdateState
     from app.gui.update.controller import GuiUpdateController
     from app.gui.widgets import show_info_dialog
 
@@ -63,7 +64,7 @@ def main() -> None:
     class ProbeUpdater(GuiUpdateController):
         def __init__(self) -> None:
             super().__init__()
-            self._state = "idle"
+            self._state = UpdateState.IDLE
 
         @override
         def check(self, *, notify_errors: bool) -> None:

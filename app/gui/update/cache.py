@@ -3,7 +3,7 @@ from collections.abc import Callable
 lazy from app.version import UNKNOWN_VERSION
 
 lazy from ..state import CachedReleaseNotes, GUIState
-lazy from .model import ACTIONABLE_UPDATE_STATES, UpdateSnapshot
+lazy from .model import UPDATE_TARGET_STATES, UpdateSnapshot, UpdateState
 
 
 class ReleaseNotesCache:
@@ -40,18 +40,18 @@ class ReleaseNotesCache:
         if snapshot.version:
             return snapshot
         cached = self._state.cached_release_notes
-        if snapshot.state == "current" or cached is None:
+        if snapshot.state is UpdateState.CURRENT or cached is None:
             return None
         return UpdateSnapshot(
             snapshot.state, cached.version, cached.release_notes, cached.latest_version, cached.release_url
         )
 
     def remember_update(self, snapshot: UpdateSnapshot) -> None:
-        if snapshot.state == "current":
+        if snapshot.state is UpdateState.CURRENT:
             self.forget_update()
             return
         existing = self._state.cached_release_notes
-        if not snapshot.version or snapshot.state not in ACTIONABLE_UPDATE_STATES:
+        if not snapshot.version or snapshot.state not in UPDATE_TARGET_STATES:
             return
         pending = existing is not None and existing.version == snapshot.version and existing.pending_first_boot
         self._store_update(snapshot, pending_first_boot=pending)

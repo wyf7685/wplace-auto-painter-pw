@@ -54,14 +54,14 @@ def test_download_click_requires_the_target_seen_at_press() -> None:
     app = QApplication.instance() or QApplication([])
     actions: list[str] = []
     page = AboutPage(QIcon(), lambda: actions.append(page.update_card.button.text()))
-    page.set_update_state(UpdateSnapshot("available", "1.2.3"))
+    page.set_update_state(UpdateSnapshot(UpdateState.AVAILABLE, "1.2.3"))
     page.show()
     app.processEvents()
     button = page.update_card.button
     try:
         QTest.mousePress(button, Qt.MouseButton.LeftButton)
         assert button.isDown()
-        page.set_update_state(UpdateSnapshot("available", "1.2.4"))
+        page.set_update_state(UpdateSnapshot(UpdateState.AVAILABLE, "1.2.4"))
         QTest.mouseRelease(button, Qt.MouseButton.LeftButton)
         assert not actions
         QTest.mouseClick(button, Qt.MouseButton.LeftButton)
@@ -78,7 +78,7 @@ def test_update_card_state_and_action() -> None:
     assert page.update_progress_bar.isHidden()
     assert page.release_notes_card.isHidden()
 
-    page.set_update_state(UpdateSnapshot("available", "1.2.3", "## Highlights\n\n- Faster updates"))
+    page.set_update_state(UpdateSnapshot(UpdateState.AVAILABLE, "1.2.3", "## Highlights\n\n- Faster updates"))
     assert "1.2.3" in page.update_card.button.text()
     assert page.update_card.button.isEnabled()
     assert not page.release_notes_card.isHidden()
@@ -89,7 +89,7 @@ def test_update_card_state_and_action() -> None:
     page.update_card.button.click()
     assert invoked == [True]
 
-    page.set_update_state(UpdateSnapshot("downloading", "1.2.3", "## Highlights\n\n- Faster updates"))
+    page.set_update_state(UpdateSnapshot(UpdateState.DOWNLOADING, "1.2.3", "## Highlights\n\n- Faster updates"))
     assert not page.update_progress_bar.isHidden()
     assert page.update_progress_bar.value() == 0
     page.set_update_progress(DownloadProgress(50, 100))
@@ -103,11 +103,11 @@ def test_update_card_state_and_action() -> None:
     assert page.update_progress_bar.value() == 50
     assert not page.update_card.button.isEnabled()
 
-    page.set_update_state(UpdateSnapshot("ready", "1.2.3", "## Highlights\n\n- Faster updates"))
+    page.set_update_state(UpdateSnapshot(UpdateState.READY, "1.2.3", "## Highlights\n\n- Faster updates"))
     assert page.update_progress_bar.isHidden()
     assert not page.release_notes_card.isHidden()
 
-    page.set_update_state(UpdateSnapshot("current"))
+    page.set_update_state(UpdateSnapshot(UpdateState.CURRENT))
     assert page.release_notes_card.isHidden()
 
     page.deleteLater()
@@ -121,7 +121,7 @@ def test_retranslate_keeps_download_and_selected_release_section() -> None:
     actions: list[bool] = []
     page = AboutPage(QIcon(), lambda: actions.append(True))
     notes = "## First\n\nOld\n\n## Second\n\n> [!WARNING]\n> Keep this text"
-    snapshot = UpdateSnapshot("available", "1.2.3", notes, "2.0.0")
+    snapshot = UpdateSnapshot(UpdateState.AVAILABLE, "1.2.3", notes, "2.0.0")
     dialog = ReleaseNotesDialog(page, snapshot, on_update=lambda: actions.append(True))
     try:
         dialog.select_section(2)
@@ -138,7 +138,7 @@ def test_retranslate_keeps_download_and_selected_release_section() -> None:
         assert tr("update.alert.warning") in dialog.notes_browser.toPlainText()
         assert tr("update.alert.warning") in dialog.notes_browser.textCursor().selectedText()
 
-        downloading = UpdateSnapshot("downloading", "1.2.3", notes, "2.0.0")
+        downloading = UpdateSnapshot(UpdateState.DOWNLOADING, "1.2.3", notes, "2.0.0")
         page.set_update_state(downloading)
         dialog.set_update_state(downloading)
         progress = DownloadProgress(3 * 1024**2, 4 * 1024**2, 512 * 1024)
@@ -189,7 +189,7 @@ def test_empty_release_notes_retranslate_until_cleared() -> None:
     browser = page.release_notes_browser
     try:
         lang.set_language("zh_CN")
-        page.set_update_state(UpdateSnapshot("available", "1.2.3", "  "))
+        page.set_update_state(UpdateSnapshot(UpdateState.AVAILABLE, "1.2.3", "  "))
         assert browser.toPlainText() == tr("update.release_notes.empty")
         lang.set_language("en_US")
         page.retranslate()
@@ -209,7 +209,7 @@ def test_retranslate_installed_notes_distinguishes_status_from_release_content()
     previous = lang.get_language()
     lang.set_language("zh_CN")
     host = QWidget()
-    dialog = ReleaseNotesDialog(host, UpdateSnapshot("current", "1.2.3"), installed_mode=True)
+    dialog = ReleaseNotesDialog(host, UpdateSnapshot(UpdateState.CURRENT, "1.2.3"), installed_mode=True)
     try:
         dialog.set_installed_status()
         lang.set_language("en_US")
@@ -234,7 +234,7 @@ def test_retranslate_installed_notes_distinguishes_status_from_release_content()
         assert dialog.notes_browser.toPlainText() == tr(
             "update.release_notes.load_failed", detail=tr("update.error.http_status", status=404)
         )
-        dialog.set_content(UpdateSnapshot("current", "1.2.3", loading), installed_mode=True, on_update=None)
+        dialog.set_content(UpdateSnapshot(UpdateState.CURRENT, "1.2.3", loading), installed_mode=True, on_update=None)
         lang.set_language("lzh")
         dialog.retranslate()
         assert dialog.notes_browser.toPlainText() == loading
@@ -260,7 +260,7 @@ def test_about_page_initializes_with_latest_update_state() -> None:
         on_exit=lambda: None,
     )
     try:
-        window.set_update_state(UpdateSnapshot("downloading", "1.2.3", "## Changes", "2.0.0"))
+        window.set_update_state(UpdateSnapshot(UpdateState.DOWNLOADING, "1.2.3", "## Changes", "2.0.0"))
         window.set_update_progress(DownloadProgress(25, 100, 2 * 1024**2))
         window.show_main_window()
         app.processEvents()
@@ -278,15 +278,15 @@ def test_about_page_initializes_with_latest_update_state() -> None:
         assert "1.2.3" in page.update_card.contentLabel.text()
         assert "2.0.0" in page.update_card.contentLabel.text()
 
-        window.set_update_state(UpdateSnapshot("ready", "1.2.3", "## Changes"))
+        window.set_update_state(UpdateSnapshot(UpdateState.READY, "1.2.3", "## Changes"))
         window.set_update_progress(DownloadProgress(99, 100))
         assert page.download_details.isHidden()
         assert "2.0.0" not in page.update_card.contentLabel.text()
         assert page.update_progress_bar.isHidden()
         assert "Changes" in page.release_notes_browser.toPlainText()
-        dialog = window.show_release_notes_dialog(UpdateSnapshot("ready", "1.2.3", "Old"))
+        dialog = window.show_release_notes_dialog(UpdateSnapshot(UpdateState.READY, "1.2.3", "Old"))
         url = "https://example.com/releases/v2.0.0"
-        window.set_update_state(UpdateSnapshot("available", "2.0.0", "New", release_url=url))
+        window.set_update_state(UpdateSnapshot(UpdateState.AVAILABLE, "2.0.0", "New", release_url=url))
         assert dialog._snapshot.release_url == url
         assert "New" in dialog.notes_browser.toPlainText()
         dialog.close()
@@ -302,10 +302,10 @@ def test_intermediate_update_keeps_target_notes_and_latest(language: str) -> Non
     lang.set_language(language)
     page = AboutPage(QIcon(), lambda: None)
     try:
-        states: tuple[UpdateState, ...] = ("available", "downloading", "ready", "applying")
+        states = (UpdateState.AVAILABLE, UpdateState.DOWNLOADING, UpdateState.READY, UpdateState.APPLYING)
         for state in states:
             page.set_update_state(UpdateSnapshot(state, "0.3.0", "Bridge notes", "0.4.0"))
-            if state == "downloading":
+            if state is UpdateState.DOWNLOADING:
                 page.set_update_progress(DownloadProgress(1, 0))
                 assert "0%" in page.update_card.contentLabel.text()
                 page.set_update_progress(DownloadProgress(101, 100))
@@ -313,12 +313,22 @@ def test_intermediate_update_keeps_target_notes_and_latest(language: str) -> Non
             content = page.update_card.contentLabel.text()
             assert "0.3.0" in content
             assert "0.4.0" in content
-            assert content == tr(f"update.intermediate.{state}", version="0.3.0", latest="0.4.0", percent=100)
+            key = state.intermediate_tr_key()
+            assert key is not None
+            assert content == tr(key, version="0.3.0", latest="0.4.0", percent=100)
             assert "0.4.0" not in page.update_card.button.text()
             assert "0.3.0" in page.release_notes_title.text()
             assert "Bridge notes" in page.release_notes_browser.toPlainText()
-            assert page.update_card.button.isEnabled() == (state in {"available", "ready"})
-        page.set_update_state(UpdateSnapshot("available", "0.4.0", "", "0.4.0"))
+            assert page.update_card.button.isEnabled() == (state in (UpdateState.AVAILABLE, UpdateState.READY))
+            if state is UpdateState.DOWNLOADING:
+                page.set_update_progress(DownloadProgress(100, 100))
+                content = page.update_card.contentLabel.text()
+                assert content == tr("update.intermediate.verifying", version="0.3.0", latest="0.4.0")
+                assert "0.3.0" in content
+                assert "0.4.0" in content
+                assert "%" not in content
+                assert page._snapshot.state is UpdateState.DOWNLOADING
+        page.set_update_state(UpdateSnapshot(UpdateState.AVAILABLE, "0.4.0", "", "0.4.0"))
         assert page.update_card.contentLabel.text() == tr("update.state.available", version="0.4.0")
         assert "Bridge notes" not in page.release_notes_browser.toPlainText()
     finally:

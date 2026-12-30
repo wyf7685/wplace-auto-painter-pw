@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QApplication
 
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.persistence import SaveResult
+from app.gui.config.sections import Section
 from app.gui.config.template import TemplatePreview
 
 if TYPE_CHECKING:
@@ -45,7 +46,7 @@ def save_users(editor: ConfigEditorWidget, *, show_message: bool = False) -> Sav
         results.append(result)
         loop.quit()
 
-    editor.request_save(completed, show_message=show_message, scope="users")
+    editor.request_save(completed, show_message=show_message, scope=Section.USERS)
     timer.start(10000)
     if not results:
         loop.exec()

@@ -1,6 +1,6 @@
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import LiteralString, override
+from typing import override
 
 from PySide6.QtCore import Signal, Slot
 lazy from PySide6.QtCore import QAbstractAnimation, QEvent, QPoint, Qt, QTimer
@@ -16,8 +16,8 @@ lazy from qfluentwidgets import (
 )
 lazy from qfluentwidgets.components.navigation.navigation_widget import NavigationTreeWidget
 
+from app.i18n import TranslatableEnum, tr
 lazy from app.const import APP_NAME
-lazy from app.i18n import tr
 lazy from app.wplace.album import is_album_active
 lazy from app.wplace.album.model import END, START
 
@@ -30,10 +30,17 @@ lazy from ..release_notes import ReleaseNotesDialog, ReleaseNotesHost
 lazy from ..runtime import RUN_MODES, RunMode, RuntimeState, runtime_active
 lazy from ..state import MainWindowState
 lazy from ..theme import colors
-lazy from ..update import DownloadProgress, UpdateSnapshot
+lazy from ..update import DownloadProgress, UpdateSnapshot, UpdateState
 lazy from ..widgets import NoticeBanner, retranslate_all
 lazy from .about_page import AboutPage
 lazy from .tool_row import ToolRowWidget
+
+
+class NavigationPage(TranslatableEnum, tr_prefix="main.nav"):
+    CONFIG = "config"
+    ALBUM = "album"
+    LOGS = "logs"
+    ABOUT = "about"
 
 
 class MainWindow(FluentWindow):
@@ -72,7 +79,7 @@ class MainWindow(FluentWindow):
         self._on_show_release_notes = on_show_release_notes
 
         self._tool_rows: list[ToolRowWidget] = []
-        self.run_mode: RunMode = "paint"
+        self.run_mode = RunMode.PAINT
         self._running = False
         self._config_busy = False
         self._album_guide_dismissed = True
@@ -85,7 +92,7 @@ class MainWindow(FluentWindow):
             self, on_update, self.dismissal_changed.emit, self.shown.emit, self.reading_update_changed.emit
         )
         self._has_current_release_notes = False
-        self._update_state = UpdateSnapshot("idle")
+        self._update_state = UpdateSnapshot(UpdateState.IDLE)
         self._update_progress: DownloadProgress | None = None
         self._dismissed_version: str | None = None
 
@@ -109,20 +116,20 @@ class MainWindow(FluentWindow):
         self.about_page.setObjectName("AboutPage")
 
         # Only non-empty initial text installs NavigationToolTipFilter; setToolTip() alone cannot add it later.
-        self._navigation_items: dict[LiteralString, NavigationTreeWidget] = {
-            key: self.addSubInterface(page, icon, " ", position=position)
-            for key, page, icon, position in (
-                ("main.nav.config", self.config_page, FluentIcon.SETTING, NavigationItemPosition.TOP),
-                ("main.nav.album", self.album_page, FluentIcon.ALBUM, NavigationItemPosition.TOP),
-                ("main.nav.logs", self.logs_page, FluentIcon.DOCUMENT, NavigationItemPosition.TOP),
-                ("main.nav.about", self.about_page, FluentIcon.INFO, NavigationItemPosition.BOTTOM),
+        self._navigation_items: dict[NavigationPage, NavigationTreeWidget] = {
+            page: self.addSubInterface(widget, icon, " ", position=position)
+            for page, widget, icon, position in (
+                (NavigationPage.CONFIG, self.config_page, FluentIcon.SETTING, NavigationItemPosition.TOP),
+                (NavigationPage.ALBUM, self.album_page, FluentIcon.ALBUM, NavigationItemPosition.TOP),
+                (NavigationPage.LOGS, self.logs_page, FluentIcon.DOCUMENT, NavigationItemPosition.TOP),
+                (NavigationPage.ABOUT, self.about_page, FluentIcon.INFO, NavigationItemPosition.BOTTOM),
             )
-            if page is not None
+            if widget is not None
         }
         self._translate_navigation()
 
         self._update_badge: DotInfoBadge = DotInfoBadge.error(
-            parent=self._navigation_items["main.nav.about"].itemWidget
+            parent=self._navigation_items[NavigationPage.ABOUT].itemWidget
         )
         self._update_badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         # The icon stays at the left edge even when navigation expands.
@@ -134,7 +141,7 @@ class MainWindow(FluentWindow):
             self._album_badge = DotInfoBadge.custom(
                 QColor(dot_color.light),
                 QColor(dot_color.dark),
-                parent=self._navigation_items["main.nav.album"].itemWidget,
+                parent=self._navigation_items[NavigationPage.ALBUM].itemWidget,
             )
             self._album_badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             self._album_badge.setFixedSize(7, 7)
@@ -181,8 +188,8 @@ class MainWindow(FluentWindow):
 
     def _translate_navigation(self) -> None:
         self.setWindowTitle(tr("main.window_title", app_name=APP_NAME))
-        for key, item in self._navigation_items.items():
-            text = tr(key)
+        for page, item in self._navigation_items.items():
+            text = tr(page.tr_key())
             item.setText(text)
             item.setToolTip(text)
         self._adjust_nav_expand_width()
@@ -287,7 +294,9 @@ class MainWindow(FluentWindow):
     def _sync_album_guidance(self) -> None:
         active = self.album_editor is not None and is_album_active()
         if self._album_guide_banner is not None:
-            show_banner = active and not self._album_guide_dismissed and not self._running and self.run_mode == "paint"
+            show_banner = (
+                active and not self._album_guide_dismissed and not self._running and self.run_mode is RunMode.PAINT
+            )
             self._album_guide_banner.setVisible(show_banner)
         if self._album_badge is not None:
             show_badge = (
@@ -304,15 +313,15 @@ class MainWindow(FluentWindow):
         return self._album_guide_banner is not None and not self._album_guide_banner.isHidden()
 
     def _select_combined_mode(self) -> None:
-        self._choose_mode(RUN_MODES.index("combined"))
+        self._choose_mode(RUN_MODES.index(RunMode.COMBINED))
 
     @Slot(int)
     def _choose_mode(self, index: int) -> None:
-        if index < 0 or RUN_MODES[index] == self.run_mode:
+        if index < 0 or RUN_MODES[index] is self.run_mode:
             return
         if not self._running and not self._config_busy and is_album_active():
             self.set_mode(RUN_MODES[index])
-            if self.run_mode != "paint":
+            if self.run_mode is not RunMode.PAINT:
                 self._dismiss_album_guide()
             self.mode_changed.emit(self.run_mode)
         else:
@@ -332,10 +341,10 @@ class MainWindow(FluentWindow):
 
     def _refresh_modes(self) -> None:
         active = self.album_editor is not None and is_album_active()
-        if not active and not self._running and self.run_mode != "paint":
-            self.set_mode("paint")
+        if not active and not self._running and self.run_mode is not RunMode.PAINT:
+            self.set_mode(RunMode.PAINT)
         for row in self._tool_rows:
-            row.mode_selector.setVisible(active or (self._running and self.run_mode != "paint"))
+            row.mode_selector.setVisible(active or (self._running and self.run_mode is not RunMode.PAINT))
             row.mode_selector.setEnabled(active and not self._running and not self._config_busy)
         self._sync_album_guidance()
 
@@ -343,12 +352,12 @@ class MainWindow(FluentWindow):
         self._running = runtime_active(state)
         self.config_editor.set_runtime_active(self._running)
         if self.album_editor is not None:
-            if state == "running":
+            if state is RuntimeState.RUNNING:
                 self.album_editor.clear_snapshots()
             self.album_editor.set_runtime_active(self._running)
         self._refresh_modes()
         for tool_row in self._tool_rows:
-            tool_row.state_changed.emit(state)
+            tool_row.set_runtime_state(state)
 
     @slot
     def append_log(self, entry: LogEntry) -> None:
@@ -368,7 +377,7 @@ class MainWindow(FluentWindow):
         state, version = self._update_state.state, self._update_state.version
         dismissed = bool(version) and self._dismissed_version == version
         visible = (
-            state in {"available", "downloading", "ready"}
+            state in (UpdateState.AVAILABLE, UpdateState.DOWNLOADING, UpdateState.READY)
             and not dismissed
             and self.stackedWidget.currentWidget() is not self.about_page
         )
@@ -409,22 +418,22 @@ class MainWindow(FluentWindow):
     def set_update_state(self, snapshot: UpdateSnapshot) -> None:
         state = snapshot.state
         # Prevent new drafts after the user has approved saving or discarding changes.
-        if state == "applying" or self._update_state.state == "applying":
-            self.config_page.setEnabled(state != "applying")
+        if state is UpdateState.APPLYING or self._update_state.state is UpdateState.APPLYING:
+            self.config_page.setEnabled(state is not UpdateState.APPLYING)
             if self.album_page is not None:
-                self.album_page.setEnabled(state != "applying")
+                self.album_page.setEnabled(state is not UpdateState.APPLYING)
         self._update_state = snapshot
         self._update_progress = None
         if self._about_content is not None:
             self._about_content.set_update_state(snapshot)
         self.release_notes.set_update_state(snapshot)
 
-        if state != "checking":
+        if state is not UpdateState.CHECKING:
             self._sync_update_badge()
 
     @slot
     def set_update_progress(self, progress: DownloadProgress) -> None:
-        if self._update_state.state != "downloading":
+        if self._update_state.state is not UpdateState.DOWNLOADING:
             return
         self._update_progress = progress
         if self._about_content is not None:

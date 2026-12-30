@@ -19,7 +19,7 @@ from app.gui.release_notes.dialog import ReleaseNotesDialog
 from app.gui.runtime import TaskRuntime
 from app.gui.state import CachedReleaseNotes, GUIState
 from app.gui.update.controller import GuiUpdateController
-from app.gui.update.model import DownloadProgress, UpdateSnapshot
+from app.gui.update.model import DownloadProgress, UpdateSnapshot, UpdateState
 from app.gui.update.network import Metadata
 from app.gui.update.scheduler import AutoUpdateScheduler
 from app.i18n import lang, tr
@@ -75,7 +75,7 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(
     state = GUIState()
 
     updater = GuiUpdateController()
-    updater._state = "idle"
+    updater._state = UpdateState.IDLE
     tray_messages: list[str] = []
     exits: list[str] = []
     controller = Controller(
@@ -117,7 +117,7 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(
             "## 升级说明\n\n- 请先升级到 v0.3.0 完成配置拆分。",
             "0.4.0",
         )
-        updater._set_state("available")
+        updater._set_state(UpdateState.AVAILABLE)
         app.processEvents()
 
         assert controller.window.has_update_badge
@@ -151,7 +151,7 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(
 
         # Dismissed version stays quiet (both banner and About badge).
         controller.updates.notifications._notified_version = None
-        updater._set_state("available")
+        updater._set_state(UpdateState.AVAILABLE)
         app.processEvents()
         assert controller.updates.notifications.banner is None
         assert not controller.window.has_update_badge
@@ -168,7 +168,7 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(
     # Next boot on updated v0.3.0 automatically pops the post-update release notes once and enables review on AboutPage.
     monkeypatch.setattr(controller_module, "get_app_version", lambda: "0.3.0")
     updater2 = GuiUpdateController()
-    updater2._state = "idle"
+    updater2._state = UpdateState.IDLE
     controller2 = Controller(
         gui_state=state,
         icon=QIcon(),
@@ -217,7 +217,7 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
     state = GUIState()
 
     updater = GuiUpdateController()
-    assert updater.state == "unsupported"
+    assert updater.state is UpdateState.UNSUPPORTED
     scheduler = AutoUpdateScheduler(updater)
     controller = Controller(
         gui_state=state,
@@ -265,14 +265,14 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
                 window.showMinimized()
             elif action == "modal":
                 controller.updates.show_release_notes(installed=True)
-            updater._set_state("available")
+            updater._set_state(UpdateState.AVAILABLE)
             if action in {"minimize", "modal"}:
                 assert controller.updates.notifications.banner is None
             else:
                 assert controller.updates.notifications.banner is not None
             if action == "download":
                 controller.updates.show_release_notes()
-                updater._set_state("downloading")
+                updater._set_state(UpdateState.DOWNLOADING)
                 updater.progress_changed.emit(DownloadProgress(42, 100, 856))
         notes_job._finish(("## Changes\n\n- Split `data/config.json`", "https://example.com/releases/tag/v0.3.0"))
         app.processEvents()
@@ -350,6 +350,11 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
         controller.window.switchTo(controller.window.about_page)
         about = controller.window._about_content
         assert about is not None
+        opened: list[str] = []
+        monkeypatch.setattr(controller_module, "open_safe_https_url", opened.append)
+        assert about.update_card.button.text() == tr("update.action.open_releases")
+        about.update_card.button.click()
+        assert opened == [controller_module.REPOSITORY_RELEASES_URL]
         assert not about.current_release_notes_button.isHidden()
         about.current_release_notes_button.click()
         app.processEvents()
@@ -404,7 +409,7 @@ def test_refresh_waits_for_notes_and_replaces_only_the_latest_notification(
         controller.window.config_editor.finish_pending_operations()
         app.processEvents()
         updater._info = candidate("0.3.7")
-        updater._set_state("available")
+        updater._set_state(UpdateState.AVAILABLE)
         updater.check(notify_errors=False)
         controller.updates.show_release_notes()
         dialog = controller.window.release_notes.current
@@ -478,7 +483,7 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
 
     monkeypatch.setattr(Metadata, "start", lambda _job, _url: None)
     updater = GuiUpdateController()
-    updater._state = "idle"
+    updater._state = UpdateState.IDLE
     downloads: list[bool] = []
     monkeypatch.setattr(updater, "download", lambda: downloads.append(True))
 
@@ -522,8 +527,10 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
             lang.set_language(previous)
 
         # 2) Reusing open installed-notes dialog for an available update enables update action.
-        updater._state = "available"
-        dialog = controller.window.show_release_notes_dialog(UpdateSnapshot("available", "0.4.0", "## Upgrade"))
+        updater._state = UpdateState.AVAILABLE
+        dialog = controller.window.show_release_notes_dialog(
+            UpdateSnapshot(UpdateState.AVAILABLE, "0.4.0", "## Upgrade")
+        )
         assert dialog.yesButton.isEnabled()
         dialog.yesButton.click()
         assert downloads == [True]
@@ -565,7 +572,7 @@ def test_available_update_viewed_in_open_dialog_is_not_announced_again(
         controller.start()
         controller.window.config_editor.finish_pending_operations()
         app.processEvents()
-        snapshot = UpdateSnapshot("available", "0.4.0", "Upgrade")
+        snapshot = UpdateSnapshot(UpdateState.AVAILABLE, "0.4.0", "Upgrade")
         dialog = controller.window.show_release_notes_dialog(snapshot)
         updater.state_changed.emit(snapshot)
         _wait_dialog_finished(dialog)
@@ -573,7 +580,7 @@ def test_available_update_viewed_in_open_dialog_is_not_announced_again(
         assert controller.updates.notifications.banner is None
         updater.state_changed.emit(snapshot)
         assert controller.updates.notifications.banner is None
-        updater.state_changed.emit(UpdateSnapshot("available", "0.4.1", "New release"))
+        updater.state_changed.emit(UpdateSnapshot(UpdateState.AVAILABLE, "0.4.1", "New release"))
         assert controller.updates.notifications.banner is not None
     finally:
         controller.close()

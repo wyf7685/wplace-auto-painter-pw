@@ -9,7 +9,8 @@ from app.i18n import LocalizedText, tr_lazy
 from app.schemas.fields import RawValue
 
 from ...signals import TypedSignal, slot
-from ..persistence import SaveIntent, SaveRequest, SaveResult, Section
+from ..persistence import SaveIntent, SaveRequest, SaveResult
+from ..sections import Section
 from ..session import ConfigEditSession
 from ..validation import ValidationIssue
 from .workers import ConfigLoadThread, ConfigSaveThread
@@ -149,7 +150,7 @@ class EditorOperations(QObject):
                 if section in worker.loaded:
                     self.load_errors.pop(section, None)
                 else:
-                    path = self._paths.global_file if section == "global" else self._paths.users_file
+                    path = self._paths.global_file if section is Section.GLOBAL else self._paths.users_file
                     self.load_errors[section] = tr_lazy("config.load.read_failed", path=str(path))
             self._sync_credentials()
             self.loaded.emit(worker)
@@ -158,12 +159,13 @@ class EditorOperations(QObject):
         result = worker.result or SaveResult((ValidationIssue(None, (), tr_lazy("config.save.unexpected_failure")),))
         callback, self._callback = self._callback, None
         show_message = self._show_message
-        if "global" in result.saved_scopes:
+        language = None
+        if Section.GLOBAL in result.saved_scopes:
             self.session.accept_saved_globals(worker.snapshot)
-        if "users" in result.saved_scopes:
+            language = worker.snapshot.globals[("language",)]
+        if Section.USERS in result.saved_scopes:
             self.session.accept_saved_users(worker.snapshot)
         self._sync_credentials()
-        language = worker.snapshot.globals[("language",)] if "global" in result.saved_scopes else None
         self.saved.emit(worker.request, result, show_message, language)
         if callback and not self._closing:
             callback(result)

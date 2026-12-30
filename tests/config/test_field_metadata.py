@@ -1,11 +1,10 @@
-from typing import Annotated, Literal, TypeAliasType, TypeForm, get_args, get_origin
+from typing import Annotated, Literal, TypeForm
 
 import pytest
 from bot7685_ext.wplace.consts import ALL_COLORS, ColorName
 from pydantic import BaseModel, Field, SecretStr, ValidationError, create_model
 
-from app.config import GlobalConfig
-from app.gui.config.fields.codecs import TEXT_KINDS
+from app.config import GlobalConfig, LogLevel
 from app.gui.config.fields.model import model_field
 from app.gui.config.fields.proxy import model_proxy, retrieve_field
 from app.gui.config.fields.registry import (
@@ -15,17 +14,9 @@ from app.gui.config.fields.registry import (
     USER_FIELD_GROUPS,
 )
 from app.gui.config.fields.spec import FieldSpec
-from app.gui.config.validation import _DECODE_MESSAGES, _LABELED_DECODE_MESSAGES
+from app.i18n import TranslatableEnum
 from app.schemas import PurchaseConfig, TemplateConfig, UserConfig, WplaceCredentials, WplacePixelCoords
 from app.schemas.fields import DRAFT_DEFAULT_UNSET, FieldKind, FieldMetadata, RawValue
-
-
-def test_decode_messages_cover_each_field_kind_once() -> None:
-    plain = _DECODE_MESSAGES.keys()
-    labeled = _LABELED_DECODE_MESSAGES.keys()
-    assert plain.isdisjoint(labeled)
-    assert TEXT_KINDS.isdisjoint(plain | labeled)
-    assert plain | labeled | TEXT_KINDS == set(FieldKind)
 
 
 def _compile(monkeypatch: pytest.MonkeyPatch, model: type[BaseModel]) -> FieldSpec:
@@ -99,7 +90,7 @@ def test_duplicate_editing_metadata_is_rejected(
         pytest.param(None | int, 3, FieldKind.OPTIONAL_INT, "4", 4, id="reversed-optional-int"),
         pytest.param(str, "initial", FieldKind.TEXT, " edited ", "edited", id="str"),
         pytest.param(str | None, None, FieldKind.TEXT, "", None, id="optional-str"),
-        pytest.param(Literal["first", "second"], "first", FieldKind.ENUM, "second", "second", id="literal"),
+        pytest.param(LogLevel, LogLevel.INFO, FieldKind.ENUM, "WARNING", "WARNING", id="enum"),
     ],
 )
 def test_basic_types_infer_editor_metadata(
@@ -117,8 +108,6 @@ def test_basic_types_infer_editor_metadata(
     assert spec.kind is kind
     assert spec.to_config(raw) == expected
     assert spec.to_config(spec.default) == default
-    if kind is FieldKind.ENUM:
-        assert spec.choices == ("first", "second")
 
 
 @pytest.mark.parametrize(
@@ -192,11 +181,7 @@ def test_registered_editor_kind_matches_model_annotation(spec: FieldSpec) -> Non
         case FieldKind.OPTIONAL_INT:
             compatible = annotation == int | None
         case FieldKind.ENUM:
-            if isinstance(annotation, TypeAliasType):
-                annotation = annotation.__value__
-            compatible = get_origin(annotation) is Literal and all(
-                isinstance(choice, str) for choice in get_args(annotation)
-            )
+            compatible = isinstance(annotation, type) and issubclass(annotation, TranslatableEnum)
         case FieldKind.COORDS:
             compatible = annotation is WplacePixelCoords
         case FieldKind.AREA:
@@ -254,13 +239,17 @@ def test_text_codec_uses_metadata_trimming_policy(monkeypatch: pytest.MonkeyPatc
 
 def test_enum_codec_serializes_model_choices_not_labels(monkeypatch: pytest.MonkeyPatch) -> None:
     class Example(BaseModel):
-        value: Literal["first", "second"] = "first"
+        value: LogLevel = LogLevel.INFO
 
     spec = _compile(monkeypatch, Example)
 
-    assert Example.model_validate({"value": spec.to_config("second")}).value == "second"
+    assert type(spec.default) is str
+    assert type(spec.to_draft(LogLevel.WARNING)) is str
+    index = spec.choices.index("WARNING")
+    assert spec.choice_labels[index] == "config.choice.log_level.warning"
+    assert Example.model_validate({"value": spec.to_config(spec.choices[index])}).value is LogLevel.WARNING
     with pytest.raises(ValueError, match="Unknown option"):
-        spec.to_config(spec.choice_labels[1])
+        spec.to_config(spec.choice_labels[index])
 
 
 @pytest.mark.parametrize("metadata", [FieldKind.TEXT, FieldMetadata(draft_default="", trim=False)])

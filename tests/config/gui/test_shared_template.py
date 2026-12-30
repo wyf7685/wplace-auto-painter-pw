@@ -122,6 +122,7 @@ def test_invalid_share_preserves_draft(
     assert isinstance(source, SourceAdapter)
     source.action_button.click()
     assert editor.session.users[0].fields == before
+    assert any(bar.content == tr("config.share.invalid") for bar in editor.window().findChildren(InfoBar))
 
 
 def test_unplaced_share_preserves_draft(config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path) -> None:

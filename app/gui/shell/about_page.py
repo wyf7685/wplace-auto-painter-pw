@@ -26,11 +26,14 @@ lazy from app.version import get_commit_hash, get_version_display
 
 lazy from ..release_notes import StyledMarkdownBrowser
 lazy from ..update import (
-    ACTIONABLE_UPDATE_STATES,
     UPDATE_BUTTON_ACTION_MAP,
+    UPDATE_TARGET_STATES,
     DownloadDetails,
     DownloadProgress,
+    UpdateAction,
+    UpdatePhase,
     UpdateSnapshot,
+    UpdateState,
     is_intermediate,
 )
 
@@ -47,7 +50,7 @@ class AboutPage(SmoothScrollArea):
         super().__init__(parent)
         self._on_update = on_update
         self._on_show_release_notes = on_show_release_notes
-        self._snapshot = UpdateSnapshot("idle")
+        self._snapshot = UpdateSnapshot(UpdateState.IDLE)
         self._pressed_update: UpdateSnapshot | None = None
         self.setObjectName("AboutPage")
         self.setWidgetResizable(True)
@@ -259,7 +262,7 @@ class AboutPage(SmoothScrollArea):
 
     def _set_release_notes(self) -> None:
         snapshot = self._snapshot
-        if not snapshot.version or snapshot.state not in ACTIONABLE_UPDATE_STATES:
+        if not snapshot.version or snapshot.state not in UPDATE_TARGET_STATES:
             self.release_notes_card.hide()
             self.release_notes_browser.clear_markdown()
             return
@@ -276,29 +279,25 @@ class AboutPage(SmoothScrollArea):
 
     def _activate_update(self) -> None:
         pressed, self._pressed_update = self._pressed_update, None
-        if pressed is not None and pressed.state == self._snapshot.state and pressed.version == self._snapshot.version:
+        if pressed is not None and pressed.state is self._snapshot.state and pressed.version == self._snapshot.version:
             self._on_update()
 
     def _sync_update_text(self) -> None:
         snapshot = self._snapshot
-        action = "verifying" if self.download_details.verifying else UPDATE_BUTTON_ACTION_MAP[snapshot.state]
-        button_key = f"update.action.{action}"
-        self.update_card.button.setText(tr(button_key, version=snapshot.version))
-        self._sync_update_content(self.update_progress_bar.value() if snapshot.state == "downloading" else 0)
-
-    def _sync_update_content(self, percent: int) -> None:
-        snapshot = self._snapshot
-        phase = "verifying" if self.download_details.verifying else snapshot.state
-        key = f"update.state.{phase}"
-        if snapshot.state in ACTIONABLE_UPDATE_STATES and is_intermediate(snapshot.version, snapshot.latest_version):
-            key = f"update.intermediate.{phase}"
+        verifying = self.download_details.verifying
+        action = UpdateAction.VERIFYING if verifying else UPDATE_BUTTON_ACTION_MAP[snapshot.state]
+        self.update_card.button.setText(tr(action.tr_key(), version=snapshot.version))
+        phase = UpdatePhase.VERIFYING if verifying else snapshot.state
+        intermediate = is_intermediate(snapshot.version, snapshot.latest_version)
+        key = phase.intermediate_tr_key() if intermediate else None
+        percent = self.update_progress_bar.value() if snapshot.state is UpdateState.DOWNLOADING else 0
         self.update_card.contentLabel.setText(
-            tr(key, version=snapshot.version, latest=snapshot.latest_version, percent=percent)
+            tr(key or phase.tr_key(), version=snapshot.version, latest=snapshot.latest_version, percent=percent)
         )
 
     def set_update_state(self, snapshot: UpdateSnapshot) -> None:
         self._snapshot = snapshot
-        is_downloading = snapshot.state == "downloading"
+        is_downloading = snapshot.state is UpdateState.DOWNLOADING
         self._progress_box.setVisible(is_downloading)
         self.update_progress_bar.setVisible(is_downloading)
         self.download_details.set_progress(None)
@@ -307,11 +306,13 @@ class AboutPage(SmoothScrollArea):
         if is_downloading:
             self.update_progress_bar.setValue(0)
         self._sync_update_text()
-        self.update_card.button.setEnabled(snapshot.state not in {"checking", "downloading", "applying"})
+        self.update_card.button.setEnabled(
+            snapshot.state not in (UpdateState.CHECKING, UpdateState.DOWNLOADING, UpdateState.APPLYING)
+        )
         self._set_release_notes()
 
     def set_update_progress(self, progress: DownloadProgress) -> None:
-        if self._snapshot.state != "downloading":
+        if self._snapshot.state is not UpdateState.DOWNLOADING:
             return
         self.download_details.set_progress(progress)
         self.update_progress_bar.setValue(progress.percent)

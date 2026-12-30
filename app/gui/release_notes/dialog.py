@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from typing import LiteralString, override
+from typing import override
 
 from qfluentwidgets import MessageBoxBase
 lazy from PySide6.QtCore import QSignalBlocker, Qt
@@ -21,12 +21,15 @@ lazy from app.i18n import tr, tr_lazy
 from ..signals import TypedSignal
 lazy from ..theme import colors, set_label_color
 lazy from ..update import (
-    ACTIONABLE_UPDATE_STATES,
     UPDATE_BUTTON_ACTION_MAP,
+    UPDATE_TARGET_STATES,
     DownloadDetails,
     DownloadProgress,
+    UpdateAction,
     UpdateErrorDetail,
+    UpdatePhase,
     UpdateSnapshot,
+    UpdateState,
     is_intermediate,
 )
 lazy from ..widgets import NoticeBanner, configure_dialog_footer
@@ -114,7 +117,7 @@ class ReleaseNotesDialog(MessageBoxBase):
         self._configure_footer_layout()
 
         self.yesButton.clicked.disconnect()
-        self._pressed_primary: tuple[str, str] | None = None
+        self._pressed_primary: tuple[UpdateAction | None, str] | None = None
         self.yesButton.pressed.connect(self._remember_primary)
         self.yesButton.clicked.connect(self._on_primary_clicked)
 
@@ -173,13 +176,13 @@ class ReleaseNotesDialog(MessageBoxBase):
         )
         self.notes_browser.verticalScrollBar().setValue(0)
 
-    def _primary_action(self) -> LiteralString:
+    def _primary_action(self) -> UpdateAction | None:
         if self._installed_mode or self._on_update is None:
-            return "close"
+            return None
         state = self._snapshot.state
-        if state in ACTIONABLE_UPDATE_STATES or (state == "error" and self._snapshot.version):
+        if state in UPDATE_TARGET_STATES or (state is UpdateState.ERROR and self._snapshot.version):
             return UPDATE_BUTTON_ACTION_MAP[state]
-        return "close"
+        return None
 
     def _remember_primary(self) -> None:
         self._pressed_primary = self._primary_action(), self._snapshot.version
@@ -189,11 +192,11 @@ class ReleaseNotesDialog(MessageBoxBase):
         action = self._primary_action()
         if pressed != (action, self._snapshot.version):
             return
-        if action == "close":
+        if action is None:
             self.accept()
             return
         if self._on_update is not None:
-            if self._snapshot.state == "ready":
+            if self._snapshot.state is UpdateState.READY:
                 self.accept()
             self._on_update()
 
@@ -228,25 +231,16 @@ class ReleaseNotesDialog(MessageBoxBase):
             self.notes_browser.set_markdown(release_notes, empty_placeholder=tr_lazy("update.release_notes.empty"))
             self.notes_browser.verticalScrollBar().setValue(0)
 
-    def _sync_bridge_banner(self, percent: int = 0) -> bool:
+    def _sync_bridge_banner(self, phase: UpdateState | UpdatePhase, percent: int) -> bool:
         snapshot = self._snapshot
-        intermediate = (
-            not self._installed_mode
-            and is_intermediate(snapshot.version, snapshot.latest_version)
-            and snapshot.state in ACTIONABLE_UPDATE_STATES
-        )
-        if not intermediate:
+        intermediate = not self._installed_mode and is_intermediate(snapshot.version, snapshot.latest_version)
+        key = phase.intermediate_tr_key() if intermediate else None
+        if key is None:
             self._bridge_banner.hide()
             self._bridge_banner.label.clear()
             return False
-        phase = "verifying" if self.download_details.verifying else snapshot.state
         self._bridge_banner.label.setText(
-            tr(
-                f"update.intermediate.{phase}",
-                version=snapshot.version,
-                latest=snapshot.latest_version,
-                percent=percent,
-            )
+            tr(key, version=snapshot.version, latest=snapshot.latest_version, percent=percent)
         )
         self._bridge_banner.show()
         return True
@@ -270,7 +264,7 @@ class ReleaseNotesDialog(MessageBoxBase):
         ):
             self._rebuild_sections(snapshot.release_notes)
         self.download_details.set_progress(None)
-        if not installed_mode and snapshot.state == "downloading":
+        if not installed_mode and snapshot.state is UpdateState.DOWNLOADING:
             self.progress_bar.setValue(0)
         self.set_dismissed_version(self._dismissed_version)
         self._sync_state_controls()
@@ -310,7 +304,7 @@ class ReleaseNotesDialog(MessageBoxBase):
         if not snapshot.version or snapshot.version == previous.version:
             # State-only updates must not discard the displayed release or its selected section.
             latest = snapshot.latest_version
-            if not latest and snapshot.state in ACTIONABLE_UPDATE_STATES:
+            if not latest and snapshot.state in UPDATE_TARGET_STATES:
                 latest = previous.latest_version
             version = snapshot.version or previous.version
             notes = snapshot.release_notes or previous.release_notes
@@ -326,22 +320,22 @@ class ReleaseNotesDialog(MessageBoxBase):
 
     def _sync_state_controls(self) -> None:
         snapshot = self._snapshot
-        is_downloading = not self._installed_mode and snapshot.state == "downloading"
+        is_downloading = not self._installed_mode and snapshot.state is UpdateState.DOWNLOADING
         percent = self.progress_bar.value() if is_downloading else 0
-        has_bridge_banner = self._sync_bridge_banner(percent)
+        phase = UpdatePhase.VERIFYING if self.download_details.verifying else snapshot.state
+        has_bridge_banner = self._sync_bridge_banner(phase, percent)
         action = self._primary_action()
-        can_act = action != "close"
         self._progress_box.setVisible(is_downloading)
         self.progress_bar.setVisible(is_downloading)
 
-        show_dismiss = not self._installed_mode and bool(snapshot.version) and can_act and not is_downloading
+        show_dismiss = action is not None and bool(snapshot.version) and not is_downloading
         self.do_not_remind_checkbox.setVisible(show_dismiss)
 
         if self._installed_mode:
-            self.status_label.setText(tr("update.state.current"))
+            self.status_label.setText(tr(UpdateState.CURRENT.tr_key()))
             self.status_label.show()
         elif is_downloading:
-            self._sync_download_status(percent)
+            self.status_label.setText(tr(phase.tr_key(), version=snapshot.version, percent=percent))
             self.status_label.show()
         elif show_dismiss or has_bridge_banner:
             self.status_label.clear()
@@ -349,7 +343,7 @@ class ReleaseNotesDialog(MessageBoxBase):
         else:
             self.status_label.setText(
                 tr(
-                    f"update.state.{snapshot.state}",
+                    snapshot.state.tr_key(),
                     version=snapshot.version,
                     latest=snapshot.latest_version,
                     percent=0,
@@ -357,7 +351,7 @@ class ReleaseNotesDialog(MessageBoxBase):
             )
             self.status_label.show()
 
-        if not can_act:
+        if action is None:
             self.cancelButton.hide()
             self.yesButton.setText(tr("update.release_notes.close"))
             self.yesButton.setEnabled(True)
@@ -365,18 +359,13 @@ class ReleaseNotesDialog(MessageBoxBase):
 
         self.cancelButton.show()
         self.cancelButton.setText(tr("update.release_notes.later"))
-        if self.download_details.verifying:
-            action = "verifying"
-        action_key = f"update.action.{action}"
-        self.yesButton.setText(tr(action_key, version=snapshot.version))
-        self.yesButton.setEnabled(snapshot.state in {"available", "ready", "error"})
-
-    def _sync_download_status(self, percent: int) -> None:
-        key = "update.state.verifying" if self.download_details.verifying else "update.state.downloading"
-        self.status_label.setText(tr(key, version=self._snapshot.version, percent=percent))
+        if phase is UpdatePhase.VERIFYING:
+            action = UpdateAction.VERIFYING
+        self.yesButton.setText(tr(action.tr_key(), version=snapshot.version))
+        self.yesButton.setEnabled(snapshot.state in (UpdateState.AVAILABLE, UpdateState.READY, UpdateState.ERROR))
 
     def set_update_progress(self, progress: DownloadProgress) -> None:
-        if self._installed_mode or self._snapshot.state != "downloading":
+        if self._installed_mode or self._snapshot.state is not UpdateState.DOWNLOADING:
             return
         self.download_details.set_progress(progress)
         self.progress_bar.setValue(progress.percent)

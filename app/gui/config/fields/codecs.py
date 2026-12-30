@@ -4,6 +4,7 @@ from typing import LiteralString
 
 from pydantic import TypeAdapter, ValidationError
 
+from app.i18n import TranslatableEnum
 from app.schemas import WplacePixelCoords
 from app.schemas.fields import FieldKind, RawValue
 
@@ -56,6 +57,8 @@ TEXT_KINDS = frozenset({FieldKind.TEXT, FieldKind.MULTILINE, FieldKind.SOURCE})
 
 
 def draft_value(kind: FieldKind, value: RawValue) -> RawValue:
+    if kind is FieldKind.ENUM and isinstance(value, TranslatableEnum):
+        return value.value
     if kind in {FieldKind.INT, FieldKind.OPTIONAL_INT}:
         return _integer_draft(value)
     if kind == FieldKind.COORDS:

@@ -20,11 +20,12 @@ from app.gui.album.progress import (
     render_album_schedule,
     render_paint_schedule,
 )
+from app.gui.runtime import RunMode
 from app.i18n import lang, tr
 from app.wplace.album import AlbumConfig
 from app.wplace.album import model as album_model
 from app.wplace.album.config import Balanced, Capacity, Packs
-from app.wplace.album.progress import AlbumProgress, UserRunSnapshot
+from app.wplace.album.progress import AlbumProgress, AlbumStatus, RunPhase, UserRunSnapshot
 from app.wplace.album.task import AlbumWindow
 
 
@@ -96,18 +97,26 @@ def make_album(**overrides: object) -> AlbumProgress:
 def make_snapshot(
     identifier: str = "alice",
     *,
-    phase: str = "waiting",
+    phase: RunPhase = RunPhase.WAITING,
     album: AlbumProgress | None = None,
-    **overrides: object,
+    album_status: AlbumStatus | None = None,
+    album_window: AlbumWindow | None = None,
+    paint_at: float | None = None,
+    paint_retry: bool = False,
+    isolated_album_failure: bool = False,
 ) -> UserRunSnapshot:
-    values: dict[str, object] = {
-        "identifier": identifier,
-        "phase": phase,
-        "album": album,
-        "album_status": "active" if album is not None else "pending",
-    }
-    values.update(overrides)
-    return UserRunSnapshot.model_validate(values)
+    if album_status is None:
+        album_status = AlbumStatus.ACTIVE if album is not None else AlbumStatus.PENDING
+    return UserRunSnapshot(
+        identifier=identifier,
+        phase=phase,
+        album=album,
+        album_status=album_status,
+        album_window=album_window,
+        paint_at=paint_at,
+        paint_retry=paint_retry,
+        isolated_album_failure=isolated_album_failure,
+    )
 
 
 def stat_text(page: AlbumPage, name: str) -> str:
@@ -615,9 +624,9 @@ def test_mode_hint_banner_tracks_mode_runtime_busy_and_retranslate(page: AlbumPa
     page.set_runtime_active(False)
     assert not page.mode_banner.isHidden()
 
-    page.set_run_mode("combined")
+    page.set_run_mode(RunMode.COMBINED)
     assert page.mode_banner.isHidden()
-    page.set_run_mode("paint")
+    page.set_run_mode(RunMode.PAINT)
     assert not page.mode_banner.isHidden()
 
     lang.set_language("zh_CN")
@@ -635,13 +644,13 @@ def test_progress_rows_details_rarity_totals_and_stale(page: AlbumPage) -> None:
     window = AlbumWindow(eligible_at=now + 120, preferred_at=now + 180, latest_at=now + 240)
     alice = make_snapshot(
         "alice",
-        phase="waiting",
+        phase=RunPhase.WAITING,
         paint_at=now + 135,
         album_window=window,
         album=album,
-        album_status="active",
+        album_status=AlbumStatus.ACTIVE,
     )
-    bob = make_snapshot("bob", phase="painting")
+    bob = make_snapshot("bob", phase=RunPhase.PAINTING)
     page.set_snapshot(alice)
     page.set_snapshot(bob)
     rows = page.progress_view.rows
@@ -728,7 +737,7 @@ def test_progress_rows_details_rarity_totals_and_stale(page: AlbumPage) -> None:
 def test_schedule_helpers_cover_merge_waiting_and_retry() -> None:
     window = AlbumWindow(eligible_at=100.0, preferred_at=200.0, latest_at=300.0)
     album = make_album()
-    early = make_snapshot("a", phase="waiting", paint_at=150.0, album_window=window, album=album)
+    early = make_snapshot("a", phase=RunPhase.WAITING, paint_at=150.0, album_window=window, album=album)
     assert album_schedule(early, 50.0).kind == "early"
     assert album_schedule(early, 50.0).at == 150.0
     assert render_album_schedule(album_schedule(early, 50.0), 50.0) == "01:40 · can run early"
@@ -739,24 +748,25 @@ def test_schedule_helpers_cover_merge_waiting_and_retry() -> None:
     assert album_schedule(late, 50.0).kind == "normal"
     assert album_schedule(late, 50.0).at == 200.0
     assert render_album_schedule(album_schedule(late, 50.0), 50.0) == "02:30"
-    waiting_paint = early.model_copy(update={"phase": "painting"})
+    waiting_paint = early.model_copy(update={"phase": RunPhase.PAINTING})
     assert album_schedule(waiting_paint, 250.0).kind == "waiting_paint"
     assert render_album_schedule(album_schedule(waiting_paint, 250.0), 250.0) == "Waiting for painting"
-    running = early.model_copy(update={"phase": "album"})
+    running = early.model_copy(update={"phase": RunPhase.ALBUM})
     assert album_schedule(running, 250.0).kind == "running"
     after_album = running.model_copy(update={"paint_at": 150.0})
     assert paint_schedule(after_album, 250.0).kind == "waiting_album"
     assert render_paint_schedule(paint_schedule(after_album, 250.0), 250.0) == "After album"
-    retry = make_snapshot("a", phase="waiting", paint_at=145.0, paint_retry=True)
+    retry = make_snapshot("a", phase=RunPhase.WAITING, paint_at=145.0, paint_retry=True)
     assert paint_schedule(retry, 100.0).kind == "retry"
     assert render_paint_schedule(paint_schedule(retry, 100.0), 100.0) == "Retry 00:45"
-    assert album_schedule(make_snapshot("a", album_status="not_joined"), 0.0).kind == "not_joined"
-    finished = make_snapshot("a", phase="finished", album_status="finished")
+    assert album_schedule(make_snapshot("a", album_status=AlbumStatus.NOT_JOINED), 0.0).kind == "not_joined"
+    finished = make_snapshot("a", phase=RunPhase.FINISHED, album_status=AlbumStatus.FINISHED)
     assert album_schedule(finished, 0.0).kind == "finished"
     assert paint_schedule(finished, 0.0).kind == "finished"
-    assert album_schedule(make_snapshot("a", phase="error", album_status="error"), 0.0).kind == "error"
-    assert paint_schedule(make_snapshot("a", phase="stopped"), 0.0).kind == "stopped"
-    assert album_schedule(make_snapshot("a", album_status="pending"), 0.0).kind == "pending"
+    failed = make_snapshot("a", phase=RunPhase.ERROR, album_status=AlbumStatus.ERROR)
+    assert album_schedule(failed, 0.0).kind == "error"
+    assert paint_schedule(make_snapshot("a", phase=RunPhase.STOPPED), 0.0).kind == "stopped"
+    assert album_schedule(make_snapshot("a", album_status=AlbumStatus.PENDING), 0.0).kind == "pending"
 
 
 def test_purchase_explanation_tracks_policy_draft_and_selected_snapshot(page: AlbumPage) -> None:
@@ -764,7 +774,7 @@ def test_purchase_explanation_tracks_policy_draft_and_selected_snapshot(page: Al
     page.load_config(AlbumConfig(users=["alice"], auto_purchase=Balanced(type="balanced", target_hours=3.0)))
     panel = page.settings_panel
     assert "Waiting for an account snapshot" in panel.purchase_explanation.text()
-    page.set_snapshot(make_snapshot("alice", phase="waiting", album=make_album(energy=95, capacity=235)))
+    page.set_snapshot(make_snapshot("alice", phase=RunPhase.WAITING, album=make_album(energy=95, capacity=235)))
     explanation = panel.purchase_explanation.text()
     assert "235" in explanation
     assert "60" in explanation
@@ -865,7 +875,7 @@ def test_history_preserves_live_task_and_falls_back_after_album_failure(page: Al
     assert view.rows["u2"].energy_label.text() == "23 / 235"
     assert not view.rows["u2"].checkbox.isChecked()
     assert row.history_label.isVisible()
-    page.set_snapshot(make_snapshot(phase="painting", album_status="inactive"))
+    page.set_snapshot(make_snapshot(phase=RunPhase.PAINTING, album_status=AlbumStatus.INACTIVE))
     assert row.task_label.text() == tr("album.page.phase.painting")
     assert row.paint_label.text() == tr("album.page.time.now")
     assert row.energy_label.text() == "95 / 235"
@@ -873,12 +883,14 @@ def test_history_preserves_live_task_and_falls_back_after_album_failure(page: Al
     assert tr("album.page.details.history_hint") in page.settings_panel.purchase_explanation.text()
 
     partial = make_album(energy=12, holds=1)
-    page.set_snapshot(make_snapshot(phase="album", album=partial))
+    page.set_snapshot(make_snapshot(phase=RunPhase.ALBUM, album=partial))
     assert row.history_label.isHidden()
     assert stat_text(page, "energy") == "12 / 235"
     assert tr("album.page.details.history_hint") not in page.settings_panel.purchase_explanation.text()
     page.set_snapshot(
-        make_snapshot(album=partial, album_status="error", isolated_album_failure=True, paint_at=time.monotonic() + 60)
+        make_snapshot(
+            album=partial, album_status=AlbumStatus.ERROR, isolated_album_failure=True, paint_at=time.monotonic() + 60
+        )
     )
     assert row.history_label.isVisible()
     assert stat_text(page, "energy") == "95 / 235"
@@ -890,6 +902,50 @@ def test_history_preserves_live_task_and_falls_back_after_album_failure(page: Al
     assert view.details.phase_pill.isHidden()
     page.clear_snapshots()
     assert row.energy_label.text() == "95 / 235"
+
+
+def test_reward_limit_tracks_history_and_live_progress(page: AlbumPage) -> None:
+    page.set_accounts({"u1": "alice", "u2": "bob"})
+    page.load_config(AlbumConfig())
+    page.set_history({"u1": make_album(copies=29), "u2": make_album(copies=10)})
+    view = page.progress_view
+    banner = view.details.reward_limit_banner
+    note = view.details.note_label
+    row = view.rows["u1"]
+    for code in ("zh_CN", "lzh", "en_US"):
+        lang.set_language(code)
+        page.retranslate()
+        assert view.reward_banner.label.text() == tr("album.page.accounts.rewards", limit=25)
+        assert not banner.isHidden()
+        assert banner.label.text() == tr("album.page.details.reward_limit", copies=29)
+        assert note.text() == tr("album.page.details.history_hint")
+        assert not row.reward_limit_label.isHidden()
+        assert row.reward_limit_label.text() == tr("album.page.accounts.reward_limit", copies=29)
+        assert view.rows["u2"].reward_limit_label.isHidden()
+        assert stat_text(page, "copies") == "29"
+
+    # Switching off "All accounts" updates guidance for checked vs unchecked accounts.
+    view.all_checkbox.setChecked(False)
+    assert not banner.isHidden()
+    assert banner.label.text() == tr("album.page.details.reward_limit_specified", copies=29)
+    row.checkbox.setChecked(False)
+    assert banner.isHidden()
+    assert tr("album.page.details.reward_limit_excluded", copies=29) in note.text()
+    assert tr("album.page.details.history_hint") in note.text()
+    assert not row.reward_limit_label.isHidden()
+
+    view.all_checkbox.setChecked(True)
+    page.set_runtime_active(True)
+    page.set_snapshot(make_snapshot(album=make_album(copies=24)))
+    assert banner.isHidden()
+    assert note.isHidden()
+    assert row.reward_limit_label.isHidden()
+    page.set_snapshot(make_snapshot(album=make_album(copies=25)))
+    assert not banner.isHidden()
+    assert banner.label.text() == tr("album.page.details.reward_limit", copies=25)
+    assert note.isHidden()
+    assert not row.reward_limit_label.isHidden()
+    assert row.reward_limit_label.text() == tr("album.page.accounts.reward_limit", copies=25)
 
 
 def test_history_follows_draft_only_until_rebind(page: AlbumPage, qt_app: QApplication) -> None:
@@ -921,10 +977,10 @@ def test_retranslate_and_layout_scroll(page: AlbumPage, qt_app: QApplication) ->
     page.set_snapshot(
         make_snapshot(
             "alice",
-            phase="waiting",
+            phase=RunPhase.WAITING,
             paint_at=time.monotonic() + 90,
             album=make_album(),
-            album_status="active",
+            album_status=AlbumStatus.ACTIVE,
         )
     )
     page.settings_panel.trade_duplicates_switch.setChecked(True)

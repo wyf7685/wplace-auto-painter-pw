@@ -11,6 +11,7 @@ lazy from PySide6.QtGui import QColor, QIcon, QPixmap
 lazy from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 lazy from app.bootstrap import initialize_runtime
+lazy from app.config import ThemeMode
 lazy from app.const import APP_NAME, DATA_DIR, assets
 lazy from app.i18n import lang, tr
 lazy from app.log import log_archiving, logger
@@ -76,7 +77,7 @@ class Application:
     def _lock_failed(error: QLockFile.LockError) -> int:
         # A rejected instance must not load the owner's configuration, even for the dialog.
         lang.set_language(None)
-        apply_theme("auto")
+        apply_theme(ThemeMode.AUTO)
         if error == QLockFile.LockError.LockFailedError:
             show_info_dialog(None, APP_NAME, tr("controller.already_running"))
             return 0

@@ -35,7 +35,7 @@ def log_format(record: loguru.Record) -> str:
 
 @functools.cache
 def get_log_level() -> int:
-    return logger.level(GlobalConfig.load().log_level).no
+    return logger.level(GlobalConfig.load().log_level.value).no
 
 
 def log_level_filter() -> Callable[[loguru.Record], bool]:

@@ -7,11 +7,11 @@ lazy from app.log import logger
 
 def resolve_theme(mode: ThemeMode) -> Theme:
     match mode:
-        case "light":
+        case ThemeMode.LIGHT:
             return Theme.LIGHT
-        case "dark":
+        case ThemeMode.DARK:
             return Theme.DARK
-        case "auto":
+        case ThemeMode.AUTO:
             return Theme.AUTO
 
 
@@ -30,5 +30,5 @@ def apply_configured_theme() -> Theme:
             "Failed to read application theme setting; config_file={!s}; falling back to auto theme",
             GLOBAL_CONFIG_FILE,
         )
-        mode = "auto"
+        mode = ThemeMode.AUTO
     return apply_theme(mode)

@@ -19,7 +19,7 @@ from app.wplace.album import runner as album_runner
 from app.wplace.album.feedback import Feedback, recording
 from app.wplace.album.feedback.model import Event
 from app.wplace.album.page import ALBUM
-from app.wplace.album.progress import ProgressTracker, UserRunSnapshot
+from app.wplace.album.progress import AlbumStatus, ProgressTracker, RunPhase, UserRunSnapshot
 from app.wplace.page import UserContext
 from app.wplace.page import context as context_module
 from app.wplace.paint import Wait
@@ -92,8 +92,8 @@ def test_standalone_login_confirms_identity_before_membership(
     anyio.run(lambda: album_runner._run_user(login.user, AlbumConfig(), once=True, progress=tracker))
     verified = next(snapshot for snapshot in snapshots if snapshot.album_user_id is not None)
     assert verified.album_user_id == 123
-    assert verified.album_status == "pending"
-    assert snapshots[-1].album_status == "not_joined"
+    assert verified.album_status is AlbumStatus.PENDING
+    assert snapshots[-1].album_status is AlbumStatus.NOT_JOINED
     assert snapshots[-1].album_user_id == 123
 
 
@@ -177,10 +177,10 @@ def test_combined_failure_route_is_known_at_first_error(
     monkeypatch.setattr(session.Painter, "run_cycle", paints)
     monkeypatch.setattr(task, "run_cycle", AsyncMock(side_effect=TokenExpired() if fatal else TimeoutError()))
     assert not anyio.run(lambda: runner.setup_paint(failures.append, album=AlbumConfig(), on_progress=snapshots.append))
-    first_error = next(s for s in snapshots if s.phase == "error")
+    first_error = next(s for s in snapshots if s.phase is RunPhase.ERROR)
     assert first_error.isolated_album_failure is not fatal
     assert failures == (["one"] if fatal else [])
     assert paints.await_count == (1 if finished or fatal else 2)
-    assert snapshots[-1].phase == "error"
-    assert snapshots[-1].album_status == "error"
+    assert snapshots[-1].phase is RunPhase.ERROR
+    assert snapshots[-1].album_status is AlbumStatus.ERROR
     assert snapshots[-1].paint_at is None

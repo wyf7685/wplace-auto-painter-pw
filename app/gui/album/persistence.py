@@ -13,7 +13,7 @@ from ..runtime import RunMode
 class AlbumPreferences(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
 
-    run_mode: RunMode = "paint"
+    run_mode: RunMode = RunMode.PAINT
     guide_dismissed: bool = False
     feedback_enabled: StrictBool = False
 

@@ -16,6 +16,7 @@ from app.i18n import tr
 
 from ...signals import TypedSignal
 from ...theme import ThemeContext, bind_theme, colors, set_label_color
+from ..sections import Section
 from ..session import UserDraft
 from .navigation import GlobalSettingsButton, UserErrorDelegate
 
@@ -76,7 +77,7 @@ class NavigationSidebar(SimpleCardWidget):
         self._translate_controls()
 
     def _translate_controls(self) -> None:
-        self.users_section_label.setText(tr("config.users.title"))
+        self.users_section_label.setText(tr(Section.USERS.tr_key()))
         self.add_user_btn.setText(tr("config.user.add"))
         self.remove_user_btn.setText(tr("config.user.remove"))
 

@@ -28,10 +28,10 @@ old_chunks.mkdir(parents=True)
 old_chunks.joinpath("stale.js").write_text("stale source", encoding="utf-8")
 
 async def resolve_js():
-    from app.config import GlobalConfig, UsersConfig
+    from app.config import BrowserType, GlobalConfig, UsersConfig
     from app.browser.const import PLAYWRIGHT_BROWSERS_PATH
     config = GlobalConfig.load()
-    assert config.browser == "chromium"
+    assert config.browser is BrowserType.CHROMIUM
     assert config.proxy is None
     assert not UsersConfig.load().users
     assert PLAYWRIGHT_BROWSERS_PATH == root / "user-data" / "playwright-browsers"

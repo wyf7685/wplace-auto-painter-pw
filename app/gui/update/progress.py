@@ -1,5 +1,3 @@
-from typing import LiteralString
-
 from PySide6.QtWidgets import QWidget
 lazy from PySide6.QtWidgets import QHBoxLayout
 lazy from qfluentwidgets import CaptionLabel
@@ -9,12 +7,6 @@ lazy from app.update import DownloadPhase
 
 lazy from ..theme import colors, set_label_color
 lazy from .model import DownloadProgress
-
-_PHASE_KEYS: dict[DownloadPhase, LiteralString] = {
-    "index": "update.phase.index",
-    "payload": "update.phase.payload",
-    "full": "update.phase.full",
-}
 
 
 def format_bytes(value: float) -> str:
@@ -49,12 +41,11 @@ class DownloadDetails(QWidget):
         self.hide()
 
     def _sync_phase_label(self) -> None:
-        key = _PHASE_KEYS.get(self._phase) if self._phase is not None else None
-        if key is None:
+        if self._phase is None:
             self.phase_label.clear()
             self.phase_label.hide()
             return
-        self.phase_label.setText(tr(key))
+        self.phase_label.setText(tr(self._phase.tr_key()))
         self.phase_label.show()
 
     def retranslate(self) -> None:

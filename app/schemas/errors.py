@@ -1,10 +1,11 @@
-from enum import StrEnum
 from typing import LiteralString
 
 lazy from pydantic_core import PydanticCustomError
 
+from app.i18n import TranslatableEnum
 
-class ValidationErrorCode(StrEnum):
+
+class ValidationErrorCode(TranslatableEnum, tr_prefix="config.validation"):
     IDENTIFIER_EMPTY = "identifier_empty"
     IDENTIFIER_DUPLICATE = "identifier_duplicate"
     TOKEN_EMPTY = "token_empty"  # noqa: S105
@@ -37,7 +38,7 @@ _MESSAGES: dict[ValidationErrorCode, LiteralString] = {
     ValidationErrorCode.TEMPLATE_FILE_ID_EMPTY: "template.file_id cannot be empty",
     ValidationErrorCode.TEMPLATE_FILE_ID_INVALID: "template.file_id must be a plain file name",
     ValidationErrorCode.COORDS_EMPTY: "Invalid coords: coordinates cannot be empty",
-    ValidationErrorCode.COORDS_FORMAT: "Invalid coords: expected four integers",
+    ValidationErrorCode.COORDS_FORMAT: "Invalid coords: expected a Wplace share link or four integers",
     ValidationErrorCode.COORDS_TILE: "Invalid coords: tile coordinates must be between 0 and 2047",
     ValidationErrorCode.COORDS_PIXEL: "Invalid coords: pixel coordinates must be between 0 and 999",
     ValidationErrorCode.SELECTED_AREA_ORIGIN: "selected_area x/y must be >= 0",

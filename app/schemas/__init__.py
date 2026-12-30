@@ -1,6 +1,7 @@
 lazy from .coords import WplacePixelCoords
 lazy from .template import TemplateConfig
 lazy from .user import (
+    PaintInputMode,
     PurchaseChargeConfig,
     PurchaseConfig,
     PurchaseMaxChargeConfig,
@@ -10,6 +11,7 @@ lazy from .user import (
 lazy from .wplace import WplaceUserInfo, to_camel_case
 
 __all__ = [
+    "PaintInputMode",
     "PurchaseChargeConfig",
     "PurchaseConfig",
     "PurchaseMaxChargeConfig",

@@ -15,6 +15,7 @@ from app.config import UsersConfig
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.forms.adapters import PurchaseAdapter
 from app.gui.config.persistence import SaveRequest, SaveResult
+from app.gui.config.sections import Section
 from app.gui.config.session import SaveSnapshot
 from app.gui.widgets import ConfirmDialog
 from app.i18n import tr
@@ -50,7 +51,7 @@ def test_initial_validation_and_scoped_reload(
         assert item.toolTip() == tr("config.errors.count", count=1)
         assert editor.user_detail_card._errors[("min_paint_charges",)].isVisible()
         editor.global_file.write_text("{}", encoding="utf-8")
-        editor.reload_from_disk("global")
+        editor.reload_from_disk(Section.GLOBAL)
         editor.finish_pending_operations()
         assert [issue.path for issue in editor.issues] == [("min_paint_charges",)]
         assert editor.error_button.text() == tr("config.errors.locate")
@@ -138,7 +139,7 @@ def test_corrupt_config_is_read_only_until_reload(
     finished: list[SaveResult] = []
     callbacks: list[SaveResult] = []
     editor.save_finished.connect(finished.append)
-    editor.request_save(callbacks.append if with_callback else None, show_message=show_message, scope="users")
+    editor.request_save(callbacks.append if with_callback else None, show_message=show_message, scope=Section.USERS)
     app.processEvents()
     assert len(finished) == 1
     assert not finished[0].success
@@ -229,12 +230,12 @@ def test_queued_load_completion_does_not_drain_next_save(
 ) -> None:
     app, editor = config_editor
     entered, release = held_save_events
-    editor.reload_from_disk("global")
+    editor.reload_from_disk(Section.GLOBAL)
     editor.finish_pending_operations()
     editor.global_form.set_value(("check_update",), False)
     results: list[SaveResult] = []
     try:
-        editor.request_save(results.append, scope="global", show_message=False)
+        editor.request_save(results.append, scope=Section.GLOBAL, show_message=False)
         assert entered.wait(5)
         app.processEvents()
         assert editor.is_busy
@@ -315,6 +316,21 @@ def test_save_settings_with_incomplete_user(config_editor: tuple[QApplication, C
     assert results[0].error == tr("config.save.no_users")
     assert not editor.global_button.toolTip()
     assert editor.global_button._count == 0
+
+
+def test_raw_section_cannot_select_other_drafts(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
+    _, editor = config_editor
+    editor.global_form.set_value(("check_update",), False)
+    editor.session.add_user()
+    before = editor.session.snapshot()
+    for name in ("global", "users"):
+        raw = cast("Section", name)
+        with pytest.raises(TypeError, match="Section"):
+            editor.request_save(scope=raw, show_message=False)
+        with pytest.raises(TypeError, match="Section"):
+            editor.reload_from_disk(raw)
+        assert not editor.is_busy
+        assert editor.session.snapshot() == before
 
 
 @pytest.mark.parametrize("global_section", [True, False])

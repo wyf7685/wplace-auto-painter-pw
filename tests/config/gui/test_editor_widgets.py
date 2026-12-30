@@ -176,7 +176,9 @@ def test_optional_field_text_uses_fallback_or_stays_absent(
     tables = {
         code: json.loads((assets.locales / f"{code}.json").read_text(encoding="utf-8")) for code in ("zh_CN", "en_US")
     }
-    for key in (spec.help_key, spec.placeholder_key):
+    help_key = spec.text_key("help")
+    placeholder_key = spec.text_key("placeholder")
+    for key in (help_key, placeholder_key):
         tables["en_US"].pop(key)
         if not fallback:
             tables["zh_CN"].pop(key)
@@ -186,11 +188,11 @@ def test_optional_field_text_uses_fallback_or_stays_absent(
     form = ConfigForm({FieldGroup.NETWORK: (spec,)}, editor)
     try:
         control = cast("LineEdit", form.adapters[spec.path].control)
-        assert control.placeholderText() == (tables["zh_CN"][spec.placeholder_key] if fallback else "")
+        assert control.placeholderText() == (tables["zh_CN"][placeholder_key] if fallback else "")
         hints = form.findChildren(HelpHintButton)
-        assert [hint.help_key for hint in hints] == ([spec.help_key] if fallback else [])
+        assert [hint.help_text.key for hint in hints] == ([help_key] if fallback else [])
         if fallback:
-            assert hints[0].accessibleDescription() == tables["zh_CN"][spec.help_key]
+            assert hints[0].accessibleDescription() == tables["zh_CN"][help_key]
     finally:
         form.deleteLater()
         app.processEvents()

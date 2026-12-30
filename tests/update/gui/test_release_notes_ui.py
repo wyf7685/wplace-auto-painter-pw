@@ -6,9 +6,21 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 from app.gui.release_notes.browser import StyledMarkdownBrowser, is_safe_https_url
 from app.gui.release_notes.dialog import ReleaseNotesDialog
-from app.gui.release_notes.parsing import extract_release_summary, parse_release_sections, preprocess_release_markdown
+from app.gui.release_notes.parsing import (
+    AlertKind,
+    extract_release_summary,
+    parse_release_sections,
+    preprocess_release_markdown,
+)
 from app.gui.shell import MainWindow
-from app.gui.update.model import DownloadProgress, UpdateSnapshot
+from app.gui.update.model import DownloadProgress, UpdateSnapshot, UpdateState
+from app.i18n import tr
+
+
+def test_alert_marker_recognizes_ascii_case_without_matching_unicode_lookalikes() -> None:
+    processed, alerts = preprocess_release_markdown("> [!tIp] First\n\n> [!TİP] Second")
+    assert alerts == {0: AlertKind.TIP}
+    assert "[!TİP] Second" in processed
 
 
 def test_release_sections_distinguish_default_and_literal_titles() -> None:
@@ -33,7 +45,7 @@ def test_markdown_preprocessing_sections_summary_and_styles() -> None:
         "**完整变更**：https://github.com/example/repo/compare/v0.2.7...v0.3.0。\n"
     )
     processed, alerts = preprocess_release_markdown(raw, repository_url="https://github.com/example/repo")
-    assert alerts == {0: "warning"}
+    assert alerts == {0: AlertKind.WARNING}
     assert "[@wyf7685](https://github.com/wyf7685)" in processed
     assert "[#34](https://github.com/example/repo/issues/34)" in processed
     assert "[#34](https://github.com/example/repo/pull/34)" in processed
@@ -122,7 +134,9 @@ def test_release_notes_browser_blocks_local_links_and_paints_quotes() -> None:
         app.processEvents()
 
 
-@pytest.mark.parametrize("initial", [UpdateSnapshot("checking", "0.3.7"), UpdateSnapshot("available", "0.3.6")])
+@pytest.mark.parametrize(
+    "initial", [UpdateSnapshot(UpdateState.CHECKING, "0.3.7"), UpdateSnapshot(UpdateState.AVAILABLE, "0.3.6")]
+)
 def test_release_notes_click_keeps_pressed_action_and_target(initial: UpdateSnapshot) -> None:
     app = QApplication.instance() or QApplication([])
     host = QWidget()
@@ -136,7 +150,7 @@ def test_release_notes_click_keeps_pressed_action_and_target(initial: UpdateSnap
         button = dialog.yesButton
         QTest.mousePress(button, Qt.MouseButton.LeftButton)
         assert button.isDown()
-        dialog.set_update_state(UpdateSnapshot("available", "0.3.7"))
+        dialog.set_update_state(UpdateSnapshot(UpdateState.AVAILABLE, "0.3.7"))
         QTest.mouseRelease(button, Qt.MouseButton.LeftButton)
         assert not actions
         assert dialog.isVisible()
@@ -156,7 +170,7 @@ def test_release_notes_dialog_sections_progress_and_dismissal() -> None:
     host.resize(960, 680)
     dialog = ReleaseNotesDialog(
         host,
-        UpdateSnapshot("available", "0.3.0", notes, "0.4.0"),
+        UpdateSnapshot(UpdateState.AVAILABLE, "0.3.0", notes, "0.4.0"),
         on_update=lambda: actions.append("triggered"),
     )
     try:
@@ -178,7 +192,7 @@ def test_release_notes_dialog_sections_progress_and_dismissal() -> None:
         assert actions == ["triggered"]
 
         selected_text = dialog.notes_browser.toPlainText()
-        dialog.set_update_state(UpdateSnapshot("downloading", "0.3.0"))
+        dialog.set_update_state(UpdateSnapshot(UpdateState.DOWNLOADING, "0.3.0"))
         assert dialog.notes_browser.toPlainText() == selected_text
         assert not dialog.yesButton.isEnabled()
         dialog.set_update_progress(DownloadProgress(40, 100))
@@ -190,8 +204,15 @@ def test_release_notes_dialog_sections_progress_and_dismissal() -> None:
         progress_layout = dialog._progress_box.layout()
         assert progress_layout is not None
         assert progress_layout.spacing() < dialog.viewLayout.spacing()
+        dialog.set_update_progress(DownloadProgress(100, 100))
+        banner = dialog._bridge_banner.label.text()
+        assert banner == tr("update.intermediate.verifying", version="0.3.0", latest="0.4.0")
+        assert "0.3.0" in banner
+        assert "0.4.0" in banner
+        assert "%" not in banner
+        assert dialog._snapshot.state is UpdateState.DOWNLOADING
 
-        dialog.set_update_state(UpdateSnapshot("ready", "0.3.0", notes, "0.4.0"))
+        dialog.set_update_state(UpdateSnapshot(UpdateState.READY, "0.3.0", notes, "0.4.0"))
         assert dialog.progress_bar.isHidden()
         assert dialog.download_details.isHidden()
         assert dialog.yesButton.isEnabled()
@@ -219,12 +240,12 @@ def test_release_notes_host_preserves_installed_dialog_across_tray_hide() -> Non
     try:
         win.show()
         app.processEvents()
-        win.show_release_notes_dialog(UpdateSnapshot("current", "0.3.1", "Loading..."), installed_mode=True)
+        win.show_release_notes_dialog(UpdateSnapshot(UpdateState.CURRENT, "0.3.1", "Loading..."), installed_mode=True)
         win.hide()
         app.processEvents()
         assert win.has_open_installed_notes_dialog
         reused = win.release_notes.show(
-            UpdateSnapshot("available", "0.3.2", "Upgrade notes"),
+            UpdateSnapshot(UpdateState.AVAILABLE, "0.3.2", "Upgrade notes"),
             installed=False,
             dismissed_version="0.3.2",
             progress=None,

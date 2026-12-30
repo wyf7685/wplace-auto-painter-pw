@@ -6,12 +6,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtWidgets import QApplication
 
+from app.gui.update.model import UpdateState
 from app.gui.update.scheduler import AutoUpdateScheduler
 
 
 class Checker:
     def __init__(self) -> None:
-        self.state = "idle"
+        self.state = UpdateState.IDLE
         self.checks: list[bool] = []
         self.cancelled = False
 
@@ -57,14 +58,14 @@ def test_only_enabling_schedules_an_initial_check(scheduler: tuple[QApplication,
 
 def test_periodic_checks_skip_busy_updater(scheduler: tuple[QApplication, AutoUpdateScheduler, Checker]) -> None:
     app, timer, checker = scheduler
-    checker.state = "checking"
+    checker.state = UpdateState.CHECKING
     timer.sync(True)
     app.processEvents()
-    for checker.state in ("downloading", "ready", "applying", "unsupported"):
+    for checker.state in (UpdateState.DOWNLOADING, UpdateState.READY, UpdateState.APPLYING, UpdateState.UNSUPPORTED):
         timer.check_if_due()
     assert checker.checks == []
 
-    for checker.state in ("current", "error", "available"):
+    for checker.state in (UpdateState.CURRENT, UpdateState.ERROR, UpdateState.AVAILABLE):
         timer.check_if_due()
     assert checker.checks == [False, False, False]
     timer.stop()

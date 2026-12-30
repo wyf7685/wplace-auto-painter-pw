@@ -8,6 +8,7 @@ from typing import Final, Literal
 from pydantic import BaseModel, Field, ValidationError, ValidatorFunctionWrapHandler, field_validator, model_validator
 lazy from packaging.version import InvalidVersion, Version
 
+from app.i18n import TranslatableEnum
 lazy from app.const import APP_NAME
 
 from .errors import UpdateErrorCode
@@ -29,7 +30,11 @@ def is_safe_filename_segment(segment: str) -> bool:
     return not any(ord(ch) < 0x20 for ch in segment)
 
 
-type DownloadPhase = Literal["index", "payload", "full"]
+class DownloadPhase(TranslatableEnum, tr_prefix="update.phase"):
+    INDEX = "index"
+    PAYLOAD = "payload"
+    FULL = "full"
+
 
 UPDATE_DATA_NAME = "update-data.bin"
 UPDATE_DATA_FORMAT: Final = 1

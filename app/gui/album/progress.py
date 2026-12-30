@@ -16,13 +16,15 @@ from qfluentwidgets import (
     CaptionLabel,
     CheckBox,
     FluentIcon,
+    IconWidget,
+    InfoBarIcon,
     PushButton,
     SimpleCardWidget,
     StrongBodyLabel,
 )
 
 from app.i18n import tr
-from app.wplace.album.progress import RARITY_TOTALS, AlbumProgress, UserRunSnapshot
+from app.wplace.album.progress import RARITY_TOTALS, AlbumProgress, AlbumStatus, RunPhase, UserRunSnapshot
 from app.wplace.album.task import AlbumWindow
 
 from ..config.forms.feedback import ErrorLabel
@@ -47,6 +49,7 @@ __all__ = [
 ]
 
 STICKER_TOTAL = 50
+_REWARD_LIMIT = 25
 _CHECKBOX_COLUMN_WIDTH = 29
 _COLUMN_STRETCH = (0, 6, 5, 3, 2, 2, 3, 5)
 _UPGRADE_KEYS: dict[str, LiteralString] = {
@@ -87,22 +90,22 @@ class PaintSchedule:
     at: float | None = None
 
 
-_PHASE_TONES: dict[str, colors.SemanticTone] = {
-    "starting": "info",
-    "painting": "success",
-    "album": "info",
-    "waiting": "neutral",
-    "finished": "success",
-    "error": "error",
-    "stopped": "neutral",
+_PHASE_TONES: dict[RunPhase, colors.SemanticTone] = {
+    RunPhase.STARTING: "info",
+    RunPhase.PAINTING: "success",
+    RunPhase.ALBUM: "info",
+    RunPhase.WAITING: "neutral",
+    RunPhase.FINISHED: "success",
+    RunPhase.ERROR: "error",
+    RunPhase.STOPPED: "neutral",
 }
-_ALBUM_STATUS_TONES: dict[str, colors.SemanticTone] = {
-    "pending": "neutral",
-    "active": "info",
-    "finished": "success",
-    "not_joined": "warning",
-    "error": "error",
-    "inactive": "neutral",
+_ALBUM_STATUS_TONES: dict[AlbumStatus, colors.SemanticTone] = {
+    AlbumStatus.PENDING: "neutral",
+    AlbumStatus.ACTIVE: "info",
+    AlbumStatus.FINISHED: "success",
+    AlbumStatus.NOT_JOINED: "warning",
+    AlbumStatus.ERROR: "error",
+    AlbumStatus.INACTIVE: "neutral",
 }
 
 
@@ -137,22 +140,22 @@ def _estimate_energy(album: AlbumProgress, now_ms: int) -> tuple[int, float]:
 def album_schedule(snapshot: UserRunSnapshot, now: float) -> AlbumSchedule:
     status = snapshot.album_status
     phase = snapshot.phase
-    if status == "not_joined":
+    if status is AlbumStatus.NOT_JOINED:
         return AlbumSchedule("not_joined")
-    if status == "inactive":
+    if status is AlbumStatus.INACTIVE:
         return AlbumSchedule("inactive")
-    if status == "error" or phase == "error":
+    if status is AlbumStatus.ERROR or phase is RunPhase.ERROR:
         return AlbumSchedule("error")
-    if status == "finished" or phase == "finished":
+    if status is AlbumStatus.FINISHED or phase is RunPhase.FINISHED:
         return AlbumSchedule("finished")
-    if phase == "stopped":
+    if phase is RunPhase.STOPPED:
         return AlbumSchedule("stopped")
-    if phase == "album":
+    if phase is RunPhase.ALBUM:
         return AlbumSchedule("running")
     window: AlbumWindow | None = snapshot.album_window
     if window is None:
         return AlbumSchedule("pending")
-    if phase == "painting" and window.preferred_at <= now:
+    if phase is RunPhase.PAINTING and window.preferred_at <= now:
         return AlbumSchedule("waiting_paint")
     paint_at = snapshot.paint_at
     if paint_at is not None:
@@ -169,19 +172,19 @@ def paint_schedule(snapshot: UserRunSnapshot, now: float) -> PaintSchedule:
     paint_at = snapshot.paint_at
     if snapshot.paint_retry and paint_at is not None:
         return PaintSchedule("retry", paint_at)
-    if phase == "painting":
+    if phase is RunPhase.PAINTING:
         return PaintSchedule("now")
-    if phase == "album":
+    if phase is RunPhase.ALBUM:
         if paint_at is None:
             return PaintSchedule("none")
         if paint_at <= now:
             return PaintSchedule("waiting_album")
         return PaintSchedule("at", paint_at)
-    if phase == "finished":
+    if phase is RunPhase.FINISHED:
         return PaintSchedule("finished")
-    if phase == "error":
+    if phase is RunPhase.ERROR:
         return PaintSchedule("error")
-    if phase == "stopped":
+    if phase is RunPhase.STOPPED:
         return PaintSchedule("stopped")
     if paint_at is None:
         return PaintSchedule("none")
@@ -193,7 +196,7 @@ def paint_schedule(snapshot: UserRunSnapshot, now: float) -> PaintSchedule:
 def render_task(snapshot: UserRunSnapshot | None, *, stale: bool) -> str:
     if snapshot is None:
         return tr("album.page.task.pending")
-    phase_text = tr(f"album.page.phase.{snapshot.phase}")
+    phase_text = tr(snapshot.phase.tr_key())
     if stale:
         return tr("album.page.task.stale", phase=phase_text)
     return phase_text
@@ -323,6 +326,13 @@ class AccountRow(QFrame):
             layout.addWidget(label, 0, index, alignment=Qt.AlignmentFlag.AlignVCenter)
             layout.setColumnStretch(index, stretch)
         layout.setColumnStretch(0, _COLUMN_STRETCH[0])
+        self.reward_limit_label = CaptionLabel(self)
+        self.reward_limit_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.reward_limit_label.setMinimumWidth(0)
+        self.reward_limit_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.reward_limit_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.reward_limit_label.hide()
+        layout.addWidget(self.reward_limit_label, 1, 1, 1, 2)
         self.history_label = CaptionLabel(self)
         set_label_color(self.history_label, colors.TEXT_MUTED)
         layout.addWidget(self.history_label, 1, 3, 1, 3)
@@ -349,6 +359,7 @@ class AccountRow(QFrame):
         identifier: str,
         task: str,
         historical: bool,
+        reward_limit_copies: int | None = None,
         energy: str,
         gold: str,
         stickers: str,
@@ -366,6 +377,15 @@ class AccountRow(QFrame):
         finally:
             self._updating = False
         self.checkbox.setToolTip(check_tooltip)
+        if reward_limit_copies is not None:
+            text = tr("album.page.accounts.reward_limit", copies=reward_limit_copies)
+            self.reward_limit_label.setText(text)
+            self.reward_limit_label.setToolTip(text)
+            set_label_color(self.reward_limit_label, colors.PILLS["warning"].fg if checked else colors.TEXT_MUTED)
+            self.reward_limit_label.show()
+        else:
+            self.reward_limit_label.clear()
+            self.reward_limit_label.hide()
         self.history_label.setVisible(historical)
         if historical:
             self.history_label.setText(tr("album.page.details.history"))
@@ -431,6 +451,33 @@ class AccountRow(QFrame):
         super().keyPressEvent(event)
 
 
+class _RewardNotice(QFrame):
+    """Subtle neutral callout for static album reward rules."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("albumRewardNotice")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(12, 8, 12, 8)
+        row.setSpacing(8)
+        icon = IconWidget(InfoBarIcon.INFORMATION, self)
+        icon.setFixedSize(14, 14)
+        self.label = CaptionLabel(self)
+        self.label.setTextFormat(Qt.TextFormat.PlainText)
+        self.label.setWordWrap(True)
+        set_label_color(self.label, colors.TEXT_MUTED)
+        row.addWidget(icon, alignment=Qt.AlignmentFlag.AlignVCenter)
+        row.addWidget(self.label, 1)
+        bind_theme(self)
+
+    def _apply_theme(self, theme: ThemeContext) -> None:
+        bg = theme.color(colors.SURFACE_SUBTLE)
+        border = theme.color(colors.BORDER_SUBTLE)
+        self.setStyleSheet(
+            f"QFrame#albumRewardNotice {{ background-color: {bg}; border: 1px solid {border}; border-radius: 6px; }}"
+        )
+
+
 class UnresolvedRow(NoticeBanner):
     remove_requested = TypedSignal[str]()
 
@@ -486,6 +533,10 @@ class AccountDetails(QWidget):
         for pill in (self.phase_pill, self.album_pill, self.stale_pill):
             identity_layout.addWidget(pill, 0, alignment=Qt.AlignmentFlag.AlignVCenter)
         body_layout.addWidget(identity)
+
+        self.reward_limit_banner = NoticeBanner("warning", self.body)
+        self.reward_limit_banner.hide()
+        body_layout.addWidget(self.reward_limit_banner)
 
         self.note_label = CaptionLabel(self.body)
         self.note_label.setWordWrap(True)
@@ -638,6 +689,8 @@ class AccountDetails(QWidget):
         *,
         historical: bool,
         runtime_active: bool,
+        participation_mode: Literal["all", "specified"] = "all",
+        participating: bool = True,
     ) -> None:
         self.show_message("")
         display_name = identifier or tr("album.page.account.unnamed")
@@ -645,17 +698,21 @@ class AccountDetails(QWidget):
         self.name_label.setToolTip(display_name)
         self.phase_pill.setVisible(
             snapshot is not None
-            and (runtime_active or not historical or snapshot.phase in {"finished", "error", "stopped"})
+            and (
+                runtime_active
+                or not historical
+                or snapshot.phase in (RunPhase.FINISHED, RunPhase.ERROR, RunPhase.STOPPED)
+            )
         )
         self.album_pill.setVisible(
             snapshot is not None
-            and (runtime_active or not historical or snapshot.album_status in {"finished", "error"})
+            and (runtime_active or not historical or snapshot.album_status in (AlbumStatus.FINISHED, AlbumStatus.ERROR))
         )
         if snapshot is not None:
-            self.phase_pill.label.setText(tr(f"album.page.phase.{snapshot.phase}"))
-            self.phase_pill.set_tone(_PHASE_TONES.get(snapshot.phase, "neutral"))
-            self.album_pill.label.setText(tr(f"album.page.album_status.{snapshot.album_status}"))
-            self.album_pill.set_tone(_ALBUM_STATUS_TONES.get(snapshot.album_status, "neutral"))
+            self.phase_pill.label.setText(tr(snapshot.phase.tr_key()))
+            self.phase_pill.set_tone(_PHASE_TONES[snapshot.phase])
+            self.album_pill.label.setText(tr(snapshot.album_status.tr_key()))
+            self.album_pill.set_tone(_ALBUM_STATUS_TONES[snapshot.album_status])
         stale = not runtime_active and not historical
         self.stale_pill.setVisible(stale or historical)
         if historical:
@@ -671,6 +728,7 @@ class AccountDetails(QWidget):
             self.upgrades_value.setText(none_text)
             self.updated_label.clear()
             self.updated_label.hide()
+            self.reward_limit_banner.hide()
             notes = [tr("album.page.details.no_album")]
         else:
             self._fill_album(album)
@@ -678,6 +736,20 @@ class AccountDetails(QWidget):
             self.updated_label.setText(tr("album.page.details.updated", time=format_observed(album.observed_at)))
             self.updated_label.show()
             notes = []
+            if album.copies >= _REWARD_LIMIT:
+                if participating:
+                    limit_key: LiteralString = (
+                        "album.page.details.reward_limit"
+                        if participation_mode == "all"
+                        else "album.page.details.reward_limit_specified"
+                    )
+                    self.reward_limit_banner.label.setText(tr(limit_key, copies=album.copies))
+                    self.reward_limit_banner.show()
+                else:
+                    self.reward_limit_banner.hide()
+                    notes.append(tr("album.page.details.reward_limit_excluded", copies=album.copies))
+            else:
+                self.reward_limit_banner.hide()
         if historical:
             notes.append(tr("album.page.details.history_hint"))
         elif stale:
@@ -784,6 +856,9 @@ class ProgressView(QWidget):
         self.accounts_hint.setTextFormat(Qt.TextFormat.PlainText)
         set_label_color(self.accounts_hint, colors.TEXT_MUTED)
         accounts_layout.addWidget(self.accounts_hint)
+
+        self.reward_banner = _RewardNotice(self.accounts_card)
+        accounts_layout.addWidget(self.reward_banner)
 
         self._header = QWidget(self.accounts_card)
         self._header.setObjectName("albumAccountsHeader")
@@ -914,10 +989,12 @@ class ProgressView(QWidget):
 
     def _assets(self, key: str) -> tuple[AlbumProgress | None, bool]:
         snapshot = self._snapshots.get(key)
-        if snapshot is not None and snapshot.album_status == "not_joined":
+        if snapshot is not None and snapshot.album_status is AlbumStatus.NOT_JOINED:
             return None, False
         live = snapshot.album if snapshot is not None else None
-        if snapshot is not None and (snapshot.phase in {"error", "stopped"} or snapshot.album_status == "error"):
+        if snapshot is not None and (
+            snapshot.phase in (RunPhase.ERROR, RunPhase.STOPPED) or snapshot.album_status is AlbumStatus.ERROR
+        ):
             live = None
         if live is None or not self._runtime_active:
             history = self._history.get(key)
@@ -965,6 +1042,7 @@ class ProgressView(QWidget):
                 identifier=display_name,
                 task=task,
                 historical=historical,
+                reward_limit_copies=album.copies if album is not None and album.copies >= _REWARD_LIMIT else None,
                 energy=energy,
                 gold=gold,
                 stickers=stickers,
@@ -1008,6 +1086,8 @@ class ProgressView(QWidget):
         if snapshot is None and album is None:
             self.details.show_message(tr("album.page.details.waiting"))
             return
+        mode_all = self._participation.mode == "all"
+        participating = mode_all or self._selected_key in self._participation.selected_keys
         self.details.render_snapshot(
             identifier,
             snapshot,
@@ -1015,6 +1095,8 @@ class ProgressView(QWidget):
             self._now,
             historical=historical,
             runtime_active=self._runtime_active,
+            participation_mode="all" if mode_all else "specified",
+            participating=participating,
         )
 
     def update_clock(self, now: float | None = None) -> None:
@@ -1047,17 +1129,19 @@ class ProgressView(QWidget):
             issue
             for issue in self._issues
             if not (
-                issue.key == "album.page.error.missing_account" and dict(issue.params).get("identifier") in unresolved
+                issue.text.key == "album.page.error.missing_account"
+                and dict(issue.text.params).get("identifier") in unresolved
             )
         ]
         if visible_issues:
-            self.accounts_feedback.setText("\n".join(issue.message() for issue in visible_issues))
+            self.accounts_feedback.setText("\n".join(issue.text.resolve() for issue in visible_issues))
             self.accounts_feedback.show()
         else:
             self.accounts_feedback.clear()
             self.accounts_feedback.hide()
 
     def _translate_static(self) -> None:
+        self.reward_banner.label.setText(tr("album.page.accounts.rewards", limit=_REWARD_LIMIT))
         for label, key in self._static_labels:
             label.setText(tr(key))
         self.details.retranslate()

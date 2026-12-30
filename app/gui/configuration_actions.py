@@ -5,6 +5,7 @@ lazy from app.log import logger
 
 lazy from .config import SaveResult
 lazy from .runtime import RunRequest
+lazy from .update import UpdateState
 
 type Confirmation = Literal["save", "discard", "cancel"]
 type Action = Literal["start", "save", "save_album", "exit", "update"]
@@ -27,7 +28,7 @@ class Runtime(Protocol):
 
 class Updater(Protocol):
     @property
-    def state(self) -> str: ...
+    def state(self) -> UpdateState: ...
     def install(self) -> None: ...
     def emit_current_state(self) -> None: ...
 
@@ -128,7 +129,7 @@ class ConfigurationActions:
             try:
                 self._updater.install()
             finally:
-                if self._updater.state != "applying":
+                if self._updater.state is not UpdateState.APPLYING:
                     self.update_failed()
 
     def update_failed(self) -> None:
@@ -136,7 +137,7 @@ class ConfigurationActions:
             self._pending = None
 
     def restart_for_update(self) -> None:
-        if self._pending == "restart" and self._updater.state == "applying":
+        if self._pending == "restart" and self._updater.state is UpdateState.APPLYING:
             logger.info("GUI exit requested; source=update_restart, update_preapproved=True")
             self._accept_exit("update_restart")
 

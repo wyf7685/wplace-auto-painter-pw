@@ -16,7 +16,7 @@ from qfluentwidgets import TeachingTip
 import app.gui.config.editor.widget as editor_module
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.help_hint import HelpHintButton
-from app.i18n import tr
+from app.i18n import tr, tr_lazy
 
 
 @pytest.fixture
@@ -74,7 +74,7 @@ def _cleanup(root: QWidget) -> None:
 
 def test_help_hint_opens_on_hover_and_closes_on_click(qapp: QApplication) -> None:
     host = QWidget()
-    button = HelpHintButton("config.fields.users.selected_area.help", host)
+    button = HelpHintButton(tr_lazy("config.fields.users.selected_area.help"), host)
     layout = QHBoxLayout(host)
     layout.addWidget(button)
     host.resize(320, 160)
@@ -118,8 +118,8 @@ def test_help_hint_switches_and_closes_for_outside_press_or_scroll(qapp: QApplic
     scroll = QScrollArea(host)
     content = QWidget()
     content_layout = QVBoxLayout(content)
-    first = HelpHintButton("config.fields.proxy.help", content)
-    second = HelpHintButton("config.fields.users.selected_area.help", content)
+    first = HelpHintButton(tr_lazy("config.fields.proxy.help"), content)
+    second = HelpHintButton(tr_lazy("config.fields.users.selected_area.help"), content)
     outside = QWidget(content)
     outside.setFixedSize(40, 40)
     content_layout.addWidget(first)
@@ -136,12 +136,14 @@ def test_help_hint_switches_and_closes_for_outside_press_or_scroll(qapp: QApplic
     try:
         QTest.mouseClick(first, Qt.MouseButton.LeftButton)
         qapp.processEvents()
-        assert [tip.view.contentLabel.text() for tip in _visible_tips(host)] == [tr(first.help_key)]
+        assert [tip.view.contentLabel.text() for tip in _visible_tips(host)] == [tr("config.fields.proxy.help")]
 
         _leave(first)
         _enter(second)
         qapp.processEvents()
-        assert [tip.view.contentLabel.text() for tip in _visible_tips(host)] == [tr(second.help_key)]
+        assert [tip.view.contentLabel.text() for tip in _visible_tips(host)] == [
+            tr("config.fields.users.selected_area.help")
+        ]
 
         QTest.mouseClick(outside, Qt.MouseButton.LeftButton)
         qapp.processEvents()
@@ -184,7 +186,9 @@ def test_config_scroll_dismisses_only_same_window_help(
     qapp.processEvents()
     try:
         proxy = next(
-            button for button in editor.findChildren(HelpHintButton) if button.help_key == "config.fields.proxy.help"
+            button
+            for button in editor.findChildren(HelpHintButton)
+            if button.help_text.key == "config.fields.proxy.help"
         )
         _enter(proxy)
         qapp.processEvents()

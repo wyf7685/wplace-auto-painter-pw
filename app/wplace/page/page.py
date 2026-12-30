@@ -14,7 +14,7 @@ lazy import anyio
 lazy from playwright.async_api import ConsoleMessage, Error, Locator, Page, Request, Response
 
 lazy from app.browser import pw_timeout_error
-lazy from app.const import assets
+lazy from app.const import APP_NAME_HUMAN_READABLE, assets
 lazy from app.exception import (
     ElementNotFound,
     PaintAccountBanned,
@@ -24,7 +24,9 @@ lazy from app.exception import (
     ShouldQuit,
     TokenExpired,
 )
+lazy from app.i18n import tr
 lazy from app.log import escape_tag
+lazy from app.utils import toast
 
 lazy from ..script_data import PaintBatch, ResolvedJs
 lazy from .context import UserContext
@@ -181,13 +183,22 @@ class WplacePage:
             await handle.dispose()
 
     def _start_challenge(self, response: Response, kind: str) -> None:
-        if self._challenge_started is None:
-            self._challenge_started = time.monotonic()
-        self.has_captcha = True
         ray = response.headers.get("cf-ray", "")
         if not re.fullmatch(r"[0-9a-fA-F]{16}(?:-[A-Z]{3})?", ray):
             ray = "unknown"
         self.log.warning(f"Paint challenge: {kind}, HTTP {response.status}, cf-ray={ray}")
+
+        # Responses can repeat or finish parsing after the submit result has arrived.
+        if self.has_captcha or self.challenge_finished.is_set():
+            return
+        self._challenge_started = time.monotonic()
+        self.has_captcha = True
+        self.log.warning("Captcha detected after triggering submit, manual intervention is required")
+        toast.notify(
+            APP_NAME_HUMAN_READABLE,
+            tr("notification.captcha.body"),
+            duration=toast.Duration.Long,
+        )
 
     def _finish_challenge(self, outcome: str) -> None:
         if self._unknown_challenge_errors:
