@@ -225,7 +225,12 @@ class UserContext:
         # Identity is confirmed even if the subsequent credential write fails.
         if self.on_login is not None:
             self.on_login(user_info.id)
+        self._refresh_credentials(cookies, clearance, expected)
+        return user_info
 
+    def _refresh_credentials(
+        self, cookies: list[Cookie], clearance: Cookie | None, expected: WplaceCredentials
+    ) -> None:
         updates: dict[str, SecretStr] = {}
         for ck in cookies:
             if ck.get("name") == "j" and (value := ck.get("value")) and value != expected.token.get_secret_value():
@@ -241,21 +246,22 @@ class UserContext:
             self.log.debug("cf_clearance writeback skipped: matches configuration")
         else:
             updates["cf_clearance"] = SecretStr(clearance["value"])
-        if updates:
-            credentials = expected.model_copy(update=updates)
-            try:
-                saved = UsersConfig.update_credentials(self.user.identifier, credentials, expected=expected)
-            except OSError:
-                if "cf_clearance" in updates:
-                    self.log.warning("cf_clearance writeback failed: storage error")
-                raise
-            if saved:
-                self.user.credentials = credentials
-                self.log.info("Updated credentials from fetched cookies")
+        if not updates:
+            return
+
+        credentials = expected.model_copy(update=updates)
+        try:
+            saved = UsersConfig.update_credentials(self.user.identifier, credentials, expected=expected)
+        except OSError:
             if "cf_clearance" in updates:
-                outcome = "saved" if saved else "skipped: user removed or credentials changed"
-                self.log.debug(f"cf_clearance writeback {outcome}")
-        return user_info
+                self.log.warning("cf_clearance writeback failed: storage error")
+            raise
+        if saved:
+            self.user.credentials = credentials
+            self.log.info("Updated credentials from fetched cookies")
+        if "cf_clearance" in updates:
+            outcome = "saved" if saved else "skipped: user removed or credentials changed"
+            self.log.debug(f"cf_clearance writeback {outcome}")
 
     @contextlib.asynccontextmanager
     async def open_user_page(self, batch: PaintBatch, resolved_js: ResolvedJs) -> AsyncGenerator[WplacePage]:
