@@ -68,7 +68,7 @@ class WplacePage:
         self._unknown_challenge_errors: dict[str, int] = {}
         self._paint_response_tasks: set[asyncio.Task[None]] = set()
         self._paint_error: Exception | None = None
-        self.document_replaced = False
+        self.document_lost = False
         self._submit_started = False
         # Set only after the injected script completes the whole batch.
         self._submit_succeeded = False
@@ -101,8 +101,9 @@ class WplacePage:
                 batch.location.to_share_url(zoom=CANVAS_ZOOM), timeout=60_000, wait_until="domcontentloaded"
             )
 
-        # Only new top-level documents lose the injected bridge, not SPA URL changes.
-        page.on("domcontentloaded", self._on_document_replaced)
+        # Closing the tab or browser destroys the bridge just like a reload, even during a manual challenge.
+        page.on("close", self._on_document_lost)
+        page.on("domcontentloaded", self._on_document_lost)
         page.on("console", self._on_console_log)
         page.on("response", self._on_response)
         page.on("requestfailed", self._on_request_failed)
@@ -111,11 +112,12 @@ class WplacePage:
             await self._prepare_batch(batch, resolved_js, reuse=reuse)
             yield self
         except ElementNotFound, Error:
-            # A navigation can interrupt an in-flight locator operation.
+            # Document loss can interrupt an in-flight locator operation.
             self.check_document()
             raise
         finally:
-            page.remove_listener("domcontentloaded", self._on_document_replaced)
+            page.remove_listener("close", self._on_document_lost)
+            page.remove_listener("domcontentloaded", self._on_document_lost)
             page.remove_listener("console", self._on_console_log)
             page.remove_listener("response", self._on_response)
             page.remove_listener("requestfailed", self._on_request_failed)
@@ -156,17 +158,19 @@ class WplacePage:
             },
         )
 
-    def _on_document_replaced(self, _page: Page) -> None:
-        self.document_replaced = True
+    def _on_document_lost(self, page: Page) -> None:
+        self.document_lost = True
         self.reusable = False
-        self.challenge_finished.set()
+        self._finish_challenge("page closed" if page.is_closed() else "page reloaded")
 
     def check_document(self) -> None:
-        if not self.document_replaced or self._submit_succeeded:
+        if not self.document_lost or self._submit_succeeded:
             return
+        self.raise_for_paint_error()
+        reason = "closed" if self.page.is_closed() else "reloaded"
         if self._submit_started:
-            raise ShouldQuit("Paint page reloaded during submission; result unknown, stopping to avoid replay")
-        raise RetryableError("Paint page reloaded before submission", retry_at=time.monotonic() + 1)
+            raise ShouldQuit(f"Paint page {reason} during submission; result unknown, stopping to avoid replay")
+        raise RetryableError(f"Paint page {reason} before submission", retry_at=time.monotonic() + 1)
 
     async def trigger_submit(self, bridge: Locator) -> None:
         self.check_document()

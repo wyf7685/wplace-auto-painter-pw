@@ -171,6 +171,8 @@ class UserContext:
             await self._close_page(page)
 
     async def _close_page(self, page: Page) -> None:
+        if page.is_closed():
+            return
         with anyio.CancelScope(shield=True):
             if len(page.context.pages) == 1:
                 # Keep one page alive so closing the last tab does not destroy the persistent context.

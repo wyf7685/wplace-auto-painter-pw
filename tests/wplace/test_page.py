@@ -10,6 +10,7 @@ import anyio
 import loguru
 import pytest
 from playwright.async_api import Page, async_playwright
+from playwright.async_api import TimeoutError as PlaywrightTimeout
 
 from app.browser.const import PLAYWRIGHT_BROWSERS_PATH
 from app.const import APP_NAME_HUMAN_READABLE
@@ -73,9 +74,8 @@ def test_panel_cleanup_uses_only_a_unique_dismiss_action(monkeypatch: pytest.Mon
     anyio.run(run)
 
 
-def test_reused_document_releases_bridges_and_invalidates_batches_on_reload(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+@pytest.fixture
+def offline_map(tmp_path: Path) -> tuple[str, PaintBatch, ResolvedJs]:
     fixture = tmp_path / "map.html"
     fixture.write_text(
         """
@@ -110,6 +110,7 @@ def test_reused_document_releases_bridges_and_invalidates_batches_on_reload(
         }};
         export const season = 0;
         export const painter = { async paint(pixels) {
+          if (window.challenge) await window.challenge.promise;
           if (window.reloadDuringSubmit) {
             sessionStorage.attempts = Number(sessionStorage.attempts || 0) + 1;
             location.reload();
@@ -127,11 +128,18 @@ def test_reused_document_releases_bridges_and_invalidates_batches_on_reload(
     submit = SubmitModules(painter=ref("painter"), worker=ref("worker"), season=ref("season"))
     resolved = ResolvedJs(modules=ScriptModules(submit=submit, map_state=ref("state")), patch_version="1.0.0")
     batch = PaintBatch(location=WplacePixelCoords(1, 2, 3, 4), paint_args=[((1, 2), (3, 4), 5)])
+    return fixture.as_uri(), batch, resolved
+
+
+def test_reused_document_releases_bridges_and_invalidates_batches_on_reload(
+    monkeypatch: pytest.MonkeyPatch, offline_map: tuple[str, PaintBatch, ResolvedJs]
+) -> None:
+    url, batch, resolved = offline_map
 
     async def run() -> None:
         context = UserContext(cast("Any", SimpleNamespace(identifier="offline")))
         async with _offline_tab(monkeypatch) as tab:
-            await tab.goto(fixture.as_uri())
+            await tab.goto(url)
             for _ in range(3):
                 async with (
                     WplacePage.create(context, tab, batch, resolved, reuse=True) as current,
@@ -175,6 +183,67 @@ def captcha_notify(monkeypatch: pytest.MonkeyPatch) -> Mock:
     notify = Mock()
     monkeypatch.setattr(toast, "notify", notify)
     return notify
+
+
+@pytest.mark.parametrize("outcome", ["close_tab", "close_browser", "success", "failure"])
+def test_challenge_wait_ends_on_page_close_or_submit_result(
+    monkeypatch: pytest.MonkeyPatch, offline_map: tuple[str, PaintBatch, ResolvedJs], captcha_notify: Mock, outcome: str
+) -> None:
+    url, batch, resolved = offline_map
+
+    async def run() -> None:
+        context = UserContext(cast("Any", SimpleNamespace(identifier="offline")))
+        waiting = anyio.Event()
+        async with _offline_tab(monkeypatch) as tab:
+            await tab.goto(url)
+            await tab.evaluate("() => { window.challenge = Promise.withResolvers(); }")
+
+            async def submit() -> None:
+                async with (
+                    WplacePage.create(context, tab, batch, resolved, reuse=True) as current,
+                    current.open_paint_panel() as panel,
+                ):
+                    wait_for = panel.bridge.wait_for
+
+                    # Skip the initial ten-second bridge timeout, not the manual challenge wait.
+                    async def timeout(**_kwargs: object) -> None:
+                        monkeypatch.setattr(panel.bridge, "wait_for", wait_for)
+                        response = SimpleNamespace(status=403, headers={"cf-mitigated": "challenge"})
+                        current._handle_paint_response(cast("Any", response), {})
+                        waiting.set()
+                        raise PlaywrightTimeout("Challenge pending")
+
+                    monkeypatch.setattr(panel.bridge, "wait_for", timeout)
+                    await panel.submit()
+                assert current.reusable
+
+            async def finish() -> None:
+                await waiting.wait()
+                if outcome == "close_tab":
+                    await tab.close()
+                elif outcome == "close_browser":
+                    browser = tab.context.browser
+                    assert browser is not None
+                    await browser.close()
+                elif outcome == "success":
+                    await tab.evaluate("window.challenge.resolve()")
+                else:
+                    await tab.evaluate("window.challenge.reject(new Error('Failed'))")
+
+            with anyio.fail_after(8):
+                async with anyio.create_task_group() as tasks:
+                    tasks.start_soon(finish)
+                    if outcome == "success":
+                        await submit()
+                    elif outcome == "failure":
+                        with pytest.raises(PaintRequestFailed, match="Submission failed during challenge"):
+                            await submit()
+                    else:
+                        with pytest.raises(ShouldQuit, match="closed during submission; result unknown"):
+                            await submit()
+            captcha_notify.assert_called_once()
+
+    anyio.run(run)
 
 
 def test_page_callback_keeps_page_owner_without_changing_dispatcher_context() -> None:

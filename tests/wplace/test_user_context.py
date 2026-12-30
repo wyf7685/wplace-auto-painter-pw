@@ -453,7 +453,10 @@ def test_missing_bridge_before_dispatch_never_submits(browser: SimpleNamespace, 
 
 
 @pytest.mark.parametrize("confirmed", [False, True])
-def test_reload_after_dispatch_never_replays_or_reuses_the_page(browser: SimpleNamespace, confirmed: bool) -> None:
+@pytest.mark.parametrize("closed", [False, True])
+def test_document_loss_after_dispatch_never_replays_or_reuses_the_page(
+    browser: SimpleNamespace, confirmed: bool, closed: bool
+) -> None:
     async def run() -> None:
         async with UserContext.create(_user()) as context:
             async with context.open_user_page(_batch(), _resolved_js()) as first:
@@ -464,11 +467,16 @@ def test_reload_after_dispatch_never_replays_or_reuses_the_page(browser: SimpleN
                 async with context.open_user_page(_batch(), _resolved_js()) as current:
                     await _submit(current)
 
-            async def reload_on_detach(selector: str, *, state: str, **_kwargs: object) -> None:
+            async def interrupt_on_detach(selector: str, *, state: str, **_kwargs: object) -> None:
                 if selector.startswith("#bridge-") and state == "detached":
+                    if closed:
+                        browser.pages.remove(page)
+                        page.is_closed.return_value = True
+                        _emit(page, "close", page)
+                        raise PlaywrightError("Target page closed")
                     _emit(page, "domcontentloaded", page)
 
-            page.wait_for_selector.side_effect = reload_on_detach
+            page.wait_for_selector.side_effect = interrupt_on_detach
             page.trigger.reset_mock()
             if not confirmed:
                 page.trigger.side_effect = None
@@ -478,7 +486,7 @@ def test_reload_after_dispatch_never_replays_or_reuses_the_page(browser: SimpleN
                 with pytest.raises(ShouldQuit, match="result unknown"):
                     await dispatch()
             page.trigger.assert_awaited_once()
-            page.close.assert_awaited_once()
+            assert all(tab is not page for tab in browser.pages)
             assert not any(page.listeners.values())
 
     anyio.run(run)

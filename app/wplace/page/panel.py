@@ -21,14 +21,14 @@ class PaintPanel:
         return self
 
     async def __aexit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
-        if exc_type is not None or self.wplace_page.document_replaced:
+        if exc_type is not None or self.wplace_page.document_lost:
             return
         try:
             await self.close()
         except PlaywrightError, ElementNotFound:
             self.log.opt(exception=True).warning("Paint succeeded but panel cleanup failed; discarding page")
         else:
-            self.wplace_page.reusable = not self.wplace_page.document_replaced
+            self.wplace_page.reusable = not self.wplace_page.document_lost
 
     async def open(self) -> None:
         paint_open_btn = await self.wplace_page.find_paint_open_button()
@@ -60,15 +60,19 @@ class PaintPanel:
         self.log.debug(f"Selected color <g>{COLORS_NAME[color_id]}</>(id=<c>{color_id}</>)")
 
     async def _await_bridge_detached(self, *, timeout_ms: int, timeout_warning: str) -> bool:
-        try:
-            await self.bridge.wait_for(timeout=timeout_ms, state="detached")
-        except pw_timeout_error():
-            self.log.warning(timeout_warning)
-            detached = False
-        else:
-            detached = True
+        detached = False
+        if not self.wplace_page.document_lost:
+            try:
+                await self.bridge.wait_for(timeout=timeout_ms, state="detached")
+                detached = True
+            except pw_timeout_error():
+                self.log.warning(timeout_warning)
+            except PlaywrightError:
+                if not self.wplace_page.document_lost:
+                    raise
         await self.wplace_page.wait_for_paint_responses()
         self.wplace_page.raise_for_paint_error()
+        self.wplace_page.check_document()
         return detached
 
     async def submit(self) -> None:
