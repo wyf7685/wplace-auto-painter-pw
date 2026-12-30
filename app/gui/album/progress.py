@@ -16,6 +16,8 @@ from qfluentwidgets import (
     CaptionLabel,
     CheckBox,
     FluentIcon,
+    IconWidget,
+    InfoBarIcon,
     PushButton,
     SimpleCardWidget,
     StrongBodyLabel,
@@ -47,6 +49,7 @@ __all__ = [
 ]
 
 STICKER_TOTAL = 50
+_REWARD_LIMIT = 25
 _CHECKBOX_COLUMN_WIDTH = 29
 _COLUMN_STRETCH = (0, 6, 5, 3, 2, 2, 3, 5)
 _UPGRADE_KEYS: dict[str, LiteralString] = {
@@ -323,6 +326,13 @@ class AccountRow(QFrame):
             layout.addWidget(label, 0, index, alignment=Qt.AlignmentFlag.AlignVCenter)
             layout.setColumnStretch(index, stretch)
         layout.setColumnStretch(0, _COLUMN_STRETCH[0])
+        self.reward_limit_label = CaptionLabel(self)
+        self.reward_limit_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.reward_limit_label.setMinimumWidth(0)
+        self.reward_limit_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.reward_limit_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.reward_limit_label.hide()
+        layout.addWidget(self.reward_limit_label, 1, 1, 1, 2)
         self.history_label = CaptionLabel(self)
         set_label_color(self.history_label, colors.TEXT_MUTED)
         layout.addWidget(self.history_label, 1, 3, 1, 3)
@@ -349,6 +359,7 @@ class AccountRow(QFrame):
         identifier: str,
         task: str,
         historical: bool,
+        reward_limit_copies: int | None = None,
         energy: str,
         gold: str,
         stickers: str,
@@ -366,6 +377,15 @@ class AccountRow(QFrame):
         finally:
             self._updating = False
         self.checkbox.setToolTip(check_tooltip)
+        if reward_limit_copies is not None:
+            text = tr("album.page.accounts.reward_limit", copies=reward_limit_copies)
+            self.reward_limit_label.setText(text)
+            self.reward_limit_label.setToolTip(text)
+            set_label_color(self.reward_limit_label, colors.PILLS["warning"].fg if checked else colors.TEXT_MUTED)
+            self.reward_limit_label.show()
+        else:
+            self.reward_limit_label.clear()
+            self.reward_limit_label.hide()
         self.history_label.setVisible(historical)
         if historical:
             self.history_label.setText(tr("album.page.details.history"))
@@ -431,6 +451,33 @@ class AccountRow(QFrame):
         super().keyPressEvent(event)
 
 
+class _RewardNotice(QFrame):
+    """Subtle neutral callout for static album reward rules."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("albumRewardNotice")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(12, 8, 12, 8)
+        row.setSpacing(8)
+        icon = IconWidget(InfoBarIcon.INFORMATION, self)
+        icon.setFixedSize(14, 14)
+        self.label = CaptionLabel(self)
+        self.label.setTextFormat(Qt.TextFormat.PlainText)
+        self.label.setWordWrap(True)
+        set_label_color(self.label, colors.TEXT_MUTED)
+        row.addWidget(icon, alignment=Qt.AlignmentFlag.AlignVCenter)
+        row.addWidget(self.label, 1)
+        bind_theme(self)
+
+    def _apply_theme(self, theme: ThemeContext) -> None:
+        bg = theme.color(colors.SURFACE_SUBTLE)
+        border = theme.color(colors.BORDER_SUBTLE)
+        self.setStyleSheet(
+            f"QFrame#albumRewardNotice {{ background-color: {bg}; border: 1px solid {border}; border-radius: 6px; }}"
+        )
+
+
 class UnresolvedRow(NoticeBanner):
     remove_requested = TypedSignal[str]()
 
@@ -486,6 +533,10 @@ class AccountDetails(QWidget):
         for pill in (self.phase_pill, self.album_pill, self.stale_pill):
             identity_layout.addWidget(pill, 0, alignment=Qt.AlignmentFlag.AlignVCenter)
         body_layout.addWidget(identity)
+
+        self.reward_limit_banner = NoticeBanner("warning", self.body)
+        self.reward_limit_banner.hide()
+        body_layout.addWidget(self.reward_limit_banner)
 
         self.note_label = CaptionLabel(self.body)
         self.note_label.setWordWrap(True)
@@ -638,6 +689,8 @@ class AccountDetails(QWidget):
         *,
         historical: bool,
         runtime_active: bool,
+        participation_mode: Literal["all", "specified"] = "all",
+        participating: bool = True,
     ) -> None:
         self.show_message("")
         display_name = identifier or tr("album.page.account.unnamed")
@@ -675,6 +728,7 @@ class AccountDetails(QWidget):
             self.upgrades_value.setText(none_text)
             self.updated_label.clear()
             self.updated_label.hide()
+            self.reward_limit_banner.hide()
             notes = [tr("album.page.details.no_album")]
         else:
             self._fill_album(album)
@@ -682,6 +736,20 @@ class AccountDetails(QWidget):
             self.updated_label.setText(tr("album.page.details.updated", time=format_observed(album.observed_at)))
             self.updated_label.show()
             notes = []
+            if album.copies >= _REWARD_LIMIT:
+                if participating:
+                    limit_key: LiteralString = (
+                        "album.page.details.reward_limit"
+                        if participation_mode == "all"
+                        else "album.page.details.reward_limit_specified"
+                    )
+                    self.reward_limit_banner.label.setText(tr(limit_key, copies=album.copies))
+                    self.reward_limit_banner.show()
+                else:
+                    self.reward_limit_banner.hide()
+                    notes.append(tr("album.page.details.reward_limit_excluded", copies=album.copies))
+            else:
+                self.reward_limit_banner.hide()
         if historical:
             notes.append(tr("album.page.details.history_hint"))
         elif stale:
@@ -788,6 +856,9 @@ class ProgressView(QWidget):
         self.accounts_hint.setTextFormat(Qt.TextFormat.PlainText)
         set_label_color(self.accounts_hint, colors.TEXT_MUTED)
         accounts_layout.addWidget(self.accounts_hint)
+
+        self.reward_banner = _RewardNotice(self.accounts_card)
+        accounts_layout.addWidget(self.reward_banner)
 
         self._header = QWidget(self.accounts_card)
         self._header.setObjectName("albumAccountsHeader")
@@ -971,6 +1042,7 @@ class ProgressView(QWidget):
                 identifier=display_name,
                 task=task,
                 historical=historical,
+                reward_limit_copies=album.copies if album is not None and album.copies >= _REWARD_LIMIT else None,
                 energy=energy,
                 gold=gold,
                 stickers=stickers,
@@ -1014,6 +1086,8 @@ class ProgressView(QWidget):
         if snapshot is None and album is None:
             self.details.show_message(tr("album.page.details.waiting"))
             return
+        mode_all = self._participation.mode == "all"
+        participating = mode_all or self._selected_key in self._participation.selected_keys
         self.details.render_snapshot(
             identifier,
             snapshot,
@@ -1021,6 +1095,8 @@ class ProgressView(QWidget):
             self._now,
             historical=historical,
             runtime_active=self._runtime_active,
+            participation_mode="all" if mode_all else "specified",
+            participating=participating,
         )
 
     def update_clock(self, now: float | None = None) -> None:
@@ -1065,6 +1141,7 @@ class ProgressView(QWidget):
             self.accounts_feedback.hide()
 
     def _translate_static(self) -> None:
+        self.reward_banner.label.setText(tr("album.page.accounts.rewards", limit=_REWARD_LIMIT))
         for label, key in self._static_labels:
             label.setText(tr(key))
         self.details.retranslate()
