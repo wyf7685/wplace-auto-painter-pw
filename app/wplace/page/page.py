@@ -128,6 +128,12 @@ class WplacePage:
         location = batch.location
         modules = resolved_js.modules
         await self.find_paint_open_button()
+        if not reuse:
+            # The opener can precede locale initialization, but the map module reads translations on import.
+            try:
+                await self.wait_for_control(".maplibregl-canvas", "attached", timeout_ms=30_000)
+            except pw_timeout_error() as exc:
+                raise ElementNotFound("Map canvas did not attach before initial positioning") from exc
         lat, lng = location.to_lat_lon()
         with anyio.fail_after(30):
             await self.page.evaluate(
@@ -354,9 +360,11 @@ class WplacePage:
             self.check_document()
             raise PaintRequestFailed("Paint submit did not report success")
 
-    async def wait_for_control(self, selector: str, state: Literal["attached", "visible"]) -> None:
+    async def wait_for_control(
+        self, selector: str, state: Literal["attached", "visible"], *, timeout_ms: int = 10_000
+    ) -> None:
         # Playwright Python 1.55's Locator.wait_for discards the handle from positive waits without disposing it.
-        handle = await self.page.wait_for_selector(selector, strict=True, state=state, timeout=10_000)
+        handle = await self.page.wait_for_selector(selector, strict=True, state=state, timeout=timeout_ms)
         if handle is not None:
             await handle.dispose()
 

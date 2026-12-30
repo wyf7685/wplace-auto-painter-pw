@@ -201,6 +201,63 @@ async def _submit(batch: WplacePage) -> None:
         await panel.submit()
 
 
+def test_initial_page_waits_for_canvas_before_importing_map(browser: SimpleNamespace) -> None:
+    async def run() -> None:
+        page = await browser.new_page()
+        browser.new_page = AsyncMock(return_value=page)
+        canvas = AsyncMock()
+        waiting = anyio.Event()
+        mounted = anyio.Event()
+
+        async def wait_for(selector: str, **_kwargs: object) -> AsyncMock | None:
+            if selector != ".maplibregl-canvas":
+                return None
+            waiting.set()
+            await mounted.wait()
+            return canvas
+
+        async def mount_after_opener() -> None:
+            with anyio.fail_after(2):
+                await waiting.wait()
+            page.evaluate.assert_not_awaited()
+            mounted.set()
+
+        page.wait_for_selector.side_effect = wait_for
+        async with UserContext.create(_user()) as context:
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(mount_after_opener)
+                async with context.open_user_page(_batch(), _resolved_js()) as first:
+                    canvas.dispose.assert_awaited_once()
+                    await _submit(first)
+            async with context.open_user_page(_batch(), _resolved_js()) as second:
+                assert second.page is page
+                await _submit(second)
+            canvas.dispose.assert_awaited_once()
+
+    anyio.run(run)
+
+
+def test_missing_initial_canvas_discards_page_before_map_import(browser: SimpleNamespace) -> None:
+    async def run() -> None:
+        page = await browser.new_page()
+        browser.new_page = AsyncMock(return_value=page)
+
+        async def wait_for(selector: str, **_kwargs: object) -> None:
+            if selector == ".maplibregl-canvas":
+                raise PlaywrightTimeout("Map canvas never mounted")
+
+        page.wait_for_selector.side_effect = wait_for
+        async with UserContext.create(_user()) as context:
+            with pytest.raises(ElementNotFound, match="Map canvas"):
+                async with context.open_user_page(_batch(), _resolved_js()):
+                    pytest.fail("Input must not start without a map canvas")
+            page.evaluate.assert_not_awaited()
+            page.close.assert_awaited_once()
+            assert not any(page.listeners.values())
+
+    anyio.run(run)
+
+
 def test_reuse_survives_user_info_fetch_but_isolates_batch_and_context(browser: SimpleNamespace) -> None:
     async def run() -> None:
         user = _user()
