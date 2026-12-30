@@ -64,7 +64,6 @@ if TYPE_CHECKING:
         runtime.state_changed.emit(runtime.state)
         runtime.state_changed.emit("idle")  # ty: ignore[invalid-argument-type]
         runtime._finished.emit("running")  # ty: ignore[invalid-argument-type]
-        runtime.progress.emit("bad")  # ty: ignore[invalid-argument-type]
         updater._bytes_received.emit(("full", 10, "bad"))  # ty: ignore[invalid-argument-type]
 
     def _check_metadata_signal(probe: Metadata[bool]) -> None:

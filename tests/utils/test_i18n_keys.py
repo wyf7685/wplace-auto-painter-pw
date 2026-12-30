@@ -73,7 +73,7 @@ messages.lang.lazy_translate(key="app.label")
     ) == ["Missing app.state", "widget.py:5: missing app.label"]
 
 
-def test_indirect_labels_and_unresolved_key_construction() -> None:
+def test_unresolved_key_construction_does_not_consume_unrelated_literals() -> None:
     source = """from app.i18n import tr
 labels = {1: "app.first", 2: "app.second"}
 tr(labels[index])
@@ -87,14 +87,16 @@ register("config.stale")
         {"app.first": "A", "app.stale": "B", "config.stale": "C"},
         required=set(),
         optional=set(),
-        indirect_prefix={"widget.py": "app."},
     )
-    assert "widget.py:2: missing app.second" in errors
     assert "widget.py:3: unresolved labels[index]" in errors
     assert any("widget.py:4: unresolved" in error and "external" in error for error in errors)
     assert "widget.py:5: unresolved key" in errors
     assert not any("config.json" in error for error in errors)
-    assert [error for error in errors if error.startswith("Unused")] == ["Unused app.stale", "Unused config.stale"]
+    assert [error for error in errors if error.startswith("Unused")] == [
+        "Unused app.first",
+        "Unused app.stale",
+        "Unused config.stale",
+    ]
 
 
 @pytest.mark.parametrize("expression", ["external()", "payload.key", "labels[index]", "other.text_key('label')"])
@@ -238,36 +240,6 @@ tr(key)
     assert check_coverage([("widget.py", source)], {"known": "Text"}, required=set(), optional=set()) == [
         "widget.py:3: unresolved key"
     ]
-
-
-def test_indirect_keywords_are_collected_from_calls_only() -> None:
-    source = """from app.i18n import tr
-class Policy(Base, tr_prefix="album.policy"): pass
-register(label_key="album.label")
-register(label_key="album.missing")
-"""
-    assert check_coverage(
-        [("widget.py", source)],
-        {"album.label": "Label", "album.policy": "Unused"},
-        required=set(),
-        optional=set(),
-        indirect_prefix={"widget.py": "album."},
-    ) == ["widget.py:4: missing album.missing", "Unused album.policy"]
-
-
-def test_indirect_inventory_is_local_to_opted_in_modules() -> None:
-    source = """from app.i18n import tr
-register("album.label")
-def render(key: LiteralString):
-    tr(key)
-"""
-    assert check_coverage(
-        [("event.py", source), ("widget.py", source.replace("album.label", "album.stale"))],
-        {"album.label": "Label", "album.stale": "Stale"},
-        required=set(),
-        optional=set(),
-        indirect_prefix={"event.py": "album."},
-    ) == ["widget.py:4: unresolved key", "Unused album.stale"]
 
 
 def test_scanner_checks_every_literal_branch_and_reports_opaque_arguments() -> None:

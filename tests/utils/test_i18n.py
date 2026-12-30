@@ -199,7 +199,6 @@ def test_application_translation_coverage() -> None:
         required=required,
         optional=optional,
         enum_arguments=_ENUM_ARGUMENTS,
-        indirect_prefix={"app/gui/album/progress.py": "album.", "app/gui/album/settings.py": "album."},
     )
     assert not errors, "\n".join(errors)
 

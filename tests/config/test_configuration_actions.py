@@ -5,7 +5,6 @@ import pytest
 from app.gui.config.persistence import SaveIntent, SaveResult
 from app.gui.config.validation import ValidationIssue
 from app.gui.configuration_actions import ConfigurationActions, Confirmation
-from app.gui.runtime import RunMode, RunRequest
 from app.gui.update import UpdateState
 from app.i18n import tr_lazy
 
@@ -27,15 +26,8 @@ class Editor:
     def has_unsaved_changes(self) -> bool:
         return self.dirty
 
-    def request_start(self, callback: Callable[[SaveResult, RunRequest | None], None], *, once: bool) -> None:
-        assert not once
-        self._request(lambda result: callback(result, RunRequest() if result.success else None), "start")
-
-    def request_save(self, callback: Callable[[SaveResult], None], *, album_only: bool) -> None:
-        assert not album_only
-        self._request(callback, "all")
-
-    def _request(self, callback: Callable[[SaveResult], None], scope: SaveIntent) -> None:
+    def request_save(self, callback: Callable[[SaveResult], None], *, show_message: bool, scope: SaveIntent) -> None:
+        assert show_message is (scope != "start")
         assert not self.is_busy
         self.requests += 1
         self.scope = scope
@@ -65,8 +57,7 @@ class Scenario:
         self.prompt: Callable[[Confirmation], None] | None = None
         self.actions = ConfigurationActions(self.editor, self, self, self)
 
-    def start(self, request: RunRequest) -> bool:
-        assert request.mode is RunMode.PAINT
+    def start(self) -> bool:
         self.effects.append("start")
         return True
 
