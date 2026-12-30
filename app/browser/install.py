@@ -5,6 +5,7 @@ import contextlib
 import os
 import re
 import signal
+import stat
 import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -14,6 +15,7 @@ lazy import anyio
 lazy from playwright._impl._driver import compute_driver_executable, get_driver_env
 
 from app.utils import with_semaphore
+lazy from app.exception import BrowserNotAvailable
 lazy from app.log import escape_tag, logger
 lazy from app.proxy import redact_url_credentials
 lazy from app.utils import subprocess_options
@@ -26,6 +28,49 @@ def setup_playwright_env() -> None:
     path = str(PLAYWRIGHT_BROWSERS_PATH.resolve())
     os.environ["PLAYWRIGHT_BROWSERS_PATH"] = path
     logger.opt(colors=True).debug(f'<g>PLAYWRIGHT_BROWSERS_PATH</> set to "<c>{escape_tag(path)}</>"')
+
+
+def build_revision(name: str, build: str) -> int | None:
+    match = re.fullmatch(rf"{name}-([1-9][0-9]*)", build)
+    return int(match[1]) if match else None
+
+
+def managed_build(name: str, executable: Path) -> tuple[Path, int]:
+    root = PLAYWRIGHT_BROWSERS_PATH.resolve()
+    try:
+        parts = executable.relative_to(root).parts
+    except ValueError as exc:
+        raise BrowserNotAvailable(f"Browser executable outside Playwright cache: {executable}") from exc
+    if len(parts) < 2 or ".." in parts or (revision := build_revision(name, parts[0])) is None:
+        raise BrowserNotAvailable(f"Unknown Playwright browser build: {executable}")
+    return root / parts[0], revision
+
+
+def check_installation(name: str, executable: str) -> str | None:
+    """Return what needs installing, invalidating only a stale completion marker."""
+    path = Path(executable)
+    try:
+        build, _ = managed_build(name, path)
+        if build.is_symlink() or build.is_junction():
+            raise BrowserNotAvailable(f"Unsafe browser installation directory: {build}")
+        marker = build / "INSTALLATION_COMPLETE"
+        try:
+            marker_info = marker.lstat()
+        except FileNotFoundError:
+            return f"Missing installation marker: {marker}"
+        if not stat.S_ISREG(marker_info.st_mode):
+            raise BrowserNotAvailable(f"Invalid browser installation marker: {marker}")
+        try:
+            executable_info = path.stat()
+        except FileNotFoundError:
+            # The CLI skips marked builds. --force would also replace shared tools.
+            marker.unlink(missing_ok=True)
+            return f"Missing browser executable: {path}"
+        if not stat.S_ISREG(executable_info.st_mode):
+            raise BrowserNotAvailable(f"Invalid browser executable: {path}")
+    except OSError as exc:
+        raise BrowserNotAvailable(f"Cannot check {name} installation: {exc}") from exc
+    return None
 
 
 def _has_custom_host(browser: str) -> bool:
@@ -134,6 +179,7 @@ async def _run_installer(browser: str, env: dict[str, str], *, with_deps: bool) 
             driver_cli,
             "install",
             "--no-remove",
+            *(("--no-shell",) if browser == "chromium" else ()),
             *(("--with-deps",) if with_deps else ()),
             browser,
             stdin=asyncio.subprocess.DEVNULL,

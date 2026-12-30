@@ -30,6 +30,8 @@ import asyncio
 import contextlib
 import dataclasses
 import functools
+import re
+import sys
 import time
 from collections.abc import AsyncGenerator
 from contextvars import ContextVar
@@ -55,7 +57,7 @@ lazy from app.log import escape_tag, logger
 lazy from app.proxy import parse_proxy
 
 lazy from .const import PLAYWRIGHT_IDLE_TIMEOUT
-lazy from .install import install_playwright_browser, setup_playwright_env
+lazy from .install import check_installation, install_playwright_browser, setup_playwright_env
 lazy from .profile import prepare_profile
 
 if TYPE_CHECKING:
@@ -117,17 +119,36 @@ def _get_state() -> _PlaywrightState:
     return _pw_states[loop]
 
 
+def _launch_channel(name: str, channel: str | None, *, headless: bool) -> str | None:
+    # Select the full Chromium binary without changing the managed profile identity.
+    return "chromium" if headless and name == "chromium" and channel is None else channel
+
+
+# Chrome for Testing reports missing libraries through the Linux loader instead.
+_MISSING_SHARED_LIBRARY = re.compile(
+    r"error while loading shared libraries: [^:\r\n]+\.so(?:\.[^:\s]+)?: "
+    r"cannot open shared object file: No such file or directory"
+)
+
+
+def _missing_dependencies(message: str) -> bool:
+    if "Host system is missing dependencies" in message:
+        return True
+    return sys.platform == "linux" and _MISSING_SHARED_LIBRARY.search(message) is not None
+
+
 async def _probe_browser(browser_type: BrowserType, name: str, channel: str | None) -> str | None:
     """Return an installable failure, or raise if installation cannot fix the launch."""
-    # A successful headless shell launch does not guarantee the account browser is installed.
-    if channel is None and name == "chromium" and not await anyio.Path(browser_type.executable_path).is_file():
-        return f"Missing Chromium executable: {browser_type.executable_path}"
+    if channel is None:
+        missing = await anyio.to_thread.run_sync(check_installation, name, browser_type.executable_path)
+        if missing:
+            return missing
     try:
-        probe = await browser_type.launch(channel=channel, headless=True)
+        probe = await browser_type.launch(channel=_launch_channel(name, channel, headless=True), headless=True)
     except PlaywrightError as exc:
         if channel is not None:
             raise BrowserNotAvailable(f"Cannot launch system browser {channel!r}: {exc}") from exc
-        if "Executable doesn't exist" in exc.message or "Host system is missing dependencies" in exc.message:
+        if "Executable doesn't exist" in exc.message or _missing_dependencies(exc.message):
             return exc.message
         raise BrowserNotAvailable(f"Cannot launch {name!r}: {exc}") from exc
     with anyio.CancelScope(shield=True):
@@ -221,9 +242,11 @@ async def _acquire_browser_type(caller: str) -> AsyncGenerator[tuple[BrowserType
 @contextlib.asynccontextmanager
 async def get_browser(*, headless: bool = False) -> AsyncGenerator[Browser]:
     """Yield a freshly launched Browser inside an active `create_playwright_context`."""
-    async with _acquire_browser_type("get_browser") as (browser_type, _name, channel, display):
+    async with _acquire_browser_type("get_browser") as (browser_type, name, channel, display):
         logger.opt(colors=True).debug(f"Launching browser <g>{display}</> with <c>headless</>=<y>{headless}</>")
-        async with await browser_type.launch(channel=channel, headless=headless, proxy=proxy_settings()) as browser:
+        async with await browser_type.launch(
+            channel=_launch_channel(name, channel, headless=headless), headless=headless, proxy=proxy_settings()
+        ) as browser:
             yield browser
 
 
@@ -242,7 +265,7 @@ async def get_persistent_context(
         )
         async with await browser_type.launch_persistent_context(
             user_data_dir=user_data_dir,
-            channel=channel,
+            channel=_launch_channel(name, channel, headless=headless),
             headless=headless,
             proxy=proxy_settings(),
             viewport=viewport,

@@ -1,7 +1,6 @@
 """Keep managed browser profile upgrades isolated from rollback generations."""
 
 import os
-import re
 import stat
 from pathlib import Path
 lazy from shutil import copy2
@@ -13,7 +12,7 @@ lazy import anyio.to_thread
 lazy from app.exception import BrowserNotAvailable
 lazy from app.log import logger
 
-from . import const
+lazy from .install import build_revision, managed_build
 
 # Match only these relative paths. Site-owned CacheStorage, IndexedDB and Service Worker data must survive.
 _EXCLUDED = {
@@ -83,29 +82,23 @@ def _copy_profile(source: Path, target: Path, excluded: set[str], prefix: str = 
 
 def _prepare_managed(root: Path, name: str, executable: str) -> Path:
     # Use the installed build, not Playwright's package version or a mutable profile version file.
-    build = Path(executable).relative_to(const.PLAYWRIGHT_BROWSERS_PATH.resolve()).parts[0]
-    generation = re.compile(rf"{name}-([1-9][0-9]*)")
-    match = generation.fullmatch(build)
-    if match is None:
-        raise BrowserNotAvailable(f"Unknown Playwright browser build: {build}")
-    target = root / build
+    directory, revision = managed_build(name, Path(executable))
+    target = root / directory.name
     if not _directory_exists(root) or _directory_exists(target):
         return target
 
     # Never feed a newer profile into an older engine, even after a skipped release.
-    revision = int(match[1])
     previous = 0
     source = root / name
     for path in root.iterdir():
-        if match := generation.fullmatch(path.name):
-            candidate = int(match[1])
-            if previous < candidate < revision:
-                previous, source = candidate, path
+        candidate = build_revision(name, path.name)
+        if candidate is not None and previous < candidate < revision:
+            previous, source = candidate, path
     if not _directory_exists(source):
         return target
 
-    logger.info(f"Copying browser profile from {source.name} to {build}")
-    with TemporaryDirectory(dir=root, prefix=f".{build}-") as staging:
+    logger.info(f"Copying browser profile from {source.name} to {target.name}")
+    with TemporaryDirectory(dir=root, prefix=f".{target.name}-") as staging:
         staged = Path(staging) / "profile"
         _copy_profile(source, staged, _EXCLUDED[name])
         anyio.from_thread.check_cancelled()

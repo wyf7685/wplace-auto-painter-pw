@@ -5,18 +5,18 @@ from threading import Barrier
 import anyio
 import pytest
 
-from app.browser import profile
+from app.browser import install, profile
 from app.exception import BrowserNotAvailable
 
 
 @pytest.fixture
 def account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.setattr(profile.const, "PLAYWRIGHT_BROWSERS_PATH", tmp_path / "browsers")
+    monkeypatch.setattr(install, "PLAYWRIGHT_BROWSERS_PATH", tmp_path / "browsers")
     return tmp_path / "account"
 
 
 def _executable(build: str) -> str:
-    return str(profile.const.PLAYWRIGHT_BROWSERS_PATH / build / "bin" / "browser")
+    return str(install.PLAYWRIGHT_BROWSERS_PATH / build / "bin" / "browser")
 
 
 def _write(path: Path, data: str) -> None:
