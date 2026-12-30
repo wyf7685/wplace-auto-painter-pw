@@ -3,11 +3,8 @@ from typing import Self
 lazy from bot7685_ext.wplace.consts import COLORS_NAME
 
 lazy from app.browser import pw_timeout_error
-lazy from app.const import APP_NAME_HUMAN_READABLE
 lazy from app.exception import ElementNotFound
-lazy from app.i18n import tr
 lazy from app.log import escape_tag
-lazy from app.utils import toast
 
 lazy from .page import WplacePage
 
@@ -88,7 +85,9 @@ class PaintPanel:
             self.log.info("Submit completed")
             return
 
-        await self.check_captcha()
+        if self.wplace_page.has_captcha:
+            self.log.info("Waiting for challenge flow to finish...")
+            await self.wplace_page.challenge_finished.wait()
         self.log.debug("Checking submit result after challenge flow ended...")
         detached = await self._await_bridge_detached(
             selector,
@@ -98,16 +97,3 @@ class PaintPanel:
         self.wplace_page.ensure_submit_succeeded()
         if detached:
             self.log.info("Submit completed after challenge")
-
-    async def check_captcha(self) -> None:
-        if not self.wplace_page.has_captcha:
-            return
-        self.log.warning("Captcha detected after triggering submit, manual intervention is required")
-        self.log.debug("Notifying user to resolve captcha...")
-        toast.notify(
-            APP_NAME_HUMAN_READABLE,
-            tr("notification.captcha.body"),
-            duration=toast.Duration.Long,
-        )
-        self.log.info("Waiting for challenge flow to finish...")
-        await self.wplace_page.challenge_finished.wait()
