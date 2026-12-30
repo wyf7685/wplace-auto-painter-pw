@@ -380,6 +380,17 @@ def test_save_summarizes_errors_and_keeps_detail_on_focused_field(
     assert QApplication.focusWidget() is editor.user_detail_card.adapters[("selected_area",)].control
 
 
+def test_share_link_saves_coords(config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path) -> None:
+    _, editor = config_editor
+    fill_valid_user(editor, tmp_path)
+    control = cast("LineEdit", editor.user_detail_card.adapters[("template", "coords")].control)
+    control.setText("https://wplace.live/?lat=0&lng=0")
+
+    assert save_users(editor).success
+    saved = json.loads(editor.users_file.read_bytes())["users"][0]
+    assert saved["template"]["coords"] == {"tlx": 1024, "tly": 1024, "pxx": 0, "pxy": 0}
+
+
 def test_model_errors_preserve_drafts_and_allow_corrected_save(
     config_editor: tuple[QApplication, ConfigEditorWidget],
     tmp_path: Path,

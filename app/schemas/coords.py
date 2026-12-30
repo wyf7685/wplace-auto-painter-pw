@@ -3,6 +3,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import NamedTuple, Self
+lazy from urllib.parse import parse_qs, urlsplit
 
 lazy from .errors import ValidationErrorCode
 
@@ -12,6 +13,7 @@ OFFSET_X = 1023999.5
 OFFSET_Y = 1023999.4999999999
 
 WPLACE_TILE_SIZE = 1000  # Each tile spans 1000x1000 pixels
+WPLACE_WORLD_SIZE = 2048 * WPLACE_TILE_SIZE
 
 
 class WplaceAbsCoords(NamedTuple):
@@ -22,17 +24,38 @@ class WplaceAbsCoords(NamedTuple):
         return WplaceAbsCoords(self.x + dx, self.y + dy)
 
     def to_pixel(self) -> WplacePixelCoords:
-        tlx, pxx = divmod(self.x, WPLACE_TILE_SIZE)
-        tly, pxy = divmod(self.y, WPLACE_TILE_SIZE)
-        return WplacePixelCoords(tlx, tly, pxx, pxy)
+        return WplacePixelCoords.from_abs(self.x, self.y)
 
 
 class LatLon(NamedTuple):
     lat: float
     lon: float
 
+    @classmethod
+    def from_share_url(cls, text: str) -> Self:
+        try:
+            url = urlsplit(text)
+            if url.scheme != "https" or url.netloc.lower() != "wplace.live" or url.path not in ("", "/"):
+                raise ValueError
+            query = parse_qs(url.query, keep_blank_values=True)
+            (lat,) = query["lat"]
+            (lng,) = query["lng"]
+            point = cls(float(lat), float(lng))
+        except KeyError, ValueError:
+            raise ValidationErrorCode.COORDS_FORMAT.error() from None
+        if not (-90 < point.lat < 90 and -180 <= point.lon < 180):
+            raise ValidationErrorCode.COORDS_FORMAT.error()
+        return point
+
     def to_pixel(self) -> WplacePixelCoords:
         return WplacePixelCoords.from_lat_lon(self.lat, self.lon)
+
+
+def project_lat_lon(lat: float, lon: float) -> tuple[float, float]:
+    """Project to continuous pixel coordinates measured from the world's top-left edge."""
+    x = (lon + 180) / 360 * WPLACE_WORLD_SIZE
+    y = (1 - math.asinh(math.tan(math.radians(lat))) / math.pi) * (WPLACE_WORLD_SIZE / 2)
+    return x, y
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,16 +101,21 @@ class WplacePixelCoords:
         return f"(Tl X: {self.tlx}, Tl Y: {self.tly}, Px X: {self.pxx}, Px Y: {self.pxy})"
 
     @classmethod
-    def from_lat_lon(cls, lat: float, lon: float) -> WplacePixelCoords:
-        # Project latitude/longitude into Web Mercator, then scale to absolute pixel coordinates.
-        merc_x = math.radians(lon)
-        merc_y = math.log(math.tan(math.pi / 4 + math.radians(lat) / 2))
-        abs_x = int(merc_x * SCALE_X + OFFSET_X)
-        abs_y = int(merc_y * SCALE_Y + OFFSET_Y)
-        return WplaceAbsCoords(abs_x, abs_y).to_pixel()
+    def from_abs(cls, x: int, y: int) -> Self:
+        tlx, pxx = divmod(x, WPLACE_TILE_SIZE)
+        tly, pxy = divmod(y, WPLACE_TILE_SIZE)
+        return cls(tlx, tly, pxx, pxy)
+
+    @classmethod
+    def from_lat_lon(cls, lat: float, lon: float) -> Self:
+        x, y = project_lat_lon(lat, lon)
+        return cls.from_abs(math.floor(x), math.floor(y))
 
     @classmethod
     def parse(cls, s: str) -> Self:
+        if "://" in s or "?" in s:
+            return cls.from_lat_lon(*LatLon.from_share_url(s.strip())).validate_bounds()
+
         number_texts = re.findall(r"-?\d+", s)
         if len(number_texts) != 4:
             if not s.strip():

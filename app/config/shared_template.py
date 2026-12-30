@@ -9,10 +9,9 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 lazy from bot7685_ext.wplace import quantize_template, template_dimensions
 
 from app.schemas import to_camel_case
-from app.schemas.coords import WPLACE_TILE_SIZE, WplaceAbsCoords, WplacePixelCoords
+from app.schemas.coords import WPLACE_WORLD_SIZE, WplaceAbsCoords, WplacePixelCoords, project_lat_lon
 
 _MAX_BYTES = 48 * 1024 * 1024
-_WORLD_SIZE = 2048 * WPLACE_TILE_SIZE
 
 
 class _Bounds(BaseModel):
@@ -26,13 +25,12 @@ class _Bounds(BaseModel):
     def region(self) -> tuple[WplacePixelCoords, tuple[int, int]]:
         # The file stores pixel edges, not the pixel centers used by share links.
         def project(lat: float, lon: float) -> WplaceAbsCoords:
-            x = (lon + 180) / 360 * _WORLD_SIZE
-            y = (1 - math.asinh(math.tan(math.radians(lat))) / math.pi) * (_WORLD_SIZE / 2)
+            x, y = project_lat_lon(lat, lon)
             return WplaceAbsCoords(math.floor(x + 0.5), math.floor(y + 0.5))
 
         start = project(self.north, self.west)
         end = project(self.south, self.east)
-        if not (0 <= start.x < end.x <= _WORLD_SIZE and 0 <= start.y < end.y <= _WORLD_SIZE):
+        if not (0 <= start.x < end.x <= WPLACE_WORLD_SIZE and 0 <= start.y < end.y <= WPLACE_WORLD_SIZE):
             raise ValueError("Invalid map overlay bounds")
         return start.to_pixel(), (end.x - start.x, end.y - start.y)
 

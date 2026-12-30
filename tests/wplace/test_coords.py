@@ -15,6 +15,43 @@ def test_parse_accepts_gui_coordinate_formats(raw: str) -> None:
     assert WplacePixelCoords.parse(raw) == WplacePixelCoords(tlx=123, tly=456, pxx=789, pxy=12)
 
 
+def test_parse_share_url_uses_pixel_containing_the_point() -> None:
+    url = " https://wplace.live/?lng=%2D0.0001&zoom=17.5&lat=0.0001&select=1 "
+    assert WplacePixelCoords.parse(url) == WplacePixelCoords(1023, 1023, 999, 999)
+
+
+@pytest.mark.parametrize(
+    "coords",
+    [
+        WplacePixelCoords(0, 0, 0, 0),
+        WplacePixelCoords(2047, 2047, 999, 999),
+        WplacePixelCoords(1023, 1024, 999, 0),
+        WplacePixelCoords(123, 456, 789, 12),
+    ],
+)
+def test_share_url_round_trip(coords: WplacePixelCoords) -> None:
+    assert WplacePixelCoords.parse(coords.to_share_url()) == coords
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.org/?lat=1.2&lng=3.4",
+        "https://wplace.live/?lat=1.2&zoom=3.4",
+        "https://wplace.live/?lat=&lng=3.4",
+        "https://wplace.live/?lat=1&lat=2&lng=3",
+        "https://wplace.live/?lat=1&lng=2&lng=",
+        "https://wplace.live/?lat=NaN&lng=1",
+        "https://wplace.live/?lat=0&lng=inf",
+        "https://wplace.live/?lat=86&lng=0",
+        "https://wplace.live/?lat=0&lng=181",
+    ],
+)
+def test_parse_rejects_invalid_links_without_using_their_digits(url: str) -> None:
+    with pytest.raises(ValueError, match="Invalid coords"):
+        WplacePixelCoords.parse(url)
+
+
 @pytest.mark.parametrize("raw", ["123, 456, 789", "123, 456, 789, 12, 34"])
 def test_parse_requires_exactly_four_numbers(raw: str) -> None:
     with pytest.raises(ValueError, match="Invalid coords"):
