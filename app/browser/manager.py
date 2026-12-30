@@ -64,10 +64,17 @@ else:
     Playwright = object
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class _BrowserFailure:
+    browser: tuple[str, str | None]
+    message: str
+
+
 @dataclasses.dataclass
 class _PlaywrightState:
     instance: Playwright | None = None
     ready_browser: tuple[str, str | None] | None = None
+    failure: _BrowserFailure | None = None
     in_use: int = 0
     last_use_ended: float = 0.0
     instance_lock: asyncio.Lock = dataclasses.field(default_factory=asyncio.Lock)
@@ -159,23 +166,36 @@ def proxy_settings() -> ProxySettings | None:
     return settings
 
 
+async def _ensure_browser(browser_type: BrowserType, name: str, channel: str | None) -> None:
+    if missing := await _probe_browser(browser_type, name, channel):
+        logger.warning(f"{missing}\nAttempting automatic installation...")
+        if not await install_playwright_browser(name):
+            raise BrowserNotAvailable(f"Failed to install Playwright browser: {name!r}")
+        if missing := await _probe_browser(browser_type, name, channel):
+            raise BrowserNotAvailable(f"Browser {name!r} still unavailable after installation: {missing}")
+
+
 async def _get_browser_type() -> tuple[BrowserType, str, str | None]:
     state = _get_state()
     async with state.instance_lock:
-        name, channel = _resolve_browser_type()
+        browser = _resolve_browser_type()
+        name, channel = browser
+        if state.failure is not None:
+            if state.failure.browser == browser:
+                raise BrowserNotAvailable(state.failure.message)
+            state.failure = None
         if state.instance is None:
             setup_playwright_env()
             logger.debug("Starting Playwright...")
             state.instance = await async_playwright().start()
         browser_type: BrowserType = getattr(state.instance, name)
-        if state.ready_browser != (name, channel):
-            if missing := await _probe_browser(browser_type, name, channel):
-                logger.warning(f"{missing}\nAttempting automatic installation...")
-                if not await install_playwright_browser(name):
-                    raise BrowserNotAvailable(f"Failed to install Playwright browser: {name!r}")
-                if missing := await _probe_browser(browser_type, name, channel):
-                    raise BrowserNotAvailable(f"Browser {name!r} still unavailable after installation: {missing}")
-            state.ready_browser = name, channel
+        if state.ready_browser != browser:
+            try:
+                await _ensure_browser(browser_type, name, channel)
+            except BrowserNotAvailable as exc:
+                state.failure = _BrowserFailure(browser, str(exc))
+                raise
+            state.ready_browser = browser
         return browser_type, name, channel
 
 
@@ -307,6 +327,8 @@ async def create_playwright_context() -> AsyncGenerator[None]:
             async with state.context_lock:
                 state.context_users -= 1
                 if state.context_users == 0:
+                    # Failures belong to this run, not to a driver that can shut down while idle.
+                    state.failure = None
                     shutdown_loop_task = state.shutdown_loop_task
                     shutdown_loop_cancel_scope = state.shutdown_loop_cancel_scope
                     state.shutdown_loop_task = None

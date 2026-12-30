@@ -262,10 +262,95 @@ def test_managed_browser_install_and_reprobe(
     anyio.run(run)
 
 
+@pytest.mark.parametrize("installed", [False, True])
+def test_browser_failure_is_shared_until_last_owner_exits(
+    monkeypatch: pytest.MonkeyPatch, playwright_state: manager._PlaywrightState, installed: bool
+) -> None:
+    monkeypatch.setattr(manager.GlobalConfig, "load", manager.GlobalConfig)
+    driver = SimpleNamespace(chromium=object(), stop=AsyncMock())
+    playwright_state.instance = cast("Playwright", driver)
+    start = AsyncMock(return_value=driver)
+    monkeypatch.setattr(manager, "async_playwright", lambda: SimpleNamespace(start=start))
+    monkeypatch.setattr(manager, "setup_playwright_env", lambda: None)
+    probe = AsyncMock(return_value="missing executable")
+    monkeypatch.setattr(manager, "_probe_browser", probe)
+
+    async def run() -> None:
+        started = anyio.Event()
+        release = anyio.Event()
+        failures: list[BrowserNotAvailable] = []
+
+        async def install_browser(_name: str) -> bool:
+            started.set()
+            await release.wait()
+            return installed
+
+        installer = AsyncMock(side_effect=install_browser)
+        monkeypatch.setattr(manager, "install_playwright_browser", installer)
+
+        async def acquire() -> None:
+            with pytest.raises(BrowserNotAvailable) as error:
+                await manager._get_browser_type()
+            failures.append(error.value)
+
+        with anyio.fail_after(5):
+            async with manager.create_playwright_context():
+                async with manager.create_playwright_context(), anyio.create_task_group() as group:
+                    group.start_soon(acquire)
+                    await started.wait()
+                    group.start_soon(acquire)
+                    release.set()
+                await manager.shutdown_playwright()
+                await acquire()
+                start.assert_not_awaited()
+                installer.assert_awaited_once_with("chromium")
+                assert probe.await_count == (2 if installed else 1)
+                assert len({id(exc) for exc in failures}) == 3
+                assert len({str(exc) for exc in failures}) == 1
+            probe.return_value = None
+            async with manager.create_playwright_context():
+                assert (await manager._get_browser_type())[0] is driver.chromium
+
+    anyio.run(run)
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_browser_preparation_can_resume_after_cancel_or_channel_change(
+    monkeypatch: pytest.MonkeyPatch, playwright_state: manager._PlaywrightState, cancel: bool
+) -> None:
+    config = manager.GlobalConfig()
+    monkeypatch.setattr(manager.GlobalConfig, "load", lambda: config)
+    driver = SimpleNamespace(chromium=object(), stop=AsyncMock())
+    playwright_state.instance = cast("Playwright", driver)
+    monkeypatch.setattr(manager, "_probe_browser", AsyncMock(side_effect=["missing", None]))
+
+    async def run() -> None:
+        async def install_browser(_name: str) -> bool:
+            if cancel:
+                scope.cancel()
+                await anyio.lowlevel.checkpoint()
+            return False
+
+        monkeypatch.setattr(manager, "install_playwright_browser", install_browser)
+        async with manager.create_playwright_context():
+            with anyio.CancelScope() as scope:
+                if cancel:
+                    await manager._get_browser_type()
+                else:
+                    with pytest.raises(BrowserNotAvailable):
+                        await manager._get_browser_type()
+                    config.browser = manager.ConfigBrowserType.CHROME
+            assert scope.cancelled_caught is cancel
+            assert (await manager._get_browser_type())[2] == (None if cancel else "chrome")
+
+    anyio.run(run)
+
+
 @pytest.mark.parametrize(
     ("failure", "override", "fallback"),
     [
         ("http", None, True),
+        ("multiline", None, True),
         ("dns", None, True),
         ("disk", None, False),
         ("deps", None, False),
@@ -288,10 +373,17 @@ with Path(__file__).with_suffix('.log').open('a') as log:
 if host.startswith('https://registry.npmmirror.com/'):
     sys.exit(0)
 failure = os.environ['TEST_INSTALL_FAILURE']
-print('Downloading Chrome from https://example.invalid/?secret')
+print('Downloading Chrome from https://example.invalid/browser.zip?secret')
+print('Using proxy http://alice:secret@proxy.invalid:8080/path for downloads')
+print('Dependency warning: library not found', file=sys.stderr)
 print('|          |  10% of 300 MiB')
 if failure == 'http':
     print("Error: Download failed: server returned code 404 body 'secret'. URL: https://test/", file=sys.stderr)
+elif failure == 'multiline':
+    print("Error: Download failed: server returned code 503 body 'secret", file=sys.stderr)
+    print('Error: secret', file=sys.stderr)
+    print("secret'. URL: https://test/browser.zip?secret", file=sys.stderr)
+    print('    at download (worker.js:42)', file=sys.stderr)
 elif failure == 'disk':
     print('Error: ENOSPC: no space left on device', file=sys.stderr)
 else:
@@ -325,6 +417,15 @@ sys.exit(1)
         assert "--no-remove" in args
         assert ("--with-deps" in args) == (index == 0)
     assert "10% of 300 MiB" in messages
+    assert "Downloading Chrome from https://example.invalid/browser.zip" in messages
+    assert "Using proxy http://***@proxy.invalid:8080/path for downloads" in messages
+    assert "Dependency warning: library not found" in messages
+    if failure == "multiline":
+        assert "at download (worker.js:42)" in messages
+        assert any("server returned code 503" in message for message in messages)
+        assert any("https://test/browser.zip" in message for message in messages)
+    if failure == "disk":
+        assert "Error: ENOSPC: no space left on device" in messages
     assert all("secret" not in message for message in messages)
 
 

@@ -15,6 +15,7 @@ lazy from playwright._impl._driver import compute_driver_executable, get_driver_
 
 from app.utils import with_semaphore
 lazy from app.log import escape_tag, logger
+lazy from app.proxy import redact_url_credentials
 lazy from app.utils import subprocess_options
 
 lazy from .const import PLAYWRIGHT_BROWSERS_PATH, PLAYWRIGHT_DOWNLOAD_MIRROR
@@ -115,6 +116,13 @@ _NETWORK_ERROR = re.compile(
     r"\b(?:ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH)\b|"
     r"timed out after \d+ms"
 )
+_URL_SUFFIX = re.compile(r"(\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s?#]*)[?#]\S*")
+
+
+def _installer_message(line: str) -> str:
+    if "://" not in line:
+        return line
+    return redact_url_credentials(_URL_SUFFIX.sub(r"\1", line))
 
 
 async def _run_installer(browser: str, env: dict[str, str], *, with_deps: bool) -> tuple[int, bool]:
@@ -136,33 +144,35 @@ async def _run_installer(browser: str, env: dict[str, str], *, with_deps: bool) 
             **subprocess_options(),
         )
 
-    download_failed = network_error = False
+    download_failed = network_error = in_response_body = False
 
     async def stdout_callback(line: str) -> None:
         nonlocal download_failed
         if line.startswith("Error: Failed to download "):
             download_failed = True
-        # The driver may print signed URLs, proxy credentials and response bodies.
-        if line.startswith("Downloading "):
-            logger.info(line.partition(" from ")[0])
-        elif line.startswith("|"):
-            logger.info(line.rpartition("|")[2].strip())
-        elif "://" not in line:
-            logger.info(line)
+        if line.startswith("|"):
+            line = line.rpartition("|")[2].strip()
+        logger.info(_installer_message(line))
 
     async def stderr_callback(line: str) -> None:
-        nonlocal network_error
-        if line.startswith("Error:"):
-            error = _NETWORK_ERROR.search(line)
-            network_error = error is not None
-            if error:
-                logger.warning(f"Playwright download: {error[0]}")
+        nonlocal network_error, in_response_body
+        # The download worker embeds an untrusted, possibly multiline body before the URL.
+        if in_response_body:
+            _, end, url = line.rpartition("'. URL: ")
+            if not end:
                 return
-            # HTTP errors may include a multiline response body. Never echo it or the URL.
-            if "://" not in line and " body '" not in line:
-                logger.warning(f"Install error: {line}")
-        elif line.startswith("E: ") and "://" not in line:
-            logger.warning(f"Install error: {line}")
+            in_response_body = False
+            line = f"URL: {url}"
+        elif line.startswith("Error: Download failed: server returned code "):
+            line, marker, body = line.partition(" body '")
+            if marker:
+                _, end, url = body.rpartition("'. URL: ")
+                in_response_body = not end
+                if end:
+                    line += f". URL: {url}"
+        if line.startswith("Error:"):
+            network_error = _NETWORK_ERROR.search(line) is not None
+        logger.warning(_installer_message(line))
 
     try:
         assert process.stdout is not None
@@ -179,9 +189,9 @@ async def _run_installer(browser: str, env: dict[str, str], *, with_deps: bool) 
 async def install_playwright_browser(browser: str, timeout: float = 900.0) -> bool:  # noqa: ASYNC109
     """Use Playwright's per-artifact CDNs, with one mirror fallback within the same deadline."""
     setup_playwright_env()
-    PLAYWRIGHT_BROWSERS_PATH.mkdir(parents=True, exist_ok=True)
     logger.info(f"Installing Playwright browser: {browser!r} ...")
     try:
+        PLAYWRIGHT_BROWSERS_PATH.mkdir(parents=True, exist_ok=True)
         custom_host = _has_custom_host(browser)
         env = get_driver_env()
         with anyio.fail_after(timeout):
