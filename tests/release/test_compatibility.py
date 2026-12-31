@@ -55,7 +55,7 @@ def test_manifest_uses_highest_published_ancestor_bridges(release_repo: Path, mo
     monkeypatch.setattr(github, "run_gh", gh)
     tag_version("0.3.9", "0.2.0", 1)
     first = tag_version("0.3.10", "0.2.0", 1)
-    make_release_assets(release_repo)
+    make_release_assets(release_repo, first.commit)
     build_manifest(first)
     published[first.tag] = first.output.read_text("utf-8")
     assert json.loads(published[first.tag])["updater_protocol"] == declarations.read_required_updater_protocol() == 1
@@ -65,12 +65,12 @@ def test_manifest_uses_highest_published_ancestor_bridges(release_repo: Path, mo
     tag_version("0.3.12", "", 1)
     tag_version("0.3.13", "0.3.10", 2)
     second = tag_version("0.4.0", "0.3.10", 2)
-    make_release_assets(release_repo)
+    make_release_assets(release_repo, second.commit)
     build_manifest(second)
     published[second.tag] = second.output.read_text("utf-8")
     latest = tag_version("0.5.0", "0.4.0", 2)
     latest_source = project.read_text("utf-8")
-    make_release_assets(release_repo)
+    make_release_assets(release_repo, latest.commit)
     tag_version("0.4.1", "0.3.10", 2)  # Descendant of the release tag, not a candidate.
     project.write_text(latest_source, encoding="utf-8")
     build_manifest(latest)

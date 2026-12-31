@@ -127,6 +127,15 @@ class PackageManifest(BaseModel):
     executable: str
     managed_entries: list[str] = Field(min_length=1)
 
+    def matches_release(self, manifest: UpdateManifest, executable: str) -> bool:
+        return (
+            self.version == manifest.version
+            and self.tag == manifest.tag
+            and self.commit == manifest.commit
+            and self.updater_protocol == manifest.updater_protocol
+            and self.executable == executable
+        )
+
     @field_validator("managed_entries")
     @classmethod
     def validate_managed_entries(cls, entries: list[str]) -> list[str]:
@@ -201,5 +210,7 @@ def current_platform_key() -> str:
     return f"{os_name}-{architecture}"
 
 
-def expected_executable_name() -> str:
-    return f"{APP_NAME}.exe" if sys.platform == "win32" else APP_NAME
+def expected_executable_name(platform_key: str | None = None) -> str:
+    if platform_key is None:
+        platform_key = current_platform_key()
+    return f"{APP_NAME}.exe" if platform_key.startswith("windows-") else APP_NAME

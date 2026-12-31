@@ -241,33 +241,15 @@ def test_release_to_qt_staging(
             files["package-manifest.json"] = package.model_dump_json().encode()
         else:
             files["_internal/obsolete"] = b"removed"
+            previous = package.model_copy(update={"version": old.version, "tag": old.tag, "commit": old.commit})
+            files["package-manifest.json"] = previous.model_dump_json().encode()
         write_test_archive(path, files, modes={executable: 0o755})
     install = tmp_path / "installed"
+    inventory, source_package = inventory_archive(source, install)
     baseline = UpdateDataIndex(
-        format=1,
-        version=old.version,
-        commit="b" * 40,
-        platforms={platform: inventory_archive(source, install)},
+        format=1, version=source_package.version, commit=source_package.commit, platforms={platform: inventory}
     )
-    spec = generate_update_data(
-        package.version,
-        package.commit,
-        {platform: target},
-        [UpdateDataBaseline(index=baseline, previous=True)],
-        output_dir=tmp_path,
-    )
-    data = (tmp_path / spec.name).read_bytes()
-    assert spec.index.size < spec.size
-    if corrupt:
-        data = data[:-1] + bytes([data[-1] ^ 1])
     full = target.read_bytes()
-    monkeypatch.setattr(sys.modules[__name__], "_DATA", data)
-    monkeypatch.setattr(sys.modules[__name__], "_ASSET", full)
-    monkeypatch.setattr(service, "IS_FROZEN", True)
-    monkeypatch.setattr(service, "INSTALL_DIR", install)
-    monkeypatch.setattr(service.assets, "update_helper", install / executable)
-    monkeypatch.setattr(service, "UPDATES_DIR", tmp_path / "updates")
-    monkeypatch.setattr(service, "get_build_info", lambda: old)
     asset = ReleaseAssetSpec(name=target.name, size=len(full), sha256=hashlib.sha256(full).hexdigest())
     manifest = UpdateManifest(
         schema_version=1,
@@ -278,8 +260,22 @@ def test_release_to_qt_staging(
         commit=package.commit,
         updater_protocol=1,
         assets={platform: asset},
-        update_data=spec,
     )
+    spec = generate_update_data(
+        manifest, {platform: target}, [UpdateDataBaseline(index=baseline, previous=True)], output_dir=tmp_path
+    )
+    manifest.update_data = spec
+    data = (tmp_path / spec.name).read_bytes()
+    assert spec.index.size < spec.size
+    if corrupt:
+        data = data[:-1] + bytes([data[-1] ^ 1])
+    monkeypatch.setattr(sys.modules[__name__], "_DATA", data)
+    monkeypatch.setattr(sys.modules[__name__], "_ASSET", full)
+    monkeypatch.setattr(service, "IS_FROZEN", True)
+    monkeypatch.setattr(service, "INSTALL_DIR", install)
+    monkeypatch.setattr(service.assets, "update_helper", install / executable)
+    monkeypatch.setattr(service, "UPDATES_DIR", tmp_path / "updates")
+    monkeypatch.setattr(service, "get_build_info", lambda: old)
     updater = GuiUpdateController()
     events: list[DownloadProgress] = []
     updater.progress_changed.connect(events.append)
