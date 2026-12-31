@@ -3,7 +3,7 @@ import functools
 import hashlib
 import json
 import time
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import TYPE_CHECKING, Self
 
@@ -21,7 +21,7 @@ lazy from app.log import escape_tag, user_logger
 lazy from app.schemas import UserConfig, WplaceUserInfo
 lazy from app.utils import toast
 
-lazy from ..script_data import ScriptData
+lazy from ..script_data import PaintBatch, ResolvedJs
 lazy from .page import WplacePage
 
 if TYPE_CHECKING:
@@ -47,10 +47,10 @@ class UserContext:
     def __init__(self, user: UserConfig) -> None:
         self.user = user
         self.log = user_logger(user.identifier)
-        self.on_login: Callable[[int], None] | None = None
         self._context: BrowserContext | None = None
         self._stack = contextlib.AsyncExitStack()
         self._context_lock = anyio.Lock()
+        self._paint_page: tuple[Page, ResolvedJs] | None = None
         self._clearance_digest: bytes | None = None
 
     @property
@@ -66,6 +66,7 @@ class UserContext:
                 yield self
         finally:
             self.log.debug("Closing browser context...")
+            self._paint_page = None
             self._context = None
 
     async def notify_open_browser(self) -> None:
@@ -147,8 +148,7 @@ class UserContext:
 
         return self._context
 
-    @contextlib.asynccontextmanager
-    async def new_page(self, close_others: bool = True) -> AsyncGenerator[Page]:
+    async def _create_page(self, *, close_others: bool) -> Page:
         context = await self.get_context()
         page = await context.new_page()
         self.log.debug("New page created")
@@ -159,16 +159,26 @@ class UserContext:
                     with contextlib.suppress(Exception):
                         await other.close()
 
+        return page
+
+    @contextlib.asynccontextmanager
+    async def new_page(self, close_others: bool = True) -> AsyncGenerator[Page]:
+        page = await self._create_page(close_others=close_others)
         try:
             yield page
         finally:
-            with anyio.CancelScope(shield=True):
-                if close_others or len(context.pages) == 1:
-                    # Keep one page alive so closing the last tab does not destroy the persistent context.
-                    with contextlib.suppress(Exception):
-                        await context.new_page()
+            await self._close_page(page)
+
+    async def _close_page(self, page: Page) -> None:
+        if page.is_closed():
+            return
+        with anyio.CancelScope(shield=True):
+            if len(page.context.pages) == 1:
+                # Keep one page alive so closing the last tab does not destroy the persistent context.
                 with contextlib.suppress(Exception):
-                    await page.close()
+                    await page.context.new_page()
+            with contextlib.suppress(Exception):
+                await page.close()
 
     def _parse_user_info(self, text: str) -> WplaceUserInfo:
         try:
@@ -199,10 +209,8 @@ class UserContext:
             resp = await page.goto(_USER_INFO_URL, wait_until="networkidle")
             if not resp:
                 raise FetchFailed("Failed to fetch user info")
-            return await self.consume_user_info(page, await resp.text(), expected)
-
-    async def consume_user_info(self, page: Page, text: str, expected: WplaceCredentials) -> WplaceUserInfo:
-        cookies = await page.context.cookies(_USER_INFO_URL)
+            text = await resp.text()
+            cookies = await page.context.cookies(_USER_INFO_URL)
 
         clearance = self._check_clearance(cookies)
         try:
@@ -211,10 +219,12 @@ class UserContext:
             self.log.debug("cf_clearance writeback skipped: invalid /me response")
             raise
 
-        # Identity is confirmed even if the subsequent credential write fails.
-        if self.on_login is not None:
-            self.on_login(user_info.id)
+        self._refresh_credentials(cookies, clearance, expected)
+        return user_info
 
+    def _refresh_credentials(
+        self, cookies: list[Cookie], clearance: Cookie | None, expected: WplaceCredentials
+    ) -> None:
         updates: dict[str, SecretStr] = {}
         for ck in cookies:
             if ck.get("name") == "j" and (value := ck.get("value")) and value != expected.token.get_secret_value():
@@ -230,21 +240,46 @@ class UserContext:
             self.log.debug("cf_clearance writeback skipped: matches configuration")
         else:
             updates["cf_clearance"] = SecretStr(clearance["value"])
-        if updates:
-            credentials = expected.model_copy(update=updates)
-            try:
-                saved = UsersConfig.update_credentials(self.user.identifier, credentials, expected=expected)
-            except OSError:
-                if "cf_clearance" in updates:
-                    self.log.warning("cf_clearance writeback failed: storage error")
-                raise
-            if saved:
-                self.user.credentials = credentials
-                self.log.info("Updated credentials from fetched cookies")
-            if "cf_clearance" in updates:
-                outcome = "saved" if saved else "skipped: user removed or credentials changed"
-                self.log.debug(f"cf_clearance writeback {outcome}")
-        return user_info
+        if not updates:
+            return
 
-    def open_user_page(self, script_data: ScriptData) -> contextlib.AbstractAsyncContextManager[WplacePage]:
-        return WplacePage.create(self, script_data)
+        credentials = expected.model_copy(update=updates)
+        try:
+            saved = UsersConfig.update_credentials(self.user.identifier, credentials, expected=expected)
+        except OSError:
+            if "cf_clearance" in updates:
+                self.log.warning("cf_clearance writeback failed: storage error")
+            raise
+        if saved:
+            self.user.credentials = credentials
+            self.log.info("Updated credentials from fetched cookies")
+        if "cf_clearance" in updates:
+            outcome = "saved" if saved else "skipped: user removed or credentials changed"
+            self.log.debug(f"cf_clearance writeback {outcome}")
+
+    @contextlib.asynccontextmanager
+    async def open_user_page(self, batch: PaintBatch, resolved_js: ResolvedJs) -> AsyncGenerator[WplacePage]:
+        # UserSession runs batches serially. Only return a tab to the cache after successful cleanup.
+        cached, self._paint_page = self._paint_page, None
+        if (
+            cached is not None
+            and not cached[0].is_closed()
+            and cached[0].url.startswith("https://wplace.live/")
+            # Build metadata is diagnostic; only the injected patch and imports affect reuse.
+            and cached[1].patch_version == resolved_js.patch_version
+            and cached[1].modules == resolved_js.modules
+        ):
+            page = cached[0]
+            reuse = True
+        else:
+            page = await self._create_page(close_others=True)
+            reuse = False
+
+        try:
+            async with WplacePage.create(self, page, batch, resolved_js, reuse=reuse) as paint_page:
+                yield paint_page
+            if paint_page.reusable:
+                self._paint_page = page, resolved_js
+        finally:
+            if self._paint_page is None:
+                await self._close_page(page)

@@ -8,5 +8,9 @@
     "strict": true,
     "noEmit": true
   },
-  "include": ["scripts/browser/*.ts", "scripts/*.mts", "tests/browser/scripts/*.mts"]
+  "include": [
+    "scripts/browser/**/*.ts",
+    "scripts/*.mts",
+    "tests/browser/scripts/*.mts"
+  ]
 }

@@ -10,8 +10,15 @@ from . import cache
 from .backoff import ResolveCooldown
 from .browser import discover_chunk_names, resolver_page, verify_modules
 from .download import ChunkDownloader
-from .parse import find_paint_fn, find_patch_version, find_season_num, find_worker_fn
-lazy from ..script_data import ResolvedJs, ScriptModules
+from .parse import (
+    find_build_version,
+    find_map_state,
+    find_paint_fn,
+    find_patch_version,
+    find_season_num,
+    find_worker_fn,
+)
+lazy from ..script_data import ResolvedJs, ScriptModules, SubmitModules
 
 # Chunk URLs are content-hashed; avoid browser startup on every painting cycle.
 JS_RESOLUTION_CACHE_TTL = 60 * 60
@@ -31,14 +38,19 @@ async def _fetch_resolved_js() -> ResolvedJs:
         chunk_names = await discover_chunk_names(page)
         downloader = ChunkDownloader.for_chunks(cache.CHUNKS_DIR, cache.CHUNK_ETAG_FILE, chunk_names)
         chunks = await downloader.prepare_chunks(chunk_names)
+        build_version = find_build_version(chunks, chunk_names)
+        logger.debug("WPlace build version: {}", build_version or "unknown")
         modules = ScriptModules(
-            painter=find_paint_fn(chunks),
-            worker=find_worker_fn(chunks),
-            season=find_season_num(chunks),
+            submit=SubmitModules(
+                painter=find_paint_fn(chunks),
+                worker=find_worker_fn(chunks),
+                season=find_season_num(chunks),
+            ),
+            map_state=find_map_state(chunks),
         )
         patch_version = find_patch_version(chunks)
         await verify_modules(page, modules)
-        return ResolvedJs(modules=modules, patch_version=patch_version)
+        return ResolvedJs(modules=modules, patch_version=patch_version, build_version=build_version)
 
 
 @with_semaphore(1)

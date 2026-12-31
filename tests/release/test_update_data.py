@@ -34,7 +34,7 @@ def test_layer_budget_exact_byte_boundary(tmp_path: Path, previous: bool, percen
         archive.comment = b"x" * (full_size - path.stat().st_size)
     assert path.stat().st_size == full_size
     spec = generate_update_data(
-        "0.3.5", COMMIT, {platform: path}, [UpdateDataBaseline(old, previous)], output_dir=tmp_path
+        make_manifest("0.3.5", COMMIT), {platform: path}, [UpdateDataBaseline(old, previous)], output_dir=tmp_path
     )
     _, index = read_generated(tmp_path, "0.3.5", COMMIT, spec)
     assert spec.size - spec.index.size == (0 if over_budget else layer_size)
@@ -61,7 +61,7 @@ def test_dual_budget_accepts_previous_and_free_baselines_over_older_budget(tmp_p
     )
 
     output = tmp_path / "output"
-    spec = generate_update_data(version, COMMIT, archives, [previous, older, free], output_dir=output)
+    spec = generate_update_data(make_manifest(version, COMMIT), archives, [previous, older, free], output_dir=output)
     raw, index = read_generated(output, version, COMMIT, spec)
 
     for platform in package.PLATFORM_SUFFIXES:
@@ -93,7 +93,7 @@ def test_covered_baselines_use_shortest_required_prefix(tmp_path: Path) -> None:
         )
         for version, names in [(4, "a"), (3, "ab"), (2, "a"), (1, ""), (0, "b")]
     ]
-    spec = generate_update_data("0.3.5", COMMIT, archives, baselines, output_dir=tmp_path)
+    spec = generate_update_data(make_manifest("0.3.5", COMMIT), archives, baselines, output_dir=tmp_path)
     _, index = read_generated(tmp_path, "0.3.5", COMMIT, spec)
     for platform in index.platforms.values():
         assert [base.segment_count for base in platform.baselines] == [1, 2, 1, 0, 2]
@@ -114,7 +114,7 @@ def test_missing_previous_index_does_not_transfer_sixty_percent_budget(tmp_path:
     )
 
     output = tmp_path / "output"
-    spec = generate_update_data(version, COMMIT, archives, [baseline], output_dir=output)
+    spec = generate_update_data(make_manifest(version, COMMIT), archives, [baseline], output_dir=output)
     _, index = read_generated(output, version, COMMIT, spec)
     for platform_index in index.platforms.values():
         assert platform_index.segments == []
@@ -137,7 +137,7 @@ def test_older_baselines_share_cumulative_forty_percent_budget(tmp_path: Path) -
     )
 
     output = tmp_path / "output"
-    spec = generate_update_data(version, COMMIT, archives, [first, second], output_dir=output)
+    spec = generate_update_data(make_manifest(version, COMMIT), archives, [first, second], output_dir=output)
     _, index = read_generated(output, version, COMMIT, spec)
     for platform_index in index.platforms.values():
         assert [baseline.version for baseline in platform_index.baselines] == ["0.3.4"]
@@ -150,20 +150,24 @@ def test_offline_release_folder_workflow(tmp_path: Path) -> None:
         tmp_path / "first",
         "0.3.5",
         {"changed.bin": noisy_bytes(2_000, 1), "keep.bin": noisy_bytes(50_000, 2)},
+        commit="b" * 40,
     )
     first_output = tmp_path / "release-0.3.5"
-    first_spec = generate_update_data("0.3.5", "b" * 40, first_archives, output_dir=first_output)
-    first_manifest = make_manifest("0.3.5", "b" * 40, first_spec)
+    first_manifest = make_manifest("0.3.5", "b" * 40)
+    first_manifest.update_data = generate_update_data(first_manifest, first_archives, output_dir=first_output)
     (first_output / "update-manifest.json").write_text(first_manifest.model_dump_json(), encoding="utf-8")
 
     second_archives, _ = build_release_archives(
         tmp_path / "second",
         "0.3.6",
         {"changed.bin": noisy_bytes(2_000, 3), "keep.bin": noisy_bytes(50_000, 2)},
+        commit="c" * 40,
     )
     baseline = load_baseline_release(first_output, previous=True)
     second_output = tmp_path / "release-0.3.6"
-    second_spec = generate_update_data("0.3.6", "c" * 40, second_archives, [baseline], output_dir=second_output)
+    second_spec = generate_update_data(
+        make_manifest("0.3.6", "c" * 40), second_archives, [baseline], output_dir=second_output
+    )
     _, index = read_generated(second_output, "0.3.6", "c" * 40, second_spec)
     for platform_index in index.platforms.values():
         assert [item.version for item in platform_index.baselines] == ["0.3.5"]

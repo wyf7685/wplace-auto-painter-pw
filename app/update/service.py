@@ -281,13 +281,8 @@ class UpdateService:
 
     @staticmethod
     def _validate_package(info: UpdateInfo, payload_dir: Path, package: PackageManifest) -> None:
-        if (
-            package.version != info.manifest.version
-            or package.tag != info.manifest.tag
-            or package.commit != info.manifest.commit
-            or package.updater_protocol != info.manifest.updater_protocol
-            or package.executable != expected_executable_name()
-            or any(not (payload_dir / entry).exists() for entry in package.managed_entries)
+        if not package.matches_release(info.manifest, expected_executable_name()) or any(
+            not (payload_dir / entry).exists() for entry in package.managed_entries
         ):
             raise UpdateErrorCode.PACKAGE_INVALID.error()
 

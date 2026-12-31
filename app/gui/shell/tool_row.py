@@ -4,18 +4,12 @@ from PySide6.QtWidgets import QWidget
 from qfluentwidgets import SimpleCardWidget
 lazy from PySide6.QtCore import Qt
 lazy from PySide6.QtWidgets import QFrame, QHBoxLayout
-lazy from qfluentwidgets import (
-    ComboBox,
-    FluentIcon,
-    PrimaryPushButton,
-    PushButton,
-    TransparentPushButton,
-)
+lazy from qfluentwidgets import FluentIcon, PrimaryPushButton, PushButton, TransparentPushButton
 
 lazy from app.i18n import tr
 lazy from app.log import logger
 
-from ..runtime import RUN_MODES, RuntimeState, can_stop, runtime_active
+from ..runtime import RuntimeState, can_stop, runtime_active
 lazy from ..theme import ThemeContext, bind_theme, colors
 lazy from ..widgets import StatusPill
 
@@ -51,10 +45,6 @@ class ToolRowWidget(SimpleCardWidget):
         layout.setContentsMargins(12, 8, 12, 8)
         layout.setSpacing(8)
 
-        self.mode_selector = ComboBox(self)
-        for mode in RUN_MODES:
-            self.mode_selector.addItem(tr(mode.tr_key()))
-        self.mode_selector.hide()
         self.start_btn = PrimaryPushButton(FluentIcon.PLAY, "", self)
         self.stop_btn = PushButton(FluentIcon.PAUSE, "", self)
         self.stop_btn.setEnabled(False)
@@ -78,7 +68,6 @@ class ToolRowWidget(SimpleCardWidget):
 
         self.exit_btn.clicked.connect(exit_clicked)
 
-        layout.addWidget(self.mode_selector)
         layout.addWidget(self.start_btn)
         layout.addWidget(self.stop_btn)
         layout.addWidget(self._left_divider, alignment=Qt.AlignmentFlag.AlignVCenter)
@@ -91,11 +80,6 @@ class ToolRowWidget(SimpleCardWidget):
         bind_theme(self)
 
     def retranslate(self) -> None:
-        for index, mode in enumerate(RUN_MODES):
-            self.mode_selector.setItemText(index, tr(mode.tr_key()))
-        mode_label = tr("album.mode.label")
-        self.mode_selector.setAccessibleName(mode_label)
-        self.mode_selector.setToolTip(mode_label)
         self.start_btn.setText(tr("main.action.start"))
         self.stop_btn.setText(tr("main.action.stop"))
         self.save_btn.setText(tr("main.action.save_config"))

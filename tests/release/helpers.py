@@ -14,6 +14,7 @@ from app.update.container import (
 )
 from app.update.model import (
     UPDATE_DATA_NAME,
+    PackageManifest,
     ReleaseAssetSpec,
     UpdateDataSpec,
     UpdateManifest,
@@ -22,14 +23,10 @@ from scripts.release import declaration as declarations
 from scripts.release import package, publish
 from scripts.release.update_data import generate_update_data
 
-
-def write_release_archive(path: Path, platform_key: str) -> None:
-    executable = f"{APP_NAME}.exe" if platform_key.startswith("windows") else APP_NAME
-    files = {executable: b"exe-release", "package-manifest.json": b"{}\n", "_internal/runtime.txt": b"runtime-release"}
-    write_test_archive(path, files, modes={executable: 0o755})
+COMMIT = "a" * 40
 
 
-def make_release_assets(root: Path) -> list[publish.ReleaseAsset]:
+def make_release_assets(root: Path, commit: str = COMMIT) -> list[publish.ReleaseAsset]:
     declaration = declarations.read_declaration()
     version = declaration.version
     archives = {
@@ -37,12 +34,19 @@ def make_release_assets(root: Path) -> list[publish.ReleaseAsset]:
         for platform, suffix in package.PLATFORM_SUFFIXES.items()
     }
     for platform, path in archives.items():
-        write_release_archive(path, platform)
+        files = platform_files(
+            platform,
+            {"runtime.txt": b"runtime-release"},
+            version=version,
+            commit=commit,
+            protocol=declaration.required_updater_protocol,
+        )
+        write_test_archive(path, files, modes={APP_NAME: 0o755})
     manifest = UpdateManifest(
         schema_version=1,
         version=version,
         tag=f"v{version}",
-        commit="a" * 40,
+        commit=commit,
         min_upgrade_version=declaration.min_upgrade_version,
         updater_protocol=declaration.required_updater_protocol,
         compatible_releases=[],
@@ -50,8 +54,8 @@ def make_release_assets(root: Path) -> list[publish.ReleaseAsset]:
             platform: ReleaseAssetSpec(name=path.name, size=path.stat().st_size, sha256=package.sha256_file(path))
             for platform, path in archives.items()
         },
-        update_data=generate_update_data(version, "a" * 40, archives, output_dir=root),
     )
+    manifest.update_data = generate_update_data(manifest, archives, output_dir=root)
     root.joinpath("update-manifest.json").write_text(manifest.model_dump_json(), encoding="utf-8")
     return publish.get_release_assets(root)
 
@@ -64,9 +68,6 @@ def project_source(version: str, minimum: str, protocol: int) -> str:
     )
 
 
-COMMIT = "a" * 40
-
-
 def noisy_bytes(size: int, seed: int) -> bytes:
     output = bytearray()
     counter = 0
@@ -76,11 +77,22 @@ def noisy_bytes(size: int, seed: int) -> bytes:
     return bytes(output[:size])
 
 
-def platform_files(platform: str, internal: Mapping[str, bytes]) -> dict[str, bytes]:
+def platform_files(
+    platform: str, internal: Mapping[str, bytes], *, version: str = "0.3.5", commit: str = COMMIT, protocol: int = 1
+) -> dict[str, bytes]:
     executable = f"{APP_NAME}.exe" if platform.startswith("windows") else APP_NAME
+    manifest = PackageManifest(
+        schema_version=1,
+        version=version,
+        tag=f"v{version}",
+        commit=commit,
+        updater_protocol=protocol,
+        executable=executable,
+        managed_entries=[executable, "_internal", "package-manifest.json"],
+    )
     return {
         executable: b"exe-content",
-        "package-manifest.json": b'{"version":"0.3.5"}\n',
+        "package-manifest.json": manifest.model_dump_json().encode(),
         **{f"_internal/{path}": data for path, data in internal.items()},
     }
 
@@ -121,13 +133,16 @@ def build_release_archives(
     root: Path,
     version: str,
     internal: Mapping[str, bytes],
+    *,
+    commit: str = COMMIT,
 ) -> tuple[dict[str, Path], dict[str, dict[str, FileEntry]]]:
     root.mkdir(parents=True, exist_ok=True)
     archives: dict[str, Path] = {}
     entries: dict[str, dict[str, FileEntry]] = {}
     for platform, suffix in package.PLATFORM_SUFFIXES.items():
         path = root / f"{APP_NAME}-v{version}-{platform}{suffix}"
-        entries[platform] = write_test_archive(path, platform_files(platform, internal))
+        files = platform_files(platform, internal, version=version, commit=commit)
+        entries[platform] = write_test_archive(path, files, modes={APP_NAME: 0o755})
         archives[platform] = path
     return archives, entries
 

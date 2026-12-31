@@ -294,6 +294,7 @@ class GuiUpdateController(QObject):
             self._service.launch_helper(prepared)
             self._owned_update = None
         except Exception as exc:
+            self._discard_staged()
             logger.opt(exception=safe_update_exception(exc)).error(
                 "Failed to launch update helper; code={}, state={}, current_version={}, target_version={}",
                 _error_code(exc),
@@ -360,6 +361,7 @@ class GuiUpdateController(QObject):
             self._prepared = result
             self._set_state(UpdateState.READY)
         elif isinstance(result, _Failed):
+            self._prepared = None
             self._set_state(UpdateState.ERROR)
             if result.detail is not None:
                 self.error_occurred.emit(result.detail)

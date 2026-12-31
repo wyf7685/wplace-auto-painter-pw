@@ -6,7 +6,6 @@
 - 先跑相关测试，再跑 `uv run poe check`。测试按业务域组织，配置和更新的 Qt 测试放在各自的 `gui/` 子目录。用合成数据和隔离目录；异步测试等待明确信号或状态，用超时限制等待。
 - GUI 改动验证实际界面，状态逻辑可用离屏 Qt。站点 DOM、JS、API、坐标或时序变更须有针对性测试或实测依据。`uv run poe check-resolver` 仅匿名探活。未经用户明确要求，禁止使用真实账号绘制或购买。
 - 保留本地数据与无关改动。不得提交凭据、浏览器配置、模板、下载块、暂存更新或 `data/`、`logs/`、`.local/`、`build/`、`dist/`、`release/`。提交用 Conventional Commits，中文简述。
-- **限时活动**：圣诞集卡在活动结束后的首个版本从 `master` 完整移除，包含入口、调度分支、配置、界面、脚本、翻译、测试及本条约定。保留用户本地数据和通用绘制能力。
 
 ## 代码与模块边界
 
@@ -68,7 +67,7 @@
 - 用户信息查询、绘制和购买共用账号的持久化浏览器上下文。优先保留浏览器已有的有效 `cf_clearance`；仅在 `/me` 校验通过后刷新凭据，且只回写 `.wplace.live` 根路径的未分区 `cf_clearance`。
 - 原子认领颜色，冲突跳过，`finally` 释放。保留选区回退，受阻不忙等。异常组取最晚 `RetryableError.retry_at`，先关上下文再等待，不计失败；`PaintFinished` 优先于重试，其他 `ShouldQuit` 上抛。
 - `paint_input_mode` 同步 GUI、分发、翻译和测试。回溯只重复移动，计费与提交只算原始目标。购买从浏览器上下文发起，不显式设置 `Content-Type`。绘制或购买成功后清除用户信息缓存。
-- `script_data.py` 的具名模型与 `contracts.ts`、`paint_btn.ts`、Resolver 及 `WplacePage` 消息保持一致。先等绘制入口，面板打开后等提交桥，每个 payload 仅提交一次。以 `submit-success` 判定完成，验证挑战结束不代表提交成功。
+- `script_data.py` 的具名模型与 `contracts.ts`、`submit_bridge.ts`、Resolver 及 `WplacePage` 消息保持一致。先等绘制入口，面板打开后等提交桥，每个 payload 仅提交一次。以 `submit-success` 判定完成，验证挑战结束不代表提交成功。
 - `scripts/browser/` 入口同步 `spec.json`。`app/assets/js/` 为生成目录，不手改、不提交。直接运行 Python 前用 `uv run poe build-browser-scripts`；脚本改动用 `uv run poe verify-browser-scripts` 做类型检查和 Node 离线测试，站点契约另行验证。
 
 ## Resolver

@@ -66,7 +66,7 @@ def test_runtime_reports_config_section(
     runtime = TaskRuntime()
     errors: list[ConfigError] = []
     runtime.config_error_occurred.connect(errors.append)
-    runtime._thread_main(threading.Event(), runtime.request, 0)
+    runtime._thread_main(threading.Event())
 
     (error,) = errors
     assert isinstance(error, ConfigParseFailed)
