@@ -1,5 +1,5 @@
-import type { SubmitModules } from "./contracts";
-import { resolveModuleReference } from "./module_reference";
+import type { SubmitModules } from "./shared/contracts";
+import { resolveModuleReference } from "./shared/module_reference";
 
 type PaintArg = [
   tile: [number, number],
@@ -61,8 +61,13 @@ export default function installBridge(args: SubmitBridgeArgs) {
     for (const button of document.querySelectorAll<HTMLButtonElement>(
       ".paint-panel button:has(> .paint-button-content)",
     )) {
-      if (!button.getClientRects().length || window.getComputedStyle(button).visibility !== "visible") continue;
-      if (bridge.parentElement !== button.parentElement) button.parentElement?.appendChild(bridge);
+      if (
+        !button.getClientRects().length ||
+        window.getComputedStyle(button).visibility !== "visible"
+      )
+        continue;
+      if (bridge.parentElement !== button.parentElement)
+        button.parentElement?.appendChild(bridge);
       break;
     }
   }, 500);
