@@ -80,21 +80,20 @@ class PaintPanel:
         self.log.info("Triggered submit bridge")
 
         self.log.debug("Waiting for submit to complete...")
-        if await self._await_bridge_detached(
+        detached = await self._await_bridge_detached(
             timeout_ms=10_000, timeout_warning="Submit bridge still present after timeout"
-        ):
-            self.wplace_page.ensure_submit_succeeded()
-            self.log.info("Submit completed")
-            return
+        )
+        if not detached and not self.wplace_page.has_captcha:
+            await self._await_bridge_detached(
+                timeout_ms=5_000, timeout_warning="Submit bridge still present after grace period"
+            )
 
+        # A challenge can start during either wait. Its end alone does not confirm the submission.
         if self.wplace_page.has_captcha:
             self.log.info("Waiting for challenge flow to finish...")
             await self.wplace_page.challenge_finished.wait()
-        self.log.debug("Checking submit result after challenge flow ended...")
-        detached = await self._await_bridge_detached(
-            timeout_ms=5_000,
-            timeout_warning="Submit bridge still present after challenge flow ended",
-        )
+            await self._await_bridge_detached(
+                timeout_ms=5_000, timeout_warning="Submit bridge still present after challenge flow ended"
+            )
         self.wplace_page.ensure_submit_succeeded()
-        if detached:
-            self.log.info("Submit completed after challenge")
+        self.log.info("Submit completed")
