@@ -11,7 +11,7 @@ lazy from PySide6.QtGui import QColor, QIcon, QPixmap
 lazy from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 lazy from app.bootstrap import initialize_runtime
-lazy from app.config import ThemeMode
+lazy from app.config import ThemeMode, write_atomic_bytes
 lazy from app.const import APP_NAME, DATA_DIR, assets
 lazy from app.i18n import lang, tr
 lazy from app.log import log_archiving, logger
@@ -183,7 +183,8 @@ class Application:
             return
         try:
             ready_file.parent.mkdir(parents=True, exist_ok=True)
-            ready_file.write_text("ready\n", encoding="utf-8")
+            # Older helpers accept the mere presence of this path as a successful startup.
+            write_atomic_bytes(ready_file, b"ready\n")
         except OSError:
             logger.exception(
                 "Failed to report updated application readiness; ready_file={!s}, app_version={}; exiting with code 1",

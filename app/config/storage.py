@@ -52,7 +52,10 @@ def _replace_document(temporary: Path, target: Path) -> None:
 
 
 def write_document(target: Path, document: dict[str, Any]) -> None:
-    payload = json.dumps(document, indent=2, ensure_ascii=False).encode("utf-8")
+    write_atomic_bytes(target, json.dumps(document, indent=2, ensure_ascii=False).encode("utf-8"))
+
+
+def write_atomic_bytes(target: Path, payload: bytes) -> None:
     temporary = write_temp_bytes(target.parent, prefix=f".{target.name}.", suffix=".tmp", data=payload, fsync=True)
     try:
         _replace_document(temporary, target)
