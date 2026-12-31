@@ -406,7 +406,9 @@ def test_incompatible_check_localizes_only_manual_errors(monkeypatch: pytest.Mon
     app.processEvents()
 
 
-@pytest.mark.parametrize("stage", ["downloaded", "backup", "handed_off", "rechecked"])
+@pytest.mark.parametrize(
+    "stage", ["downloaded", "backup", "handed_off", "rechecked", "invalid_helper", "launch_failed"]
+)
 def test_download_discards_only_unclaimed_staging(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, prepared: PreparedUpdate, stage: str
 ) -> None:
@@ -432,6 +434,19 @@ def test_download_discards_only_unclaimed_staging(
     updater.download()
     if stage == "backup":
         (root / "backup").mkdir()
+    elif stage in {"invalid_helper", "launch_failed"}:
+        _finish_worker(updater)
+        (root / "app.zip").write_bytes(b"archive")
+
+        def reject(_self: UpdateService, _update: PreparedUpdate) -> None:
+            code = UpdateErrorCode.HELPER_INVALID if stage == "invalid_helper" else UpdateErrorCode.HELPER_FAILED
+            raise code.error()
+
+        monkeypatch.setattr(UpdateService, "launch_helper", reject)
+        updater.install()
+        _finish_worker(updater)
+        assert updater.state is UpdateState.ERROR
+        assert not root.exists()
     elif stage == "handed_off":
         _finish_worker(updater)
         monkeypatch.setattr(UpdateService, "launch_helper", lambda _self, _update: None)

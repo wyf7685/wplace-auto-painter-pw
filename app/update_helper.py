@@ -83,9 +83,16 @@ def load_plan(path: Path) -> UpdatePlan:
     backup_dir = Path(_require(data, "backup_dir", str)).resolve()
     ready_file = Path(_require(data, "ready_file", str)).resolve()
     log_file = Path(_require(data, "log_file", str)).resolve()
-    for candidate in (staging_dir, backup_dir, ready_file, log_file, path.resolve()):
-        if not candidate.is_relative_to(updates_dir):
-            raise ValueError(f"Update path is outside the update directory: {candidate}")
+    # Cleanup owns only the transaction containing this plan, never the updates directory itself.
+    transaction = path.resolve().parent
+    if (
+        transaction.parent != updates_dir
+        or staging_dir.parent != transaction / "staging"
+        or backup_dir != transaction / "backup"
+        or ready_file != transaction / "ready"
+        or log_file != updates_dir / "updater.log"
+    ):
+        raise ValueError("Invalid update transaction layout")
 
     parent_pid = _require(data, "parent_pid", int)
     readiness_timeout = data.get("readiness_timeout", 45.0)
@@ -119,10 +126,11 @@ def load_plan(path: Path) -> UpdatePlan:
 
 
 def write_log(plan: UpdatePlan, message: str) -> None:
-    plan.log_file.parent.mkdir(parents=True, exist_ok=True)
-    timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
-    with plan.log_file.open("a", encoding="utf-8") as file:
-        file.write(f"{timestamp} {message}\n")
+    # Diagnostics must not prevent activation or recovery, even when the disk is full.
+    with contextlib.suppress(OSError):
+        timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        with plan.log_file.open("a", encoding="utf-8") as file:
+            file.write(f"{timestamp} {message}\n")
 
 
 def wait_for_process_exit(pid: int, timeout: float) -> None:
@@ -249,15 +257,17 @@ def _launch(executable: Path, *args: str) -> subprocess.Popen[bytes]:
 def apply_update(plan: UpdatePlan) -> None:
     write_log(plan, f"Waiting for parent process {plan.parent_pid}")
     wait_for_process_exit(plan.parent_pid, timeout=60.0)
-    _validate_payload(plan)
 
-    remove_path(plan.backup_dir)
-    plan.backup_dir.mkdir(parents=True)
-    plan.ready_file.unlink(missing_ok=True)
-
+    transaction = plan.staging_dir.parent.parent
+    backup_created = False
     activated: list[str] = []
     new_process: subprocess.Popen[bytes] | None = None
     try:
+        # Never consume a backup left by an earlier, incomplete recovery.
+        plan.backup_dir.mkdir()
+        backup_created = True
+        _validate_payload(plan)
+        plan.ready_file.unlink(missing_ok=True)
         for entry in plan.old_managed_entries:
             source = plan.install_dir / entry
             if source.exists() or source.is_symlink():
@@ -272,9 +282,7 @@ def apply_update(plan: UpdatePlan) -> None:
         new_process = _launch(executable, "--update-ready-file", str(plan.ready_file))
         _wait_until_ready(new_process, plan.ready_file, plan.readiness_timeout)
     except Exception:
-        # Diagnostics must not prevent recovery, even when the disk is full.
-        with contextlib.suppress(OSError):
-            write_log(plan, "Update failed; restoring previous version")
+        write_log(plan, "Update failed; restoring previous version")
         if new_process is not None:
             try:
                 _terminate(new_process)
@@ -282,17 +290,19 @@ def apply_update(plan: UpdatePlan) -> None:
                 # Never replace files underneath a process that may still be running.
                 if new_process.poll() is None:
                     raise
-        _restore_backup(plan, activated)
+        if backup_created:
+            _restore_backup(plan, activated)
         old_executable = plan.install_dir / plan.executable
         if old_executable.is_file():
             _launch(old_executable)
+            if backup_created:
+                # Refuse recursive cleanup if any backup entry was not restored.
+                plan.backup_dir.rmdir()
+                remove_path(transaction)
         raise
 
-    with contextlib.suppress(OSError):
-        write_log(plan, "Updated application reported readiness")
-    remove_path(plan.backup_dir)
-    plan.ready_file.unlink(missing_ok=True)
-    remove_path(plan.staging_dir.parent.parent)
+    write_log(plan, "Updated application reported readiness")
+    remove_path(transaction)
 
 
 def main() -> int:
