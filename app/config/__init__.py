@@ -13,7 +13,7 @@ lazy from .model import (
     users_lock,
 )
 lazy from .shared_template import UnplacedTemplateError, load_shared_template
-lazy from .storage import migrate_legacy_config, write_document, write_temp_bytes
+lazy from .storage import migrate_legacy_config, write_atomic_bytes, write_document, write_temp_bytes
 lazy from .templates import TemplatePlan, TemplateSaveError, TemplateTransaction, image_dimensions, read_image
 
 __all__ = [
@@ -37,6 +37,7 @@ __all__ = [
     "read_image",
     "read_users_document",
     "users_lock",
+    "write_atomic_bytes",
     "write_document",
     "write_temp_bytes",
 ]

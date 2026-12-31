@@ -185,9 +185,14 @@ def captcha_notify(monkeypatch: pytest.MonkeyPatch) -> Mock:
     return notify
 
 
+@pytest.mark.parametrize("late", [False, True], ids=["initial", "grace-period"])
 @pytest.mark.parametrize("outcome", ["close_tab", "close_browser", "success", "failure"])
 def test_challenge_wait_ends_on_page_close_or_submit_result(
-    monkeypatch: pytest.MonkeyPatch, offline_map: tuple[str, PaintBatch, ResolvedJs], captcha_notify: Mock, outcome: str
+    monkeypatch: pytest.MonkeyPatch,
+    offline_map: tuple[str, PaintBatch, ResolvedJs],
+    captcha_notify: Mock,
+    outcome: str,
+    late: bool,
 ) -> None:
     url, batch, resolved = offline_map
 
@@ -205,8 +210,14 @@ def test_challenge_wait_ends_on_page_close_or_submit_result(
                 ):
                     wait_for = panel.bridge.wait_for
 
-                    # Skip the initial ten-second bridge timeout, not the manual challenge wait.
+                    # Advance through the bridge timeouts without skipping the manual challenge wait.
+                    delay_challenge = late
+
                     async def timeout(**_kwargs: object) -> None:
+                        nonlocal delay_challenge
+                        if delay_challenge:
+                            delay_challenge = False
+                            raise PlaywrightTimeout("No challenge yet")
                         monkeypatch.setattr(panel.bridge, "wait_for", wait_for)
                         response = SimpleNamespace(status=403, headers={"cf-mitigated": "challenge"})
                         current._handle_paint_response(cast("Any", response), {})
@@ -214,7 +225,9 @@ def test_challenge_wait_ends_on_page_close_or_submit_result(
                         raise PlaywrightTimeout("Challenge pending")
 
                     monkeypatch.setattr(panel.bridge, "wait_for", timeout)
-                    await panel.submit()
+                    # The close event ends the submit wait before the browser process finishes shutting down.
+                    with anyio.fail_after(8):
+                        await panel.submit()
                 assert current.reusable
 
             async def finish() -> None:
@@ -230,7 +243,7 @@ def test_challenge_wait_ends_on_page_close_or_submit_result(
                 else:
                     await tab.evaluate("window.challenge.reject(new Error('Failed'))")
 
-            with anyio.fail_after(8):
+            with anyio.fail_after(30):
                 async with anyio.create_task_group() as tasks:
                     tasks.start_soon(finish)
                     if outcome == "success":

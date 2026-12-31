@@ -52,7 +52,6 @@ class Wait(BaseModel, frozen=True):
 
 class Retry(BaseModel, frozen=True):
     retry_at: float
-    account_wide: bool = False
 
 
 type CycleResult = Literal["continue", "finished"] | Wait | Retry
@@ -114,31 +113,39 @@ class Painter:
             rank = preferred.index(entry.name) if entry.name in preferred else len(preferred) + 1
             return (-rank, entry.is_paid, entry.name in user_info.own_colors, entry.count)
 
-        async def select(template: TemplateConfig) -> list[ColorEntry] | None:
+        async def select(template: TemplateConfig) -> tuple[list[ColorEntry], bool]:
             diff = await calc_template_diff(template, include_pixels=True)
             entries: list[ColorEntry] = []
+            blocked = False
             total = 0
             for entry in sorted(diff, key=sort_key, reverse=True):
-                if entry.count > 0 and entry.name in user_info.own_colors and entry.name not in CLAIMED_COLORS:
-                    logger.info(f"Select color: <g>{entry.name}</> with <y>{entry.count}</> pixels to paint.")
-                    entries.append(entry)
-                    total += entry.count
+                if entry.count <= 0 or entry.name not in user_info.own_colors:
+                    continue
+                if entry.name in CLAIMED_COLORS:
+                    blocked = True
+                    continue
+                logger.info(f"Select color: <g>{entry.name}</> with <y>{entry.count}</> pixels to paint.")
+                entries.append(entry)
+                total += entry.count
                 if total >= user_info.charges.count * 0.9 or total >= limit:
                     break
-            return entries or None
+            return entries, blocked
 
         if self.user.selected_area is not None:
             logger.info(f"Using selected area for painting: <g>{self.user.selected_area}</>")
             cropped = self.user.template.crop(self.user.selected_area)
-            if entries := await select(cropped):
+            entries, _ = await select(cropped)
+            if entries:
                 return cropped, entries
             logger.warning("No available colors to paint in the selected area, falling back to full template.")
 
-        if entries := await select(self.user.template):
+        entries, blocked = await select(self.user.template)
+        if entries:
             return self.user.template, entries
-
-        logger.warning("No available colors to paint the template.")
-        return None
+        if blocked:
+            logger.info("All remaining paintable colors are held by other painters; skipping this cycle.")
+            return None
+        raise PaintFinished("No colors available to paint")
 
     async def prepare_pixels(self, entries: list[ColorEntry], charges: int) -> list[Pixel] | None:
         logger.info("Grouping pixels...")
@@ -160,7 +167,7 @@ class Painter:
         logger.info(f"Resolved paint functions: {Highlight.apply(resolved_js)}")
 
         if (selected := await self.select_paint_color(user_info, limit)) is None:
-            raise PaintFinished("No colors available to paint")
+            return False
         template, entries = selected
         base = template.get_coords()[0]
 
@@ -264,7 +271,6 @@ class Painter:
         # Limit only the first batch in a fresh context, where a manual challenge can stall submission.
         limit = random.uniform(5, 15) if first_cycle else float("inf")
         retry_at = 0.0
-        account_wide = False
         finished = False
         try:
             return await self._run_once(context, limit)
@@ -277,8 +283,7 @@ class Painter:
         except* RetryableError as exc_group:
             logger.exception("Recoverable error occurred")
             retry_at = max(exc.retry_at for exc in flatten_exception_group(exc_group))
-        except* PaintRequestFailed as exc_group:
-            account_wide = any(exc.status == 429 for exc in flatten_exception_group(exc_group))
+        except* PaintRequestFailed:
             logger.exception("Paint request failed")
             retry_at = max(retry_at, time.monotonic() + random.uniform(5, 10) * 60)
         except* httpx2.RequestError:
@@ -295,4 +300,4 @@ class Painter:
         now = time.monotonic()
         retry_at = max(now + 1, retry_at)
         logger.warning(f"Sleeping for <y>{(retry_at - now) / 60:.2f}</> minutes before retrying...")
-        return Retry(retry_at=retry_at, account_wide=account_wide)
+        return Retry(retry_at=retry_at)

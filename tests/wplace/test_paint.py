@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import anyio
 import pytest
@@ -21,6 +22,51 @@ def test_paint_batch_keeps_first_target_and_pixel_order_across_tile_boundaries()
         ((602, 770), (999, 0), 2),
         ((602, 769), (999, 999), 7),
     ]
+
+
+def test_busy_colors_wait_then_become_eligible_without_losing_area_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    area = object()
+    template = SimpleNamespace(crop=lambda _: area)
+    user = SimpleNamespace(
+        identifier="waiting",
+        credentials=SimpleNamespace(token=SimpleNamespace(get_secret_value=lambda: "test")),
+        template=template,
+        selected_area=(0, 0, 1, 1),
+        preferred_colors=[],
+        min_paint_charges=1,
+        auto_purchase=None,
+    )
+    painter = paint_module.Painter(cast("Any", user))
+    owner = paint_module.Painter(cast("Any", SimpleNamespace(identifier="owner")))
+    info = cast(
+        "Any", SimpleNamespace(own_colors={"Black", "White"}, charges=SimpleNamespace(count=5, secs_until=lambda _: 0))
+    )
+    black = SimpleNamespace(name="Black", count=3, is_paid=False)
+    white = SimpleNamespace(name="White", count=0, is_paid=False)
+    locked = SimpleNamespace(name="Gray", count=5, is_paid=True)
+
+    async def diff(target: object, *, include_pixels: bool) -> list[SimpleNamespace]:
+        assert include_pixels
+        return [black] if target is area else [black, white, locked]
+
+    monkeypatch.setattr(paint_module, "calc_template_diff", diff)
+    monkeypatch.setattr(paint_module, "resolve_js", AsyncMock(return_value=None))
+    monkeypatch.setattr(paint_module, "is_token_expired", lambda _: False)
+    monkeypatch.setattr(painter, "get_user_info", AsyncMock(return_value=info))
+
+    async def exercise() -> None:
+        context = UserContext(painter.user)
+        async with owner.claim_painting_color(["Black"]):
+            result = await painter.run_cycle(context, first_cycle=True)
+            assert isinstance(result, paint_module.Wait)
+            assert result.wake_at > paint_module.time.monotonic()
+            white.count = 1
+            assert await painter.select_paint_color(info, 5) == (template, [white])
+        assert await painter.select_paint_color(info, 5) == (area, [black])
+        black.count = white.count = 0
+        assert await painter.run_cycle(context, first_cycle=True) == "finished"
+
+    anyio.run(exercise)
 
 
 @pytest.mark.parametrize(

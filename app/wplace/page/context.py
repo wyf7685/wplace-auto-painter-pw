@@ -3,7 +3,7 @@ import functools
 import hashlib
 import json
 import time
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import TYPE_CHECKING, Self
 
@@ -50,7 +50,6 @@ class UserContext:
     def __init__(self, user: UserConfig) -> None:
         self.user = user
         self.log = user_logger(user.identifier)
-        self.on_login: Callable[[int], None] | None = None
         self._context: BrowserContext | None = None
         self._stack = contextlib.AsyncExitStack()
         self._context_lock = anyio.Lock()
@@ -264,9 +263,6 @@ class UserContext:
             self.log.debug("cf_clearance writeback skipped: invalid /me response")
             raise
 
-        # Identity is confirmed even if the subsequent credential write fails.
-        if self.on_login is not None:
-            self.on_login(user_info.id)
         self._refresh_credentials(cookies, clearance, expected)
         return user_info
 

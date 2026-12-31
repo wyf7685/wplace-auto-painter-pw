@@ -23,7 +23,7 @@ def migrate_templates(document: dict[str, Any], path: Path, directory: Path, *, 
         return document
 
     # TODO(v0.4.0): Remove legacy template migration after the v0.3.x compatibility window.
-    legacy: list[int] = []
+    legacy: dict[str, list[int]] = {}
     changed = False
     for index, user in enumerate(users):
         template = user.get("template") if isinstance(user, dict) else None
@@ -34,7 +34,7 @@ def migrate_templates(document: dict[str, Any], path: Path, directory: Path, *, 
             continue
         if is_template_id(name):
             continue
-        legacy.append(index)
+        legacy.setdefault(name, []).append(index)
         if "alias" not in template:
             template["alias"] = name
             changed = True
@@ -45,27 +45,27 @@ def migrate_templates(document: dict[str, Any], path: Path, directory: Path, *, 
         except ValueError:
             # The editor can repair incomplete drafts; never rewrite them on load.
             return document
-        imports: dict[str, TemplatePlan] = {}
-        for index in legacy:
-            user_config = config.users[index]
-            old_id = user_config.template.file_id
-            if old_id not in imports:
-                source = directory / f"{old_id}.png"
-                try:
-                    data = read_image(source)
-                    if image_dimensions(data) is None:
-                        continue
-                    imports[old_id] = TemplatePlan.from_content(directory, user_config.identifier, data)
-                except OSError:
-                    logger.opt(exception=True).warning("Cannot migrate template; source={!s}", source)
-                    continue
-            file_id = imports[old_id].target.stem
-            user_config.template.file_id = file_id
-            users[index]["template"]["file_id"] = file_id
+        imports: list[TemplatePlan] = []
+        for old_id, indices in legacy.items():
+            # All references to one source must migrate together, including after a transient read failure.
+            source = directory / f"{old_id}.png"
+            try:
+                data = read_image(source)
+            except OSError:
+                logger.opt(exception=True).warning("Cannot migrate template; source={!s}", source)
+                continue
+            if image_dimensions(data) is None:
+                continue
+            plan = TemplatePlan.from_content(directory, config.users[indices[0]].identifier, data)
+            imports.append(plan)
+            file_id = plan.target.stem
+            for index in indices:
+                config.users[index].template.file_id = file_id
+                users[index]["template"]["file_id"] = file_id
 
         if changed or imports:
             try:
-                with TemplateTransaction(directory).publish(tuple(imports.values()), path):
+                with TemplateTransaction(directory).publish(tuple(imports), path):
                     config.commit_document(path, document)
             except OSError, TemplateSaveError:
                 logger.opt(exception=True).warning("Template migration failed; config_file={!s}", path)

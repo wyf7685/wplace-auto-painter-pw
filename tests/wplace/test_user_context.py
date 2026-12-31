@@ -2,7 +2,7 @@ import json
 from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from typing import Literal, cast
+from typing import cast
 from unittest.mock import AsyncMock, Mock
 
 import anyio
@@ -18,13 +18,10 @@ from app.const import assets
 from app.exception import ElementNotFound, FetchFailed, PaintRequestFailed, RetryableError, ShouldQuit, TokenExpired
 from app.log import logger, user_logger
 from app.schemas import PaintInputMode, PurchaseChargeConfig, UserConfig, WplaceCredentials, WplacePixelCoords
-from app.wplace.album import AlbumConfig, task
-from app.wplace.album.progress import AlbumStatus, RunPhase, UserRunSnapshot
 from app.wplace.page import UserContext, WplacePage
 from app.wplace.page.page import PAINT_OPEN_SELECTOR, PAINT_REQUEST_URL
 from app.wplace.paint_input.common import Pixel
 from app.wplace.script_data import ModuleReference, PaintBatch, ResolvedJs, ScriptModules, SubmitModules
-from app.wplace.session import UserSession
 
 _USER_INFO = json.dumps(
     {
@@ -125,29 +122,6 @@ def browser(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 def _user(clearance: str | None = "config-secret") -> UserConfig:
     credentials = WplaceCredentials.model_validate({"token": "login-secret", "cf_clearance": clearance})
     return cast("UserConfig", SimpleNamespace(identifier="test-user", credentials=credentials))
-
-
-@pytest.mark.parametrize("combined", [False, True])
-def test_paint_login_publishes_verified_identity_before_album(
-    browser: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, combined: bool
-) -> None:
-    snapshots: list[UserRunSnapshot] = []
-    worker = UserSession(_user(), AlbumConfig() if combined else None, on_progress=snapshots.append)
-    monkeypatch.setattr(task, "active", lambda: True)
-    monkeypatch.setattr(task, "run_cycle", AsyncMock(return_value=None))
-
-    async def paint(context: UserContext, *, first_cycle: bool) -> Literal["finished"]:
-        assert first_cycle
-        await worker.painter.get_user_info(context)
-        assert snapshots[-1].phase is RunPhase.PAINTING
-        assert snapshots[-1].album_user_id == 123
-        assert snapshots[-1].album_status is (AlbumStatus.PENDING if combined else AlbumStatus.INACTIVE)
-        return "finished"
-
-    monkeypatch.setattr(worker.painter, "run_cycle", paint)
-    anyio.run(worker.run)
-    assert browser.closed
-    assert not any(snapshot.album_cycle_completed for snapshot in snapshots)
 
 
 def test_first_fetch_and_subsequent_page_share_one_visible_profile(browser: SimpleNamespace) -> None:
@@ -422,17 +396,14 @@ def test_initial_user_info_rejects_http_error_before_accepting_valid_body(
     original = user.credentials
     browser.response.status = status
     browser.cookies.side_effect = [[], [{"name": "j", "value": "unverified"}]]
-    identities: list[int] = []
 
     async def run() -> None:
         async with UserContext.create(user) as context:
-            context.on_login = identities.append
             with pytest.raises(error):
                 await context.fetch_user_info()
             assert browser.pages[0].url == "https://backend.wplace.live/me"
 
     anyio.run(run)
-    assert not identities
     assert user.credentials is original
     browser.save.assert_not_called()
 
@@ -449,17 +420,17 @@ def test_initial_user_info_rejects_http_error_before_accepting_valid_body(
         (None, FetchFailed, None),
     ],
 )
-def test_failed_site_request_does_not_confirm_login_or_write_credentials(
+def test_failed_site_request_does_not_write_credentials(
     browser: SimpleNamespace, purchase: bool, response: object, error: type[Exception], message: str | None
 ) -> None:
     if message is None:
         message = "Purchase result unknown" if purchase else "User info request failed"
     browser.cookies.side_effect = [[], [{"name": "j", "value": "unverified"}]]
-    identities: list[int] = []
+    user = _user()
+    original = user.credentials
 
     async def run() -> None:
-        async with UserContext.create(_user()) as context:
-            context.on_login = identities.append
+        async with UserContext.create(user) as context:
             await context.get_page()
             [page] = browser.pages
             page.url = "https://wplace.live/"
@@ -468,7 +439,7 @@ def test_failed_site_request_does_not_confirm_login_or_write_credentials(
             with pytest.raises(error, match=message):
                 await request
             page.evaluate.assert_awaited_once()
-            assert not identities
+            assert user.credentials is original
             browser.save.assert_not_called()
 
     anyio.run(run)
@@ -1037,16 +1008,13 @@ def test_rejected_user_response_does_not_replace_credentials(browser: SimpleName
     original = user.credentials
     browser.cookies.side_effect = [[], [_PROFILE_COOKIE, {"name": "j", "value": "changed"}]]
     browser.response.text.return_value = '{"status":401}'
-    identities: list[int] = []
 
     async def run() -> None:
         async with UserContext.create(user) as context:
-            context.on_login = identities.append
             await context.fetch_user_info()
 
     with pytest.raises(TokenExpired):
         anyio.run(run)
-    assert not identities
     assert browser.closed
     assert user.credentials is original
     browser.save.assert_not_called()
@@ -1083,16 +1051,13 @@ def test_clearance_diagnostics_separate_value_changes_from_expiry_and_token_upda
 def test_clearance_write_failure_logs_no_credentials_and_propagates(browser: SimpleNamespace) -> None:
     browser.cookies.return_value = [_PROFILE_COOKIE]
     browser.save.side_effect = PermissionError("locked")
-    identities: list[int] = []
 
     async def run() -> None:
         async with UserContext.create(_user()) as context:
-            context.on_login = identities.append
             await context.fetch_user_info()
 
     with pytest.raises(PermissionError, match="locked"):
         anyio.run(run)
-    assert identities == [123]
     output = str(browser.log.mock_calls)
     assert "cf_clearance writeback failed: storage error" in output
     assert "secret" not in output

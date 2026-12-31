@@ -14,20 +14,29 @@ from app.update.model import (
 )
 from scripts.release.update_data import UpdateDataBaseline, generate_update_data
 
-from .helpers import COMMIT, make_baseline_index, noisy_bytes, platform_files, read_generated, write_test_archive
+from .helpers import (
+    COMMIT,
+    make_baseline_index,
+    make_manifest,
+    noisy_bytes,
+    platform_files,
+    read_generated,
+    write_test_archive,
+)
 
 
 def test_deterministic_gzip6_layer_and_tar_modes(tmp_path: Path) -> None:
     version = "0.3.5"
     executable = APP_NAME
-    files = {
-        executable: b"exe",
-        "package-manifest.json": b"{}\n",
-        "_internal/a.bin": noisy_bytes(1234, 1),
-        "_internal/b.bin": noisy_bytes(800, 2),
-        "_internal/keep.bin": noisy_bytes(5000, 3),
-    }
-    modes = {"_internal/a.bin": 0o755, "package-manifest.json": 0o600}
+    files = platform_files(
+        "linux-x86_64",
+        {
+            "a.bin": noisy_bytes(1234, 1),
+            "b.bin": noisy_bytes(800, 2),
+            "keep.bin": noisy_bytes(5000, 3),
+        },
+    )
+    modes = {executable: 0o755, "_internal/a.bin": 0o755, "package-manifest.json": 0o600}
     archive = tmp_path / f"{APP_NAME}-v{version}-linux-x86_64.tar.gz"
     entries = write_test_archive(archive, files, modes=modes)
     old = make_baseline_index(
@@ -40,8 +49,9 @@ def test_deterministic_gzip6_layer_and_tar_modes(tmp_path: Path) -> None:
     first_output = tmp_path / "first"
     second_output = tmp_path / "second"
     baselines = [UpdateDataBaseline(old, previous=True)]
-    first_spec = generate_update_data(version, COMMIT, {"linux-x86_64": archive}, baselines, output_dir=first_output)
-    second_spec = generate_update_data(version, COMMIT, {"linux-x86_64": archive}, baselines, output_dir=second_output)
+    release = make_manifest(version, COMMIT)
+    first_spec = generate_update_data(release, {"linux-x86_64": archive}, baselines, output_dir=first_output)
+    second_spec = generate_update_data(release, {"linux-x86_64": archive}, baselines, output_dir=second_output)
 
     first_raw = (first_output / UPDATE_DATA_NAME).read_bytes()
     assert first_raw == (second_output / UPDATE_DATA_NAME).read_bytes()
@@ -73,14 +83,15 @@ def test_linux_zero_mode_and_empty_directories_survive_index_and_layers(tmp_path
         for name, data in files.items():
             member = tarfile.TarInfo(f"{APP_NAME}/{name}")
             member.size = len(data)
-            member.mode = 0 if name == "_internal/private" else 0o644
+            member.mode = {"_internal/private": 0, APP_NAME: 0o755}.get(name, 0o644)
             bundle.addfile(member, io.BytesIO(data))
         for name in ("_internal/z", "_internal/a/b/c", "_internal/a", "_internal"):
             directory = tarfile.TarInfo(f"{APP_NAME}/{name}")
             directory.type = tarfile.DIRTYPE
             bundle.addfile(directory)
 
-    spec = generate_update_data("0.3.5", COMMIT, archives, output_dir=tmp_path)
+    release = make_manifest("0.3.5", COMMIT)
+    spec = generate_update_data(release, archives, output_dir=tmp_path)
     _, index = read_generated(tmp_path, "0.3.5", COMMIT, spec)
     first = index.platforms[platform]
     assert first.empty_dirs == ["_internal/a/b/c", "_internal/z"]
@@ -89,10 +100,9 @@ def test_linux_zero_mode_and_empty_directories_survive_index_and_layers(tmp_path
 
     private.mode = 0o644
     first.empty_dirs = []
-    spec = generate_update_data(
-        "0.3.6", "b" * 40, archives, [UpdateDataBaseline(index, previous=True)], output_dir=tmp_path
-    )
-    _, next_index = read_generated(tmp_path, "0.3.6", "b" * 40, spec)
+    previous = index.model_copy(update={"version": "0.3.4", "commit": "b" * 40})
+    spec = generate_update_data(release, archives, [UpdateDataBaseline(previous, previous=True)], output_dir=tmp_path)
+    _, next_index = read_generated(tmp_path, release.version, release.commit, spec)
     target = next_index.platforms[platform]
     assert target.empty_dirs == ["_internal/a/b/c", "_internal/z"]
     assert [(target.files[i].path, target.files[i].mode) for i in target.segments[0].files] == [
@@ -100,14 +110,23 @@ def test_linux_zero_mode_and_empty_directories_survive_index_and_layers(tmp_path
     ]
 
 
+def test_linux_target_requires_owner_execute_before_publication(tmp_path: Path) -> None:
+    archive = tmp_path / "linux.tar.gz"
+    files = platform_files("linux-x86_64", {"runtime": b"data"})
+    write_test_archive(archive, files, modes={APP_NAME: 0o655})
+    with pytest.raises(ValueError, match="not executable"):
+        generate_update_data(make_manifest("0.3.5", COMMIT), {"linux-x86_64": archive}, output_dir=tmp_path)
+    assert not (tmp_path / UPDATE_DATA_NAME).exists()
+
+
 def test_empty_file_is_inventoried(tmp_path: Path) -> None:
     version = "0.3.5"
     files = platform_files("linux-x86_64", {})
     files["_internal/empty.txt"] = b""
     archive = tmp_path / f"{APP_NAME}-v{version}-linux-x86_64.tar.gz"
-    write_test_archive(archive, files)
+    write_test_archive(archive, files, modes={APP_NAME: 0o755})
     output = tmp_path / "output"
-    spec = generate_update_data(version, COMMIT, {"linux-x86_64": archive}, output_dir=output)
+    spec = generate_update_data(make_manifest(version, COMMIT), {"linux-x86_64": archive}, output_dir=output)
     _, index = read_generated(output, version, COMMIT, spec)
     empty = next(entry for entry in index.platforms["linux-x86_64"].files if entry.path == "_internal/empty.txt")
     assert empty.size == 0
@@ -155,7 +174,7 @@ def test_generate_rejects_unsafe_zip_entries(tmp_path: Path, kind: str, pattern:
 
     output = tmp_path / "output"
     with pytest.raises(ValueError, match=pattern):
-        generate_update_data("0.3.5", COMMIT, {"windows-x86_64": archive}, output_dir=output)
+        generate_update_data(make_manifest("0.3.5", COMMIT), {"windows-x86_64": archive}, output_dir=output)
     assert not (output / UPDATE_DATA_NAME).exists()
 
 
@@ -197,5 +216,5 @@ def test_generate_rejects_unsafe_tar_entries(tmp_path: Path, kind: str, pattern:
 
     output = tmp_path / "output"
     with pytest.raises(ValueError, match=pattern):
-        generate_update_data("0.3.5", COMMIT, {"linux-x86_64": archive}, output_dir=output)
+        generate_update_data(make_manifest("0.3.5", COMMIT), {"linux-x86_64": archive}, output_dir=output)
     assert not (output / UPDATE_DATA_NAME).exists()

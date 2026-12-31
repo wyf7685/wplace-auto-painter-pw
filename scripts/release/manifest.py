@@ -31,17 +31,6 @@ def build_manifest(args: argparse.Namespace) -> None:
             raise FileNotFoundError(f"Release asset is missing: {path}")
         assets[platform_key] = ReleaseAssetSpec(name=name, size=path.stat().st_size, sha256=sha256_file(path))
 
-    compatible = compatible_releases(declaration)
-    baselines = collect_update_data_baselines(declaration)
-    update_data = generate_update_data(
-        version=version,
-        commit=commit,
-        archives={platform_key: args.assets_dir / spec.name for platform_key, spec in assets.items()},
-        baselines=baselines,
-        output_dir=args.assets_dir,
-    )
-    print(f"Generated {UPDATE_DATA_NAME}: {update_data.size} bytes", flush=True)
-
     manifest = UpdateManifest(
         schema_version=1,
         version=version,
@@ -49,8 +38,14 @@ def build_manifest(args: argparse.Namespace) -> None:
         commit=commit,
         updater_protocol=declaration.required_updater_protocol,
         min_upgrade_version=declaration.min_upgrade_version,
-        compatible_releases=compatible,
+        compatible_releases=compatible_releases(declaration),
         assets=assets,
-        update_data=update_data,
     )
+    manifest.update_data = generate_update_data(
+        manifest,
+        archives={platform_key: args.assets_dir / spec.name for platform_key, spec in assets.items()},
+        baselines=collect_update_data_baselines(declaration),
+        output_dir=args.assets_dir,
+    )
+    print(f"Generated {UPDATE_DATA_NAME}: {manifest.update_data.size} bytes", flush=True)
     args.output.write_text(manifest.model_dump_json(indent=2) + "\n", encoding="utf-8")

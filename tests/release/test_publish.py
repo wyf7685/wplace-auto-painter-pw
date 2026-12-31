@@ -90,7 +90,7 @@ def test_publish_rejects_mismatched_index_platforms_before_creating_draft(
         archives["linux-arm64"] = archives["linux-x86_64"]
     else:
         del archives["linux-x86_64"]
-    manifest.update_data = generate_update_data(manifest.version, manifest.commit, archives, output_dir=tmp_path)
+    manifest.update_data = generate_update_data(manifest, archives, output_dir=tmp_path)
     path.write_text(manifest.model_dump_json(), encoding="utf-8")
     monkeypatch.setattr(publish, "prepare_draft_release", lambda _: pytest.fail("Unexpected remote modification"))
     with pytest.raises(ValueError, match="Update data platforms do not match release assets"):

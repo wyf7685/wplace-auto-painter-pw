@@ -45,7 +45,7 @@ def _session(*users: dict[str, RawValue], global_settings: dict[str, RawValue] |
 
 
 @pytest.mark.parametrize("template_case", ["missing", "invalid", "area_no_overlap"])
-def test_album_start_skips_existing_template_preflight_when_users_clean(tmp_path: Path, template_case: str) -> None:
+def test_start_checks_existing_template_when_users_clean(tmp_path: Path, template_case: str) -> None:
     templates = tmp_path / "templates"
     templates.mkdir()
     selected_area: list[RawValue] | None = None
@@ -59,24 +59,6 @@ def test_album_start_skips_existing_template_preflight_when_users_clean(tmp_path
     assert not session.has_unsaved_changes()
     global_file = tmp_path / "global.json"
     users_file = tmp_path / "users.json"
-
-    request = SaveRequest.resolve(session, "album_start")
-    assert request.check == (Section.GLOBAL, Section.USERS)
-    assert request.write == ()
-    result = save_session(
-        session.snapshot(),
-        global_file=global_file,
-        users_file=users_file,
-        templates_dir=templates,
-        request=request,
-    )
-
-    assert result.success
-    assert result.saved_scopes == frozenset()
-    assert not global_file.exists()
-    assert not users_file.exists()
-    if template_case in {"invalid", "area_no_overlap"}:
-        assert (templates / "existing.png").exists()
 
     start = save_session(
         session.snapshot(),
@@ -94,7 +76,7 @@ def test_album_start_skips_existing_template_preflight_when_users_clean(tmp_path
     assert not users_file.exists()
 
 
-def test_album_start_saves_dirty_global_with_clean_users_without_template_preflight(tmp_path: Path) -> None:
+def test_start_blocks_dirty_global_when_clean_users_have_missing_template(tmp_path: Path) -> None:
     templates = tmp_path / "templates"
     session = _session(_raw_user("alice", file_id="missing"))
     session.set_value(None, ("check_update",), False)
@@ -108,16 +90,16 @@ def test_album_start_saves_dirty_global_with_clean_users_without_template_prefli
         global_file=global_file,
         users_file=users_file,
         templates_dir=templates,
-        request=SaveRequest.resolve(session, "album_start"),
+        request=SaveRequest.resolve(session, "start"),
     )
 
-    assert result.success
-    assert result.saved_scopes == {Section.GLOBAL}
-    assert json.loads(global_file.read_text(encoding="utf-8"))["check_update"] is False
+    assert [issue.path for issue in result.issues] == [("_template_source",)]
+    assert not result.saved_scopes
+    assert not global_file.exists()
     assert not users_file.exists()
 
 
-def test_album_start_requires_at_least_one_user(tmp_path: Path) -> None:
+def test_start_requires_at_least_one_user(tmp_path: Path) -> None:
     session = ConfigEditSession({"check_update": False})
     global_file = tmp_path / "global.json"
     users_file = tmp_path / "users.json"
@@ -127,7 +109,7 @@ def test_album_start_requires_at_least_one_user(tmp_path: Path) -> None:
         global_file=global_file,
         users_file=users_file,
         templates_dir=tmp_path / "templates",
-        request=SaveRequest.resolve(session, "album_start"),
+        request=SaveRequest.resolve(session, "start"),
     )
 
     assert not result.success
@@ -167,7 +149,7 @@ def test_album_start_requires_at_least_one_user(tmp_path: Path) -> None:
         ),
     ],
 )
-def test_album_start_validates_structure_without_reading_templates(
+def test_start_validates_clean_configuration(
     tmp_path: Path,
     raw_global: dict[str, RawValue] | None,
     users: list[dict[str, RawValue]],
@@ -184,7 +166,7 @@ def test_album_start_validates_structure_without_reading_templates(
         global_file=global_file,
         users_file=users_file,
         templates_dir=tmp_path / "templates",
-        request=SaveRequest.resolve(session, "album_start"),
+        request=SaveRequest.resolve(session, "start"),
     )
 
     assert not result.success
@@ -196,7 +178,7 @@ def test_album_start_validates_structure_without_reading_templates(
     assert all("redacted-test-token" not in issue.message for issue in result.issues)
 
 
-def test_album_start_imports_and_saves_dirty_users(tmp_path: Path) -> None:
+def test_start_imports_and_saves_dirty_users(tmp_path: Path) -> None:
     source = tmp_path / "source.png"
     image = make_png()
     source.write_bytes(image)
@@ -212,7 +194,7 @@ def test_album_start_imports_and_saves_dirty_users(tmp_path: Path) -> None:
         global_file=global_file,
         users_file=users_file,
         templates_dir=templates_dir,
-        request=SaveRequest.resolve(session, "album_start"),
+        request=SaveRequest.resolve(session, "start"),
     )
 
     assert result.success
@@ -226,7 +208,7 @@ def test_album_start_imports_and_saves_dirty_users(tmp_path: Path) -> None:
     assert json.loads(global_file.read_text(encoding="utf-8"))["check_update"] is False
 
 
-def test_album_start_dirty_users_still_preflights_existing_template(tmp_path: Path) -> None:
+def test_start_checks_existing_template_for_dirty_users(tmp_path: Path) -> None:
     session = _session(_raw_user("alice", file_id="existing"))
     session.set_value("user-1", ("min_paint_charges",), "45")
     assert session.has_users_changes()
@@ -238,7 +220,7 @@ def test_album_start_dirty_users_still_preflights_existing_template(tmp_path: Pa
         global_file=global_file,
         users_file=users_file,
         templates_dir=tmp_path / "templates",
-        request=SaveRequest.resolve(session, "album_start"),
+        request=SaveRequest.resolve(session, "start"),
     )
 
     assert not result.success
@@ -248,7 +230,7 @@ def test_album_start_dirty_users_still_preflights_existing_template(tmp_path: Pa
     assert not users_file.exists()
 
 
-def test_album_start_dirty_users_fail_normally_without_writing_global(tmp_path: Path) -> None:
+def test_start_invalid_import_blocks_global_save(tmp_path: Path) -> None:
     session = make_session(file_id="existing", source=tmp_path / "missing.png")
     session.set_value(None, ("check_update",), False)
     global_file = tmp_path / "global.json"
@@ -259,7 +241,7 @@ def test_album_start_dirty_users_fail_normally_without_writing_global(tmp_path: 
         global_file=global_file,
         users_file=tmp_path / "users.json",
         templates_dir=tmp_path / "templates",
-        request=SaveRequest.resolve(session, "album_start"),
+        request=SaveRequest.resolve(session, "start"),
     )
 
     assert not result.success

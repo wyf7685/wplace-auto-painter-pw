@@ -2,6 +2,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from PySide6.QtCore import QLockFile
@@ -83,6 +84,28 @@ def test_headless_initializes_runtime_without_qt(tmp_path: Path) -> None:
     assert (tmp_path / "check").read_text("utf-8") == "en_US"
     for name in ("global.json", "users.json", ".global.schema.json", ".users.schema.json"):
         assert (data / name).is_file()
+
+
+@pytest.mark.parametrize("failure", ["flush", "replace"])
+def test_failed_readiness_write_never_publishes_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    from app.gui.application import Application
+
+    application = Application.__new__(Application)
+    qt_app = Mock()
+    application.app = qt_app
+    ready = tmp_path / "ready"
+    application._ready_file = ready
+
+    def fail(*_args: object) -> None:
+        assert not ready.exists()
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "fsync" if failure == "flush" else "replace", fail)
+    application._mark_update_ready()
+    qt_app.exit.assert_called_once_with(1)
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize("ready_writable", [True, False])
