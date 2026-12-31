@@ -97,7 +97,6 @@ class WplacePage:
                 f"WPlace Version: <y>{escape_tag(resolved_js.patch_version)}</> "
                 f"(build <y>{escape_tag(resolved_js.build_version or 'unknown')}</>)"
             )
-            await page.add_init_script(assets.paint_init(resolved_js.patch_version))
             await page.goto(
                 batch.location.to_share_url(zoom=CANVAS_ZOOM), timeout=60_000, wait_until="domcontentloaded"
             )

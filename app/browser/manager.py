@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import anyio
+lazy from playwright._impl._errors import TargetClosedError
 lazy from playwright._impl._errors import TimeoutError as PlaywrightTimeoutError
 lazy from playwright.async_api import (
     Browser,
@@ -242,8 +243,13 @@ async def get_persistent_context(
         viewport=viewport,
         java_script_enabled=True,
     )
-    async with _hold_browser(), context:
-        yield context
+    async with _hold_browser():
+        try:
+            yield context
+        finally:
+            # Closing the last tab can race disposal. Never replace the operation's outcome with that race.
+            with anyio.CancelScope(shield=True), contextlib.suppress(TargetClosedError):
+                await context.close()
 
 
 async def shutdown_playwright() -> None:

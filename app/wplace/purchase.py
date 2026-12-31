@@ -1,51 +1,11 @@
-from typing import Literal, assert_never
+from typing import assert_never
 
-lazy from app.const import assets
-lazy from app.exception import FetchFailed, TokenExpired
 lazy from app.schemas import PurchaseChargeConfig, PurchaseMaxChargeConfig, WplaceUserInfo
 
 lazy from .page import UserContext
 
-WPLACE_APP_URL = "https://wplace.live/"
-WPLACE_PURCHASE_API_URL = "https://backend.wplace.live/purchase"
-_PRODUCT_IDS = {"max_charges": 70, "charges": 80}
-
-
-async def _post_purchase(
-    context: UserContext,
-    purchase_type: Literal["max_charges", "charges"],
-    amount: int,
-) -> None:
-    payload = {
-        "url": WPLACE_PURCHASE_API_URL,
-        "product": {"id": _PRODUCT_IDS[purchase_type], "amount": amount},
-    }
-    try:
-        async with context.request_page() as page:
-            await page.goto(WPLACE_APP_URL, timeout=60_000, wait_until="domcontentloaded")
-            result = await page.evaluate(assets.purchase(), payload)
-    except Exception as exc:
-        raise FetchFailed(f"Purchase request failed: {exc!r}") from exc
-
-    if not isinstance(result, dict):
-        raise FetchFailed(f"Purchase returned an invalid response: {result!r}")
-
-    status = result.get("status")
-    body = result.get("body")
-    cf_mitigated = result.get("cfMitigated")
-    if not isinstance(status, int) or not isinstance(body, str):
-        raise FetchFailed(f"Purchase returned an invalid response: {result!r}")
-
-    if status == 200:
-        return
-    if status == 401:
-        raise TokenExpired("Authentication token expired during purchase")
-    if isinstance(cf_mitigated, str) and cf_mitigated.lower() == "challenge":
-        raise FetchFailed("Purchase request was challenged by Cloudflare")
-
-    detail = body.strip()
-    suffix = f": {detail[:500]}" if detail else ""
-    raise FetchFailed(f"Purchase failed with HTTP {status}{suffix}")
+_MAX_CHARGES_PRODUCT = 70
+_CHARGES_PRODUCT = 80
 
 
 async def process_purchase(context: UserContext, user_info: WplaceUserInfo) -> bool:
@@ -64,7 +24,7 @@ async def process_purchase(context: UserContext, user_info: WplaceUserInfo) -> b
                 "Auto-purchasing max charges: "
                 f"current_max=<y>{user_info.charges.max}</>, target_max=<y>{target}</>, amount=<y>{amount}</>"
             )
-            await _post_purchase(context, "max_charges", amount)
+            await context.post_purchase(_MAX_CHARGES_PRODUCT, amount)
             return True
 
         case PurchaseChargeConfig(retain_droplets=retain):
@@ -74,7 +34,7 @@ async def process_purchase(context: UserContext, user_info: WplaceUserInfo) -> b
             context.log.info(
                 f"Auto-purchasing charges: current=<y>{user_info.charges.count:.2f}</>, amount=<y>{amount}</>"
             )
-            await _post_purchase(context, "charges", amount)
+            await context.post_purchase(_CHARGES_PRODUCT, amount)
             return True
 
         case x:

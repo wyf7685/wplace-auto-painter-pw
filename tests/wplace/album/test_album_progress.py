@@ -1037,8 +1037,7 @@ def test_task_cycle_marks_album_phase_and_publishes_observed_state(monkeypatch: 
     monkeypatch.setattr(task, "time", SimpleNamespace(monotonic=lambda: 100.0))
 
     @asynccontextmanager
-    async def new_page(*, close_others: bool = False) -> AsyncGenerator[SimpleNamespace]:
-        assert close_others is False
+    async def new_page() -> AsyncGenerator[SimpleNamespace]:
         yield SimpleNamespace(locator=lambda _selector: object())
         assert not any(snapshot.album_cycle_completed for snapshot in snapshots)
 

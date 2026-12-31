@@ -58,11 +58,7 @@ def login(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     @asynccontextmanager
     async def launch(**_kwargs: object) -> AsyncGenerator[SimpleNamespace]:
         browser = SimpleNamespace(
-            browser=None,
-            cookies=AsyncMock(side_effect=[[], rotated]),
-            add_cookies=setup,
-            add_init_script=AsyncMock(),
-            pages=[],
+            cookies=AsyncMock(side_effect=[[], rotated]), add_cookies=setup, add_init_script=AsyncMock(), pages=[]
         )
         page = SimpleNamespace(
             context=browser,

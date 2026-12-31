@@ -76,7 +76,7 @@ async def run_cycle(
         progress.begin_album()
     with anyio.move_on_after((END - now).total_seconds()):
         with trace_cycle(config, initial=initial, early=early) as trace:
-            async with context.new_page(close_others=False) as page:
+            async with context.new_page() as page:
                 state = await AlbumPage(page, progress=progress, context=context).cycle(
                     config, combined=combined, initial=initial, early=early
                 )
