@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 lazy from bot7685_ext.wplace import template_dimensions
 
 lazy from app.log import logger
+lazy from app.schemas import UserConfig
 
 lazy from .storage import write_temp_bytes
 
@@ -23,12 +24,15 @@ def is_template_id(name: str) -> bool:
         return False
 
 
-def prune_orphan_templates(directory: Path, referenced: set[str]) -> None:
-    """Prune unreferenced UUID images before any painter can hold an older configuration."""
-    if not directory.is_dir(follow_symlinks=False) or directory.is_junction():
+def prune_orphan_templates(directory: Path, users: list[UserConfig]) -> None:
+    """Prune only at startup, when every user references a managed image."""
+    if not users or not directory.is_dir(follow_symlinks=False) or directory.is_junction():
+        return
+    referenced = {user.template.file_id for user in users}
+    if not all(is_template_id(name) for name in referenced):
         return
     try:
-        # A legacy filename can be a link to a managed image.
+        # A referenced symlink also protects its target. A missing target aborts the scan.
         live = {(directory / f"{name}.png").resolve(strict=True) for name in referenced}
         root = directory.resolve(strict=True)
         for path in root.iterdir():

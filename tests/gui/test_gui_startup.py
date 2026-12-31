@@ -29,8 +29,8 @@ def _probe(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
 def test_frozen_second_instance_skips_runtime_initialization(tmp_path: Path) -> None:
     data = tmp_path / "data"
     data.mkdir()
-    legacy = data / "config.json"
-    legacy.write_text('{"language":"en_US","users":[]}', encoding="utf-8")
+    settings = data / "global.json"
+    settings.write_text('{"language":"en_US"}', encoding="utf-8")
     lock_path = data / f".{APP_NAME}.lock"
     owner = QLockFile(str(lock_path))
     assert owner.tryLock(0)
@@ -40,7 +40,7 @@ def test_frozen_second_instance_skips_runtime_initialization(tmp_path: Path) -> 
         default = Lang()
         default.set_language(None)
         assert (tmp_path / "dialog").read_text("utf-8") == default.translate("controller.already_running")
-        assert set(data.iterdir()) == {legacy, lock_path}
+        assert set(data.iterdir()) == {settings, lock_path}
         assert not (tmp_path / "logs").exists()
         assert not (tmp_path / "update").exists()
     finally:
@@ -50,7 +50,7 @@ def test_frozen_second_instance_skips_runtime_initialization(tmp_path: Path) -> 
 def test_startup_failure_releases_lock(tmp_path: Path) -> None:
     data = tmp_path / "data"
     data.mkdir()
-    (data / "config.json").write_text("{", encoding="utf-8")
+    (data / "templates").write_text("not a directory", encoding="utf-8")
     result = _probe(tmp_path)
     assert result.returncode == 1, result.stderr
     assert not (data / f".{APP_NAME}.lock").exists()
@@ -75,14 +75,24 @@ def test_version_skips_runtime_and_qt(tmp_path: Path) -> None:
     assert not (tmp_path / "logs").exists()
 
 
-def test_headless_initializes_runtime_without_qt(tmp_path: Path) -> None:
+@pytest.mark.parametrize("with_settings", [False, True])
+def test_headless_initializes_split_config_without_qt(tmp_path: Path, with_settings: bool) -> None:
     data = tmp_path / "data"
     data.mkdir()
-    (data / "config.json").write_text('{"language":"en_US","users":[]}', encoding="utf-8")
+    settings = data / "global.json"
+    legacy = data / "config.json"
+    original = b"{" if with_settings else b'{"language":"lzh","users":[{}]}'
+    legacy.write_bytes(original)
+    if with_settings:
+        settings.write_text('{"language":"en_US"}', encoding="utf-8")
     result = _probe(tmp_path, "--no-gui")
     assert result.returncode == 0, result.stderr
-    assert (tmp_path / "check").read_text("utf-8") == "en_US"
-    for name in ("global.json", "users.json", ".global.schema.json", ".users.schema.json"):
+    if with_settings:
+        assert (tmp_path / "check").read_text("utf-8") == "en_US"
+    assert settings.exists() == with_settings
+    assert not (data / "users.json").exists()
+    assert legacy.read_bytes() == original
+    for name in (".global.schema.json", ".users.schema.json"):
         assert (data / name).is_file()
 
 

@@ -8,9 +8,7 @@ lazy import shutil
 lazy import subprocess
 lazy import tempfile
 
-lazy from packaging.version import Version
-
-lazy from app.config import migration_complete, write_document
+lazy from app.config import write_document
 lazy from app.const import APP_NAME, INSTALL_DIR, IS_FROZEN, PACKAGE_MANIFEST_FILE, UPDATES_DIR, assets
 lazy from app.log import logger
 lazy from app.utils import subprocess_options
@@ -292,11 +290,7 @@ class UpdateService:
         local = get_build_info()
         if local is None or local.version == UNKNOWN_VERSION:
             raise UpdateErrorCode.LOCAL_BUILD_UNAVAILABLE.error()
-        target = prepared.info.manifest
-        validate_target(local, target)
-        # v0.3.x can repair incomplete migrations; later releases drop both importers.
-        if Version(target.version) >= Version("0.4.0") and not migration_complete():
-            raise UpdateErrorCode.MIGRATION_PENDING.error()
+        validate_target(local, prepared.info.manifest)
         if not assets.update_helper.is_file():
             raise UpdateErrorCode.HELPER_MISSING.error()
 

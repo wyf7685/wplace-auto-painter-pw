@@ -42,7 +42,9 @@ class ConfigLoadThread(QThread):
                     self.session.replace_globals(read_global_document(self.global_file))
                     self.issues.extend(validate_globals(self.session).issues)
                 else:
-                    document = read_users_document(self.users_file, self.templates_dir, startup=self.startup)
+                    document = read_users_document(
+                        self.users_file, startup_templates_dir=self.templates_dir if self.startup else None
+                    )
                     self.session.replace_users(document)
                     self.issues.extend(validate_users(self.session).issues)
                 self.loaded.append(section)

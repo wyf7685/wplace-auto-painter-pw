@@ -68,12 +68,13 @@ def test_legacy_choice_values_round_trip_through_typed_models() -> None:
     assert not session.has_unsaved_changes()
 
 
-def test_incomplete_legacy_draft_is_not_rewritten(tmp_path: Path) -> None:
-    path = tmp_path / "config.json"
+def test_incomplete_draft_keeps_file_id_without_inventing_an_alias(tmp_path: Path) -> None:
+    path = tmp_path / "users.json"
     contents = json.dumps({"users": [{"template": {"file_id": "legacy"}}]})
     path.write_text(contents, encoding="utf-8")
     draft = ConfigEditSession(config_module.read_users_document(path))
-    assert draft.users[0].fields[("template", "alias")] == "legacy"
+    assert draft.users[0].fields[("template", "file_id")] == "legacy"
+    assert draft.users[0].fields[("template", "alias")] == ""
     assert path.read_text(encoding="utf-8") == contents
 
 

@@ -1,6 +1,6 @@
 import json
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -74,6 +74,23 @@ def test_start_checks_existing_template_when_users_clean(tmp_path: Path, templat
         assert [issue.path for issue in start.issues] == [("_template_source",)]
     assert not global_file.exists()
     assert not users_file.exists()
+
+
+def test_start_accepts_large_stored_template(tmp_path: Path) -> None:
+    image = tmp_path / f"{uuid4()}.png"
+    image.write_bytes(make_png())
+    with image.open("ab") as stream:
+        stream.truncate(32 * 1024 * 1024 + 1)
+    session = _session(_raw_user("alice", file_id=image.stem))
+    result = save_session(
+        session.snapshot(),
+        request=SaveRequest.resolve(session, "start"),
+        global_file=tmp_path / "global.json",
+        users_file=tmp_path / "users.json",
+        templates_dir=tmp_path,
+    )
+    assert result.success, result.error
+    assert not result.saved_scopes
 
 
 def test_start_blocks_dirty_global_when_clean_users_have_missing_template(tmp_path: Path) -> None:

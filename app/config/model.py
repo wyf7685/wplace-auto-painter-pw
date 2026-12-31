@@ -4,7 +4,7 @@ from pathlib import Path
 from threading import RLock
 from typing import Any, ClassVar, LiteralString, override
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from app.i18n import LanguageCode, TranslatableEnum
 from app.schemas import UserConfig, WplaceCredentials
@@ -15,9 +15,8 @@ lazy from app.exception import ConfigParseFailed, NoUsersConfigured, UserTemplat
 lazy from app.log import get_log_level
 lazy from app.proxy import ProxyError, parse_proxy
 
-lazy from .migration import migrate_templates
 lazy from .storage import read_document, write_document
-lazy from .templates import is_template_id
+lazy from .templates import prune_orphan_templates
 
 _PROXY_ERRORS = {
     "https": ValidationErrorCode.PROXY_HTTPS,
@@ -99,7 +98,7 @@ class GlobalConfig(BaseModel):
     def load(cls) -> GlobalConfig:
         with _global_lock:
             if cls._cache is None:
-                cls._cache = cls.model_validate(read_global_document(GLOBAL_CONFIG_FILE))
+                cls._cache = cls.model_validate(read_document(GLOBAL_CONFIG_FILE))
             return cls._cache
 
     def save(self, *, path: Path | None = None) -> None:
@@ -129,8 +128,11 @@ class UsersConfig(BaseModel):
     def load(cls, *, startup: bool = False) -> UsersConfig:
         with users_lock:
             if cls._cache is None or startup:
-                document = read_users_document(USERS_CONFIG_FILE, startup=startup)
-                cls._cache = cls.model_validate(document), document
+                document = read_document(USERS_CONFIG_FILE)
+                config = cls.model_validate(document)
+                if startup:
+                    prune_orphan_templates(TEMPLATES_DIR, config.users)
+                cls._cache = config, document
             return cls._cache[0]
 
     def save(self, *, path: Path | None = None) -> None:
@@ -180,52 +182,22 @@ class UsersConfig(BaseModel):
             return False
 
 
-def _read_upgrade_document(path: Path) -> dict[str, Any] | None:
-    try:
-        return read_document(path)
-    except FileNotFoundError:
-        return None
-
-
-def migration_complete() -> bool:
-    """Inspect committed data without triggering migrations or consulting the runtime caches."""
-    with users_lock, _global_lock:
-        try:
-            settings = _read_upgrade_document(GLOBAL_CONFIG_FILE)
-            document = _read_upgrade_document(USERS_CONFIG_FILE)
-            if settings is None or document is None:
-                try:
-                    GLOBAL_CONFIG_FILE.with_name("config.json").stat()
-                except FileNotFoundError:
-                    pass
-                else:
-                    return False
-            if settings is not None:
-                GlobalConfig.model_validate(settings)
-            if document is None:
-                return True
-            users = UsersConfig.model_validate(document)
-            return all(is_template_id(user.template.file_id) for user in users.users)
-        except OSError, TypeError, ValueError:
-            return False
-
-
 def read_global_document(path: Path) -> dict[str, Any]:
     with _global_lock:
-        try:
-            return read_document(path)
-        except FileNotFoundError:
-            return {}
+        return read_document(path)
 
 
-def read_users_document(path: Path, templates_dir: Path | None = None, *, startup: bool = False) -> dict[str, Any]:
+def read_users_document(path: Path, *, startup_templates_dir: Path | None = None) -> dict[str, Any]:
     with users_lock:
-        try:
-            document = read_document(path)
-        except FileNotFoundError:
-            return {}
-        directory = TEMPLATES_DIR if templates_dir is None else templates_dir
-        return migrate_templates(document, path, directory, startup=startup)
+        document = read_document(path)
+        if startup_templates_dir is not None:
+            try:
+                config = UsersConfig.model_validate(document)
+            except ValidationError:
+                # The editor can repair invalid drafts, but they cannot establish which files are live.
+                return document
+            prune_orphan_templates(startup_templates_dir, config.users)
+        return document
 
 
 def export_config_schema() -> None:

@@ -77,7 +77,6 @@
   "update.error.platform_unsupported": "当前平台或架构不支持应用内更新。",
   "update.error.no_upgrade_path": "未找到兼容的更新路径，请查看 GitHub Releases 中的升级说明。",
   "update.error.protocol_unsupported": "此版本需要更新版本的更新器。",
-  "update.error.migration_pending": "配置迁移尚未完成，请检查并保存配置后重试。",
   "update.error.network_failed": "无法连接更新服务器，请检查网络连接后重试。",
   "update.error.http_status": "更新服务器返回了意外的 HTTP 状态码：{status}。",
   "update.error.invalid_url": "更新地址不可信或无效。",

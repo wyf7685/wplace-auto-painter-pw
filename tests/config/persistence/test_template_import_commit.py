@@ -203,7 +203,7 @@ def test_imports_read_each_source_once_but_get_independent_ids(
     target = templates_dir / f"{new_id}.png"
     for previous in ids:
         assert (templates_dir / f"{previous}.png").read_bytes() == image
-    config_module.read_users_document(config_file, templates_dir, startup=True)
+    config_module.read_users_document(config_file, startup_templates_dir=templates_dir)
     assert list(templates_dir.iterdir()) == [target]
     assert target.read_bytes() == image
 

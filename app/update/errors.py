@@ -9,7 +9,6 @@ class UpdateErrorCode(TranslatableEnum, tr_prefix="update.error"):
     PLATFORM_UNSUPPORTED = "platform_unsupported"
     NO_UPGRADE_PATH = "no_upgrade_path"
     PROTOCOL_UNSUPPORTED = "protocol_unsupported"
-    MIGRATION_PENDING = "migration_pending"
     NETWORK_FAILED = "network_failed"
     HTTP_STATUS = "http_status"
     INVALID_URL = "invalid_url"
@@ -107,7 +106,6 @@ _MESSAGES: dict[UpdateErrorCode, LiteralString] = {
     UpdateErrorCode.PLATFORM_UNSUPPORTED: "Unsupported update platform or architecture",
     UpdateErrorCode.NO_UPGRADE_PATH: "No supported upgrade path from this version",
     UpdateErrorCode.PROTOCOL_UNSUPPORTED: "Release requires a newer updater protocol",
-    UpdateErrorCode.MIGRATION_PENDING: "Configuration migration is incomplete",
     UpdateErrorCode.NETWORK_FAILED: "Update request failed",
     UpdateErrorCode.HTTP_STATUS: "Unexpected update HTTP status: {status}",
     UpdateErrorCode.INVALID_URL: "Invalid or untrusted update URL",

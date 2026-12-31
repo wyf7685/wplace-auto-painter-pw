@@ -2,7 +2,7 @@ import json
 import threading
 from pathlib import Path
 from typing import cast
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 from PySide6.QtCore import Qt, QTimer
@@ -249,29 +249,24 @@ def test_queued_load_completion_does_not_drain_next_save(
     assert not editor.session.has_global_changes()
 
 
-def test_migration_keeps_editor_responsive(
+def test_users_reload_keeps_editor_responsive(
     config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _, editor = config_editor
-    source = fill_valid_user(editor, tmp_path)
+    fill_valid_user(editor, tmp_path)
     assert save_users(editor).success
-    document = json.loads(editor.users_file.read_text("utf-8"))
-    template = document["users"][0]["template"]
-    original_id = template["file_id"]
-    legacy = editor.templates_dir / "old.png"
-    (editor.templates_dir / f"{original_id}.png").rename(legacy)
-    template["file_id"] = "old"
+    document = json.loads(editor.users_file.read_bytes())
+    document["users"][0]["identifier"] = "reloaded"
     editor.users_file.write_text(json.dumps(document), encoding="utf-8")
     entered, release = threading.Event(), threading.Event()
-    read = Path.read_bytes
+    read = editor_workers_module.read_users_document
 
-    def held_read(path: Path) -> bytes:
-        if path == legacy:
-            entered.set()
-            assert release.wait(5)
-        return read(path)
+    def held_read(path: Path, *, startup_templates_dir: Path | None = None) -> dict[str, object]:
+        entered.set()
+        assert release.wait(5)
+        return read(path, startup_templates_dir=startup_templates_dir)
 
-    monkeypatch.setattr(Path, "read_bytes", held_read)
+    monkeypatch.setattr(editor_workers_module, "read_users_document", held_read)
     try:
         editor.reload_users_button.click()
         assert entered.wait(5)
@@ -288,11 +283,8 @@ def test_migration_keeps_editor_responsive(
         release.set()
     wait_until(lambda: not editor.is_busy)
     assert editor.editing_host.isEnabled()
-    file_id = editor.session.users[0].fields[("template", "file_id")]
-    assert isinstance(file_id, str)
-    assert UUID(file_id).version == 4
-    assert file_id != original_id
-    assert (editor.templates_dir / f"{file_id}.png").read_bytes() == source.read_bytes()
+    assert editor.session.users[0].fields[("identifier",)] == "reloaded"
+    assert not editor.has_unsaved_changes()
 
 
 def test_save_settings_with_incomplete_user(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:

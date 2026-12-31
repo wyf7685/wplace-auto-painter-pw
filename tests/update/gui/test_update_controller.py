@@ -67,7 +67,7 @@ def prepared(tmp_path: Path) -> PreparedUpdate:
         compatible_releases=[],
         tag="v0.4.0",
         commit="a" * 40,
-        updater_protocol=1,
+        updater_protocol=2,
         assets={"windows-x86_64": asset},
     )
     package = PackageManifest(
@@ -75,7 +75,7 @@ def prepared(tmp_path: Path) -> PreparedUpdate:
         version=manifest.version,
         tag=manifest.tag,
         commit=manifest.commit,
-        updater_protocol=1,
+        updater_protocol=manifest.updater_protocol,
         executable="app.exe",
         managed_entries=["app.exe"],
     )
@@ -615,7 +615,7 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, prepared: PreparedUpdate
 ) -> None:
     app = QApplication.instance() or QApplication([])
-    monkeypatch.setattr(editor_module, "GLOBAL_CONFIG_FILE", tmp_path / "config.json")
+    monkeypatch.setattr(editor_module, "GLOBAL_CONFIG_FILE", tmp_path / "global.json")
     monkeypatch.setattr(editor_module, "USERS_CONFIG_FILE", tmp_path / "users.json")
     monkeypatch.setattr(update_module, "IS_FROZEN", True)
     monkeypatch.setattr(update_module, "get_build_info", lambda: BuildInfo("0.3.0", "v0.3.0", None, 2))
@@ -633,7 +633,7 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
         if len(attempts) == 1:
             entered.set()
             assert release.wait(timeout=5)
-            raise UpdateErrorCode.MIGRATION_PENDING.error()
+            raise UpdateErrorCode.HELPER_FAILED.error()
         assert notes_cancelled.is_set()
 
     monkeypatch.setattr(UpdateService, "launch_helper", launch)
@@ -691,7 +691,7 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
                 assert len(attempts) == 1
                 release.set()
                 _finish_worker(updater)
-                assert [str(error) for error in errors] == [tr("update.error.migration_pending")]
+                assert [str(error) for error in errors] == [tr("update.error.helper_failed")]
                 assert not exits
                 assert editor.isEnabled()
                 assert button.isEnabled()
