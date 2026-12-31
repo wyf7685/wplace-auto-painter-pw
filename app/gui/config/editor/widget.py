@@ -2,7 +2,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, override
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QApplication, QSplitter, QStackedWidget, QVBoxLayout, QWidget
 from qfluentwidgets import InfoBar, InfoBarPosition
@@ -33,8 +33,6 @@ class ConfigEditorWidget(QWidget):
 
     global_config_saved = TypedSignal[str]()
     global_config_reloaded = TypedSignal[str]()
-    accounts_changed = Signal()
-    accounts_reloaded = Signal()
     save_finished = TypedSignal[SaveResult]()
 
     def __init__(
@@ -47,7 +45,6 @@ class ConfigEditorWidget(QWidget):
         self._issue_tracker = IssueTracker()
         self._operations = EditorOperations(self)
         self.session = self._operations.session
-        self._accounts_ready = False
         self._operations.started.connect(self._operation_started)
         self._operations.loaded.connect(self._finish_load)
         self._operations.saved.connect(self._finish_save)
@@ -68,21 +65,6 @@ class ConfigEditorWidget(QWidget):
     @property
     def issues(self) -> tuple[ValidationIssue, ...]:
         return self._issue_tracker.issues
-
-    @property
-    def accounts_ready(self) -> bool:
-        """Whether the users section has loaded successfully at least once."""
-        return self._accounts_ready
-
-    def accounts(self) -> dict[str, str]:
-        """Return stable draft keys mapped to normalized current identifiers."""
-        return self.session.accounts()
-
-    def persisted_accounts(self) -> dict[str, str]:
-        """Return stable draft keys mapped to normalized saved identifiers when available."""
-        if not self._accounts_ready:
-            return {}
-        return self.session.persisted_accounts()
 
     def _build_layout(self) -> None:
         root = QVBoxLayout(self)
@@ -194,11 +176,8 @@ class ConfigEditorWidget(QWidget):
 
     def _finish_load(self, loader: ConfigLoadThread) -> None:
         loaded = tuple(loader.loaded)
-        users_loaded = Section.USERS in loaded
         if Section.GLOBAL in loaded:
             self.global_form.bind(self.session.globals)
-        if users_loaded:
-            self._accounts_ready = True
         self._issue_tracker.replace_sections(loaded, loader.issues)
         self.editing_host.setEnabled(True)
         globals_enabled = Section.GLOBAL not in self._operations.load_errors
@@ -206,7 +185,7 @@ class ConfigEditorWidget(QWidget):
         self.global_form.setEnabled(globals_enabled)
         self.user_detail_card.setEnabled(users_enabled)
         self._sidebar.set_sections_enabled(globals_enabled=globals_enabled, users_enabled=users_enabled)
-        if not loader.startup and not users_loaded:
+        if not loader.startup and Section.USERS not in loaded:
             if Section.GLOBAL in loaded and not loader.issues:
                 self._refresh_after_global_change(self.global_config_reloaded.emit, self.session.globals[("language",)])
             else:
@@ -216,10 +195,6 @@ class ConfigEditorWidget(QWidget):
         else:
             self.select_globals()
         self.user_detail_card.release_unused_images()
-        if users_loaded:
-            if not loader.startup:
-                self.accounts_reloaded.emit()
-            self.accounts_changed.emit()
 
     def _refresh_users(self) -> None:
         self._sidebar.refresh(self.session.users, self.session.selected_key, self._issue_tracker.error_counts())
@@ -271,29 +246,21 @@ class ConfigEditorWidget(QWidget):
                 self.user_detail_card.release_unused_images()
 
     def _field_changed(self, key: str | None, path: FieldPath, value: RawValue) -> None:
-        previous = None
-        identifier_changed = False
-        if key is not None:
-            current = self.session.get_user(key).fields
-            if path == ("identifier",):
-                identifier_changed = current.get(path) != value
-            if self.issues and path == ("auto_purchase",):
-                previous = current[path]
-        self.session.set_value(key, path, value)
         had_issues = bool(self.issues)
+        previous = None
+        if had_issues and key is not None and path == ("auto_purchase",):
+            previous = self.session.get_user(key).fields[path]
+        self.session.set_value(key, path, value)
         changed = self._issue_tracker.apply_field_edit(self.session, key, path, previous, value)
         if changed or path == ("identifier",):
             self._refresh_users()
         if had_issues:
             self._show_current_issues()
         self._refresh_status()
-        if identifier_changed:
-            self.accounts_changed.emit()
 
     def _add_user(self) -> None:
         user = self.session.add_user()
         self.select_user(user.key)
-        self.accounts_changed.emit()
 
     def _remove_user(self) -> None:
         key = self.session.selected_key
@@ -316,7 +283,6 @@ class ConfigEditorWidget(QWidget):
             self.select_user(self.session.selected_key)
         else:
             self.select_globals()
-        self.accounts_changed.emit()
 
     def has_unsaved_changes(self) -> bool:
         return self.session.has_unsaved_changes()
@@ -448,8 +414,6 @@ class ConfigEditorWidget(QWidget):
                 tr("config.save.failed.title"), detail, **self.infobar_options(duration=5000 if first.path else -1)
             )
             self.focus_save_error(result)
-        if Section.USERS in result.saved_scopes:
-            self.accounts_changed.emit()
         self.save_finished.emit(result)
 
     @slot

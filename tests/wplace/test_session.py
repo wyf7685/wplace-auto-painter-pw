@@ -8,7 +8,6 @@ import pytest
 
 from app.exception import PaintFinished
 from app.wplace import session
-from app.wplace.album.progress import AlbumStatus, RunPhase, UserRunSnapshot
 from app.wplace.page import UserContext
 from app.wplace.paint import Retry, Wait
 
@@ -66,16 +65,17 @@ def test_session_reuses_context_and_counts_cleanup_towards_wait(
     ]
 
 
-def test_first_cycle_wait_does_not_start_another_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("result", [Wait(wake_at=145), Retry(retry_at=145)])
+def test_first_cycle_wait_does_not_start_another_batch(monkeypatch: pytest.MonkeyPatch, result: Wait | Retry) -> None:
     user = cast("Any", SimpleNamespace(identifier="one"))
     worker = session.UserSession(user)
     seen: list[UserContext] = []
     waits: list[float] = []
 
-    async def cycle(ctx: UserContext, _limit: float) -> Wait:
+    async def cycle(ctx: UserContext, _limit: float) -> Wait | Retry:
         seen.append(ctx)
         if len(seen) == 1:
-            return Wait(wake_at=145)
+            return result
         raise PaintFinished("done")
 
     async def sleep(delay: float) -> None:
@@ -89,57 +89,9 @@ def test_first_cycle_wait_does_not_start_another_batch(monkeypatch: pytest.Monke
     assert seen[0] is not seen[1]
 
 
-def test_user_session_paint_only_emits_phases_and_retry(monkeypatch: pytest.MonkeyPatch) -> None:
-    snapshots: list[UserRunSnapshot] = []
-    clock = 100.0
-    user = cast("Any", SimpleNamespace(identifier="one"))
-    worker = session.UserSession(user, on_progress=snapshots.append)
-    results: list[Wait | Retry | Literal["finished"]] = [
-        Retry(retry_at=200, account_wide=False),
-        Wait(wake_at=260),
-        "finished",
-    ]
-
-    async def cycle(_context: UserContext, *, first_cycle: bool) -> Wait | Retry | Literal["finished"]:
-        assert first_cycle
-        return results.pop(0)
-
-    async def sleep(delay: float) -> None:
-        nonlocal clock
-        clock += delay
-        await anyio.lowlevel.checkpoint()
-
-    monkeypatch.setattr(session, "time", SimpleNamespace(monotonic=lambda: clock))
-    monkeypatch.setattr(session.anyio, "sleep", sleep)
-    monkeypatch.setattr(worker.painter, "run_cycle", cycle)
-
-    anyio.run(worker.run)
-
-    assert [snapshot.phase for snapshot in snapshots] == [
-        RunPhase.STARTING,
-        RunPhase.PAINTING,
-        RunPhase.WAITING,
-        RunPhase.PAINTING,
-        RunPhase.WAITING,
-        RunPhase.PAINTING,
-        RunPhase.FINISHED,
-    ]
-    assert all(snapshot.album_status is AlbumStatus.INACTIVE for snapshot in snapshots)
-    assert all(snapshot.album is None and snapshot.album_window is None for snapshot in snapshots)
-    retry_wait = snapshots[2]
-    assert retry_wait.paint_at == 200
-    assert retry_wait.paint_retry is True
-    normal_wait = snapshots[4]
-    assert normal_wait.paint_at == 260
-    assert normal_wait.paint_retry is False
-    assert snapshots[-1].paint_at is None
-    assert snapshots[-1].paint_retry is False
-
-
 def test_session_cancellation_closes_live_context(monkeypatch: pytest.MonkeyPatch) -> None:
-    snapshots: list[UserRunSnapshot] = []
     user = cast("Any", SimpleNamespace(identifier="one"))
-    worker = session.UserSession(user, on_progress=snapshots.append)
+    worker = session.UserSession(user)
     closed = False
 
     @asynccontextmanager
@@ -166,6 +118,3 @@ def test_session_cancellation_closes_live_context(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(session.UserContext, "create", create)
     anyio.run(exercise)
     assert closed
-    assert snapshots[-1].phase is RunPhase.STOPPED
-    assert snapshots[-1].album_status is AlbumStatus.INACTIVE
-    assert snapshots[-1].paint_at is None

@@ -2,8 +2,7 @@ import os
 import threading
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Literal
-from zipfile import ZipFile
+from typing import Any
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -20,14 +19,9 @@ import app.gui.runtime as runtime_module
 from app.gui.config.forms.adapters import AreaAdapter
 from app.gui.config.template import Area, AreaEditorDialog
 from app.gui.config.template.image_selection_canvas import ImageSelectionCanvas
-from app.gui.runtime import RunMode, RunRequest, RuntimeState, TaskRuntime
+from app.gui.runtime import RuntimeState, TaskRuntime
 from app.gui.shell import AppTrayIcon, MainWindow
 from app.gui.state import GUIStateStore
-from app.wplace.album import AlbumConfig
-from app.wplace.album.feedback import Feedback
-from app.wplace.album.feedback.model import Event
-from app.wplace.album.feedback.trace import start_run
-from app.wplace.album.progress import AlbumStatus, RunPhase, UserRunSnapshot
 
 
 @pytest.fixture
@@ -332,7 +326,7 @@ def test_runtime_reports_failed_painter_as_error(
     qt_app: QApplication,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def failed_painter(_on_user_failed: Any = None, **_kwargs: Any) -> bool:
+    async def failed_painter(_on_user_failed: Any = None) -> bool:
         return False
 
     monkeypatch.setattr(runtime_module, "run_painter", failed_painter)
@@ -351,7 +345,7 @@ def test_runtime_emits_user_failure_without_error_state(
     qt_app: QApplication,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def partially_failed_painter(on_user_failed: Any = None, **_kwargs: Any) -> bool:
+    async def partially_failed_painter(on_user_failed: Any = None) -> bool:
         assert on_user_failed is not None
         on_user_failed("failed-user")
         return True
@@ -372,7 +366,7 @@ def test_runtime_emits_user_failure_without_error_state(
 
 
 def test_runtime_stop_reserves_run_until_gui_completion(qt_app: QApplication, monkeypatch: pytest.MonkeyPatch) -> None:
-    async def wait_for_stop(_on_user_failed: Any, **_kwargs: Any) -> None:
+    async def wait_for_stop(_on_user_failed: Any) -> None:
         await anyio.sleep_forever()
 
     monkeypatch.setattr(runtime_module, "run_painter", wait_for_stop)
@@ -391,7 +385,7 @@ def test_runtime_stop_reserves_run_until_gui_completion(qt_app: QApplication, mo
 
 
 def test_runtime_retry_and_restart_from_completion(qt_app: QApplication, monkeypatch: pytest.MonkeyPatch) -> None:
-    async def complete(_on_user_failed: Any, **_kwargs: Any) -> bool:
+    async def complete(_on_user_failed: Any) -> bool:
         return True
 
     def reject_start(_thread: threading.Thread) -> None:
@@ -424,102 +418,6 @@ def test_runtime_retry_and_restart_from_completion(qt_app: QApplication, monkeyp
         RuntimeState.STOPPED,
     )
     assert not runtime.is_running
-
-
-@pytest.mark.parametrize("mode", list(RunMode))
-def test_run_request_parses_mode_as_enum(mode: RunMode) -> None:
-    album = None if mode is RunMode.PAINT else AlbumConfig()
-    request = RunRequest.model_validate({"mode": mode.value, "album": album})
-    assert request.mode is mode
-
-
-@pytest.mark.parametrize("mode", [RunMode.ALBUM, "album_once", RunMode.COMBINED])
-def test_runtime_dispatch_and_stale_progress(
-    qt_app: QApplication, monkeypatch: pytest.MonkeyPatch, mode: RunMode | Literal["album_once"]
-) -> None:
-    runtime = TaskRuntime()
-    snapshots: list[UserRunSnapshot] = []
-    runtime.progress.connect(snapshots.append)
-    received: list[tuple[str, int, bool]] = []
-    entered = threading.Event()
-    release = threading.Event()
-
-    async def album(config: AlbumConfig, *, once: bool, on_progress: Any, **_kwargs: Any) -> bool:
-        entered.set()
-        await anyio.to_thread.run_sync(release.wait, 3)
-        received.append(("album", config.min_energy, once))
-        on_progress(UserRunSnapshot(identifier="current", phase=RunPhase.ALBUM))
-        return True
-
-    async def combined(_failed: Any, *, album: AlbumConfig, on_progress: Any) -> bool:
-        entered.set()
-        await anyio.to_thread.run_sync(release.wait, 3)
-        received.append(("combined", album.min_energy, False))
-        on_progress(UserRunSnapshot(identifier="current", phase=RunPhase.PAINTING))
-        return True
-
-    monkeypatch.setattr(runtime_module, "run_album", album)
-    monkeypatch.setattr(runtime_module, "run_painter", combined)
-    config = AlbumConfig(min_energy=77)
-    assert runtime.start(RunRequest(mode=mode, album=config))
-    try:
-        assert entered.wait(3)
-        config.min_energy = 1
-        runtime._progress.emit(
-            0,
-            UserRunSnapshot(
-                identifier="stale",
-                phase=RunPhase.ALBUM,
-                album_status=AlbumStatus.NOT_JOINED,
-                album_cycle_completed=True,
-            ),
-        )
-    finally:
-        release.set()
-        runtime.join(timeout=5)
-    qt_app.processEvents()
-    assert received == [("combined" if mode is RunMode.COMBINED else "album", 77, mode == "album_once")]
-    assert [value.identifier for value in snapshots] == ["current"]
-    assert runtime.state is RuntimeState.STOPPED
-
-
-@pytest.mark.parametrize("outcome", ["run_cancelled", "run_failed", "run_finished"])
-def test_combined_run_ends_before_first_cycle(
-    qt_app: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
-) -> None:
-    runtime = TaskRuntime()
-    entered = threading.Event()
-    sink = Feedback(tmp_path / "feedback", lambda _: None)
-    archive = tmp_path / "summary.zip"
-
-    async def combined(*_args: Any, **_kwargs: Any) -> bool:
-        start_run(2)
-        entered.set()
-        if outcome == "run_cancelled":
-            await anyio.sleep_forever()
-        return outcome == "run_finished"
-
-    monkeypatch.setattr(runtime_module, "run_painter", combined)
-    runtime.feedback = sink
-    try:
-        sink.set_enabled(True)
-        assert runtime.start(RunRequest(mode=RunMode.COMBINED, album=AlbumConfig()))
-        assert entered.wait(3)
-        if outcome == "run_cancelled":
-            runtime.stop()
-        runtime.join(timeout=5)
-        qt_app.processEvents()
-        sink.export(archive)
-    finally:
-        runtime.stop()
-        runtime.join(timeout=5)
-        sink.close()
-    with ZipFile(archive) as package:
-        start, end = [Event.model_validate_json(row) for row in package.read("events.jsonl").splitlines()]
-    assert start.accounts == 2
-    assert end.run_id == start.run_id
-    assert (end.event, end.accounts, end.cycles) == (outcome, 0, 0)
-    assert end.duration_ms == end.run_elapsed_ms
 
 
 def test_tray_actions_follow_runtime_state(qt_app: QApplication) -> None:

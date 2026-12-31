@@ -69,6 +69,49 @@ def fake_publish(
     return remote_assets, published
 
 
+@pytest.mark.parametrize("platform", package.PLATFORM_SUFFIXES)
+@pytest.mark.parametrize(
+    "case", ["version", "tag", "commit", "protocol", "executable", "entries", "missing", "malformed", "contents"]
+)
+def test_bad_package_blocks_manifest_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str, case: str
+) -> None:
+    version = "0.3.5"
+    commit = "a" * 40
+    monkeypatch.setattr(git_tools, "tag_commit", lambda _: commit)
+    monkeypatch.setattr(git_tools, "merged_release_versions", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr("scripts.release.declaration.PROJECT_ROOT", tmp_path)
+    (tmp_path / "pyproject.toml").write_text(project_source(version, "0.2.0", 1), encoding="utf-8")
+    for key, suffix in package.PLATFORM_SUFFIXES.items():
+        files = platform_files(key, {"runtime": b"app"}, version=version, commit=commit)
+        if key == platform:
+            data = json.loads(files.pop("package-manifest.json"))
+            if case == "version":
+                data.update(version="0.3.4", tag="v0.3.4")
+            elif case == "tag":
+                data["tag"] = "v0.3.4"
+            elif case == "commit":
+                data["commit"] = "b" * 40
+            elif case == "protocol":
+                data["updater_protocol"] = 2
+            elif case == "executable":
+                data["executable"] = "package-manifest.json"
+            elif case == "entries":
+                data["managed_entries"].remove("_internal")
+            elif case == "malformed":
+                data = {}
+            elif case == "contents":
+                del files["_internal/runtime"]
+            if case != "missing":
+                files["package-manifest.json"] = json.dumps(data).encode()
+        write_test_archive(tmp_path / f"{APP_NAME}-v{version}-{key}{suffix}", files, modes={APP_NAME: 0o755})
+    output = tmp_path / "update-manifest.json"
+    with pytest.raises(ValueError, match=r"(?i)package|managed entries|tag"):
+        build_manifest(argparse.Namespace(assets_dir=tmp_path, output=output, tag=f"v{version}", commit=commit))
+    assert not output.exists()
+    assert not (tmp_path / UPDATE_DATA_NAME).exists()
+
+
 def test_build_manifest_generates_index_only_first_release_cross_platform(
     release_repo: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -77,14 +120,14 @@ def test_build_manifest_generates_index_only_first_release_cross_platform(
     commit = tag_first_release(release_repo, version)
     assets_dir = release_repo / "release"
     assets_dir.mkdir()
-    windows_files = platform_files("windows-x86_64", {"windows-only.dll": b"win"})
-    linux_files = platform_files("linux-x86_64", {"linux-only.so": b"linux"})
+    windows_files = platform_files("windows-x86_64", {"windows-only.dll": b"win"}, commit=commit)
+    linux_files = platform_files("linux-x86_64", {"linux-only.so": b"linux"}, commit=commit)
     for platform, suffix, files in [
         ("windows-x86_64", ".zip", windows_files),
         ("linux-x86_64", ".tar.gz", linux_files),
     ]:
         path = assets_dir / f"{APP_NAME}-v{version}-{platform}{suffix}"
-        write_test_archive(path, files)
+        write_test_archive(path, files, modes={APP_NAME: 0o755})
 
     build_manifest(
         argparse.Namespace(

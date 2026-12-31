@@ -17,12 +17,15 @@ from app.update.container import (
     decode_index,
     encode_index,
 )
+from app.update.errors import IncrementalError
+from app.update.incremental import validate_managed_entries
 from app.update.model import (
     UPDATE_DATA_FORMAT,
     UPDATE_DATA_NAME,
     DigestSpec,
     UpdateDataSpec,
     UpdateManifest,
+    expected_executable_name,
 )
 
 from .inventory import READ_CHUNK_SIZE, inventory_archive
@@ -166,9 +169,28 @@ def load_baseline_release(folder: Path, *, previous: bool = False) -> UpdateData
     return UpdateDataBaseline(index=decode_index(data, manifest), previous=previous)
 
 
+def _inventory_target(
+    manifest: UpdateManifest, platform: str, archive: Path, destination: Path | None
+) -> PlatformIndex:
+    inventory, package = inventory_archive(archive, destination)
+    executable = expected_executable_name(platform)
+    if not package.matches_release(manifest, executable):
+        raise ValueError(f"Package identity does not match release for {platform}")
+    if set(package.managed_entries) != {executable, "_internal", "package-manifest.json"}:
+        raise ValueError(f"Unexpected managed entries for {platform}")
+    try:
+        validate_managed_entries(inventory, package)
+    except IncrementalError as exc:
+        raise ValueError(f"Archive contents do not match managed entries for {platform}") from exc
+    if platform.startswith("linux-"):
+        mode = next(entry.mode for entry in inventory.files if entry.path == executable)
+        if mode is None or not mode & 0o100:
+            raise ValueError(f"Package executable is not executable for {platform}")
+    return inventory
+
+
 def generate_update_data(
-    version: str,
-    commit: str,
+    manifest: UpdateManifest,
     archives: Mapping[str, Path],
     baselines: Sequence[UpdateDataBaseline] = (),
     *,
@@ -193,12 +215,14 @@ def generate_update_data(
         work_dir = Path(temporary)
         for number, (platform, archive) in enumerate(archives.items()):
             source = work_dir / f"source-{number}"
-            if not any(platform in baseline.index.platforms for baseline in baselines):
-                platforms[platform] = inventory_archive(archive, None)
+            has_baseline = any(platform in baseline.index.platforms for baseline in baselines)
+            inventory = _inventory_target(manifest, platform, archive, source if has_baseline else None)
+            if not has_baseline:
+                platforms[platform] = inventory
                 continue
             platform_index, accepted, payload_offset = _build_platform_layers(
                 platform=platform,
-                inventory=inventory_archive(archive, source),
+                inventory=inventory,
                 source=source,
                 full_size=archive.stat().st_size,
                 baselines=baselines,
@@ -210,7 +234,9 @@ def generate_update_data(
             layers.extend(accepted)
             shutil.rmtree(source)
 
-        index = UpdateDataIndex(format=UPDATE_DATA_FORMAT, version=version, commit=commit, platforms=platforms)
+        index = UpdateDataIndex(
+            format=UPDATE_DATA_FORMAT, version=manifest.version, commit=manifest.commit, platforms=platforms
+        )
         header = encode_index(index)
         total_size = len(header) + sum(layer.size for layer in layers)
         temporary_output = output_dir / f".{UPDATE_DATA_NAME}.tmp"

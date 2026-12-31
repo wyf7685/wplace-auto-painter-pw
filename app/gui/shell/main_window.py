@@ -1,45 +1,32 @@
 from collections.abc import Callable
-from datetime import UTC, datetime
 from typing import override
 
-from PySide6.QtCore import Signal, Slot
+from PySide6.QtCore import Signal
 lazy from PySide6.QtCore import QAbstractAnimation, QEvent, QPoint, Qt, QTimer
-lazy from PySide6.QtGui import QCloseEvent, QColor, QIcon
+lazy from PySide6.QtGui import QCloseEvent, QIcon
 lazy from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
-lazy from qfluentwidgets import (
-    DotInfoBadge,
-    FluentIcon,
-    NavigationDisplayMode,
-    NavigationItemPosition,
-    PushButton,
-    TransparentPushButton,
-)
+lazy from qfluentwidgets import DotInfoBadge, FluentIcon, NavigationDisplayMode, NavigationItemPosition
 lazy from qfluentwidgets.components.navigation.navigation_widget import NavigationTreeWidget
 
 from app.i18n import TranslatableEnum, tr
 lazy from app.const import APP_NAME
-lazy from app.wplace.album import is_album_active
-lazy from app.wplace.album.model import END, START
 
 from ..signals import TypedSignal, slot
 from ..widgets import FluentWindow
-lazy from ..album import AlbumPage
 lazy from ..capture import CaptureDialog
 lazy from ..config import ConfigEditorWidget
 lazy from ..logging import AnsiLogViewer, LogEntry
 lazy from ..release_notes import ReleaseNotesDialog, ReleaseNotesHost
-lazy from ..runtime import RUN_MODES, RunMode, RuntimeState, runtime_active
+lazy from ..runtime import RuntimeState, runtime_active
 lazy from ..state import MainWindowState
-lazy from ..theme import colors
 lazy from ..update import DownloadProgress, UpdateSnapshot, UpdateState
-lazy from ..widgets import NoticeBanner, retranslate_all
+lazy from ..widgets import retranslate_all
 lazy from .about_page import AboutPage
 lazy from .tool_row import ToolRowWidget
 
 
 class NavigationPage(TranslatableEnum, tr_prefix="main.nav"):
     CONFIG = "config"
-    ALBUM = "album"
     LOGS = "logs"
     ABOUT = "about"
 
@@ -50,8 +37,6 @@ class MainWindow(FluentWindow):
     obscured = Signal()
     dismissal_changed = TypedSignal[str, bool]()
     reading_update_changed = TypedSignal[bool]()
-    mode_changed = TypedSignal["RunMode"]()
-    album_guide_dismissed = Signal()
 
     def __init__(
         self,
@@ -80,14 +65,6 @@ class MainWindow(FluentWindow):
         self._on_show_release_notes = on_show_release_notes
 
         self._tool_rows: list[ToolRowWidget] = []
-        self.run_mode = RunMode.PAINT
-        self._running = False
-        self._config_busy = False
-        self._album_guide_dismissed = True
-        self._album_guide_banner: NoticeBanner | None = None
-        self._album_guide_open_btn: PushButton | None = None
-        self._album_guide_dismiss_btn: TransparentPushButton | None = None
-        self._album_badge: DotInfoBadge | None = None
         self._about_content: AboutPage | None = None
         self.release_notes = ReleaseNotesHost(
             self, on_update, self.dismissal_changed.emit, self.shown.emit, self.reading_update_changed.emit
@@ -105,13 +82,6 @@ class MainWindow(FluentWindow):
         self.log_viewer = AnsiLogViewer(latest_sequence=latest_log_sequence)
 
         self.config_page = self._build_page(self.config_editor, "ConfigPage")
-        self.album_editor: AlbumPage | None = None
-        self.album_page: QWidget | None = None
-        if datetime.now(UTC) < END:
-            self.album_editor = AlbumPage()
-            self.album_editor.combined_mode_requested.connect(self._select_combined_mode)
-            self.album_page = self._build_page(self.album_editor, "AlbumPage")
-            self._install_album_guide_banner()
         self.logs_page = self._build_page(self.log_viewer, "LogsPage")
         self.about_page = QWidget(self)
         self.about_page.setObjectName("AboutPage")
@@ -130,11 +100,9 @@ class MainWindow(FluentWindow):
             page: self.addSubInterface(widget, icon, " ", position=position)
             for page, widget, icon, position in (
                 (NavigationPage.CONFIG, self.config_page, FluentIcon.SETTING, NavigationItemPosition.TOP),
-                (NavigationPage.ALBUM, self.album_page, FluentIcon.ALBUM, NavigationItemPosition.TOP),
                 (NavigationPage.LOGS, self.logs_page, FluentIcon.DOCUMENT, NavigationItemPosition.TOP),
                 (NavigationPage.ABOUT, self.about_page, FluentIcon.INFO, NavigationItemPosition.BOTTOM),
             )
-            if widget is not None
         }
         self._translate_navigation()
 
@@ -146,34 +114,10 @@ class MainWindow(FluentWindow):
         self._update_badge.setFixedSize(7, 7)
         self._update_badge.move(26, 3)
         self._update_badge.hide()
-        if self.album_page is not None:
-            dot_color = colors.PILLS["info"].dot
-            self._album_badge = DotInfoBadge.custom(
-                QColor(dot_color.light),
-                QColor(dot_color.dark),
-                parent=self._navigation_items[NavigationPage.ALBUM].itemWidget,
-            )
-            self._album_badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-            self._album_badge.setFixedSize(7, 7)
-            self._album_badge.move(26, 3)
-            self._album_badge.hide()
-            self._translate_album_guide()
         self.switchTo(self.config_page)
-        if self.album_editor is not None:
-            self._event_timer = QTimer(self)
-            self._event_timer.setSingleShot(True)
-            self._event_timer.timeout.connect(self._schedule_event_refresh)
-            self._schedule_event_refresh()
-
-    def _schedule_event_refresh(self) -> None:
-        self._refresh_modes()
-        now = datetime.now(UTC)
-        if now < END:
-            boundary = START if now < START else END
-            self._event_timer.start(min(60_000, int((boundary - now).total_seconds() * 1000) + 1))
 
     def _open_capture(self) -> None:
-        if self._config_busy or self._allow_close or self._update_state.state is UpdateState.APPLYING:
+        if self.config_editor.is_busy or self._allow_close or self._update_state.state is UpdateState.APPLYING:
             return
 
         def show_dialog() -> None:
@@ -221,11 +165,9 @@ class MainWindow(FluentWindow):
 
     def retranslate(self) -> None:
         self._translate_navigation()
-        self._translate_album_guide()
         retranslate_all(
             *self._tool_rows,
             self.config_editor,
-            self.album_editor,
             self.log_viewer,
             self._about_content,
             self.release_notes.current,
@@ -250,7 +192,6 @@ class MainWindow(FluentWindow):
             on_exit=self._on_exit,
         )
 
-        tool_row.mode_selector.currentIndexChanged.connect(self._choose_mode)
         self._tool_rows.append(tool_row)
         return tool_row
 
@@ -274,113 +215,9 @@ class MainWindow(FluentWindow):
         super().switchTo(interface)
         if interface is self.about_page:
             self._update_badge.hide()
-        if self.album_page is not None and interface is self.album_page:
-            self._dismiss_album_guide()
-        self._sync_album_guidance()
-
-    def _install_album_guide_banner(self) -> None:
-        banner = NoticeBanner("info", self.config_page)
-        open_btn = PushButton(FluentIcon.ALBUM, "", banner)
-        open_btn.setObjectName("albumGuideOpenButton")
-        open_btn.clicked.connect(self.goto_album_page)
-        dismiss_btn = TransparentPushButton(FluentIcon.CLOSE, "", banner)
-        dismiss_btn.setObjectName("albumGuideDismissButton")
-        dismiss_btn.clicked.connect(self._dismiss_album_guide)
-        banner.row.addWidget(open_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
-        banner.row.addWidget(dismiss_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
-        banner.hide()
-        layout = self.config_page.layout()
-        assert isinstance(layout, QVBoxLayout)
-        layout.insertWidget(1, banner)
-        self._album_guide_banner = banner
-        self._album_guide_open_btn = open_btn
-        self._album_guide_dismiss_btn = dismiss_btn
-
-    def _translate_album_guide(self) -> None:
-        if self._album_guide_banner is None:
-            return
-        self._album_guide_banner.label.setText(tr("album.guide.config.message"))
-        assert self._album_guide_open_btn is not None
-        assert self._album_guide_dismiss_btn is not None
-        self._album_guide_open_btn.setText(tr("album.guide.config.open"))
-        self._album_guide_dismiss_btn.setText(tr("album.guide.config.dismiss"))
-
-    def set_album_guide_dismissed(self, dismissed: bool) -> None:
-        self._album_guide_dismissed = bool(dismissed)
-        self._sync_album_guidance()
-
-    def _dismiss_album_guide(self) -> None:
-        if self._album_guide_dismissed:
-            return
-        self._album_guide_dismissed = True
-        self._sync_album_guidance()
-        self.album_guide_dismissed.emit()
-
-    def _sync_album_guidance(self) -> None:
-        active = self.album_editor is not None and is_album_active()
-        if self._album_guide_banner is not None:
-            show_banner = (
-                active and not self._album_guide_dismissed and not self._running and self.run_mode is RunMode.PAINT
-            )
-            self._album_guide_banner.setVisible(show_banner)
-        if self._album_badge is not None:
-            show_badge = (
-                active and not self._album_guide_dismissed and self.stackedWidget.currentWidget() is not self.album_page
-            )
-            self._album_badge.setVisible(show_badge)
-
-    @property
-    def has_album_badge(self) -> bool:
-        return self._album_badge is not None and not self._album_badge.isHidden()
-
-    @property
-    def has_album_guide_banner(self) -> bool:
-        return self._album_guide_banner is not None and not self._album_guide_banner.isHidden()
-
-    def _select_combined_mode(self) -> None:
-        self._choose_mode(RUN_MODES.index(RunMode.COMBINED))
-
-    @Slot(int)
-    def _choose_mode(self, index: int) -> None:
-        if index < 0 or RUN_MODES[index] is self.run_mode:
-            return
-        if not self._running and not self._config_busy and is_album_active():
-            self.set_mode(RUN_MODES[index])
-            if self.run_mode is not RunMode.PAINT:
-                self._dismiss_album_guide()
-            self.mode_changed.emit(self.run_mode)
-        else:
-            self.set_mode(self.run_mode)
-
-    def set_mode(self, mode: RunMode) -> None:
-        self.run_mode = mode
-        for row in self._tool_rows:
-            row.mode_selector.setCurrentIndex(RUN_MODES.index(mode))
-        if self.album_editor is not None:
-            self.album_editor.set_run_mode(mode)
-        self._sync_album_guidance()
-
-    def set_config_busy(self, busy: bool) -> None:
-        self._config_busy = busy
-        self._refresh_modes()
-
-    def _refresh_modes(self) -> None:
-        active = self.album_editor is not None and is_album_active()
-        if not active and not self._running and self.run_mode is not RunMode.PAINT:
-            self.set_mode(RunMode.PAINT)
-        for row in self._tool_rows:
-            row.mode_selector.setVisible(active or (self._running and self.run_mode is not RunMode.PAINT))
-            row.mode_selector.setEnabled(active and not self._running and not self._config_busy)
-        self._sync_album_guidance()
 
     def set_runtime_state(self, state: RuntimeState) -> None:
-        self._running = runtime_active(state)
-        self.config_editor.set_runtime_active(self._running)
-        if self.album_editor is not None:
-            if state is RuntimeState.RUNNING:
-                self.album_editor.clear_snapshots()
-            self.album_editor.set_runtime_active(self._running)
-        self._refresh_modes()
+        self.config_editor.set_runtime_active(runtime_active(state))
         for tool_row in self._tool_rows:
             tool_row.set_runtime_state(state)
 
@@ -390,10 +227,6 @@ class MainWindow(FluentWindow):
 
     def goto_config_page(self) -> None:
         self.switchTo(self.config_page)
-
-    def goto_album_page(self) -> None:
-        if self.album_page is not None:
-            self.switchTo(self.album_page)
 
     def goto_logs_page(self) -> None:
         self.switchTo(self.logs_page)
@@ -445,8 +278,6 @@ class MainWindow(FluentWindow):
         # Prevent new drafts after the user has approved saving or discarding changes.
         if state is UpdateState.APPLYING or self._update_state.state is UpdateState.APPLYING:
             self.config_page.setEnabled(state is not UpdateState.APPLYING)
-            if self.album_page is not None:
-                self.album_page.setEnabled(state is not UpdateState.APPLYING)
         self._update_state = snapshot
         self._update_progress = None
         if self._about_content is not None:

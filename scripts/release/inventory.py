@@ -11,7 +11,8 @@ lazy import zipfile
 
 from app.const import APP_NAME
 from app.update.container import MAX_TARGET_SIZE, FileEntry, PlatformIndex
-from app.update.model import is_safe_filename_segment
+from app.update.model import PackageManifest, is_safe_filename_segment
+from app.update.release import MAX_METADATA_BYTES
 
 READ_CHUNK_SIZE = 1024 * 1024
 
@@ -24,6 +25,7 @@ class _InventoryWriter:
     def __init__(self, destination: Path | None) -> None:
         self.destination = destination
         self.entries: dict[str, FileEntry] = {}
+        self.package: PackageManifest | None = None
         self.seen_files: set[str] = set()
         self.seen_dirs: set[str] = set()
         self.explicit_dirs: set[str] = set()
@@ -58,6 +60,11 @@ class _InventoryWriter:
         if self.total_size + declared_size > MAX_TARGET_SIZE:
             raise ValueError("Archive expands beyond the allowed size")
 
+        manifest = None
+        if relative == "package-manifest.json":
+            if declared_size > MAX_METADATA_BYTES:
+                raise ValueError("Package manifest exceeds the size limit")
+            manifest = bytearray()
         target = None if self.destination is None else self.destination.joinpath(*parts)
         if target is not None:
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -69,10 +76,14 @@ class _InventoryWriter:
                 if size > declared_size or self.total_size + size > MAX_TARGET_SIZE:
                     raise ValueError(f"Archive member size mismatch: {name!r}")
                 digest.update(chunk)
+                if manifest is not None:
+                    manifest.extend(chunk)
                 if output is not None:
                     output.write(chunk)
         if size != declared_size:
             raise ValueError(f"Archive member size mismatch: {name!r}")
+        if manifest is not None:
+            self.package = PackageManifest.model_validate_json(manifest, strict=True)
         self.total_size += size
         self.entries[relative] = FileEntry(path=relative, size=size, sha256=digest.hexdigest(), mode=mode)
         self.seen_files.add(folded)
@@ -84,21 +95,22 @@ class _InventoryWriter:
         for index in range(1, len(parts) + 1):
             self.seen_dirs.add("/".join(parts[:index]).casefold())
 
-    def finish(self) -> PlatformIndex:
-        if not self.entries:
-            raise ValueError("Archive contains no package files")
+    def finish(self) -> tuple[PlatformIndex, PackageManifest]:
+        if self.package is None:
+            raise ValueError("Archive is missing package-manifest.json")
         # Archive members can appear in any order and omit intermediate directories.
         leaves = self.explicit_dirs.copy()
         for name in chain(self.entries, self.explicit_dirs):
             while "/" in name:
                 name = name.rpartition("/")[0]
                 leaves.discard(name)
-        return PlatformIndex(
+        inventory = PlatformIndex(
             files=[self.entries[path] for path in sorted(self.entries)],
             empty_dirs=sorted(leaves),
             segments=[],
             baselines=[],
         )
+        return inventory, self.package
 
 
 def _relative_member_path(name: str, *, directory: bool) -> str:
@@ -132,7 +144,7 @@ def _validate_directory_path(relative: str) -> None:
     raise ValueError(f"Unmanaged archive directory: {relative!r}")
 
 
-def _inventory_zip(archive: Path, destination: Path | None) -> PlatformIndex:
+def _inventory_zip(archive: Path, destination: Path | None) -> tuple[PlatformIndex, PackageManifest]:
     writer = _InventoryWriter(destination)
     try:
         with zipfile.ZipFile(archive) as bundle:
@@ -154,7 +166,7 @@ def _inventory_zip(archive: Path, destination: Path | None) -> PlatformIndex:
     return writer.finish()
 
 
-def _inventory_tar(archive: Path, destination: Path | None) -> PlatformIndex:
+def _inventory_tar(archive: Path, destination: Path | None) -> tuple[PlatformIndex, PackageManifest]:
     writer = _InventoryWriter(destination)
     try:
         with tarfile.open(archive, mode="r:gz") as bundle:
@@ -176,7 +188,7 @@ def _inventory_tar(archive: Path, destination: Path | None) -> PlatformIndex:
     return writer.finish()
 
 
-def inventory_archive(archive: Path, destination: Path | None) -> PlatformIndex:
+def inventory_archive(archive: Path, destination: Path | None) -> tuple[PlatformIndex, PackageManifest]:
     """Hash the final archive, materializing files only when building payload layers."""
     if archive.name.endswith(".zip"):
         return _inventory_zip(archive, destination)

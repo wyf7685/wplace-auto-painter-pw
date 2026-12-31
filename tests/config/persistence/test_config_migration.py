@@ -6,6 +6,7 @@ from uuid import UUID
 
 import pytest
 
+import app.config.migration as migration
 import app.config.model as config_module
 from app.config import UsersConfig
 from app.gui.config.persistence import SaveRequest, save_session
@@ -53,6 +54,39 @@ def test_legacy_migration_preserves_shared_reference(tmp_path: Path) -> None:
     assert UUID(file_id).version == 4
     assert second["template"]["file_id"] == file_id
     assert (tmp_path / f"{file_id}.png").read_bytes() == source.read_bytes() == data
+
+
+def test_shared_template_retries_as_one_group_after_transient_read_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "users.json"
+    source = tmp_path / "old.png"
+    source.write_bytes(make_png())
+    config = validate_users(make_session(file_id="old")).config
+    assert config is not None
+    config.users.append(config.users[0].model_copy(update={"identifier": "second"}))
+    config.save(path=path)
+    read_image = migration.read_image
+    first = True
+
+    def read_once_unlocked(image: Path) -> bytes:
+        nonlocal first
+        if first:
+            first = False
+            raise PermissionError("temporarily locked")
+        return read_image(image)
+
+    monkeypatch.setattr(migration, "read_image", read_once_unlocked)
+    for attempt in range(3):
+        config_module.read_users_document(path, tmp_path, startup=True)
+        a, b = UsersConfig.model_validate_json(path.read_bytes()).users
+        assert a.template.file_id == b.template.file_id
+        if attempt == 0:
+            assert a.template.file_id == "old"
+        else:
+            assert UUID(a.template.file_id).version == 4
+            assert (tmp_path / f"{a.template.file_id}.png").read_bytes() == source.read_bytes()
+    assert len(list(tmp_path.glob("*.png"))) == 2
 
 
 @pytest.mark.parametrize("with_images", [True, False])
