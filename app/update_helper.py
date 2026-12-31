@@ -254,18 +254,30 @@ def _launch(executable: Path, *args: str) -> subprocess.Popen[bytes]:
     )
 
 
-def apply_update(plan: UpdatePlan) -> None:
+def _begin_update(plan: UpdatePlan) -> None:
     write_log(plan, f"Waiting for parent process {plan.parent_pid}")
-    wait_for_process_exit(plan.parent_pid, timeout=60.0)
+    parent_exited = False
+    try:
+        wait_for_process_exit(plan.parent_pid, timeout=60.0)
+        parent_exited = True
+        plan.backup_dir.mkdir()
+    except OSError:
+        # A previous attempt may have left a mixed installation. Only ENOENT proves the backup is absent.
+        try:
+            plan.backup_dir.lstat()
+        except FileNotFoundError:
+            if parent_exited:
+                _launch(plan.install_dir / plan.executable)
+            remove_path(plan.backup_dir.parent)
+        raise
 
-    transaction = plan.staging_dir.parent.parent
-    backup_created = False
+
+def apply_update(plan: UpdatePlan) -> None:
+    _begin_update(plan)
+    transaction = plan.backup_dir.parent
     activated: list[str] = []
     new_process: subprocess.Popen[bytes] | None = None
     try:
-        # Never consume a backup left by an earlier, incomplete recovery.
-        plan.backup_dir.mkdir()
-        backup_created = True
         _validate_payload(plan)
         plan.ready_file.unlink(missing_ok=True)
         for entry in plan.old_managed_entries:
@@ -282,23 +294,22 @@ def apply_update(plan: UpdatePlan) -> None:
         new_process = _launch(executable, "--update-ready-file", str(plan.ready_file))
         _wait_until_ready(new_process, plan.ready_file, plan.readiness_timeout)
     except Exception:
-        write_log(plan, "Update failed; restoring previous version")
         if new_process is not None:
             try:
                 _terminate(new_process)
             except OSError, subprocess.TimeoutExpired:
                 # Never replace files underneath a process that may still be running.
                 if new_process.poll() is None:
+                    write_log(plan, "Updated application is still running; leaving installation and backup intact")
                     raise
-        if backup_created:
-            _restore_backup(plan, activated)
+        write_log(plan, "Update failed; restoring previous version")
+        _restore_backup(plan, activated)
         old_executable = plan.install_dir / plan.executable
         if old_executable.is_file():
             _launch(old_executable)
-            if backup_created:
-                # Refuse recursive cleanup if any backup entry was not restored.
-                plan.backup_dir.rmdir()
-                remove_path(transaction)
+            # Refuse recursive cleanup if any backup entry was not restored.
+            plan.backup_dir.rmdir()
+            remove_path(transaction)
         raise
 
     write_log(plan, "Updated application reported readiness")
@@ -309,19 +320,11 @@ def main() -> int:
     if len(sys.argv) != 2:
         return 2
 
-    raw_arg = Path(sys.argv[1])
     helper_dir = Path(sys.executable).resolve().parent
-    plan_path = raw_arg.resolve()
     plan: UpdatePlan | None = None
-    owns_plan_file = (
-        not raw_arg.is_symlink()
-        and plan_path.name == "update-plan.json"
-        and plan_path.parent.parent == helper_dir
-        and plan_path.is_relative_to(helper_dir)
-    )
     try:
-        plan = load_plan(plan_path)
-        owns_plan_file = True
+        # The plan stays with the transaction if recovery cannot safely finish.
+        plan = load_plan(Path(sys.argv[1]).resolve())
         apply_update(plan)
     except Exception as exc:
         try:
@@ -332,9 +335,6 @@ def main() -> int:
         except Exception as log_exc:
             sys.stderr.write(f"Cannot write updater failure log: {log_exc!r}\n")
         return 1
-    finally:
-        if owns_plan_file:
-            plan_path.unlink(missing_ok=True)
 
     return 0
 

@@ -276,7 +276,7 @@ def test_helper_rejects_staging_from_a_different_transaction(tmp_path: Path, mon
         helper_module.load_plan(plan_file)
 
 
-def test_helper_preserves_existing_recovery_material_and_restarts_old_app(tmp_path: Path) -> None:
+def test_helper_refuses_to_restart_with_an_existing_backup(tmp_path: Path) -> None:
     plan = make_plan(tmp_path)
     plan.backup_dir.mkdir()
     saved = plan.backup_dir / plan.executable
@@ -287,8 +287,66 @@ def test_helper_preserves_existing_recovery_material_and_restarts_old_app(tmp_pa
         pytest.raises(FileExistsError),
     ):
         apply_update(plan)
-    launch.assert_called_once_with(plan.install_dir / plan.executable)
+    launch.assert_not_called()
     assert saved.read_bytes() == b"previous backup"
+    assert (plan.install_dir / plan.executable).read_text() == "exe-old"
+
+
+@pytest.mark.parametrize("wait_error", [None, TimeoutError("parent")], ids=["exited", "unknown"])
+def test_helper_preserves_partially_activated_transaction_on_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wait_error: TimeoutError | None
+) -> None:
+    plan = make_plan(tmp_path)
+    plan_file = plan.backup_dir.parent / "update-plan.json"
+    document = json.dumps({"schema_version": 1, **asdict(plan)}, default=str)
+    plan_file.write_text(document, encoding="utf-8")
+    helper = str(plan.log_file.parent / "helper")
+    monkeypatch.setattr(sys, "executable", helper)
+    monkeypatch.setattr(sys, "argv", [helper, str(plan_file)])
+
+    plan.backup_dir.mkdir()
+    for entry in plan.old_managed_entries:
+        (plan.install_dir / entry).rename(plan.backup_dir / entry)
+    (plan.staging_dir / plan.executable).rename(plan.install_dir / plan.executable)
+    with (
+        patch.object(helper_module, "wait_for_process_exit", side_effect=wait_error),
+        patch.object(helper_module, "_launch") as launch,
+    ):
+        assert helper_module.main() == 1
+    launch.assert_not_called()
+    assert plan_file.read_text(encoding="utf-8") == document
+    assert (plan.install_dir / plan.executable).read_text() == "exe-new"
+    assert (plan.staging_dir / "_internal/runtime.txt").read_text() == "new"
+    assert (plan.backup_dir / plan.executable).read_text() == "exe-old"
+    assert (plan.backup_dir / "_internal/runtime.txt").read_text() == "old"
+
+
+def test_helper_restarts_intact_installation_when_backup_creation_fails(tmp_path: Path) -> None:
+    plan = make_plan(tmp_path)
+    with (
+        patch.object(helper_module, "wait_for_process_exit"),
+        patch.object(Path, "mkdir", side_effect=PermissionError("cannot create backup")),
+        patch.object(helper_module, "_launch") as launch,
+        pytest.raises(PermissionError, match="cannot create backup"),
+    ):
+        apply_update(plan)
+    launch.assert_called_once_with(plan.install_dir / plan.executable)
+    assert (plan.install_dir / plan.executable).read_text() == "exe-old"
+    assert not plan.backup_dir.parent.exists()
+
+
+def test_helper_preserves_transaction_when_backup_status_is_unknown(tmp_path: Path) -> None:
+    plan = make_plan(tmp_path)
+    with (
+        patch.object(helper_module, "wait_for_process_exit"),
+        patch.object(Path, "mkdir", side_effect=PermissionError("backup inaccessible")),
+        patch.object(Path, "lstat", side_effect=PermissionError("backup inaccessible")),
+        patch.object(helper_module, "_launch") as launch,
+        pytest.raises(PermissionError, match="backup inaccessible"),
+    ):
+        apply_update(plan)
+    launch.assert_not_called()
+    assert (plan.staging_dir / plan.executable).read_text() == "exe-new"
     assert (plan.install_dir / plan.executable).read_text() == "exe-old"
 
 
@@ -313,16 +371,43 @@ def test_helper_keeps_backup_on_failed_restore(tmp_path: Path) -> None:
     assert (plan.backup_dir / "_internal/runtime.txt").read_text() == "old"
 
 
-def test_helper_never_restarts_while_parent_may_still_run(tmp_path: Path) -> None:
+@pytest.mark.parametrize("error", [TimeoutError, PermissionError])
+def test_helper_discards_only_staging_while_parent_may_still_run(tmp_path: Path, error: type[OSError]) -> None:
     plan = make_plan(tmp_path)
+    transaction = plan.backup_dir.parent
+    (transaction / "app.zip").write_bytes(b"archive")
+    other = transaction.parent / "other"
+    other.mkdir()
     with (
-        patch.object(helper_module, "wait_for_process_exit", side_effect=TimeoutError("parent")),
+        patch.object(helper_module, "wait_for_process_exit", side_effect=error("parent")),
         patch.object(helper_module, "_launch") as launch,
-        pytest.raises(TimeoutError, match="parent"),
+        pytest.raises(error, match="parent"),
     ):
         apply_update(plan)
     launch.assert_not_called()
     assert (plan.install_dir / plan.executable).read_text() == "exe-old"
+    assert not transaction.exists()
+    assert other.is_dir()
+
+
+def test_helper_never_rolls_back_under_a_live_updated_process(tmp_path: Path) -> None:
+    plan = make_plan(tmp_path)
+    process = MagicMock()
+    process.poll.return_value = None
+    process.terminate.side_effect = PermissionError("terminate denied")
+    process.kill.side_effect = PermissionError("kill denied")
+    with (
+        patch.object(helper_module, "wait_for_process_exit"),
+        patch.object(helper_module, "_launch", return_value=process) as launch,
+        patch.object(helper_module, "_wait_until_ready", side_effect=TimeoutError("no marker")),
+        pytest.raises(PermissionError, match="kill denied"),
+    ):
+        apply_update(plan)
+    launch.assert_called_once()
+    assert (plan.install_dir / plan.executable).read_text() == "exe-new"
+    assert (plan.install_dir / "_internal/runtime.txt").read_text() == "new"
+    assert (plan.backup_dir / plan.executable).read_text() == "exe-old"
+    assert (plan.backup_dir / "_internal/runtime.txt").read_text() == "old"
 
 
 def _release_json(version: str, *, host: str = "github.com", manifest_size: int = 100) -> bytes:
