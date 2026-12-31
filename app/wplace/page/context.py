@@ -308,14 +308,6 @@ class UserContext:
     @contextlib.asynccontextmanager
     async def open_user_page(self, batch: PaintBatch, resolved_js: ResolvedJs) -> AsyncGenerator[WplacePage]:
         page = await self.get_page()
-        cached, self._loaded_map = self._loaded_map, None
-        # Build metadata is diagnostic; only the injected patch and imports affect reuse.
-        reuse = (
-            cached is not None
-            and page.url.startswith(_APP_URL)
-            and cached.patch_version == resolved_js.patch_version
-            and cached.modules == resolved_js.modules
-        )
         if self._patch_version != resolved_js.patch_version:
             # Playwright 1.55 cannot remove an init script. Update its per-tab override before reloading.
             if self._patch_version is None:
@@ -329,6 +321,14 @@ class UserContext:
             self._patch_version = resolved_js.patch_version
 
         async with paint_window(page, self.log, activate=len(page.context.pages) > 1):
+            # Navigation during window setup can invalidate the map even if the URL stays the same.
+            cached, self._loaded_map = self._loaded_map, None
+            reuse = (
+                cached is not None
+                and page.url.startswith(_APP_URL)
+                and cached.patch_version == resolved_js.patch_version
+                and cached.modules == resolved_js.modules
+            )
             async with WplacePage.create(self, page, batch, resolved_js, reuse=reuse) as paint_page:
                 yield paint_page
             if paint_page.reusable:

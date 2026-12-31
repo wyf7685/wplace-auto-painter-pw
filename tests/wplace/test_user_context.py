@@ -280,6 +280,43 @@ def test_window_capture_follows_minimization_and_releases_on_cancellation(
     anyio.run(run)
 
 
+def test_cancellation_during_initial_window_query_releases_session(
+    browser: SimpleNamespace, window: SimpleNamespace
+) -> None:
+    async def run() -> None:
+        querying = anyio.Event()
+        detached = anyio.Event()
+
+        async def stalled_query(method: str) -> None:
+            assert method == "Browser.getWindowForTarget"
+            querying.set()
+            with anyio.fail_after(2):
+                await anyio.sleep_forever()
+
+        async def detach() -> None:
+            await anyio.lowlevel.checkpoint()
+            detached.set()
+
+        async def cancel_on_query(scope: anyio.CancelScope) -> None:
+            await querying.wait()
+            scope.cancel()
+
+        window.send = stalled_query
+        window.detach.side_effect = detach
+        async with UserContext.create(_user()) as context:
+            with anyio.fail_after(3), anyio.CancelScope() as scope:
+                async with anyio.create_task_group() as tasks:
+                    tasks.start_soon(cancel_on_query, scope)
+                    async with context.open_user_page(_batch(), _resolved_js()):
+                        pytest.fail("A cancelled window query must not start a paint batch")
+            assert scope.cancelled_caught
+            assert detached.is_set()
+            window.remove_listener.assert_called_once_with("Page.screencastFrame", window.on.call_args.args[1])
+            browser.pages[0].goto.assert_not_awaited()
+
+    anyio.run(run)
+
+
 def test_request_between_minimized_batches_does_not_open_or_activate_a_tab(
     browser: SimpleNamespace, window: SimpleNamespace
 ) -> None:
@@ -339,18 +376,46 @@ def test_purchase_before_paint_uses_site_origin_and_refreshes_credentials(browse
     anyio.run(run)
 
 
+@pytest.mark.parametrize(("status", "error"), [(401, TokenExpired), (403, FetchFailed), (503, FetchFailed)])
+def test_initial_user_info_rejects_http_error_before_accepting_valid_body(
+    browser: SimpleNamespace, status: int, error: type[Exception]
+) -> None:
+    user = _user()
+    original = user.credentials
+    browser.response.status = status
+    browser.cookies.side_effect = [[], [{"name": "j", "value": "unverified"}]]
+    identities: list[int] = []
+
+    async def run() -> None:
+        async with UserContext.create(user) as context:
+            context.on_login = identities.append
+            with pytest.raises(error):
+                await context.fetch_user_info()
+            assert browser.pages[0].url == "https://backend.wplace.live/me"
+
+    anyio.run(run)
+    assert not identities
+    assert user.credentials is original
+    browser.save.assert_not_called()
+
+
 @pytest.mark.parametrize("purchase", [False, True])
 @pytest.mark.parametrize(
-    ("status", "mitigated", "error", "message"),
+    ("response", "error", "message"),
     [
-        (401, None, TokenExpired, "expired"),
-        (403, "challenge", FetchFailed, "challenged by Cloudflare"),
-        (403, None, FetchFailed, "HTTP 403"),
+        ({"status": 401, "body": _USER_INFO, "cfMitigated": None}, TokenExpired, "expired"),
+        ({"status": 403, "body": _USER_INFO, "cfMitigated": "challenge"}, FetchFailed, "challenged by Cloudflare"),
+        ({"status": 403, "body": _USER_INFO, "cfMitigated": None}, FetchFailed, "HTTP 403"),
+        ({"status": "200", "body": _USER_INFO, "cfMitigated": None}, FetchFailed, None),
+        ({"status": 200, "cfMitigated": None}, FetchFailed, None),
+        (None, FetchFailed, None),
     ],
 )
 def test_failed_site_request_does_not_confirm_login_or_write_credentials(
-    browser: SimpleNamespace, purchase: bool, status: int, mitigated: str | None, error: type[Exception], message: str
+    browser: SimpleNamespace, purchase: bool, response: object, error: type[Exception], message: str | None
 ) -> None:
+    if message is None:
+        message = "Purchase result unknown" if purchase else "User info request failed"
     browser.cookies.side_effect = [[], [{"name": "j", "value": "unverified"}]]
     identities: list[int] = []
 
@@ -360,7 +425,7 @@ def test_failed_site_request_does_not_confirm_login_or_write_credentials(
             await context.get_page()
             [page] = browser.pages
             page.url = "https://wplace.live/"
-            page.evaluate = AsyncMock(return_value={"status": status, "body": _USER_INFO, "cfMitigated": mitigated})
+            page.evaluate = AsyncMock(return_value=response)
             request = context.post_purchase(80, 2) if purchase else context.fetch_user_info()
             with pytest.raises(error, match=message):
                 await request
@@ -397,13 +462,27 @@ def test_interrupted_purchase_refreshes_balance_before_another_decision(
     anyio.run(run)
 
 
-def test_navigation_between_batches_invalidates_map_even_on_same_origin(browser: SimpleNamespace) -> None:
+@pytest.mark.parametrize("during_window_setup", [False, True])
+def test_navigation_between_batches_invalidates_map_even_on_same_origin(
+    browser: SimpleNamespace, window: SimpleNamespace, during_window_setup: bool
+) -> None:
     async def run() -> None:
         async with UserContext.create(_user()) as context:
             async with context.open_user_page(_batch(), _resolved_js()) as first:
                 await _submit(first)
             [page] = browser.pages
-            _emit(page, "domcontentloaded", page)
+            if during_window_setup:
+                send = window.send
+
+                async def reload_on_first_query(method: str) -> dict:
+                    window.send = send
+                    assert method == "Browser.getWindowForTarget"
+                    _emit(page, "domcontentloaded", page)
+                    return await send(method)
+
+                window.send = reload_on_first_query
+            else:
+                _emit(page, "domcontentloaded", page)
             async with context.open_user_page(_batch(), _resolved_js()) as second:
                 assert second.page is page
                 assert page.goto.await_count == 2
