@@ -1,11 +1,12 @@
 import json
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Literal, cast
 from unittest.mock import AsyncMock, Mock
 
 import anyio
+import loguru
 import pytest
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeout
@@ -15,6 +16,7 @@ import app.wplace.page.window as window_module
 import app.wplace.paint as paint_module
 from app.const import assets
 from app.exception import ElementNotFound, FetchFailed, PaintRequestFailed, RetryableError, ShouldQuit, TokenExpired
+from app.log import logger, user_logger
 from app.schemas import PaintInputMode, PurchaseChargeConfig, UserConfig, WplaceCredentials, WplacePixelCoords
 from app.wplace.album import AlbumConfig, task
 from app.wplace.album.progress import AlbumStatus, RunPhase, UserRunSnapshot
@@ -241,8 +243,19 @@ def window(browser: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> SimpleN
     return session
 
 
+@pytest.fixture
+def window_logs(browser: SimpleNamespace) -> Generator[list[loguru.Message]]:
+    messages: list[loguru.Message] = []
+    sink = logger.add(messages.append, colorize=True, format="{message}")
+    browser.log.debug.side_effect = user_logger("test-user").debug
+    try:
+        yield messages
+    finally:
+        logger.remove(sink)
+
+
 def test_window_capture_follows_minimization_and_releases_on_cancellation(
-    browser: SimpleNamespace, window: SimpleNamespace
+    browser: SimpleNamespace, window: SimpleNamespace, window_logs: list[loguru.Message]
 ) -> None:
     async def run() -> None:
         states = iter(["normal", "minimized", "minimized", "maximized", "maximized", "minimized"])
@@ -274,10 +287,35 @@ def test_window_capture_follows_minimization_and_releases_on_cancellation(
                 "Page.stopScreencast",
             ]
             assert window.actions[-2][1] == {"sessionId": 42}
+            events = [msg for msg in window_logs if msg.startswith(("Paint window state:", "Screencast "))]
+            assert all("\x1b[" in msg for msg in events)
+            assert [msg.record["message"] for msg in events] == [
+                "Paint window state: normal",
+                "Paint window state: minimized",
+                "Screencast started: window minimized",
+                "Paint window state: maximized",
+                "Screencast stopped: window restored",
+                "Paint window state: minimized",
+                "Screencast started: window minimized",
+                "Screencast stopped: window monitor exiting",
+            ]
             window.detach.assert_awaited_once()
             _assert_batch_detached(browser.pages[0], context)
 
     anyio.run(run)
+
+
+def test_window_state_preserves_literal_markup(window: SimpleNamespace, window_logs: list[loguru.Message]) -> None:
+    window.state = r"state\<red>literal</red>"
+
+    async def run() -> None:
+        async with UserContext.create(_user()) as context, context.open_user_page(_batch(), _resolved_js()) as batch:
+            await _submit(batch)
+
+    anyio.run(run)
+    [message] = [msg for msg in window_logs if msg.startswith("Paint window state:")]
+    assert message.record["message"] == f"Paint window state: {window.state}"
+    assert window.state in message
 
 
 def test_cancellation_during_initial_window_query_releases_session(
@@ -509,15 +547,25 @@ def test_reuse_with_another_tab_respects_minimization(
     anyio.run(run)
 
 
-@pytest.mark.parametrize("failure", ["attach", "query", "cleanup"])
+@pytest.mark.parametrize("failure", ["attach", "query", "stop", "cleanup"])
 def test_window_failure_does_not_mask_submission_outcome(
-    browser: SimpleNamespace, window: SimpleNamespace, failure: str
+    browser: SimpleNamespace, window: SimpleNamespace, window_logs: list[loguru.Message], failure: str
 ) -> None:
     error = PlaywrightError("CDP unavailable")
     if failure == "attach":
         browser.new_cdp_session.side_effect = error
     elif failure == "query":
         window.send = AsyncMock(side_effect=error)
+    elif failure == "stop":
+        window.state = "minimized"
+        send = window.send
+
+        async def fail_stop(method: str, params: dict | None = None) -> dict:
+            if method == "Page.stopScreencast":
+                raise error
+            return await send(method, params)
+
+        window.send = fail_stop
     else:
         window.state = "minimized"
         window.detach.side_effect = error
@@ -529,6 +577,10 @@ def test_window_failure_does_not_mask_submission_outcome(
                     raise ShouldQuit("result unknown")
             if failure != "attach":
                 window.detach.assert_awaited_once()
+            if failure == "stop":
+                messages = [msg.record["message"] for msg in window_logs]
+                assert "Screencast stop not confirmed during cleanup" in messages
+                assert not any(msg.startswith("Screencast stopped:") for msg in messages)
 
     anyio.run(run)
 

@@ -8,6 +8,8 @@ lazy import anyio
 lazy from packaging.version import Version
 lazy from playwright.async_api import Error
 
+lazy from app.log import escape_tag
+
 if TYPE_CHECKING:
     import loguru
     from playwright.async_api import Browser, BrowserContext, Page
@@ -30,11 +32,15 @@ async def paint_window(page: Page, log: loguru.Logger, *, activate: bool) -> Asy
     """Keep input responsive without restoring a minimized browser or activating a lone tab."""
     browser = windows_chromium(page.context)
     if browser is None:
+        log.debug("Paint window monitoring <y>skipped</>: not running Chromium on Windows")
         if activate:
             await page.bring_to_front()
         yield
         return
     if Version(browser.version) >= Version(_FIXED_VERSION):
+        log.debug(
+            f"Paint window monitoring <y>skipped</>: Chromium <c>{escape_tag(browser.version)}</> has the rendering fix"
+        )
         yield
         return
 
@@ -47,16 +53,27 @@ async def paint_window(page: Page, log: loguru.Logger, *, activate: bool) -> Asy
         return
 
     capturing = False
+    last_state: str | None = None
 
     async def acknowledge(frame: dict[str, object]) -> None:
         # A last frame may already be queued when the tab or session closes.
         with contextlib.suppress(Error):
             await session.send("Page.screencastFrameAck", {"sessionId": frame["sessionId"]})
 
-    async def update() -> bool:
+    async def stop_capture(reason: str) -> None:
         nonlocal capturing
+        await session.send("Page.stopScreencast")
+        capturing = False
+        log.debug(f"Screencast <y>stopped</>: {escape_tag(reason)}")
+
+    async def update() -> bool:
+        nonlocal capturing, last_state
         info = await session.send("Browser.getWindowForTarget")
-        minimized = info["bounds"]["windowState"] == "minimized"
+        state: str = info["bounds"]["windowState"]
+        if state != last_state:
+            log.debug(f"Paint window state: <c>{escape_tag(state)}</>")
+            last_state = state
+        minimized = state == "minimized"
         if minimized and not capturing:
             # A frame consumer keeps Viz running. Never retain or decode the images.
             await session.send(
@@ -64,9 +81,9 @@ async def paint_window(page: Page, log: loguru.Logger, *, activate: bool) -> Asy
                 {"format": "jpeg", "quality": 10, "maxWidth": 64, "maxHeight": 36, "everyNthFrame": 60},
             )
             capturing = True
+            log.debug("Screencast <g>started</>: window minimized")
         elif not minimized and capturing:
-            await session.send("Page.stopScreencast")
-            capturing = False
+            await stop_capture("window restored")
         return minimized
 
     scope = anyio.CancelScope()
@@ -88,9 +105,11 @@ async def paint_window(page: Page, log: loguru.Logger, *, activate: bool) -> Asy
             finally:
                 ready.set()
                 session.remove_listener("Page.screencastFrame", acknowledge)
-                with anyio.move_on_after(2, shield=True), contextlib.suppress(Error):
+                if capturing:
+                    with anyio.move_on_after(2, shield=True), contextlib.suppress(Error):
+                        await stop_capture("window monitor exiting")
                     if capturing:
-                        await session.send("Page.stopScreencast")
+                        log.debug("Screencast stop <r>not confirmed</> during cleanup")
                 with anyio.move_on_after(2, shield=True), contextlib.suppress(Error):
                     await session.detach()
 
