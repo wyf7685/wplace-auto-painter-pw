@@ -32,8 +32,7 @@ class FakeUserContext:
         self.page = page
 
     @contextlib.asynccontextmanager
-    async def new_page(self, *, close_others: bool = True) -> AsyncGenerator[FakePage]:
-        assert not close_others
+    async def request_page(self) -> AsyncGenerator[FakePage]:
         yield self.page
 
 

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Self
 
 lazy import anyio
 lazy import anyio.to_thread
-lazy from playwright.async_api import BrowserContext, Page
+lazy from playwright.async_api import BrowserContext, Error, Page
 lazy from pydantic import SecretStr
 
 lazy from app.browser import get_persistent_context
@@ -23,6 +23,7 @@ lazy from app.utils import toast
 
 lazy from ..script_data import PaintBatch, ResolvedJs
 lazy from .page import WplacePage
+lazy from .window import paint_window, windows_chromium
 
 if TYPE_CHECKING:
     from playwright._impl._api_structures import Cookie
@@ -52,6 +53,7 @@ class UserContext:
         self._stack = contextlib.AsyncExitStack()
         self._context_lock = anyio.Lock()
         self._paint_page: tuple[Page, ResolvedJs] | None = None
+        self._request_tab: Page | None = None
         self._clearance_digest: bytes | None = None
 
     @property
@@ -68,6 +70,7 @@ class UserContext:
         finally:
             self.log.debug("Closing browser context...")
             self._paint_page = None
+            self._request_tab = None
             self._context = None
 
     async def notify_open_browser(self) -> None:
@@ -144,19 +147,23 @@ class UserContext:
             # Replacing a profile cookie with a configured value would discard its lifetime and attributes.
             clearance = self._check_clearance(await context.cookies(_USER_INFO_URL), before_setup=True)
             await context.add_cookies(self.user.credentials.to_pw_cookies(include_clearance=clearance is None))
+            # Opening a new tab (even with CDP background=true) restores minimized Chromium.
+            # Keep the startup blank for requests between consecutive paint batches.
+            if windows_chromium(context) is not None:
+                self._request_tab = next((tab for tab in context.pages if tab.url == "about:blank"), None)
             self.log.success("Headed browser context created")
             self._context = context
 
         return self._context
 
-    async def _create_page(self, *, close_others: bool) -> Page:
+    async def _create_page(self, *, close_others: bool, painting: bool = False) -> Page:
         context = await self.get_context()
         page = await context.new_page()
         self.log.debug("New page created")
 
         if close_others:
             for other in context.pages:
-                if other is not page:
+                if other is not page and not (painting and other is self._request_tab):
                     with contextlib.suppress(Exception):
                         await other.close()
 
@@ -169,6 +176,25 @@ class UserContext:
             yield page
         finally:
             await self._close_page(page)
+
+    @contextlib.asynccontextmanager
+    async def request_page(self) -> AsyncGenerator[Page]:
+        """Run a short browser request without selecting a new tab over the cached map."""
+        tab = self._request_tab
+        if self._paint_page is None or tab is None or tab.is_closed() or tab.url != "about:blank":
+            async with self.new_page(close_others=False) as page:
+                yield page
+            return
+
+        try:
+            yield tab
+        finally:
+            with anyio.CancelScope(shield=True):
+                try:
+                    await tab.goto("about:blank", wait_until="commit", timeout=5_000)
+                except Error:
+                    self._request_tab = None
+                    await self._close_page(tab)
 
     async def _close_page(self, page: Page) -> None:
         if page.is_closed():
@@ -206,7 +232,7 @@ class UserContext:
 
     async def fetch_user_info(self) -> WplaceUserInfo:
         expected = self.user.credentials
-        async with self.new_page(close_others=False) as page:
+        async with self.request_page() as page:
             resp = await page.goto(_USER_INFO_URL, wait_until="networkidle")
             if not resp:
                 raise FetchFailed("Failed to fetch user info")
@@ -278,11 +304,15 @@ class UserContext:
             page = cached[0]
             reuse = True
         else:
-            page = await self._create_page(close_others=True)
+            page = await self._create_page(close_others=True, painting=True)
             reuse = False
 
         try:
-            async with WplacePage.create(self, page, batch, resolved_js, reuse=reuse) as paint_page:
+            activate = reuse and any(tab is not page and tab is not self._request_tab for tab in page.context.pages)
+            async with (
+                paint_window(page, self.log, activate=activate),
+                WplacePage.create(self, page, batch, resolved_js, reuse=reuse) as paint_page,
+            ):
                 yield paint_page
             if paint_page.reusable:
                 self._paint_page = page, resolved_js

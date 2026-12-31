@@ -92,9 +92,7 @@ class WplacePage:
         self = cls(context)
         self.page = page
         self.log.debug(f"Using submit bridge: <c>{self.submit_bridge_selector}</>")
-        if reuse:
-            await page.bring_to_front()
-        else:
+        if not reuse:
             self.log.info(
                 f"WPlace Version: <y>{escape_tag(resolved_js.patch_version)}</> "
                 f"(build <y>{escape_tag(resolved_js.build_version or 'unknown')}</>)"

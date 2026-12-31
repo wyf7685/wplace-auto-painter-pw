@@ -11,6 +11,7 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 
 import app.wplace.page.context as context_module
+import app.wplace.page.window as window_module
 import app.wplace.paint as paint_module
 from app.const import assets
 from app.exception import ElementNotFound, PaintRequestFailed, RetryableError, ShouldQuit, TokenExpired
@@ -42,6 +43,7 @@ _PROFILE_COOKIE = {"name": "cf_clearance", "domain": ".wplace.live", "path": "/"
 @pytest.fixture
 def browser(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     browser = SimpleNamespace(
+        browser=None,
         pages=[],
         modes=[],
         closed=False,
@@ -202,6 +204,168 @@ async def _submit(batch: WplacePage) -> None:
         await panel.submit()
 
 
+@pytest.fixture
+def window(browser: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    monkeypatch.setattr(window_module, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(window_module, "_POLL_INTERVAL", 0)
+    browser.browser = SimpleNamespace(browser_type=SimpleNamespace(name="chromium"), version="140.0.7339.16")
+    session = SimpleNamespace(state="normal", actions=[], detach=AsyncMock(), on=Mock(), remove_listener=Mock())
+
+    async def send(method: str, params: dict | None = None) -> dict:
+        if method == "Browser.getWindowForTarget":
+            return {"bounds": {"windowState": session.state}}
+        session.actions.append((method, params))
+        return {}
+
+    session.send = send
+    browser.new_cdp_session = AsyncMock(return_value=session)
+    return session
+
+
+def test_window_capture_follows_minimization_and_releases_on_cancellation(
+    browser: SimpleNamespace, window: SimpleNamespace
+) -> None:
+    async def run() -> None:
+        states = iter(["normal", "minimized", "minimized", "maximized", "maximized", "minimized"])
+        settled = anyio.Event()
+        send = window.send
+
+        async def advance(method: str, params: dict | None = None) -> dict:
+            if method == "Browser.getWindowForTarget":
+                window.state = next(states, None)
+                if window.state is None:
+                    settled.set()
+                    await anyio.sleep_forever()
+            return await send(method, params)
+
+        window.send = advance
+        async with UserContext.create(_user()) as context:
+            with anyio.fail_after(2), anyio.CancelScope() as scope:
+                async with context.open_user_page(_batch(), _resolved_js()) as batch:
+                    await settled.wait()
+                    await window.on.call_args.args[1]({"sessionId": 42, "data": "discard"})
+                    scope.cancel()
+                    await anyio.sleep_forever()
+            assert scope.cancelled_caught
+            assert [action for action, _ in window.actions] == [
+                "Page.startScreencast",
+                "Page.stopScreencast",
+                "Page.startScreencast",
+                "Page.screencastFrameAck",
+                "Page.stopScreencast",
+            ]
+            assert window.actions[-2][1] == {"sessionId": 42}
+            window.detach.assert_awaited_once()
+            assert batch.page not in browser.pages
+
+    anyio.run(run)
+
+
+def test_request_between_minimized_batches_does_not_open_or_activate_a_tab(
+    browser: SimpleNamespace, window: SimpleNamespace
+) -> None:
+    async def run() -> None:
+        spare = await browser.new_page()
+        spare.url = "about:blank"
+        browser.new_page = AsyncMock(wraps=browser.new_page)
+        window.state = "minimized"
+        async with UserContext.create(_user()) as context:
+            async with context.open_user_page(_batch(), _resolved_js()) as first:
+                assert window.actions[0][0] == "Page.startScreencast"
+                await _submit(first)
+            assert window.actions[-1][0] == "Page.stopScreencast"
+            assert (await context.fetch_user_info()).id == 123
+            assert spare.goto.await_args.args == ("about:blank",)
+            async with context.open_user_page(_batch(), _resolved_js()) as second:
+                assert second.page is first.page
+                assert window.actions[-1][0] == "Page.startScreencast"
+                await _submit(second)
+            browser.new_page.assert_awaited_once()
+            browser.pages[-1].bring_to_front.assert_not_awaited()
+            assert window.detach.await_count == 2
+            spare.url = "https://example.org/"
+            async with context.request_page() as request:
+                assert request is not spare
+
+    anyio.run(run)
+
+
+@pytest.mark.parametrize(("state", "activated"), [("normal", True), ("minimized", False)])
+def test_reuse_with_another_tab_respects_minimization(
+    browser: SimpleNamespace, window: SimpleNamespace, state: str, activated: bool
+) -> None:
+    async def run() -> None:
+        async with UserContext.create(_user()) as context:
+            async with context.open_user_page(_batch(), _resolved_js()) as first:
+                await _submit(first)
+            page = browser.pages[0]
+            await browser.new_page()
+            window.state = state
+            async with context.open_user_page(_batch(), _resolved_js()) as second:
+                await _submit(second)
+            assert page.bring_to_front.await_count == int(activated)
+
+    anyio.run(run)
+
+
+@pytest.mark.parametrize("failure", ["attach", "query", "cleanup"])
+def test_window_failure_does_not_mask_submission_outcome(
+    browser: SimpleNamespace, window: SimpleNamespace, failure: str
+) -> None:
+    error = PlaywrightError("CDP unavailable")
+    if failure == "attach":
+        browser.new_cdp_session.side_effect = error
+    elif failure == "query":
+        window.send = AsyncMock(side_effect=error)
+    else:
+        window.state = "minimized"
+        window.detach.side_effect = error
+
+    async def run() -> None:
+        async with UserContext.create(_user()) as context:
+            with pytest.raises(ShouldQuit, match="result unknown"):
+                async with context.open_user_page(_batch(), _resolved_js()):
+                    raise ShouldQuit("result unknown")
+            if failure != "attach":
+                window.detach.assert_awaited_once()
+
+    anyio.run(run)
+
+
+@pytest.mark.parametrize(
+    ("platform", "engine", "version", "monitor"),
+    [
+        ("linux", "chromium", "140.0.7339.16", False),
+        ("win32", "firefox", "140.0", False),
+        ("win32", "webkit", "26.0", False),
+        ("win32", "chromium", "162.0.8231.0", True),
+        ("win32", "chromium", "162.0.8232.0", False),
+        ("win32", "chromium", "163.0.0.0", False),
+    ],
+)
+def test_only_affected_browsers_capture_minimized_pages(
+    browser: SimpleNamespace,
+    window: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    engine: str,
+    version: str,
+    monitor: bool,
+) -> None:
+    monkeypatch.setattr(window_module, "sys", SimpleNamespace(platform=platform))
+    browser.browser.browser_type.name = engine
+    browser.browser.version = version
+    window.state = "minimized"
+
+    async def run() -> None:
+        async with UserContext.create(_user()) as context, context.open_user_page(_batch(), _resolved_js()) as page:
+            await _submit(page)
+        assert bool(window.actions) == monitor
+        assert browser.new_cdp_session.await_count == int(monitor)
+
+    anyio.run(run)
+
+
 def test_initial_page_waits_for_canvas_before_importing_map(browser: SimpleNamespace) -> None:
     async def run() -> None:
         page = await browser.new_page()
@@ -275,6 +439,7 @@ def test_reuse_survives_user_info_fetch_but_isolates_batch_and_context(browser: 
             second_data = _batch(location=first_data.location.offset(1, 1))
             async with context.open_user_page(second_data, _resolved_js()) as second:
                 assert second.page is page
+                page.bring_to_front.assert_not_awaited()
                 assert not second.challenge_finished.is_set()
                 channel = page.evaluate.await_args.args[1]["channelId"]
                 assert second.submit_bridge_selector == f"#bridge-{channel}"
