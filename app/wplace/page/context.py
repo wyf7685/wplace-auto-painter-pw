@@ -3,7 +3,7 @@ import functools
 import hashlib
 import json
 import time
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import TYPE_CHECKING, Self
 
@@ -47,7 +47,6 @@ class UserContext:
     def __init__(self, user: UserConfig) -> None:
         self.user = user
         self.log = user_logger(user.identifier)
-        self.on_login: Callable[[int], None] | None = None
         self._context: BrowserContext | None = None
         self._stack = contextlib.AsyncExitStack()
         self._context_lock = anyio.Lock()
@@ -210,10 +209,8 @@ class UserContext:
             resp = await page.goto(_USER_INFO_URL, wait_until="networkidle")
             if not resp:
                 raise FetchFailed("Failed to fetch user info")
-            return await self.consume_user_info(page, await resp.text(), expected)
-
-    async def consume_user_info(self, page: Page, text: str, expected: WplaceCredentials) -> WplaceUserInfo:
-        cookies = await page.context.cookies(_USER_INFO_URL)
+            text = await resp.text()
+            cookies = await page.context.cookies(_USER_INFO_URL)
 
         clearance = self._check_clearance(cookies)
         try:
@@ -222,9 +219,6 @@ class UserContext:
             self.log.debug("cf_clearance writeback skipped: invalid /me response")
             raise
 
-        # Identity is confirmed even if the subsequent credential write fails.
-        if self.on_login is not None:
-            self.on_login(user_info.id)
         self._refresh_credentials(cookies, clearance, expected)
         return user_info
 

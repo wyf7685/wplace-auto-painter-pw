@@ -1,6 +1,6 @@
 from collections.abc import Callable
 
-lazy from PySide6.QtCore import QCoreApplication, QEvent, Qt
+lazy from PySide6.QtCore import Qt
 lazy from PySide6.QtGui import QIcon
 lazy from PySide6.QtWidgets import QSystemTrayIcon
 lazy from qfluentwidgets import InfoBar, InfoBarPosition
@@ -10,13 +10,11 @@ lazy from app.const import APP_NAME, GLOBAL_CONFIG_FILE
 lazy from app.exception import ConfigError
 lazy from app.i18n import lang, tr
 lazy from app.log import logger
-lazy from app.wplace.album.progress import UserRunSnapshot
 
 lazy from .config import SaveResult
 lazy from .configuration_actions import ConfigurationActions, Confirmation
-lazy from .configuration_coordinator import ConfigurationCoordinator
 lazy from .logging import LogBridge
-lazy from .runtime import RunMode, RuntimeState, TaskRuntime
+lazy from .runtime import RuntimeState, TaskRuntime
 lazy from .shell import AppTrayIcon, MainWindow
 lazy from .state import GUIState
 lazy from .theme import apply_configured_theme
@@ -45,7 +43,6 @@ class Controller:
         self._tray_available = tray_available
         self._fetch_installed_notes_on_startup = fetch_installed_notes_on_startup
         self._tray_hint_shown = False
-        self._album_failures: set[str] = set()
         self.window = MainWindow(
             icon,
             window_state=gui_state.main_window,
@@ -57,15 +54,7 @@ class Controller:
             on_exit=lambda: self.actions.exit("window"),
             on_show_release_notes=lambda installed: self.updates.show_release_notes(installed=installed),
         )
-        self.configuration = ConfigurationCoordinator(self.window)
-        runtime.feedback = self.configuration.feedback
-        self.actions = ConfigurationActions(self.configuration, runtime, updater, self)
-        if (album := self.window.album_editor) is not None:
-            album.once_requested.connect(self.actions.start_album_once)
-            album.save_requested.connect(self.actions.save_album)
-            runtime.progress.connect(self.configuration.record_album_progress)
-            runtime.progress.connect(album.set_snapshot)
-            runtime.progress.connect(self._handle_progress)
+        self.actions = ConfigurationActions(self.window.config_editor, runtime, updater, self)
         self.updates = UpdateCoordinator(
             self.window,
             updater,
@@ -99,7 +88,7 @@ class Controller:
     def _sync_language(self, language: str) -> None:
         if language != lang.get_language():
             lang.set_language(language)
-            retranslate_all(self.window, self.tray, self.updates, self.configuration)
+            retranslate_all(self.window, self.tray, self.updates)
 
     def start(self) -> None:
         apply_configured_theme()
@@ -114,12 +103,6 @@ class Controller:
         self.updates.close()
         self.tray.hide()
         try:
-            if self.runtime.feedback is not None:
-                self.runtime.stop()
-                self.runtime.join()
-                # The event loop may have exited with a completed album cycle still queued.
-                QCoreApplication.sendPostedEvents(self.runtime, QEvent.Type.MetaCall)
-            self.configuration.shutdown()
             self.window.config_editor.shutdown()
         finally:
             self._scheduler.stop()
@@ -170,31 +153,13 @@ class Controller:
         )
 
     def _handle_runtime_state(self, state: RuntimeState) -> None:
-        if state is RuntimeState.RUNNING:
-            self._album_failures.clear()
         self.window.set_runtime_state(state)
         self.tray.set_runtime_state(state)
         if state is RuntimeState.ERROR and self._window_backgrounded():
             self._show_tray_message(tr("controller.runtime.failed"), QSystemTrayIcon.MessageIcon.Warning, 10000)
 
-    def _handle_progress(self, snapshot: UserRunSnapshot) -> None:
-        if (
-            self.runtime.request.mode is RunMode.COMBINED
-            and snapshot.isolated_album_failure
-            and snapshot.identifier not in self._album_failures
-        ):
-            self._album_failures.add(snapshot.identifier)
-            self._notify_failure(tr("album.error.user", identifier=snapshot.identifier))
-
     def _handle_user_failure(self, identifier: str) -> None:
-        message = (
-            tr("album.error.user", identifier=identifier)
-            if self.runtime.request.mode in (RunMode.ALBUM, "album_once")
-            else tr("controller.runtime.user_failed", identifier=identifier)
-        )
-        self._notify_failure(message)
-
-    def _notify_failure(self, message: str) -> None:
+        message = tr("controller.runtime.user_failed", identifier=identifier)
         if self._window_backgrounded():
             self._show_tray_message(message, QSystemTrayIcon.MessageIcon.Warning, 10000)
             return
@@ -229,9 +194,6 @@ class Controller:
     def show_start_error(self, result: SaveResult) -> None:
         if not self.window.isVisible():
             self.window.show_main_window()
-        if result.issues and result.issues[0].path == ("album",):
-            self.window.goto_album_page()
-            return
         self.window.goto_config_page()
         detail = (
             result.issues[0].message
@@ -248,10 +210,7 @@ class Controller:
             self._show_top_bar(
                 "info", tr("controller.runtime.title"), tr("controller.runtime.already_running"), duration=5000
             )
-        if started and self.runtime.request.mode is not RunMode.PAINT:
-            self.window.goto_album_page()
-        else:
-            self.window.goto_logs_page()
+        self.window.goto_logs_page()
 
     def show_busy(self) -> None:
         if not self.window.isVisible():
@@ -260,10 +219,7 @@ class Controller:
 
     def confirm_unsaved(self, callback: Callable[[Confirmation], None]) -> None:
         self.window.show_main_window()
-        if self.window.config_editor.has_unsaved_changes():
-            self.window.goto_config_page()
-        else:
-            self.window.goto_album_page()
+        self.window.goto_config_page()
         dialog = UnsavedChangesDialog(self.window, on_result=callback)
         dialog.open()
 

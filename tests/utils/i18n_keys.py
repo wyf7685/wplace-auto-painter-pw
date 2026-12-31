@@ -133,14 +133,12 @@ def _merge_bindings(bindings: _Bindings, paths: list[_Bindings]) -> None:
                 bindings[name] = tuple(dict.fromkeys(item for path in paths for item in path[name]))
 
 
-def _scoped_nodes(tree: ast.AST, bindings: _Bindings, indirect: bool) -> Iterator[tuple[ast.AST, _Bindings]]:
+def _scoped_nodes(tree: ast.AST, bindings: _Bindings) -> Iterator[tuple[ast.AST, _Bindings]]:
     # Bind expressions at assignment time, so reassigning the source cannot change an alias.
     if isinstance(tree, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef):
         bindings = bindings.copy()
     if isinstance(tree, ast.arg):
         bindings.pop(tree.arg, None)
-        if indirect and isinstance(tree.annotation, ast.Name) and tree.annotation.id == "LiteralString":
-            bindings[tree.arg] = ()  # Covered by the module's indirect label inventory.
     if name := _target_name(tree):
         bindings.pop(name, None)
     yield tree, bindings
@@ -148,21 +146,21 @@ def _scoped_nodes(tree: ast.AST, bindings: _Bindings, indirect: bool) -> Iterato
         # The element appears first in the AST but sees the loop targets, not the outer aliases.
         local = bindings.copy()
         for generator in tree.generators:
-            yield from _scoped_nodes(generator.iter, local, indirect)
-            yield from _scoped_nodes(generator.target, local, indirect)
+            yield from _scoped_nodes(generator.iter, local)
+            yield from _scoped_nodes(generator.target, local)
             for condition in generator.ifs:
-                yield from _scoped_nodes(condition, local, indirect)
+                yield from _scoped_nodes(condition, local)
         for element in ast.iter_child_nodes(tree):
             if isinstance(element, ast.expr):
-                yield from _scoped_nodes(element, local, indirect)
+                yield from _scoped_nodes(element, local)
         return
     if isinstance(tree, ast.If):
-        yield from _scoped_nodes(tree.test, bindings, indirect)
+        yield from _scoped_nodes(tree.test, bindings)
         left, right = bindings.copy(), bindings.copy()
         for statement in tree.body:
-            yield from _scoped_nodes(statement, left, indirect)
+            yield from _scoped_nodes(statement, left)
         for statement in tree.orelse:
-            yield from _scoped_nodes(statement, right, indirect)
+            yield from _scoped_nodes(statement, right)
         if isinstance(tree.body[-1], ast.Return | ast.Raise):
             bindings.clear()
             bindings.update(right)
@@ -179,11 +177,11 @@ def _scoped_nodes(tree: ast.AST, bindings: _Bindings, indirect: bool) -> Iterato
             _merge_bindings(bindings, [left, right])
         return
     if isinstance(tree, ast.Match):
-        yield from _scoped_nodes(tree.subject, bindings, indirect)
+        yield from _scoped_nodes(tree.subject, bindings)
         paths: list[_Bindings] = []
         for case in tree.cases:
             local = bindings.copy()
-            yield from _scoped_nodes(case, local, indirect)
+            yield from _scoped_nodes(case, local)
             if not isinstance(case.body[-1], ast.Return | ast.Raise):
                 paths.append(local)
             if case.guard is not None:
@@ -201,13 +199,13 @@ def _scoped_nodes(tree: ast.AST, bindings: _Bindings, indirect: bool) -> Iterato
         _invalidate(interrupted, tree.body)
         success = bindings.copy()
         for statement in tree.body:
-            yield from _scoped_nodes(statement, success, indirect)
+            yield from _scoped_nodes(statement, success)
         paths = []
         if not isinstance((tree.orelse or tree.body)[-1], ast.Return | ast.Raise):
             paths.append(success)
         for handler in tree.handlers:
             local = interrupted.copy()
-            yield from _scoped_nodes(handler, local, indirect)
+            yield from _scoped_nodes(handler, local)
             if handler.name:
                 local.pop(handler.name, None)
             if not isinstance(handler.body[-1], ast.Return | ast.Raise):
@@ -215,7 +213,7 @@ def _scoped_nodes(tree: ast.AST, bindings: _Bindings, indirect: bool) -> Iterato
             if isinstance(tree, ast.TryStar):
                 _invalidate(interrupted, (handler,))
         for statement in tree.orelse:
-            yield from _scoped_nodes(statement, success, indirect)
+            yield from _scoped_nodes(statement, success)
         _merge_bindings(bindings, paths)
         if tree.finalbody:
             # Finally also runs on unhandled exceptions. Only its own writes supersede normal exits.
@@ -223,16 +221,16 @@ def _scoped_nodes(tree: ast.AST, bindings: _Bindings, indirect: bool) -> Iterato
                 _invalidate(interrupted, tree.handlers)
             _invalidate(interrupted, tree.orelse)
             for statement in tree.finalbody:
-                yield from _scoped_nodes(statement, interrupted, indirect)
+                yield from _scoped_nodes(statement, interrupted)
             _invalidate(bindings, tree.finalbody)
             bindings.update(interrupted)
         return
     if isinstance(tree, ast.Assign | ast.AnnAssign) and tree.value is not None:
         values = tuple(dict.fromkeys(_branches(tree.value, bindings)))
-        yield from _scoped_nodes(tree.value, bindings, indirect)
+        yield from _scoped_nodes(tree.value, bindings)
         targets = tree.targets if isinstance(tree, ast.Assign) else [tree.target]
         for target in targets:
-            yield from _scoped_nodes(target, bindings, indirect)
+            yield from _scoped_nodes(target, bindings)
             if isinstance(target, ast.Name):
                 bindings[target.id] = values
         return
@@ -240,26 +238,20 @@ def _scoped_nodes(tree: ast.AST, bindings: _Bindings, indirect: bool) -> Iterato
         # A loop may run zero times; don't let the last visited path determine later bindings.
         local = bindings.copy()
         for child in ast.iter_child_nodes(tree):
-            yield from _scoped_nodes(child, local, indirect)
-            if indirect and isinstance(tree, ast.For) and child is tree.target:
-                for target in ast.walk(child):
-                    if isinstance(target, ast.Name) and isinstance(target.ctx, ast.Store):
-                        local[target.id] = ()
+            yield from _scoped_nodes(child, local)
         for name in tuple(bindings):
             if local.get(name) != bindings[name]:
                 del bindings[name]
         return
     for child in ast.iter_child_nodes(tree):
-        yield from _scoped_nodes(child, bindings, indirect)
+        yield from _scoped_nodes(child, bindings)
 
 
-def _declared_key(expr: ast.expr, methods: set[str], *, field_spec: bool, indirect: bool) -> bool:
+def _declared_key(expr: ast.expr, methods: set[str], *, field_spec: bool) -> bool:
     if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute):
         if expr.func.attr in methods and not expr.args and not expr.keywords:
             return True
         if field_spec and ast.unparse(expr.func) == "self.text_key":
-            return True
-        if indirect and ast.unparse(expr.func) == "_UPGRADE_KEYS.get":
             return True
     return field_spec and isinstance(expr, ast.Subscript) and ast.unparse(expr.value) == "self.choice_labels"
 
@@ -270,15 +262,11 @@ def _scan(
     names: Mapping[str, str],
     methods: set[str],
     translations: Mapping[str, str],
-    indirect_prefix: str | None,
     used: set[str],
 ) -> Iterator[str]:
-    # Only opted-in label tables and widget helpers may register keys outside translation calls.
-    indirect: dict[ast.Constant, str] = {}
-    direct: set[ast.Constant] = set()
     guarded: set[ast.Call] = set()
     field_spec = path == "app/gui/config/fields/spec.py"
-    for node, bindings in _scoped_nodes(tree, {}, indirect_prefix is not None):
+    for node, bindings in _scoped_nodes(tree, {}):
         if isinstance(node, ast.If | ast.IfExp):
             guarded.update(_guarded_calls(node, names))
         if isinstance(node, ast.Call) and (kind := names.get(ast.unparse(node.func))):
@@ -289,12 +277,11 @@ def _scan(
                 continue
             supplied = {kw.arg for kw in node.keywords if kw.arg is not None and kw.arg != "key"}
             for literal in _branches(expr, bindings):
-                if _declared_key(literal, methods, field_spec=field_spec, indirect=indirect_prefix is not None):
+                if _declared_key(literal, methods, field_spec=field_spec):
                     continue
                 if not isinstance(literal, ast.Constant) or not isinstance(literal.value, str):
                     yield f"{location}: unresolved {ast.unparse(literal)}"
                     continue
-                direct.add(literal)
                 key = literal.value
                 used.add(key)
                 if kind == "has_translation":
@@ -309,23 +296,6 @@ def _scan(
                         else "missing arguments"
                     )
                     yield f"{location}: {key} {reason} {sorted(missing)}"
-        elif indirect_prefix and isinstance(node, ast.Call | ast.Tuple | ast.List | ast.Dict | ast.IfExp):
-            for item in ast.iter_child_nodes(node):
-                # Class keywords such as tr_prefix declare namespaces, not translated labels.
-                if isinstance(item, ast.keyword):
-                    item = item.value
-                if (
-                    isinstance(item, ast.Constant)
-                    and isinstance(item.value, str)
-                    and item.value.startswith(indirect_prefix)
-                    and all(part.isidentifier() for part in item.value.split("."))
-                ):
-                    indirect[item] = item.value
-    for literal, key in indirect.items():
-        if literal not in direct:
-            used.add(key)
-            if key not in translations:
-                yield f"{path}:{literal.lineno}: missing {key}"
 
 
 def check_coverage(
@@ -335,7 +305,6 @@ def check_coverage(
     required: set[str],
     optional: set[str],
     enum_arguments: Mapping[str, set[str]] | None = None,
-    indirect_prefix: Mapping[str, str] | None = None,
 ) -> list[str]:
     used = required | optional
     contracts = enum_arguments or {}
@@ -363,8 +332,7 @@ def check_coverage(
                 if actual != expected:
                     errors.append(f"{origin}: {key} expected {sorted(expected)}, got {sorted(actual)}")
     for path, tree, names in consumers:
-        prefix = indirect_prefix.get(path) if indirect_prefix else None
-        errors.extend(_scan(path, tree, names, methods, translations, prefix, used))
+        errors.extend(_scan(path, tree, names, methods, translations, used))
     errors.extend(f"Unknown enum key contract: {key}" for key in sorted(unmatched))
     errors.extend(f"Unused {key}" for key in sorted(translations.keys() - used))
     return errors

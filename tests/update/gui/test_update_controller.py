@@ -2,7 +2,6 @@ import threading
 import weakref
 from collections.abc import Iterator
 from dataclasses import replace
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 
@@ -12,7 +11,6 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 import app.gui.config.editor.widget as editor_module
-import app.gui.shell.main_window as main_window
 import app.gui.update.controller as update_module
 import app.update.service as service_module
 from app.config import GlobalConfig
@@ -624,7 +622,6 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
         assert notes_cancelled.is_set()
 
     monkeypatch.setattr(UpdateService, "launch_helper", launch)
-    monkeypatch.setattr(main_window, "END", datetime.max.replace(tzinfo=UTC))
     updater = GuiUpdateController()
     exits: list[tuple[str, threading.Thread]] = []
     errors: list[UpdateErrorDetail] = []
@@ -641,11 +638,9 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
     updater.error_occurred.connect(errors.append)
     window = controller.window
     editor = window.config_editor
-    album = window.album_editor
     try:
         editor.finish_pending_operations()
-        assert album is not None
-        assert album.isEnabled()
+        assert editor.isEnabled()
         window.switchTo(window.about_page)
         page = window._about_content
         assert page is not None
@@ -666,13 +661,12 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
                 monkeypatch.setattr(updater._notes, "cancel", notes_cancelled.set)
             button.click()
             assert not editor.isEnabled()
-            assert not album.isEnabled()
             assert not button.isEnabled()
             if attempt == 0:
                 assert entered.wait(timeout=5)
-                window.goto_album_page()
+                window.goto_config_page()
                 app.processEvents()
-                assert not album.isEnabled()
+                assert not editor.isEnabled()
                 window.switchTo(window.about_page)
                 controller.actions.exit("tray")
                 updater.install()
@@ -685,7 +679,6 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
                 assert [str(error) for error in errors] == [tr("update.error.migration_pending")]
                 assert not exits
                 assert editor.isEnabled()
-                assert album.isEnabled()
                 assert button.isEnabled()
                 assert button.text() == tr("update.action.retry")
         _finish_worker(updater)
