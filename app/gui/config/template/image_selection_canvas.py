@@ -14,7 +14,6 @@ lazy from PySide6.QtGui import (
     QKeyEvent,
     QMouseEvent,
     QPainter,
-    QPainterPath,
     QPaintEvent,
     QPen,
     QPixmap,
@@ -77,11 +76,9 @@ class ImageSelectionCanvas(QFrame):
         self._area: Area | None = None
         self._pan: QPointF | None = None
         self._drag: QPointF | None = None
-        self._press_pos: QPointF | None = None
+        self._pending_press: QPointF | None = None
         self._initial: Area | None = None
-        self._creating = False
-        self._pending_new = False
-        self._edges = Qt.Edge(0)
+        self._edges: Qt.Edge | None = None
         bind_theme(self)
 
     def retranslate(self) -> None:
@@ -176,6 +173,15 @@ class ImageSelectionCanvas(QFrame):
     def scale(self) -> float:
         return self._scale
 
+    def _viewport(self) -> QRectF:
+        # The capture frame's padding leaves room for handles centered on the image edges.
+        return QRectF(self.contentsRect() if self._capture else self.rect())
+
+    def _in_viewport(self, pos: QPointF) -> bool:
+        # QRectF.contains includes the far edge, which is already outside the last pixel.
+        view = self._viewport()
+        return view.left() <= pos.x() < view.right() and view.top() <= pos.y() < view.bottom()
+
     def focus_area(self, area: Area | None) -> None:
         """Fit a possibly virtual source rectangle without clipping its center to the image."""
         if self._image.isNull():
@@ -184,27 +190,31 @@ class ImageSelectionCanvas(QFrame):
         else:
             self._fit = area or (0, 0, self._image.width(), self._image.height())
             x, y, w, h = self._fit
-            self._scale = min(_MAX_SCALE, self.width() / w, self.height() / h)
-            self._offset = QPointF(
-                self.width() / 2 - (x + w / 2) * self._scale,
-                self.height() / 2 - (y + h / 2) * self._scale,
-            )
+            viewport = self._viewport()
+            self._scale = max(0.0, min(_MAX_SCALE, viewport.width() / w, viewport.height() / h))
+            self._offset = viewport.center() - QPointF(x + w / 2, y + h / 2) * self._scale
         self.update()
         self.view_changed.emit()
 
     def zoom_by(self, factor: float) -> None:
-        self._zoom(factor, QPointF(self.width() / 2, self.height() / 2))
+        self._zoom(factor, self._viewport().center())
 
     def _zoom(self, factor: float, anchor: QPointF) -> None:
         if self._image.isNull() or self._drag is not None or self._scale == 0:
             return
-        minimum = min(0.1, self._scale, self.width() / self._image.width(), self.height() / self._image.height())
+        viewport = self._viewport()
+        if viewport.isEmpty():
+            return
+        minimum = min(
+            0.1, self._scale, viewport.width() / self._image.width(), viewport.height() / self._image.height()
+        )
         scale = max(minimum, min(_MAX_SCALE, self._scale * factor))
         if scale == self._scale:
             return
         self._fit = None
-        self._offset = anchor - (anchor - self._offset) * (scale / self._scale)
+        offset = anchor - (anchor - self._offset) * (scale / self._scale)
         self._scale = scale
+        self._offset = self._bounded_offset(offset, viewport) if self._capture else offset
         self.update()
         self.view_changed.emit()
 
@@ -213,6 +223,8 @@ class ImageSelectionCanvas(QFrame):
         super().resizeEvent(event)
         if self._fit is not None:
             self.focus_area(self._fit)
+        elif self._capture and not self._image.isNull():
+            self._offset = self._bounded_offset(self._offset, self._viewport())
 
     def _display_rect(self, area: Area) -> QRectF:
         x, y, w, h = area
@@ -221,9 +233,7 @@ class ImageSelectionCanvas(QFrame):
 
     def set_selection(self, area: Area | None) -> None:
         self._drag = None
-        self._press_pos = None
-        self._creating = False
-        self._pending_new = False
+        self._pending_press = None
         self._area = None
         if area is not None:
             x, y, w, h = area
@@ -243,7 +253,8 @@ class ImageSelectionCanvas(QFrame):
             return None
         rect = self._display_rect(self._area)
         r = _HANDLE_RADIUS
-        if not rect.adjusted(-r, -r, r, r).contains(pos):
+        visible = rect.intersected(self._viewport()) if self._capture else rect
+        if visible.isEmpty() or not visible.adjusted(-r, -r, r, r).contains(pos):
             return None
         edges = Qt.Edge(0)
         # Reserve the middle of even a small selection for moving it.
@@ -256,6 +267,9 @@ class ImageSelectionCanvas(QFrame):
 
     def _hover(self, pos: QPointF) -> None:
         edges = self._hit_test(pos)
+        if not edges and not self._in_viewport(pos):
+            self.unsetCursor()
+            return
         if edges is None:
             cursor = Qt.CursorShape.CrossCursor
         elif not edges:
@@ -277,15 +291,15 @@ class ImageSelectionCanvas(QFrame):
         return x, y, w, h
 
     def _drag_to(self, pos: QPointF) -> None:
-        if self._drag is None:
+        if self._drag is None or self._scale == 0:
             return
-        if self._pending_new:
-            if self._press_pos is not None and (pos - self._press_pos).manhattanLength() < 4:
+        if self._pending_press is not None:
+            if (pos - self._pending_press).manhattanLength() < 4:
                 return
-            self._pending_new = False
+            self._pending_press = None
         previous = self._area
         point = (pos - self._offset) / self._scale
-        if self._creating:
+        if self._edges is None:
             x, w = _pixel_span(self._drag.x(), point.x(), self._image.width())
             y, h = _pixel_span(self._drag.y(), point.y(), self._image.height())
             self._area = x, y, w, h
@@ -321,33 +335,38 @@ class ImageSelectionCanvas(QFrame):
             return
         pos = event.position()
         if event.button() == Qt.MouseButton.RightButton:
+            if not self._in_viewport(pos):
+                return
             self._pan = pos - self._offset
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
         elif event.button() == Qt.MouseButton.LeftButton:
             edges = self._hit_test(pos)
+            if not edges and not self._in_viewport(pos):
+                return
             point = (pos - self._offset) / self._scale
             if edges is None and not (0 <= point.x() < self._image.width() and 0 <= point.y() < self._image.height()):
                 return
             self._drag = point
-            self._press_pos = pos
             self._initial = self._area
-            self._creating = edges is None
-            # Keep an existing selection on a plain click outside it (e.g. clicking to focus).
-            self._pending_new = edges is None and self._area is not None
-            self._edges = edges or Qt.Edge(0)
-            if not self._pending_new:
+            self._edges = edges
+            # Only capture uses an outside click to focus without replacing the selection.
+            if self._capture and edges is None and self._area is not None:
+                self._pending_press = pos
+            else:
                 self._drag_to(pos)
+
+    def _bounded_offset(self, offset: QPointF, viewport: QRectF) -> QPointF:
+        # Keep at least one screen pixel of the image inside the visible viewport.
+        return QPointF(
+            max(viewport.left() + 1 - self._image.width() * self._scale, min(viewport.right() - 1, offset.x())),
+            max(viewport.top() + 1 - self._image.height() * self._scale, min(viewport.bottom() - 1, offset.y())),
+        )
 
     def _pan_to(self, pos: QPointF) -> None:
         if self._pan is None:
             return
-        offset = pos - self._pan
         self._fit = None
-        # Keep at least one image edge reachable even after a long drag.
-        self._offset = QPointF(
-            max(1 - self._image.width() * self._scale, min(self.width() - 1, offset.x())),
-            max(1 - self._image.height() * self._scale, min(self.height() - 1, offset.y())),
-        )
+        self._offset = self._bounded_offset(pos - self._pan, self._viewport())
         self.update()
 
     @override
@@ -364,9 +383,7 @@ class ImageSelectionCanvas(QFrame):
         if event.button() == Qt.MouseButton.LeftButton and self._drag is not None:
             self._drag_to(event.position())
             self._drag = None
-            self._press_pos = None
-            self._creating = False
-            self._pending_new = False
+            self._pending_press = None
             self._hover(event.position())
             if self._area != self._initial:
                 self.selection_changed.emit()
@@ -400,6 +417,9 @@ class ImageSelectionCanvas(QFrame):
 
     @override
     def wheelEvent(self, event: QWheelEvent) -> None:
+        if not self._in_viewport(event.position()):
+            event.ignore()
+            return
         if delta := event.angleDelta().y():
             self._zoom(_ZOOM_STEP if delta > 0 else 1 / _ZOOM_STEP, event.position())
 
@@ -413,17 +433,12 @@ class ImageSelectionCanvas(QFrame):
                 painter.drawText(self.contentsRect(), flags, self._message)
                 return
 
-            inset = 1.5 if self._capture else 2.0
-            clip_rect = QRectF(self.rect()).adjusted(inset, inset, -inset, -inset)
-            if clip_rect.isEmpty():
-                return
-            clip = QPainterPath()
-            clip.addRoundedRect(clip_rect, max(0.0, 10.0 - inset), max(0.0, 10.0 - inset))
-            painter.setClipPath(clip)
-
             # Keep raster coordinates small and let Qt sample only the visible pixels.
+            viewport = self._viewport()
+            if viewport.isEmpty():
+                return
             bounds = self._display_rect((0, 0, self._image.width(), self._image.height()))
-            target = bounds.intersected(clip_rect)
+            target = bounds.intersected(viewport)
             if target.isEmpty():
                 return
             source = QRectF((target.topLeft() - self._offset) / self._scale, target.size() / self._scale)
@@ -434,36 +449,27 @@ class ImageSelectionCanvas(QFrame):
                 rect = self._display_rect(self._area)
                 color = themeColor()
                 if self._capture:
-                    draw_rect = QRectF(rect)
-                    if -1.0 <= draw_rect.left() < clip_rect.left() + 0.5:
-                        draw_rect.setLeft(clip_rect.left() + 0.5)
-                    if -1.0 <= draw_rect.top() < clip_rect.top() + 0.5:
-                        draw_rect.setTop(clip_rect.top() + 0.5)
-                    if clip_rect.right() - 0.5 < draw_rect.right() <= self.width() + 1.0:
-                        draw_rect.setRight(clip_rect.right() - 0.5)
-                    if clip_rect.bottom() - 0.5 < draw_rect.bottom() <= self.height() + 1.0:
-                        draw_rect.setBottom(clip_rect.bottom() - 0.5)
+                    painter.setClipRect(viewport.adjusted(-1.5, -1.5, 1.5, 1.5))
                     painter.setPen(QPen(Qt.GlobalColor.white, 3))
-                    painter.drawRect(draw_rect)
+                    painter.drawRect(rect)
                     painter.setPen(QPen(color, 1))
-                    painter.drawRect(draw_rect)
+                    painter.drawRect(rect)
                     if min(rect.width(), rect.height()) >= 24:
+                        painter.setClipping(False)
                         painter.setBrush(Qt.GlobalColor.white)
-                        visible_bounds = clip_rect.adjusted(-4, -4, 4, 4)
-                        for x in (draw_rect.left(), draw_rect.center().x(), draw_rect.right()):
-                            for y in (draw_rect.top(), draw_rect.center().y(), draw_rect.bottom()):
-                                if (
-                                    x != draw_rect.center().x() or y != draw_rect.center().y()
-                                ) and visible_bounds.contains(QPointF(x, y)):
-                                    hx = min(max(x, clip_rect.left() + 3.5), clip_rect.right() - 3.5)
-                                    hy = min(max(y, clip_rect.top() + 3.5), clip_rect.bottom() - 3.5)
-                                    painter.drawRect(QRectF(hx - 3, hy - 3, 6, 6))
+                        visible_edges = viewport.adjusted(-0.5, -0.5, 0.5, 0.5)
+                        center = rect.center()
+                        for x in (rect.left(), center.x(), rect.right()):
+                            for y in (rect.top(), center.y(), rect.bottom()):
+                                if (x != center.x() or y != center.y()) and visible_edges.contains(x, y):
+                                    painter.drawRect(QRectF(x - 3, y - 3, 6, 6))
                 else:
                     painter.setPen(color)
                     color.setAlpha(50)
                     painter.setBrush(color)
                     painter.drawRect(rect)
             if self._marker is not None:
+                painter.setClipRect(viewport)
                 x, y = self._marker
                 center = self._display_rect((x, y, 1, 1)).center()
                 for color, width in ((Qt.GlobalColor.black, 3), (Qt.GlobalColor.white, 1)):

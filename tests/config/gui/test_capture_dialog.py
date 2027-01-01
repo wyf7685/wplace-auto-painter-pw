@@ -12,7 +12,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
 from qfluentwidgets import PrimaryPushButton
 
-from app.gui.capture import CaptureDialog, clipboard
+from app.gui.capture import CaptureDialog, clipboard, positions
 from app.gui.widgets import ConfirmDialog
 from app.i18n import lang, tr, tr_lazy
 from app.wplace import capture
@@ -281,17 +281,22 @@ def test_dialog_layout_focus_and_empty_clipboard_feedback(tmp_path: Path, monkey
             )
 
             # Empty clipboard append reports feedback instead of failing silently.
-            QApplication.clipboard().clear()
+            qt = Mock()
+            qt.clipboard.return_value.text.return_value = ""
+            monkeypatch.setattr(positions, "QApplication", qt)
             standalone.positions.append.click()
             assert standalone.status.text() == tr("capture.clipboard_empty")
 
             # Applying positions focuses the canvas so arrow keys nudge immediately.
             _open_file(standalone, make_shared_template(tmp_path), monkeypatch)
             standalone.positions.edit.setPlainText("(1023, 1023, 995, 995)\n(1024, 1024, 2, 1)")
+            standalone.positions.edit.setFocus()
+            wait_until(standalone.positions.edit.hasFocus)
             standalone.positions.apply.click()
-            app.processEvents()
             assert standalone.canvas.selection() == (6, 1, 8, 7)
-            QTest.keyClick(standalone.canvas, Qt.Key.Key_Right)
+            focused = QApplication.focusWidget()
+            assert focused is standalone.canvas
+            QTest.keyClick(focused, Qt.Key.Key_Right)
             assert standalone.canvas.selection() == (7, 1, 8, 7)
         finally:
             standalone.reject()

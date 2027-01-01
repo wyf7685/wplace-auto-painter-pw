@@ -8,8 +8,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import anyio
 import pytest
-from PySide6.QtCore import QPoint, QPointF, Qt
-from PySide6.QtGui import QIcon, QImage, QWheelEvent
+from PySide6.QtCore import QPoint, QPointF, QSize, Qt
+from PySide6.QtGui import QColor, QIcon, QImage, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
 from qfluentwidgets import NavigationDisplayMode
@@ -91,17 +91,18 @@ def test_canvas_preserves_original_selection_across_view_changes(qt_app: QApplic
 
 def test_capture_canvas_edits_in_source_pixels(qt_app: QApplication) -> None:
     canvas = ImageSelectionCanvas(capture=True)
-    canvas.resize(240, 180)
+    canvas.resize(QSize(240, 180).grownBy(canvas.contentsMargins()))
     canvas.show()
+    origin = canvas.contentsRect().topLeft()
     edits: list[Area | None] = []
     canvas.selection_changed.connect(lambda: edits.append(canvas.selection()))
     image = QImage(24, 18, QImage.Format.Format_ARGB32)
     image.fill(Qt.GlobalColor.transparent)
 
     def drag(start: QPoint, end: QPoint) -> None:
-        QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=start)
-        QTest.mouseMove(canvas, end)
-        QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=end)
+        QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=origin + start)
+        QTest.mouseMove(canvas, origin + end)
+        QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=origin + end)
 
     try:
         canvas.set_pixels(image)
@@ -122,11 +123,11 @@ def test_capture_canvas_edits_in_source_pixels(qt_app: QApplication) -> None:
         QTest.keyClick(canvas, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
         # A plain click outside an active selection focuses without wiping it.
         canvas.set_selection((13, 5, 4, 4))
-        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=QPoint(10, 10))
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=origin + QPoint(10, 10))
         assert canvas.selection() == (13, 5, 4, 4)
         QTest.keyClick(canvas, Qt.Key.Key_Escape)
         assert edits[-2:] == [(0, 0, 24, 18), None]
-        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=QPoint(239, 179))
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=origin + QPoint(239, 179))
         assert edits[-1] == (23, 17, 1, 1)
         canvas.set_pixels(image)
         assert canvas.selection() is None
@@ -139,8 +140,9 @@ def test_capture_canvas_edits_in_source_pixels(qt_app: QApplication) -> None:
 
 def test_capture_canvas_keeps_virtual_focus_at_image_boundary(qt_app: QApplication) -> None:
     canvas = ImageSelectionCanvas(capture=True)
-    canvas.resize(200, 200)
+    canvas.resize(QSize(200, 200).grownBy(canvas.contentsMargins()))
     canvas.show()
+    origin = canvas.contentsRect().topLeft()
     requests: list[bool] = []
     canvas.image_requested.connect(lambda: requests.append(True))
     scales: list[float] = []
@@ -157,9 +159,9 @@ def test_capture_canvas_keeps_virtual_focus_at_image_boundary(qt_app: QApplicati
         canvas.focus_area((-5, -5, 10, 10))
         canvas.zoom_by(2)
         assert scales[-2:] == [20, 40]
-        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=QPoint(99, 99))
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=origin + QPoint(99, 99))
         assert canvas.selection() is None
-        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=QPoint(139, 139))
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=origin + QPoint(139, 139))
         assert canvas.selection() == (0, 0, 1, 1)
         canvas.focus_area(None)
         assert canvas.scale == 2
@@ -170,6 +172,71 @@ def test_capture_canvas_keeps_virtual_focus_at_image_boundary(qt_app: QApplicati
     finally:
         canvas.close()
         canvas.deleteLater()
+        qt_app.processEvents()
+
+
+def test_capture_edges_remain_visible_and_interactive(qt_app: QApplication) -> None:
+    canvas = ImageSelectionCanvas(capture=True)
+    canvas.resize(240, 180)
+    canvas.show()
+    try:
+        view = canvas.contentsRect()
+        image = QImage(view.size(), QImage.Format.Format_ARGB32)
+        image.fill(Qt.GlobalColor.black)
+        red, blue = QColor(Qt.GlobalColor.red), QColor(Qt.GlobalColor.blue)
+        image.setPixelColor(image.rect().topLeft(), red)
+        image.setPixelColor(image.rect().bottomRight(), blue)
+        canvas.set_pixels(image)
+        rendered = QImage(canvas.size(), QImage.Format.Format_ARGB32)
+        canvas.render(rendered)
+        assert rendered.pixelColor(view.topLeft()) == red
+        assert rendered.pixelColor(view.bottomRight()) == blue
+
+        canvas.zoom_by(2)
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=view.bottomRight() + QPoint(1, 0))
+        assert canvas.selection() is None
+        canvas.focus_area(None)
+        canvas.set_selection((0, 0, image.width(), image.height()))
+        # The corner handle straddles the image boundary, including its outer half.
+        handle = view.topLeft() - QPoint(2, 2)
+        QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=handle)
+        QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=handle + QPoint(5, 6))
+        assert canvas.selection() == (5, 6, image.width() - 5, image.height() - 6)
+
+        canvas.set_selection(None)
+        QTest.mousePress(canvas, Qt.MouseButton.RightButton, pos=view.topLeft())
+        QTest.mouseRelease(canvas, Qt.MouseButton.RightButton, pos=canvas.rect().bottomRight())
+        canvas.render(rendered)
+        assert rendered.pixelColor(view.bottomRight()) == red
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=view.bottomRight())
+        assert canvas.selection() == (0, 0, 1, 1)
+    finally:
+        canvas.close()
+        canvas.deleteLater()
+        qt_app.processEvents()
+
+
+def test_area_editor_outside_click_replaces_existing_selection(qt_app: QApplication, tmp_path: Path) -> None:
+    path = tmp_path / "original.png"
+    _write_image(path, Qt.GlobalColor.red)
+    host = QWidget()
+    host.resize(960, 720)
+    host.show()
+    dialog = AreaEditorDialog(host, image_path=str(path), selected_area=(2, 3, 4, 5))
+    try:
+        dialog.show()
+        qt_app.processEvents()
+        canvas = dialog._canvas
+        assert canvas.selection() == (2, 3, 4, 5)
+        pos = QPoint(canvas.width() // 2 + 1, canvas.height() // 2 + 1)
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=pos)
+        assert dialog.validate()
+        assert dialog.result_area == (10, 10, 1, 1)
+    finally:
+        dialog.reject()
+        dialog.deleteLater()
+        host.close()
+        host.deleteLater()
         qt_app.processEvents()
 
 
