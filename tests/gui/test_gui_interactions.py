@@ -39,6 +39,21 @@ def _write_image(path: Path, color: Qt.GlobalColor) -> None:
     assert image.save(str(path))
 
 
+def _zoom_in(canvas: ImageSelectionCanvas, pos: QPoint, buttons: Qt.MouseButton = Qt.MouseButton.NoButton) -> None:
+    anchor = QPointF(pos)
+    wheel = QWheelEvent(
+        anchor,
+        canvas.mapToGlobal(anchor),
+        QPoint(),
+        QPoint(0, 120),
+        buttons,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.ScrollUpdate,
+        False,
+    )
+    QApplication.sendEvent(canvas, wheel)
+
+
 def test_canvas_preserves_original_selection_across_view_changes(qt_app: QApplication, tmp_path: Path) -> None:
     path = str(tmp_path / "template.png")
     image = QImage(400, 300, QImage.Format.Format_ARGB32)
@@ -56,18 +71,7 @@ def test_canvas_preserves_original_selection_across_view_changes(qt_app: QApplic
         canvas.set_selection(area)
         assert canvas.selection() == area
 
-        anchor = QPointF(200, 150)
-        wheel = QWheelEvent(
-            anchor,
-            canvas.mapToGlobal(anchor),
-            QPoint(),
-            QPoint(0, 120),
-            Qt.MouseButton.NoButton,
-            Qt.KeyboardModifier.NoModifier,
-            Qt.ScrollPhase.ScrollUpdate,
-            False,
-        )
-        QApplication.sendEvent(canvas, wheel)
+        _zoom_in(canvas, QPoint(200, 150))
         assert canvas.selection() == area
         QTest.mousePress(canvas, Qt.MouseButton.RightButton, pos=QPoint(200, 150))
         QTest.mouseMove(canvas, QPoint(189, 139))
@@ -83,6 +87,76 @@ def test_canvas_preserves_original_selection_across_view_changes(qt_app: QApplic
         canvas.set_selection(None)
         assert canvas.selection() is None
         assert len(edits) == 1
+    finally:
+        canvas.close()
+        canvas.deleteLater()
+        qt_app.processEvents()
+
+
+def test_area_canvas_bounds_zoom_pan_and_resize(qt_app: QApplication) -> None:
+    canvas = ImageSelectionCanvas()
+    canvas.resize(400, 300)
+    canvas.show()
+    try:
+        image = QImage(100, 300, QImage.Format.Format_ARGB32)
+        image.fill(Qt.GlobalColor.blue)
+        canvas.set_pixels(image)
+        # Zooming over the empty left margin must keep the narrow image centered.
+        for _ in range(11):
+            _zoom_in(canvas, QPoint(10, 150))
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=QPoint(200, 150))
+        assert canvas.selection() == (50, 150, 1, 1)
+
+        # The image is taller than the view. Panning stops at its top edge.
+        canvas.set_selection(None)
+        QTest.mousePress(canvas, Qt.MouseButton.RightButton, pos=QPoint(5, 5))
+        QTest.mouseRelease(canvas, Qt.MouseButton.RightButton, pos=QPoint(395, 295))
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=QPoint(200, 1))
+        assert canvas.selection() == (50, 0, 1, 1)
+
+        canvas.set_selection(None)
+        canvas.resize(740, 300)
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=QPoint(370, 1))
+        assert canvas.selection() == (50, 0, 1, 1)
+    finally:
+        canvas.close()
+        canvas.deleteLater()
+        qt_app.processEvents()
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_wheel_during_pan_keeps_image_under_pointer(qt_app: QApplication, capture: bool) -> None:
+    canvas = ImageSelectionCanvas(capture=capture)
+    size = QSize(400, 300)
+    canvas.resize(size.grownBy(canvas.contentsMargins()) if capture else size)
+    canvas.show()
+    try:
+        image = QImage(size, QImage.Format.Format_ARGB32)
+        image.fill(Qt.GlobalColor.blue)
+        red = QColor(Qt.GlobalColor.red)
+        image.setPixelColor(200, 150, red)
+        canvas.set_pixels(image)
+        canvas.zoom_by(2)
+        area = (125, 85, 8, 8)
+        canvas.set_selection(area)
+        rendered = QImage(canvas.size(), QImage.Format.Format_ARGB32)
+        start = (canvas.contentsRect() if capture else canvas.rect()).topLeft() + QPoint(201, 151)
+        anchor = start + QPoint(12, 10)
+        end = anchor + QPoint(-7, 8)
+        right = Qt.MouseButton.RightButton
+        QTest.mousePress(canvas, right, pos=start)
+        QTest.mouseMove(canvas, anchor)
+        _zoom_in(canvas, anchor, right)
+        assert canvas.scale > 2
+        QTest.mouseMove(canvas, end)
+        canvas.render(rendered)
+        assert rendered.pixelColor(end) == red
+
+        _zoom_in(canvas, end, right)
+        QTest.mouseRelease(canvas, right, pos=end)
+        canvas.render(rendered)
+        assert rendered.pixelColor(end) == red
+        assert canvas.selection() == area
     finally:
         canvas.close()
         canvas.deleteLater()

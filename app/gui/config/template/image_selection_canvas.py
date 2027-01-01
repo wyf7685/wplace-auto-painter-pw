@@ -214,7 +214,7 @@ class ImageSelectionCanvas(QFrame):
         self._fit = None
         offset = anchor - (anchor - self._offset) * (scale / self._scale)
         self._scale = scale
-        self._offset = self._bounded_offset(offset, viewport) if self._capture else offset
+        self._offset = self._bounded_offset(offset, viewport)
         self.update()
         self.view_changed.emit()
 
@@ -223,7 +223,7 @@ class ImageSelectionCanvas(QFrame):
         super().resizeEvent(event)
         if self._fit is not None:
             self.focus_area(self._fit)
-        elif self._capture and not self._image.isNull():
+        elif not self._image.isNull():
             self._offset = self._bounded_offset(self._offset, self._viewport())
 
     def _display_rect(self, area: Area) -> QRectF:
@@ -337,7 +337,7 @@ class ImageSelectionCanvas(QFrame):
         if event.button() == Qt.MouseButton.RightButton:
             if not self._in_viewport(pos):
                 return
-            self._pan = pos - self._offset
+            self._pan = pos
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
         elif event.button() == Qt.MouseButton.LeftButton:
             edges = self._hit_test(pos)
@@ -355,18 +355,29 @@ class ImageSelectionCanvas(QFrame):
             else:
                 self._drag_to(pos)
 
+    def _bounded_axis(self, offset: float, pixels: int, start: float, end: float) -> float:
+        extent = pixels * self._scale
+        if self._capture:
+            # Virtual focus areas may extend beyond the image. Keep one screen pixel visible.
+            return max(start + 1 - extent, min(end - 1, offset))
+        if extent <= end - start:
+            return (start + end - extent) / 2
+        return max(end - extent, min(start, offset))
+
     def _bounded_offset(self, offset: QPointF, viewport: QRectF) -> QPointF:
-        # Keep at least one screen pixel of the image inside the visible viewport.
         return QPointF(
-            max(viewport.left() + 1 - self._image.width() * self._scale, min(viewport.right() - 1, offset.x())),
-            max(viewport.top() + 1 - self._image.height() * self._scale, min(viewport.bottom() - 1, offset.y())),
+            self._bounded_axis(offset.x(), self._image.width(), viewport.left(), viewport.right()),
+            self._bounded_axis(offset.y(), self._image.height(), viewport.top(), viewport.bottom()),
         )
 
     def _pan_to(self, pos: QPointF) -> None:
-        if self._pan is None:
+        if self._pan is None or pos == self._pan:
             return
+        # Apply pointer movement to the current offset, including any intervening zoom.
+        delta = pos - self._pan
+        self._pan = pos
         self._fit = None
-        self._offset = self._bounded_offset(pos - self._pan, self._viewport())
+        self._offset = self._bounded_offset(self._offset + delta, self._viewport())
         self.update()
 
     @override
@@ -417,11 +428,13 @@ class ImageSelectionCanvas(QFrame):
 
     @override
     def wheelEvent(self, event: QWheelEvent) -> None:
-        if not self._in_viewport(event.position()):
+        pos = event.position()
+        if not self._in_viewport(pos):
             event.ignore()
             return
         if delta := event.angleDelta().y():
-            self._zoom(_ZOOM_STEP if delta > 0 else 1 / _ZOOM_STEP, event.position())
+            self._pan_to(pos)
+            self._zoom(_ZOOM_STEP if delta > 0 else 1 / _ZOOM_STEP, pos)
 
     @override
     def paintEvent(self, event: QPaintEvent) -> None:
