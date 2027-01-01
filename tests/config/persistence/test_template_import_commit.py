@@ -26,10 +26,11 @@ def test_save_uses_uuid_on_snapshot_only(tmp_path: Path, old_id: str) -> None:
     templates_dir = const.TEMPLATES_DIR
     session = make_session(file_id=old_id, source=source, selected_area=(1, 1, 4, 5))
     session.set_value(session.users[0].key, ("template", "alias"), "My image")
-    snapshot = session.snapshot()
+    request = SaveRequest.resolve(session, "all", runtime_active=False)
+    snapshot = session.snapshot(request.check)
 
     UsersConfig.load()
-    result = save_session(snapshot, request=SaveRequest.resolve(session, "all"))
+    result = save_session(snapshot, request=request)
 
     assert result.success
     assert result.saved_scopes == {Section.USERS}

@@ -62,18 +62,11 @@ class ConfigEditorWidget(QWidget):
         root.setSpacing(10)
 
         self._header = EditorHeader(self)
-        self.title_label = self._header.title_label
-        self.status_label = self._header.status_label
-        self.save_global_button = self._header.save_global_button
-        self.reload_global_button = self._header.reload_global_button
-        self.save_users_button = self._header.save_users_button
-        self.reload_users_button = self._header.reload_users_button
         self._header.save_requested.connect(lambda section: self.request_save(scope=section))
         self._header.reload_requested.connect(self.reload_from_disk)
         root.addWidget(self._header)
 
         self._runtime_banner = RuntimeLockBanner()
-        self.runtime_hint = self._runtime_banner.label
         root.addWidget(self._runtime_banner)
 
         self._banner = ErrorBanner()
@@ -88,10 +81,6 @@ class ConfigEditorWidget(QWidget):
         self.editing_host.setHandleWidth(12)
 
         self._sidebar = NavigationSidebar(self)
-        self.global_button = self._sidebar.global_button
-        self.users_list = self._sidebar.users_list
-        self.add_user_btn = self._sidebar.add_user_btn
-        self.remove_user_btn = self._sidebar.remove_user_btn
         self._sidebar.globals_selected.connect(self.select_globals)
         self._sidebar.user_selected.connect(self.select_user)
         self._sidebar.add_user_requested.connect(self._add_user)
@@ -405,10 +394,6 @@ class ConfigEditorWidget(QWidget):
     @slot
     def shutdown(self) -> None:
         self._operations.shutdown()
-
-    @slot
-    def finish_pending_operations(self) -> None:
-        self._operations.finish_pending()
 
     @override
     def closeEvent(self, event: QCloseEvent) -> None:

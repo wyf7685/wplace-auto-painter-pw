@@ -36,9 +36,6 @@ class ErrorCheckBox(CheckBox):
         super().__init__()
         self._error = False
 
-    def is_error(self) -> bool:
-        return self._error
-
     def set_error(self, invalid: bool) -> None:
         if invalid != self._error:
             self._error = invalid

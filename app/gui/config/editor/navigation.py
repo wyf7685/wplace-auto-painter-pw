@@ -87,9 +87,6 @@ class GlobalSettingsButton(QAbstractButton):
         self.setToolTip(summary)
         self.setAccessibleDescription(summary)
 
-    def is_selected(self) -> bool:
-        return self._selected
-
     def set_selected(self, selected: bool) -> None:
         if selected != self._selected:
             self._selected = selected

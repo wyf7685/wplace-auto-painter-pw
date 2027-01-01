@@ -16,6 +16,7 @@ from qfluentwidgets import TeachingTip
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.help_hint import HelpHintButton
 from app.i18n import tr, tr_lazy
+from tests.config.gui.helpers import wait_for_editor
 
 
 @pytest.fixture
@@ -169,8 +170,8 @@ def test_config_scroll_dismisses_only_same_window_help(qapp: QApplication, same_
     editor.resize(960, 360)
     editor.show()
     scrolling_editor = editor if same_window else ConfigEditorWidget()
-    editor.finish_pending_operations()
-    scrolling_editor.finish_pending_operations()
+    wait_for_editor(editor)
+    wait_for_editor(scrolling_editor)
     scrolling_editor.resize(960, 360)
     scrolling_editor.show()
     editor.select_globals()

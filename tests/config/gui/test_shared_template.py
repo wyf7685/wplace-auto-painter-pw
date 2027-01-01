@@ -266,7 +266,7 @@ def test_staged_images_follow_live_accounts(
     current = Path(str(form.value(("_template_source",))))
     wait_until(lambda: not old.exists())
     assert set(source.original_paths) == {str(current)}
-    editor.add_user_btn.click()
+    editor._sidebar.add_user_btn.click()
     form._import_share(share)
     other = Path(str(form.value(("_template_source",))))
     assert other.is_file()
@@ -277,7 +277,7 @@ def test_staged_images_follow_live_accounts(
     editor.select_user(first.key)
     assert source.line_edit.text() == str(share)
     monkeypatch.setattr(ConfirmDialog, "ask", staticmethod(lambda *_args, **_kwargs: True))
-    editor.remove_user_btn.click()
+    editor._sidebar.remove_user_btn.click()
     wait_until(lambda: not current.exists())
     assert not source.original_paths
     assert original.is_file()

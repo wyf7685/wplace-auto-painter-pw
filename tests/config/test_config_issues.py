@@ -26,7 +26,7 @@ def test_replace_sections_retains_other_field_issues_and_drops_general_messages(
 
 
 def test_apply_field_edit_prunes_purchase_and_template_overlap_issues() -> None:
-    session = ConfigEditSession({"users": []})
+    session = ConfigEditSession()
     user = session.add_user()
     tracker = IssueTracker()
     target_issue = ValidationIssue(
@@ -68,7 +68,7 @@ def test_apply_field_edit_prunes_purchase_and_template_overlap_issues() -> None:
 
 
 def test_identifier_edit_and_user_removal_refresh_duplicate_issues() -> None:
-    session = ConfigEditSession({"users": []})
+    session = ConfigEditSession()
     first = session.add_user()
     second = session.add_user()
     third = session.add_user()

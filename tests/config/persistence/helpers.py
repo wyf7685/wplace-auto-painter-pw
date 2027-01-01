@@ -43,7 +43,8 @@ def make_session(
 
 
 def save_all(session: ConfigEditSession) -> SaveResult:
-    return save_session(session.snapshot(), request=SaveRequest.resolve(session, "all"))
+    request = SaveRequest.resolve(session, "all", runtime_active=False)
+    return save_session(session.snapshot(request.check), request=request)
 
 
 def symlink_to(link: Path, target: Path) -> None:

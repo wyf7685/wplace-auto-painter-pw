@@ -21,9 +21,10 @@ def test_partial_save_retries_only_settings(template_dir: Path) -> None:
     image = template_dir / "image.png"
     image.write_bytes(make_png())
     session.set_value(None, ("language",), "en_US")
-    snapshot = session.snapshot()
+    request = SaveRequest.resolve(session, "all", runtime_active=False)
+    snapshot = session.snapshot(request.check)
     const.GLOBAL_CONFIG_FILE.mkdir()
-    result = save_session(snapshot, request=SaveRequest.resolve(session, "all"))
+    result = save_session(snapshot, request=request)
     assert not result.success
     assert result.saved_scopes == {Section.USERS}
     session.accept_saved_users(snapshot)
@@ -59,16 +60,15 @@ def test_only_storage_dumps_reveal_credentials(clearance: str | None) -> None:
 def test_runtime_save_uses_refreshed_credentials_until_stopped(template_dir: Path) -> None:
     (template_dir / "image.png").write_bytes(make_png())
     assert save_all(make_session(file_id="image")).success
-    session = ConfigEditSession(json.loads(const.USERS_CONFIG_FILE.read_bytes()))
+    session = ConfigEditSession()
+    session.replace_users(json.loads(const.USERS_CONFIG_FILE.read_bytes()))
     expected = UsersConfig.load().users[0].credentials
     updated = WplaceCredentials.model_validate({"token": "refreshed"})
     assert UsersConfig.update_credentials("persist-user", updated, expected=expected)
     assert not UsersConfig.update_credentials("persist-user", expected, expected=expected)
     session.set_value("user-1", ("min_paint_charges",), "45")
-    result = save_session(
-        session.snapshot(),
-        request=SaveRequest.resolve(session, Section.USERS, runtime_active=True),
-    )
+    request = SaveRequest.resolve(session, Section.USERS, runtime_active=True)
+    result = save_session(session.snapshot(request.check), request=request)
     assert result.success
     assert UsersConfig.load().users[0].credentials == updated
     assert UsersConfig.load().users[0].min_paint_charges == 45

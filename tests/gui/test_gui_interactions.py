@@ -22,6 +22,7 @@ from app.gui.config.template.image_selection_canvas import ImageSelectionCanvas
 from app.gui.runtime import RuntimeState, TaskRuntime
 from app.gui.shell import AppTrayIcon, MainWindow
 from app.gui.state import GUIStateStore
+from tests.config.gui.helpers import wait_for_editor
 
 
 @pytest.fixture
@@ -152,8 +153,8 @@ def test_empty_image_preview_opens_file_picker_from_config_editor(
 
     editor = ConfigEditorWidget()
     editor.show()
-    editor.finish_pending_operations()
-    editor.add_user_btn.click()
+    wait_for_editor(editor)
+    editor._sidebar.add_user_btn.click()
     qt_app.processEvents()
 
     def choose_image(dialog: AreaEditorDialog) -> int:

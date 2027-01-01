@@ -38,7 +38,7 @@ class SaveRequest:
         return SECTIONS if self.intent == "start" else self.write
 
     @classmethod
-    def resolve(cls, session: ConfigEditSession, intent: SaveIntent, *, runtime_active: bool = False) -> SaveRequest:
+    def resolve(cls, session: ConfigEditSession, intent: SaveIntent, *, runtime_active: bool) -> SaveRequest:
         if isinstance(intent, Section):
             return cls(intent, (intent,), runtime_active)
         if intent not in ("all", "start"):
@@ -59,10 +59,6 @@ class SaveResult:
     @property
     def success(self) -> bool:
         return not self.issues
-
-    @property
-    def error(self) -> str | None:
-        return self.issues[0].message if self.issues else None
 
 
 @dataclass(frozen=True, slots=True)

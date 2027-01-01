@@ -11,6 +11,7 @@ from app import const
 from app.config import UsersConfig
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.forms.adapters import PurchaseAdapter
+from app.gui.config.sections import Section
 from app.gui.widgets import ConfirmDialog
 from app.i18n import tr
 from app.schemas.fields import FieldPath
@@ -54,7 +55,7 @@ def test_invalid_draft_switches_users_and_dirty_query_is_pure(
     editor.select_user(first)
     assert editor.user_detail_card.value(("selected_area",)) == "1,2,"
     assert editor.user_detail_card.value(("template", "coords")) == "half entered"
-    before = editor.session.snapshot()
+    before = editor.session.snapshot((Section.USERS,))
     assert editor.has_unsaved_changes()
     assert editor.user_detail_card.value(("selected_area",)) == before.users[0].fields[("selected_area",)]
 
@@ -148,7 +149,7 @@ def test_removing_middle_user_preserves_other_drafts(
     editor.select_user(middle.key)
     editor.user_detail_card.set_value(("identifier",), "removed")
     monkeypatch.setattr(ConfirmDialog, "ask", staticmethod(lambda *_args, **_kwargs: True))
-    editor.remove_user_btn.click()
+    editor._sidebar.remove_user_btn.click()
     assert [user.key for user in editor.session.users] == [first, last.key]
     assert editor.session.get_user(first).fields[("identifier",)] == "first"
     assert editor.session.get_user(last.key).fields[("identifier",)] == "last"
@@ -186,14 +187,14 @@ def test_identifier_conflicts_refresh_related_users_without_discarding_other_err
         editor.user_detail_card.set_value(("identifier",), "renamed")
     else:
         monkeypatch.setattr(ConfirmDialog, "ask", staticmethod(lambda *_args, **_kwargs: True))
-        editor.remove_user_btn.click()
+        editor._sidebar.remove_user_btn.click()
     app.processEvents()
 
     expected_conflicts = set(keys[1:]) if count > 2 else set()
     assert {issue.user_key for issue in editor.issues if issue.user_key in keys} == expected_conflicts
     assert tuple(issue for issue in editor.issues if issue.user_key == other.key) == other_issues
     for index, user in enumerate(editor.session.users):
-        item = editor.users_list.item(index)
+        item = editor._sidebar.users_list.item(index)
         assert bool(item.data(Qt.ItemDataRole.UserRole)) == (user.key in expected_conflicts or user.key == other.key)
         if user.key == other.key:
             assert item.toolTip() == tr("config.errors.count", count=len(other_issues))
