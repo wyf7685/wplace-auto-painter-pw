@@ -248,51 +248,38 @@ def test_retranslate_installed_notes_distinguishes_status_from_release_content()
 # qfluentwidgets/components/navigation/navigation_widget.py:366 `.contains(e.pos())`
 # DeprecationWarning: Function: 'QMouseEvent.pos() const' is marked as deprecated
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")
-def test_about_page_initializes_with_latest_update_state() -> None:
-    app = QApplication.instance() or QApplication([])
-    window = MainWindow(
-        QIcon(),
-        latest_log_sequence=lambda: 0,
-        on_start=lambda: None,
-        on_stop=lambda: None,
-        on_save=lambda: None,
-        on_update=lambda: None,
-        on_exit=lambda: None,
-    )
-    try:
-        window.set_update_state(UpdateSnapshot(UpdateState.DOWNLOADING, "1.2.3", "## Changes", "2.0.0"))
-        window.set_update_progress(DownloadProgress(25, 100, 2 * 1024**2))
-        window.show_main_window()
-        app.processEvents()
-        navigation_item = window.navigationInterface.widget("AboutPage")
-        assert navigation_item is not None
-        QTest.mouseClick(navigation_item.itemWidget, Qt.MouseButton.LeftButton)
-        app.processEvents()
-        page = window._about_content
-        assert page is not None
-        assert page.isVisible()
-        assert page.update_progress_bar.value() == 25
-        assert page.download_details.speed_label.text() == "2.00 MiB/s"
-        assert page.download_details.isVisible()
-        assert "25%" in page.update_card.contentLabel.text()
-        assert "1.2.3" in page.update_card.contentLabel.text()
-        assert "2.0.0" in page.update_card.contentLabel.text()
+def test_about_page_initializes_with_latest_update_state(update_window: tuple[QApplication, MainWindow]) -> None:
+    app, window = update_window
+    window.set_update_state(UpdateSnapshot(UpdateState.DOWNLOADING, "1.2.3", "## Changes", "2.0.0"))
+    window.set_update_progress(DownloadProgress(25, 100, 2 * 1024**2))
+    window.show_main_window()
+    app.processEvents()
+    navigation_item = window.navigationInterface.widget("AboutPage")
+    assert navigation_item is not None
+    QTest.mouseClick(navigation_item.itemWidget, Qt.MouseButton.LeftButton)
+    app.processEvents()
+    page = window._about_content
+    assert page is not None
+    assert page.isVisible()
+    assert page.update_progress_bar.value() == 25
+    assert page.download_details.speed_label.text() == "2.00 MiB/s"
+    assert page.download_details.isVisible()
+    assert "25%" in page.update_card.contentLabel.text()
+    assert "1.2.3" in page.update_card.contentLabel.text()
+    assert "2.0.0" in page.update_card.contentLabel.text()
 
-        window.set_update_state(UpdateSnapshot(UpdateState.READY, "1.2.3", "## Changes"))
-        window.set_update_progress(DownloadProgress(99, 100))
-        assert page.download_details.isHidden()
-        assert "2.0.0" not in page.update_card.contentLabel.text()
-        assert page.update_progress_bar.isHidden()
-        assert "Changes" in page.release_notes_browser.toPlainText()
-        dialog = window.show_release_notes_dialog(UpdateSnapshot(UpdateState.READY, "1.2.3", "Old"))
-        url = "https://example.com/releases/v2.0.0"
-        window.set_update_state(UpdateSnapshot(UpdateState.AVAILABLE, "2.0.0", "New", release_url=url))
-        assert dialog._snapshot.release_url == url
-        assert "New" in dialog.notes_browser.toPlainText()
-        dialog.close()
-    finally:
-        window.deleteLater()
-        app.processEvents()
+    window.set_update_state(UpdateSnapshot(UpdateState.READY, "1.2.3", "## Changes"))
+    window.set_update_progress(DownloadProgress(99, 100))
+    assert page.download_details.isHidden()
+    assert "2.0.0" not in page.update_card.contentLabel.text()
+    assert page.update_progress_bar.isHidden()
+    assert "Changes" in page.release_notes_browser.toPlainText()
+    dialog = window.show_release_notes_dialog(UpdateSnapshot(UpdateState.READY, "1.2.3", "Old"))
+    url = "https://example.com/releases/v2.0.0"
+    window.set_update_state(UpdateSnapshot(UpdateState.AVAILABLE, "2.0.0", "New", release_url=url))
+    assert dialog._snapshot.release_url == url
+    assert "New" in dialog.notes_browser.toPlainText()
+    dialog.close()
 
 
 @pytest.mark.parametrize("language", lang.supported_languages)

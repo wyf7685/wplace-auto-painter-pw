@@ -1,6 +1,5 @@
 import pytest
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QIcon
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -224,42 +223,27 @@ def test_release_notes_dialog_sections_progress_and_dismissal() -> None:
         app.processEvents()
 
 
-def test_release_notes_host_preserves_installed_dialog_across_tray_hide() -> None:
-    app = QApplication.instance() or QApplication([])
-    noop = lambda *_a, **_k: None  # noqa: E731
-    win = MainWindow(
-        QIcon(),
-        latest_log_sequence=lambda: 0,
-        on_start=noop,
-        on_stop=noop,
-        on_save=noop,
-        on_update=noop,
-        on_exit=noop,
-        on_show_release_notes=noop,
+def test_release_notes_host_preserves_installed_dialog_across_tray_hide(
+    update_window: tuple[QApplication, MainWindow],
+) -> None:
+    app, win = update_window
+    win.show()
+    app.processEvents()
+    win.show_release_notes_dialog(UpdateSnapshot(UpdateState.CURRENT, "0.3.1", "Loading..."), installed_mode=True)
+    win.hide()
+    app.processEvents()
+    assert win.has_open_installed_notes_dialog
+    reused = win.release_notes.show(
+        UpdateSnapshot(UpdateState.AVAILABLE, "0.3.2", "Upgrade notes"),
+        installed=False,
+        dismissed_version="0.3.2",
+        progress=None,
     )
-    try:
-        win.show()
-        app.processEvents()
-        win.show_release_notes_dialog(UpdateSnapshot(UpdateState.CURRENT, "0.3.1", "Loading..."), installed_mode=True)
-        win.hide()
-        app.processEvents()
-        assert win.has_open_installed_notes_dialog
-        reused = win.release_notes.show(
-            UpdateSnapshot(UpdateState.AVAILABLE, "0.3.2", "Upgrade notes"),
-            installed=False,
-            dismissed_version="0.3.2",
-            progress=None,
-        )
-        win.show()
-        app.processEvents()
-        active_dialogs = [d for d in win.findChildren(ReleaseNotesDialog) if not d.is_closing]
-        assert len(active_dialogs) == 1
-        assert reused.do_not_remind_checkbox.isChecked()
-    finally:
-        win.allow_exit()
-        win.close()
-        win.deleteLater()
-        app.processEvents()
+    win.show()
+    app.processEvents()
+    active_dialogs = [d for d in win.findChildren(ReleaseNotesDialog) if not d.is_closing]
+    assert len(active_dialogs) == 1
+    assert reused.do_not_remind_checkbox.isChecked()
 
 
 @pytest.mark.parametrize("url", ["file:///tmp/notes", "https://user:pass@example.com/", "https://example.com/\npath"])

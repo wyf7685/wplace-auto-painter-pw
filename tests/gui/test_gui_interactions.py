@@ -222,7 +222,7 @@ def test_main_window_restores_geometry_and_sidebar_only_once(
         store.save(state)
         assert store.load().main_window.sidebar_expanded is not expanded
     finally:
-        window.config_editor.finish_pending_operations()
+        window.config_editor.shutdown()
         window.allow_exit()
         window.close()
         window.deleteLater()
