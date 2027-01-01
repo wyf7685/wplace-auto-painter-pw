@@ -19,7 +19,7 @@ def test_verify_archived_helper(tmp_path: Path, suffix: str, case: str) -> None:
     spec = {"size": 4 if case == "wrong-size" else 3, "sha256": digest}
     assets = f"{APP_NAME}/_internal/app/assets"
     helper = f"{assets}/updater/{UPDATER_NAME}"
-    metadata = f"{assets}/build_info.json"
+    metadata = f"{APP_NAME}/package-manifest.json"
     data = json.dumps({"update_helper": spec}).encode()
     content = b"bad" if case == "corrupt" else b"exe"
     if suffix == ".zip":

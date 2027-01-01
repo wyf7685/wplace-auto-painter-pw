@@ -10,13 +10,12 @@ Repeat the display step in ``retranslate()``. Changing the language does not
 update strings already passed to widgets.
 """
 
-import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import ClassVar, Final, LiteralString, cast, override
 
-lazy from app.const import assets
+lazy from app.assets import load_locale
 
 type Translations = Mapping[str, str]
 type TranslationParam = str | int | LocalizedText
@@ -60,19 +59,6 @@ _DEFAULT_LANGUAGE: Final = LanguageCode.ZH_CN
 _SUPPORTED_LANGUAGES: Final = tuple(LanguageCode)
 
 
-def _load_language(language: LanguageCode) -> Translations:
-    locale_file = assets.locales.joinpath(f"{language}.json")
-    if not locale_file.is_file():
-        return {}
-    try:
-        loaded = json.loads(locale_file.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
-    if not isinstance(loaded, dict):
-        return {}
-    return {key: value for key, value in loaded.items() if isinstance(key, str) and isinstance(value, str)}
-
-
 class StackedTranslations:
     def __init__(self, *translations: Translations) -> None:
         self._translations = tuple({id(translation): translation for translation in translations}.values())
@@ -95,7 +81,7 @@ class Lang:
 
     def _ensure_loaded(self, language: LanguageCode) -> None:
         if language not in self._translations:
-            self._translations[language] = _load_language(language)
+            self._translations[language] = load_locale(language.value) or frozendict()
 
     @property
     def supported_languages(self) -> tuple[LanguageCode, ...]:

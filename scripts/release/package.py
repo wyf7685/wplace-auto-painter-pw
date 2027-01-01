@@ -14,6 +14,11 @@ PLATFORM_SUFFIXES = {
     "linux-x86_64": ".tar.gz",
 }
 
+_MANIFEST_NAME = "package-manifest.json"
+_HELPER_PATH = f"_internal/app/assets/updater/{UPDATER_NAME}"
+_MANIFEST_MEMBER = f"{APP_NAME}/{_MANIFEST_NAME}"
+_HELPER_MEMBER = f"{APP_NAME}/{_HELPER_PATH}"
+
 
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
@@ -24,20 +29,17 @@ def sha256_file(path: Path) -> str:
 
 
 def _verify_archived_helper(path: Path) -> HelperDigest:
-    assets = f"{APP_NAME}/_internal/app/assets"
-    metadata = f"{assets}/build_info.json"
-    helper = f"{assets}/updater/{UPDATER_NAME}"
     if path.suffix == ".zip":
         with zipfile.ZipFile(path) as archive:
-            expected = HelperBuildInfo.model_validate_json(archive.read(metadata)).update_helper
-            with archive.open(f"{helper}.exe") as stream:
+            expected = HelperBuildInfo.model_validate_json(archive.read(_MANIFEST_MEMBER)).update_helper
+            with archive.open(f"{_HELPER_MEMBER}.exe") as stream:
                 actual = HelperDigest.from_stream(stream)
     else:
         expected = actual = None
         # Read the compressed tar once, regardless of which file appears first.
         with tarfile.open(path, "r|gz") as archive:
             for member in archive:
-                if member.name not in {metadata, helper}:
+                if member.name not in {_MANIFEST_MEMBER, _HELPER_MEMBER}:
                     continue
                 if not member.isfile():
                     raise ValueError(f"Expected a regular file: {member.name}")
@@ -45,7 +47,7 @@ def _verify_archived_helper(path: Path) -> HelperDigest:
                 if stream is None:
                     raise ValueError(f"Cannot read {member.name}")
                 with stream:
-                    if member.name == metadata:
+                    if member.name == _MANIFEST_MEMBER:
                         expected = HelperBuildInfo.model_validate_json(stream.read()).update_helper
                     else:
                         if not member.mode & 0o100:
@@ -54,7 +56,7 @@ def _verify_archived_helper(path: Path) -> HelperDigest:
                 if expected is not None and actual is not None:
                     break
     if actual is None or actual != expected:
-        raise ValueError("Packaged update helper does not match build_info.json")
+        raise ValueError("Packaged update helper does not match package-manifest.json")
     return actual
 
 
@@ -64,7 +66,7 @@ def package_asset(bundle_dir: Path, platform: str, output_dir: Path) -> tuple[Pa
     if suffix is None:
         raise ValueError(f"Unsupported release platform: {platform}")
 
-    package_manifest_path = bundle_dir / "package-manifest.json"
+    package_manifest_path = bundle_dir / _MANIFEST_NAME
     package_manifest = json.loads(package_manifest_path.read_text("utf-8"))
     if package_manifest.get("version") != version:
         raise ValueError("Package manifest version does not match project version")

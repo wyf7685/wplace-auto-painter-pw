@@ -10,9 +10,10 @@ lazy from PySide6.QtCore import QEvent, QLockFile, QTimer
 lazy from PySide6.QtGui import QColor, QIcon, QPixmap
 lazy from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
+lazy from app import assets
 lazy from app.bootstrap import initialize_runtime
 lazy from app.config import ThemeMode, write_atomic_bytes
-lazy from app.const import APP_NAME, DATA_DIR, assets
+lazy from app.const import APP_NAME, DATA_DIR
 lazy from app.i18n import lang, tr
 lazy from app.log import log_archiving, logger
 lazy from app.version import get_version_display
@@ -52,8 +53,8 @@ class _StartupPaintFilter(QObject):
 
 
 def _load_icon() -> QIcon:
-    if assets.icon.is_file():
-        return QIcon(str(assets.icon))
+    if assets.ICON.is_file():
+        return QIcon(str(assets.ICON))
     pixmap = QPixmap(16, 16)
     pixmap.fill(QColor(0, 120, 215))
     return QIcon(pixmap)

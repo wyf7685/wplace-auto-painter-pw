@@ -1,11 +1,11 @@
 import dataclasses
 import functools
-import json
 import tomllib
 lazy import shutil
 lazy import subprocess
 
-from app.const import IS_FROZEN, PROJECT_ROOT, assets
+from app.const import IS_FROZEN, PROJECT_ROOT
+lazy from app import assets
 
 UNKNOWN_VERSION = "unknown"
 SHORT_COMMIT_LENGTH = 7
@@ -61,14 +61,13 @@ def _read_git_commit() -> str | None:
 
 
 def _read_frozen_build_info() -> BuildInfo | None:
-    try:
-        data = json.loads(assets.build_info.read_text("utf-8"))
-        version = data["version"]
-        tag = data["tag"]
-        commit = data.get("commit")
-        updater_protocol = data["updater_protocol"]
-    except OSError, json.JSONDecodeError, KeyError, TypeError:
+    data = assets.load_build_info()
+    if data is None:
         return None
+    version = data.get("version")
+    tag = data.get("tag")
+    commit = data.get("commit")
+    updater_protocol = data.get("updater_protocol")
 
     if not isinstance(version, str) or not version or not isinstance(tag, str) or not tag:
         return None

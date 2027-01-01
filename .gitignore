@@ -8,7 +8,7 @@ wheels/
 *.egg-info
 
 node_modules/
-/app/assets/js/
+/app/assets/scripts/
 
 # Virtual environments
 .venv

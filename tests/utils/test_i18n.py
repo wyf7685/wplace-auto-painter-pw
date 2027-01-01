@@ -4,7 +4,7 @@ from typing import LiteralString, cast
 
 import pytest
 
-from app.const import assets
+from app import assets
 from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, GLOBAL_FIELD_GROUPS, USER_FIELD_BY_PATH, USER_FIELD_GROUPS
 from app.gui.update import UPDATE_BUTTON_ACTION_MAP, UPDATE_TARGET_STATES, UpdateAction, UpdatePhase, UpdateState
 from app.i18n import Lang, LanguageCode, TranslatableEnum, lang
@@ -31,7 +31,7 @@ _ENUM_ARGUMENTS = {
 
 
 def _load_locale(language: str) -> dict[str, str]:
-    loaded = json.loads((assets.locales / f"{language}.json").read_text(encoding="utf-8"))
+    loaded = json.loads((assets.ROOT / assets.LOCALES / f"{language}.json").read_text(encoding="utf-8"))
     assert isinstance(loaded, dict)
     assert all(isinstance(key, str) and isinstance(value, str) for key, value in loaded.items())
     return loaded
@@ -50,9 +50,12 @@ def local_lang(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Lang:
         "en_US": {"label": "English", "message": "English: {field}", "empty": ""},
         "lzh": {"label": "Classic"},
     }
+    monkeypatch.setattr(assets, "ROOT", tmp_path)
+    directory = tmp_path / assets.LOCALES
+    directory.mkdir()
     for code, translations in locales.items():
-        (tmp_path / f"{code}.json").write_text(json.dumps(translations), encoding="utf-8")
-    monkeypatch.setattr(assets, "locales", tmp_path)
+        (directory / f"{code}.json").write_text(json.dumps(translations), encoding="utf-8")
+
     local = Lang()
     local.set_language(None)
     return local
@@ -101,7 +104,7 @@ def test_optional_translation_uses_the_same_fallback_as_visible_text(
 
 @pytest.mark.parametrize("content", [None, "{", "[]"])
 def test_unavailable_locale_uses_default_language(local_lang: Lang, tmp_path: Path, content: str | None) -> None:
-    path = tmp_path / "en_US.json"
+    path = tmp_path / assets.LOCALES / "en_US.json"
     if content is None:
         path.unlink()
     else:
@@ -112,7 +115,7 @@ def test_unavailable_locale_uses_default_language(local_lang: Lang, tmp_path: Pa
 
 def test_locale_ignores_only_non_string_values(local_lang: Lang, tmp_path: Path) -> None:
     translations = {"label": "English", "fallback": 42}
-    (tmp_path / "en_US.json").write_text(json.dumps(translations), encoding="utf-8")
+    (tmp_path / assets.LOCALES / "en_US.json").write_text(json.dumps(translations), encoding="utf-8")
     local_lang.set_language("en_US")
     assert local_lang.translate("label") == "English"
     assert local_lang.translate("fallback") == "Fallback"
