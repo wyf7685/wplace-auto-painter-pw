@@ -23,7 +23,14 @@ from app.update.archive import _copy_bounded, extract_archive
 from app.update.compatibility import select_update_target
 from app.update.errors import UpdateError, UpdateErrorCode
 from app.update.model import PackageManifest, UpdateInfo, UpdateManifest, expected_executable_name
-from app.update.release import MAX_METADATA_BYTES, check_release, release_notes, release_published, validate_url
+from app.update.release import (
+    MAX_METADATA_BYTES,
+    ReleaseRequest,
+    check_release,
+    release_notes,
+    release_published,
+    validate_url,
+)
 from app.update.service import UpdateService
 from app.update_helper import UpdatePlan, apply_update, wait_for_process_exit
 from app.version import BuildInfo
@@ -420,7 +427,7 @@ def _release_json(version: str, *, host: str = "github.com", manifest_size: int 
 @pytest.mark.parametrize("flag", ["draft", "prerelease", None])
 def test_publication_probe_checks_previous_tag(flag: str | None) -> None:
     workflow = release_published("v1.1.0")
-    assert next(workflow).endswith("/releases/tags/v1.1.0")
+    assert next(workflow) == ReleaseRequest("publication", f"{REPOSITORY_API_URL}/releases/tags/v1.1.0")
     data = json.loads(_release_json("1.1.0"))
     if flag:
         data[flag] = True
@@ -432,7 +439,7 @@ def test_publication_probe_checks_previous_tag(flag: str | None) -> None:
 @pytest.mark.parametrize("version", ["1.1.0", "v1.1.0"])
 def test_release_notes_accepts_version_or_tag(version: str) -> None:
     workflow = release_notes(version)
-    assert next(workflow) == f"{REPOSITORY_API_URL}/releases/tags/v1.1.0"
+    assert next(workflow) == ReleaseRequest("installed_notes", f"{REPOSITORY_API_URL}/releases/tags/v1.1.0")
     with pytest.raises(StopIteration) as done:
         workflow.send(_release_json("1.1.0"))
     assert done.value.value == ("Notes for 1.1.0", "https://github.com/releases/v1.1.0")
@@ -448,8 +455,8 @@ def test_release_notes_rejects_invalid_tag(version: str) -> None:
 @pytest.mark.parametrize("installed", ["1.0.0", "1.1.0"])
 def test_check_release_selects_newer_platform_asset(installed: str) -> None:
     workflow = check_release(BuildInfo(installed, f"v{installed}", "a" * 40, 2))
-    assert next(workflow) == f"{REPOSITORY_API_URL}/releases/latest"
-    assert workflow.send(_release_json("1.1.0")) == "https://github.com/1.1.0.json"
+    assert next(workflow) == ReleaseRequest("latest", f"{REPOSITORY_API_URL}/releases/latest")
+    assert workflow.send(_release_json("1.1.0")) == ReleaseRequest("manifest", "https://github.com/1.1.0.json")
     manifest = _manifest("1.1.0", "1.0.0")
     with (
         patch("app.update.release.current_platform_key", return_value="linux-x86_64"),
@@ -695,10 +702,12 @@ def test_check_release_resolves_and_rechecks_bridge(mismatch: bool) -> None:
     latest = _manifest("0.6.0", "0.5.0", ("0.5.3", "0.3.0"), protocol=3)
     bridge = _manifest("0.5.3", "0.3.1" if mismatch else "0.3.0")
     workflow = check_release(BuildInfo("0.3.0", "v0.3.0", None, 2))
-    assert next(workflow) == f"{REPOSITORY_API_URL}/releases/latest"
-    assert workflow.send(_release_json("0.6.0")) == "https://github.com/0.6.0.json"
-    assert workflow.send(latest.model_dump_json().encode()) == f"{REPOSITORY_API_URL}/releases/tags/v0.5.3"
-    assert workflow.send(_release_json("0.5.3")) == "https://github.com/0.5.3.json"
+    assert next(workflow) == ReleaseRequest("latest", f"{REPOSITORY_API_URL}/releases/latest")
+    assert workflow.send(_release_json("0.6.0")) == ReleaseRequest("manifest", "https://github.com/0.6.0.json")
+    assert workflow.send(latest.model_dump_json().encode()) == ReleaseRequest(
+        "target_release", f"{REPOSITORY_API_URL}/releases/tags/v0.5.3"
+    )
+    assert workflow.send(_release_json("0.5.3")) == ReleaseRequest("target_manifest", "https://github.com/0.5.3.json")
     if mismatch:
         with pytest.raises(UpdateError) as error:
             workflow.send(bridge.model_dump_json().encode())

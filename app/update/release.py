@@ -1,4 +1,6 @@
 from collections.abc import Generator
+from dataclasses import dataclass, field
+from typing import Literal
 lazy from urllib.parse import quote, urlsplit
 
 lazy from packaging.version import InvalidVersion, Version
@@ -10,7 +12,16 @@ lazy from .compatibility import select_update_target, validate_target
 lazy from .errors import UpdateError, UpdateErrorCode
 lazy from .model import GitHubRelease, UpdateInfo, UpdateManifest, current_platform_key
 
-type ReleaseWorkflow[T] = Generator[str, bytes, T]
+type _ReleaseStage = Literal["latest", "target_release", "installed_notes", "publication"]
+
+
+@dataclass(frozen=True, slots=True)
+class ReleaseRequest:
+    stage: _ReleaseStage | Literal["manifest", "target_manifest"]
+    url: str = field(repr=False)
+
+
+type ReleaseWorkflow[T] = Generator[ReleaseRequest, bytes, T]
 
 API_VERSION = "2026-03-10"
 MANIFEST_ASSET_NAME = "update-manifest.json"
@@ -47,8 +58,8 @@ def validate_url(url: str) -> str:
     return _require_https_url(url, allowed_hosts=TRUSTED_GITHUB_HOSTS)
 
 
-def _release(endpoint: str) -> ReleaseWorkflow[GitHubRelease]:
-    raw_release = yield f"{REPOSITORY_API_URL}/releases/{endpoint}"
+def _release(endpoint: str, stage: _ReleaseStage) -> ReleaseWorkflow[GitHubRelease]:
+    raw_release = yield ReleaseRequest(stage, f"{REPOSITORY_API_URL}/releases/{endpoint}")
     try:
         release = GitHubRelease.model_validate_json(raw_release)
     except ValueError:
@@ -59,7 +70,8 @@ def _release(endpoint: str) -> ReleaseWorkflow[GitHubRelease]:
 
 
 def _fetch_release(endpoint: str) -> ReleaseWorkflow[tuple[GitHubRelease, UpdateManifest]]:
-    release = yield from _release(endpoint)
+    latest = endpoint == "latest"
+    release = yield from _release(endpoint, "latest" if latest else "target_release")
     if release.draft or release.prerelease:
         raise UpdateErrorCode.INVALID_MANIFEST.error()
 
@@ -68,7 +80,9 @@ def _fetch_release(endpoint: str) -> ReleaseWorkflow[tuple[GitHubRelease, Update
         raise UpdateErrorCode.ASSET_MISSING.error()
     if manifest_asset.size > MAX_METADATA_BYTES:
         raise UpdateErrorCode.INVALID_MANIFEST.error()
-    raw_manifest = yield validate_url(manifest_asset.browser_download_url)
+    raw_manifest = yield ReleaseRequest(
+        "manifest" if latest else "target_manifest", validate_url(manifest_asset.browser_download_url)
+    )
     try:
         manifest = UpdateManifest.model_validate_json(raw_manifest)
     except ValueError:
@@ -129,7 +143,7 @@ def check_release(local: BuildInfo) -> ReleaseWorkflow[UpdateInfo | None]:
 
 
 def release_published(tag: str) -> ReleaseWorkflow[bool]:
-    release = yield from _release(f"tags/{quote(tag, safe='')}")
+    release = yield from _release(f"tags/{quote(tag, safe='')}", "publication")
     if release.tag_name != tag:
         raise UpdateErrorCode.INVALID_MANIFEST.error()
     return not release.draft and not release.prerelease
@@ -139,5 +153,5 @@ def release_notes(version: str) -> ReleaseWorkflow[tuple[str, str]]:
     tag = version.strip().removeprefix("v")
     if not tag or tag in {".", ".."}:
         raise UpdateErrorCode.INVALID_MANIFEST.error()
-    release = yield from _release(f"tags/v{quote(tag, safe='')}")
+    release = yield from _release(f"tags/v{quote(tag, safe='')}", "installed_notes")
     return release.body or "", release.html_url
