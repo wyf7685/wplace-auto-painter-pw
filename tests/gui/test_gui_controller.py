@@ -25,12 +25,14 @@ from app.gui.shell import ToolRowWidget
 from app.gui.shell.main_window import NavigationPage
 from app.gui.state import GUIState
 from app.gui.theme import apply_configured_theme
-from app.gui.update import UpdateState
+from app.gui.update import ReleaseNotesCache, UpdateState
 from app.gui.update.controller import GuiUpdateController
 from app.gui.update.scheduler import AutoUpdateScheduler
 from app.gui.widgets import ConfirmDialog, UnsavedChangesDialog
 from app.i18n import lang, tr
 from app.log import logger
+from app.version import get_app_version
+from tests.config.gui.helpers import wait_for_editor
 
 
 class LocalUpdater(GuiUpdateController):
@@ -70,13 +72,16 @@ def updater() -> LocalUpdater:
 def controller(
     app: QApplication, _isolated_config: None, monkeypatch: pytest.MonkeyPatch, exits: list[str], updater: LocalUpdater
 ) -> Iterator[Controller]:
+    monkeypatch.setattr("app.gui.update.scheduler._INITIAL_DELAY_MS", 0)
+    state = GUIState(last_seen_version=get_app_version())
     controller = Controller(
-        gui_state=GUIState(),
+        window_state=state.main_window,
+        notes_cache=ReleaseNotesCache(state, on_persist=lambda: None),
         icon=QIcon(),
         bridge=LogBridge(),
         runtime=TaskRuntime(),
         updater=updater,
-        scheduler=AutoUpdateScheduler(updater, initial_delay_ms=0),
+        scheduler=AutoUpdateScheduler(updater),
         tray_available=True,
         on_exit=exits.append,
     )
@@ -86,8 +91,8 @@ def controller(
     previous_language = lang.get_language()
     try:
         controller.start()
-        controller.window.config_editor.finish_pending_operations()
-        controller.window.config_editor.add_user_btn.click()
+        wait_for_editor(controller.window.config_editor)
+        controller.window.config_editor._sidebar.add_user_btn.click()
         app.processEvents()
         yield controller
     finally:

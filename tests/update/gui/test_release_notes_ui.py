@@ -28,7 +28,8 @@ def test_release_sections_distinguish_default_and_literal_titles() -> None:
     assert [section.title for section in sections] == [None, "All", "Fixes"]
 
 
-def test_markdown_preprocessing_sections_summary_and_styles() -> None:
+def test_markdown_preprocessing_sections_summary_and_styles(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.gui.release_notes.parsing.REPOSITORY_URL", "https://github.com/example/repo")
     app = QApplication.instance() or QApplication([])
     raw = (
         "## 升级说明 (NEW!!!)\n\n"
@@ -43,7 +44,7 @@ def test_markdown_preprocessing_sections_summary_and_styles() -> None:
         "和 https://github.com/other/ext/commit/78f374b6ecacd0691836874bcd39df4da1aa27a5。\n\n"
         "**完整变更**：https://github.com/example/repo/compare/v0.2.7...v0.3.0。\n"
     )
-    processed, alerts = preprocess_release_markdown(raw, repository_url="https://github.com/example/repo")
+    processed, alerts = preprocess_release_markdown(raw)
     assert alerts == {0: AlertKind.WARNING}
     assert "[@wyf7685](https://github.com/wyf7685)" in processed
     assert "[#34](https://github.com/example/repo/issues/34)" in processed
@@ -65,7 +66,9 @@ def test_markdown_preprocessing_sections_summary_and_styles() -> None:
     assert "data/config.json" in sections[1].markdown
     assert "data/config.json" not in sections[2].markdown
 
-    summary = extract_release_summary(raw, max_lines=1)
+    summary = extract_release_summary(raw)
+    assert "@wyf7685" in summary
+    assert extract_release_summary("First\nSecond\nThird") == "First Second"
     assert "data/config.json" in summary
     assert "[!WARNING]" not in summary
     assert "##" not in summary
@@ -174,7 +177,7 @@ def test_release_notes_dialog_sections_progress_and_dismissal() -> None:
     )
     try:
         assert not dialog.section_tabs.isHidden()
-        assert dialog.section_count == 3
+        assert len(dialog.section_tabs.items) == 3
         assert not dialog._bridge_banner.isHidden()
         assert "0.4.0" in dialog._bridge_banner.label.text()
 

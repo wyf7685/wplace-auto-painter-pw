@@ -199,6 +199,7 @@ def test_main_window_restores_geometry_and_sidebar_only_once(
         on_save=lambda: None,
         on_update=lambda: None,
         on_exit=lambda: None,
+        on_show_release_notes=lambda _installed: None,
     )
     try:
         window.show_main_window()

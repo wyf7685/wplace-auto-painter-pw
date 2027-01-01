@@ -24,11 +24,12 @@ class Checker:
 
 
 @pytest.fixture
-def scheduler() -> Iterator[tuple[QApplication, AutoUpdateScheduler, Checker]]:
+def scheduler(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[QApplication, AutoUpdateScheduler, Checker]]:
     app = QApplication.instance() or QApplication([])
     assert isinstance(app, QApplication)
     checker = Checker()
-    scheduler = AutoUpdateScheduler(checker, initial_delay_ms=0)
+    monkeypatch.setattr("app.gui.update.scheduler._INITIAL_DELAY_MS", 0)
+    scheduler = AutoUpdateScheduler(checker)
     try:
         yield app, scheduler, checker
     finally:

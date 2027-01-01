@@ -1,3 +1,4 @@
+lazy from .cache import ReleaseNotesCache
 lazy from .controller import GuiUpdateController
 lazy from .coordinator import UpdateCoordinator
 lazy from .model import (
@@ -5,7 +6,6 @@ lazy from .model import (
     UPDATE_TARGET_STATES,
     DownloadProgress,
     UpdateAction,
-    UpdateErrorDetail,
     UpdatePhase,
     UpdateSnapshot,
     UpdateState,
@@ -21,9 +21,9 @@ __all__ = [
     "DownloadDetails",
     "DownloadProgress",
     "GuiUpdateController",
+    "ReleaseNotesCache",
     "UpdateAction",
     "UpdateCoordinator",
-    "UpdateErrorDetail",
     "UpdatePhase",
     "UpdateSnapshot",
     "UpdateState",

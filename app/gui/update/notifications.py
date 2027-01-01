@@ -5,10 +5,10 @@ lazy from PySide6.QtCore import Qt
 lazy from PySide6.QtWidgets import QSystemTrayIcon, QWidget
 lazy from qfluentwidgets import FluentIcon, InfoBar, InfoBarPosition, PushButton
 
-lazy from app.i18n import tr
+lazy from app.i18n import LocalizedText, tr
 
 lazy from ..release_notes import extract_release_summary
-lazy from .model import UpdateErrorDetail, UpdateSnapshot, UpdateState, is_intermediate
+lazy from .model import UpdateSnapshot, UpdateState, is_intermediate
 
 
 class NotificationView(Protocol):
@@ -34,7 +34,7 @@ class UpdateNotifications:
         self._requeued_version: str | None = None
         self._pending_version: str | None = None
         self._notified_version: str | None = None
-        self._error_detail: UpdateErrorDetail | None = None
+        self._error_detail: LocalizedText | None = None
         self._error_bar: InfoBar | None = None
         self.banner: InfoBar | None = None
         self.view_button: PushButton | None = None
@@ -137,7 +137,7 @@ class UpdateNotifications:
 
         bar.closedSignal.connect(clear_ref)
 
-    def show_error(self, detail: UpdateErrorDetail) -> None:
+    def show_error(self, detail: LocalizedText) -> None:
         self._close_error()
         self._error_detail = detail
         bar = InfoBar.error(

@@ -16,7 +16,7 @@ lazy from qfluentwidgets import (
 )
 
 lazy from app.const import REPOSITORY_RELEASES_URL
-lazy from app.i18n import tr, tr_lazy
+lazy from app.i18n import LocalizedText, tr, tr_lazy
 
 from ..signals import TypedSignal
 lazy from ..theme import colors, set_label_color
@@ -26,7 +26,6 @@ lazy from ..update import (
     DownloadDetails,
     DownloadProgress,
     UpdateAction,
-    UpdateErrorDetail,
     UpdatePhase,
     UpdateSnapshot,
     UpdateState,
@@ -162,10 +161,6 @@ class ReleaseNotesDialog(MessageBoxBase):
         self._is_closing = True
         super().closeEvent(e)
 
-    @property
-    def section_count(self) -> int:
-        return len(self._sections)
-
     def select_section(self, index: int) -> None:
         if not (0 <= index < len(self._sections)):
             return
@@ -275,7 +270,7 @@ class ReleaseNotesDialog(MessageBoxBase):
         self.setWindowTitle(title)
         self.title_label.setText(title)
 
-    def set_installed_status(self, error: UpdateErrorDetail | None = None) -> None:
+    def set_installed_status(self, error: LocalizedText | None = None) -> None:
         placeholder = (
             tr_lazy("update.release_notes.loading", version=self._snapshot.version)
             if error is None

@@ -19,7 +19,7 @@ def test_about_card_text_and_layout_on_start_and_language_change(
     monkeypatch.setattr("app.gui.shell.about_page.get_commit_hash", lambda: commit_hash)
     previous = lang.get_language()
     lang.set_language(language)
-    page = AboutPage(QIcon(), lambda: None)
+    page = AboutPage(QIcon(), lambda: None, on_show_release_notes=lambda _installed: None)
     try:
         page.resize(960, 720)
         page.show()
@@ -53,7 +53,9 @@ def test_about_card_text_and_layout_on_start_and_language_change(
 def test_download_click_requires_the_target_seen_at_press() -> None:
     app = QApplication.instance() or QApplication([])
     actions: list[str] = []
-    page = AboutPage(QIcon(), lambda: actions.append(page.update_card.button.text()))
+    page = AboutPage(
+        QIcon(), lambda: actions.append(page.update_card.button.text()), on_show_release_notes=lambda _installed: None
+    )
     page.set_update_state(UpdateSnapshot(UpdateState.AVAILABLE, "1.2.3"))
     page.show()
     app.processEvents()
@@ -74,7 +76,8 @@ def test_download_click_requires_the_target_seen_at_press() -> None:
 def test_update_card_state_and_action() -> None:
     app = QApplication.instance() or QApplication([])
     invoked: list[bool] = []
-    page = AboutPage(QIcon(), lambda: invoked.append(True))
+    opened: list[bool] = []
+    page = AboutPage(QIcon(), lambda: invoked.append(True), on_show_release_notes=opened.append)
     assert page.update_progress_bar.isHidden()
     assert page.release_notes_card.isHidden()
 
@@ -85,6 +88,11 @@ def test_update_card_state_and_action() -> None:
     assert "1.2.3" in page.release_notes_title.text()
     assert "Highlights" in page.release_notes_browser.toPlainText()
     assert "Faster updates" in page.release_notes_browser.toPlainText()
+    assert not page.expand_release_notes_button.isHidden()
+    page.expand_release_notes_button.click()
+    page.set_current_release_notes_available(True)
+    page.current_release_notes_button.click()
+    assert opened == [False, True]
 
     page.update_card.button.click()
     assert invoked == [True]
@@ -119,7 +127,7 @@ def test_retranslate_keeps_download_and_selected_release_section() -> None:
     previous = lang.get_language()
     lang.set_language("zh_CN")
     actions: list[bool] = []
-    page = AboutPage(QIcon(), lambda: actions.append(True))
+    page = AboutPage(QIcon(), lambda: actions.append(True), on_show_release_notes=lambda _installed: None)
     notes = "## First\n\nOld\n\n## Second\n\n> [!WARNING]\n> Keep this text"
     snapshot = UpdateSnapshot(UpdateState.AVAILABLE, "1.2.3", notes, "2.0.0")
     dialog = ReleaseNotesDialog(page, snapshot, on_update=lambda: actions.append(True))
@@ -185,7 +193,7 @@ def test_retranslate_keeps_download_and_selected_release_section() -> None:
 def test_empty_release_notes_retranslate_until_cleared() -> None:
     app = QApplication.instance() or QApplication([])
     previous = lang.get_language()
-    page = AboutPage(QIcon(), lambda: None)
+    page = AboutPage(QIcon(), lambda: None, on_show_release_notes=lambda _installed: None)
     browser = page.release_notes_browser
     try:
         lang.set_language("zh_CN")
@@ -217,7 +225,7 @@ def test_retranslate_installed_notes_distinguishes_status_from_release_content()
         loading = tr("update.release_notes.loading", version="1.2.3")
         assert dialog.notes_browser.toPlainText() == loading
         assert dialog.yesButton.text() == tr("update.release_notes.close")
-        detail = "@user #123 [offline](https://example.com)"
+        detail = tr_lazy("update.error.content", detail="@user #123 [offline](https://example.com)")
         dialog.set_installed_status(detail)
         lang.set_language("zh_CN")
         dialog.retranslate()
@@ -287,7 +295,7 @@ def test_intermediate_update_keeps_target_notes_and_latest(language: str) -> Non
     app = QApplication.instance() or QApplication([])
     previous = lang.get_language()
     lang.set_language(language)
-    page = AboutPage(QIcon(), lambda: None)
+    page = AboutPage(QIcon(), lambda: None, on_show_release_notes=lambda _installed: None)
     try:
         states = (UpdateState.AVAILABLE, UpdateState.DOWNLOADING, UpdateState.READY, UpdateState.APPLYING)
         for state in states:

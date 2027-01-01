@@ -1,5 +1,6 @@
 import os
 import time
+from collections.abc import Callable
 from dataclasses import replace
 
 import pytest
@@ -15,6 +16,7 @@ from app.gui.logging import LogBridge
 from app.gui.release_notes.dialog import ReleaseNotesDialog
 from app.gui.runtime import TaskRuntime
 from app.gui.state import CachedReleaseNotes, GUIState
+from app.gui.update import ReleaseNotesCache
 from app.gui.update.controller import GuiUpdateController
 from app.gui.update.model import DownloadProgress, UpdateSnapshot, UpdateState
 from app.gui.update.network import Metadata
@@ -23,6 +25,7 @@ from app.i18n import lang, tr
 from app.update import UpdateErrorCode
 from app.update.model import ReleaseAssetSpec, UpdateInfo, UpdateManifest
 from app.version import BuildInfo
+from tests.config.gui.helpers import wait_for_editor
 
 pytestmark = pytest.mark.usefixtures("_isolated_config")
 
@@ -58,6 +61,27 @@ def _patch_controller_env(
     monkeypatch.setattr(controller_module, "get_app_version", lambda: version)
 
 
+def _make_controller(
+    updater: GuiUpdateController,
+    state: GUIState,
+    *,
+    tray_available: bool = False,
+    on_exit: Callable[[str], None] = lambda _source: None,
+    on_persist: Callable[[], None] = lambda: None,
+) -> Controller:
+    return Controller(
+        window_state=state.main_window,
+        notes_cache=ReleaseNotesCache(state, on_persist=on_persist),
+        icon=QIcon(),
+        bridge=LogBridge(),
+        runtime=TaskRuntime(),
+        updater=updater,
+        scheduler=AutoUpdateScheduler(updater),
+        tray_available=tray_available,
+        on_exit=on_exit,
+    )
+
+
 def test_proactive_notification_tray_deferral_and_first_boot_popup(monkeypatch: pytest.MonkeyPatch) -> None:
     app = QApplication.instance() or QApplication([])
     _patch_controller_env(monkeypatch, version="0.2.6", check_update=False)
@@ -67,21 +91,12 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(monkeypatch: 
     updater._state = UpdateState.IDLE
     tray_messages: list[str] = []
     exits: list[str] = []
-    controller = Controller(
-        gui_state=state,
-        icon=QIcon(),
-        bridge=LogBridge(),
-        runtime=TaskRuntime(),
-        updater=updater,
-        scheduler=AutoUpdateScheduler(updater),
-        tray_available=True,
-        on_exit=exits.append,
-    )
+    controller = _make_controller(updater, state, tray_available=True, on_exit=exits.append)
     monkeypatch.setattr(controller.tray, "show", lambda: None)
     monkeypatch.setattr(controller.tray, "showMessage", lambda _title, text, *_args: tray_messages.append(text))
     try:
         controller.start()
-        controller.window.config_editor.finish_pending_operations()
+        wait_for_editor(controller.window.config_editor)
         app.processEvents()
 
         # Hidden-to-tray update discovery defers the in-window InfoBar until restored (MAA GrowlHelper pattern).
@@ -109,7 +124,7 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(monkeypatch: 
         updater._set_state(UpdateState.AVAILABLE)
         app.processEvents()
 
-        assert controller.window.has_update_badge
+        assert not controller.window._update_badge.isHidden()
         assert len(tray_messages) == 1
         assert "0.3.0" in tray_messages[0]
         assert controller.updates.notifications.banner is None
@@ -129,11 +144,11 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(monkeypatch: 
         assert dialog is not None
         assert "0.3.0" in dialog.title_label.text()
         dialog.do_not_remind_checkbox.setChecked(True)
-        assert not controller.window.has_update_badge
+        assert controller.window._update_badge.isHidden()
         assert state.dismissed_update_version == "0.3.0"
         dialog.do_not_remind_checkbox.setChecked(False)
         assert state.dismissed_update_version is None
-        assert controller.window.has_update_badge
+        assert not controller.window._update_badge.isHidden()
         dialog.do_not_remind_checkbox.setChecked(True)
         dialog.close()
         app.processEvents()
@@ -143,7 +158,7 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(monkeypatch: 
         updater._set_state(UpdateState.AVAILABLE)
         app.processEvents()
         assert controller.updates.notifications.banner is None
-        assert not controller.window.has_update_badge
+        assert controller.window._update_badge.isHidden()
 
         # Simulating update restart marks pending_first_boot for the target version.
         controller.accept_exit("update_restart")
@@ -158,20 +173,11 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(monkeypatch: 
     monkeypatch.setattr(controller_module, "get_app_version", lambda: "0.3.0")
     updater2 = GuiUpdateController()
     updater2._state = UpdateState.IDLE
-    controller2 = Controller(
-        gui_state=state,
-        icon=QIcon(),
-        bridge=LogBridge(),
-        runtime=TaskRuntime(),
-        updater=updater2,
-        scheduler=AutoUpdateScheduler(updater2),
-        tray_available=False,
-        on_exit=lambda _src: None,
-    )
+    controller2 = _make_controller(updater2, state)
     try:
         controller2.start()
         controller2.window.hide()
-        controller2.window.config_editor.finish_pending_operations()
+        wait_for_editor(controller2.window.config_editor)
         app.processEvents()
         assert state.cached_release_notes.pending_first_boot
         assert controller2.window.release_notes.current is None
@@ -207,23 +213,12 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
 
     updater = GuiUpdateController()
     assert updater.state is UpdateState.UNSUPPORTED
-    scheduler = AutoUpdateScheduler(updater)
-    controller = Controller(
-        gui_state=state,
-        icon=QIcon(),
-        bridge=LogBridge(),
-        runtime=TaskRuntime(),
-        updater=updater,
-        scheduler=scheduler,
-        tray_available=False,
-        on_exit=lambda _src: None,
-        fetch_installed_notes_on_startup=True,
-    )
+    controller = _make_controller(updater, state)
     try:
         controller.start()
-        controller.window.config_editor.finish_pending_operations()
+        wait_for_editor(controller.window.config_editor)
         # A source-mode check would reset the simulated available update to unsupported.
-        scheduler.stop()
+        controller._scheduler.stop()
         notes_job = updater._notes
         assert notes_job is not None
         window = controller.window
@@ -368,16 +363,7 @@ def test_refresh_waits_for_notes_and_replaces_only_the_latest_notification(
     updater = GuiUpdateController()
     updater._local = BuildInfo("0.3.6", "v0.3.6", None, 2)
     state = GUIState()
-    controller = Controller(
-        gui_state=state,
-        icon=QIcon(),
-        bridge=LogBridge(),
-        runtime=TaskRuntime(),
-        updater=updater,
-        scheduler=AutoUpdateScheduler(updater),
-        tray_available=False,
-        on_exit=lambda _src: None,
-    )
+    controller = _make_controller(updater, state)
     asset = ReleaseAssetSpec(name="app.zip", size=1, sha256="a" * 64)
 
     def candidate(version: str) -> UpdateInfo:
@@ -395,7 +381,7 @@ def test_refresh_waits_for_notes_and_replaces_only_the_latest_notification(
 
     try:
         controller.start()
-        controller.window.config_editor.finish_pending_operations()
+        wait_for_editor(controller.window.config_editor)
         app.processEvents()
         updater._info = candidate("0.3.7")
         updater._set_state(UpdateState.AVAILABLE)
@@ -445,18 +431,18 @@ def test_refresh_waits_for_notes_and_replaces_only_the_latest_notification(
             requests[-1]._fail(UpdateErrorCode.HTTP_STATUS.error(status=404))
             requests[-1]._fail(UpdateErrorCode.HTTP_STATUS.error(status=503))
             assert notifications.banner is banner
-            assert controller.window.has_update_badge
+            assert not controller.window._update_badge.isHidden()
             assert state.cached_release_notes is cached
             updater.check(notify_errors=False)
             requests[-1]._fail(UpdateErrorCode.INVALID_MANIFEST.error())
         else:
             requests[-1]._finish(None)
         assert notifications.banner is not None
-        assert controller.window.has_update_badge
+        assert not controller.window._update_badge.isHidden()
         assert state.cached_release_notes is not None
         requests[-1]._finish(False)
         assert notifications.banner is None
-        assert not controller.window.has_update_badge
+        assert controller.window._update_badge.isHidden()
         assert state.cached_release_notes is None
     finally:
         controller.close()
@@ -474,19 +460,10 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(monkeypa
     downloads: list[bool] = []
     monkeypatch.setattr(updater, "download", lambda: downloads.append(True))
 
-    controller = Controller(
-        gui_state=GUIState(),
-        icon=QIcon(),
-        bridge=LogBridge(),
-        runtime=TaskRuntime(),
-        updater=updater,
-        scheduler=AutoUpdateScheduler(updater),
-        tray_available=False,
-        on_exit=lambda _src: None,
-    )
+    controller = _make_controller(updater, GUIState())
     try:
         controller.start()
-        controller.window.config_editor.finish_pending_operations()
+        wait_for_editor(controller.window.config_editor)
         app.processEvents()
 
         # 1) Failed manual fetch replaces loading state in open dialog.
@@ -543,19 +520,10 @@ def test_available_update_viewed_in_open_dialog_is_not_announced_again(monkeypat
     app = QApplication.instance() or QApplication([])
     _patch_controller_env(monkeypatch, version="0.3.1", check_update=False)
     updater = GuiUpdateController()
-    controller = Controller(
-        gui_state=GUIState(),
-        icon=QIcon(),
-        bridge=LogBridge(),
-        runtime=TaskRuntime(),
-        updater=updater,
-        scheduler=AutoUpdateScheduler(updater),
-        tray_available=False,
-        on_exit=lambda _: None,
-    )
+    controller = _make_controller(updater, GUIState())
     try:
         controller.start()
-        controller.window.config_editor.finish_pending_operations()
+        wait_for_editor(controller.window.config_editor)
         app.processEvents()
         snapshot = UpdateSnapshot(UpdateState.AVAILABLE, "0.4.0", "Upgrade")
         dialog = controller.window.show_release_notes_dialog(snapshot)
@@ -580,17 +548,7 @@ def test_failed_dialog_open_keeps_first_boot_pending(monkeypatch: pytest.MonkeyP
     )
     updater = GuiUpdateController()
     saved: list[str | None] = []
-    controller = Controller(
-        gui_state=state,
-        icon=QIcon(),
-        bridge=LogBridge(),
-        runtime=TaskRuntime(),
-        updater=updater,
-        scheduler=AutoUpdateScheduler(updater),
-        tray_available=False,
-        on_exit=lambda _: None,
-        on_persist_state=lambda: saved.append(state.last_seen_version),
-    )
+    controller = _make_controller(updater, state, on_persist=lambda: saved.append(state.last_seen_version))
 
     def fail(_snapshot: UpdateSnapshot, **_kwargs: object) -> None:
         raise RuntimeError("dialog failed")
@@ -617,20 +575,11 @@ def test_update_error_notification_localizes_and_retranslates(monkeypatch: pytes
     app = QApplication.instance() or QApplication([])
     _patch_controller_env(monkeypatch, version="0.3.1", check_update=False)
     updater = GuiUpdateController()
-    controller = Controller(
-        gui_state=GUIState(),
-        icon=QIcon(),
-        bridge=LogBridge(),
-        runtime=TaskRuntime(),
-        updater=updater,
-        scheduler=AutoUpdateScheduler(updater),
-        tray_available=False,
-        on_exit=lambda _src: None,
-    )
+    controller = _make_controller(updater, GUIState())
     previous = lang.get_language()
     try:
         controller.start()
-        controller.window.config_editor.finish_pending_operations()
+        wait_for_editor(controller.window.config_editor)
         app.processEvents()
         lang.set_language("zh_CN")
         updater.error_occurred.emit(update_module._error_detail(UpdateErrorCode.NETWORK_FAILED.error()))
