@@ -400,6 +400,10 @@ class CaptureDialog(MessageBoxBase):
         # Acceptance waits for the staged PNG, not merely the button click.
         return False
 
+    @property
+    def _exporting(self) -> bool:
+        return self._job is not None and isinstance(self._job.request, Export)
+
     def _start(self, request: Path | MapLoad | Export, loc: Locations | None = None) -> None:
         self._copy_timer.stop()
         job = CaptureJob(request)
@@ -409,10 +413,11 @@ class CaptureDialog(MessageBoxBase):
         self._content.setEnabled(False)
         self.export.setEnabled(False)
         self.yesButton.setEnabled(False)
-        self.cancelButton.setEnabled(not isinstance(request, Export))
+        exporting = self._exporting
+        self.cancelButton.setEnabled(not exporting)
         self.spinner.show()
         self.spinner.start()
-        self._notify(tr_lazy("capture.saving") if isinstance(request, Export) else tr_lazy("capture.loading"))
+        self._notify(tr_lazy("capture.saving") if exporting else tr_lazy("capture.loading"))
         job.signals.finished.connect(self._finished, Qt.ConnectionType.QueuedConnection)
         QThreadPool.globalInstance().start(job)
 
@@ -471,7 +476,8 @@ class CaptureDialog(MessageBoxBase):
 
     @override
     def done(self, code: int) -> None:
-        if self._closing:
+        # Esc can reject the dialog even when the close button is disabled.
+        if self._closing or (code == self.DialogCode.Rejected and self._exporting):
             return
         self._closing = True
         self.spinner.stop()

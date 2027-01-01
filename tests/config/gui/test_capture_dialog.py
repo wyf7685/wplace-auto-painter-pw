@@ -13,8 +13,9 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
 from qfluentwidgets import PrimaryPushButton
 
 from app.gui.capture import CaptureDialog, clipboard, positions
+from app.gui.capture.jobs import Export
 from app.gui.widgets import ConfirmDialog
-from app.i18n import lang, tr, tr_lazy
+from app.i18n import LocalizedText, lang, tr, tr_lazy
 from app.wplace import capture
 from tests.config.gui.helpers import make_shared_template, wait_until
 
@@ -224,6 +225,48 @@ def test_map_crop_reuses_pixels_and_preserves_selection_on_expansion_and_failure
     wait_until(lambda: dialog.export.isEnabled())
     assert QImage(str(target)).pixelColor(0, 0).alpha() == 0
     assert len(calls) == 3
+
+
+@pytest.mark.parametrize("use_template", [False, True])
+def test_escape_waits_for_export(
+    dialog: CaptureDialog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_template: bool
+) -> None:
+    _open_file(dialog, make_shared_template(tmp_path), monkeypatch)
+    dialog.panel.select_all.click()
+    target = tmp_path / "output.png"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(target), ""))
+    started, resume = Event(), Event()
+    write = Export.write
+
+    def hold_write(request: Export) -> LocalizedText | None:
+        started.set()
+        assert resume.wait(5)
+        return write(request)
+
+    monkeypatch.setattr(Export, "write", hold_write)
+    try:
+        (dialog.yesButton if use_template else dialog.export).click()
+        wait_until(started.is_set)
+        QTest.keyClick(dialog, Qt.Key.Key_Escape)
+        assert dialog.isVisible()
+        assert not dialog.cancelButton.isEnabled()
+    finally:
+        resume.set()
+
+    if use_template:
+        wait_until(lambda: not dialog.isVisible())
+        assert dialog.result() == int(dialog.DialogCode.Accepted)
+        source = dialog.take_source()
+        assert source is not None
+        target = Path(source)
+    else:
+        wait_until(lambda: dialog.cancelButton.isEnabled() or not dialog.isVisible())
+        assert dialog.isVisible()
+        assert dialog.status.text() == tr("capture.saved")
+        QTest.keyClick(dialog, Qt.Key.Key_Escape)
+        wait_until(lambda: not dialog.isVisible())
+    assert dialog.frame is not None
+    assert QImage(str(target)).size() == dialog.frame.image.size()
 
 
 def test_close_cancels_map_download(dialog: CaptureDialog, monkeypatch: pytest.MonkeyPatch) -> None:
