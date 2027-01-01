@@ -10,17 +10,19 @@ lazy from app.log import log_format, logger
 from ..signals import TypedSignal
 lazy from .log_entry import LogEntry
 
+_MAX_ENTRIES = 2000
+
 
 class LogBridge(QObject):
     """Bridge loguru output to Qt signal with a bounded replay buffer."""
 
     new_entry = TypedSignal["LogEntry"]()
 
-    def __init__(self, max_entries: int = 2000) -> None:
+    def __init__(self) -> None:
         super().__init__()
         self._lock = Lock()
         self._sequence = 0
-        self._buffer: deque[LogEntry] = deque(maxlen=max_entries)
+        self._buffer: deque[LogEntry] = deque(maxlen=_MAX_ENTRIES)
         self._sink_id: int | None = None
 
     @property

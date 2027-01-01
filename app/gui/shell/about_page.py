@@ -45,7 +45,7 @@ class AboutPage(SmoothScrollArea):
         on_update: Callable[[], None],
         parent: QWidget | None = None,
         *,
-        on_show_release_notes: Callable[[bool], None] | None = None,
+        on_show_release_notes: Callable[[bool], None],
     ) -> None:
         super().__init__(parent)
         self._on_update = on_update
@@ -115,7 +115,7 @@ class AboutPage(SmoothScrollArea):
 
         self.current_release_notes_button = PushButton(FluentIcon.DOCUMENT, "", card)
         self.current_release_notes_button.hide()
-        self.current_release_notes_button.clicked.connect(lambda: self._request_release_notes(installed=True))
+        self.current_release_notes_button.clicked.connect(lambda: self._on_show_release_notes(True))
         layout.addWidget(self.current_release_notes_button, alignment=Qt.AlignmentFlag.AlignVCenter)
         return card
 
@@ -203,8 +203,7 @@ class AboutPage(SmoothScrollArea):
         header_row.addWidget(self.release_notes_title, stretch=1)
 
         self.expand_release_notes_button = PushButton(FluentIcon.DOCUMENT, "", card)
-        self.expand_release_notes_button.setVisible(self._on_show_release_notes is not None)
-        self.expand_release_notes_button.clicked.connect(lambda: self._request_release_notes(installed=False))
+        self.expand_release_notes_button.clicked.connect(lambda: self._on_show_release_notes(False))
         header_row.addWidget(self.expand_release_notes_button)
         layout.addLayout(header_row)
 
@@ -217,12 +216,8 @@ class AboutPage(SmoothScrollArea):
         card.hide()
         return card
 
-    def _request_release_notes(self, *, installed: bool) -> None:
-        if self._on_show_release_notes is not None:
-            self._on_show_release_notes(installed)
-
     def set_current_release_notes_available(self, available: bool) -> None:
-        self.current_release_notes_button.setVisible(available and self._on_show_release_notes is not None)
+        self.current_release_notes_button.setVisible(available)
 
     def retranslate(self) -> None:
         self._translate_header()

@@ -63,9 +63,13 @@ def wait_until(ready: Callable[[], bool]) -> None:
         tick.stop()
 
 
-def reload_users(editor: ConfigEditorWidget) -> None:
-    editor.reload_users_button.click()
+def wait_for_editor(editor: ConfigEditorWidget) -> None:
     wait_until(lambda: not editor.is_busy)
+
+
+def reload_users(editor: ConfigEditorWidget) -> None:
+    editor.reload_from_disk(Section.USERS)
+    wait_for_editor(editor)
 
 
 def wait_preview_image(preview: TemplatePreview) -> QImage:

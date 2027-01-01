@@ -83,12 +83,9 @@ class ConfirmDialog(Dialog):
         parent: QWidget | None = None,
         *,
         yes_text: str | None = None,
-        no_text: str | None = None,
-        default_yes: bool = False,
-        icon: InfoBarIcon | None = None,
     ) -> None:
         super().__init__(title, content, parent)
-        _polish_dialog_shell(self, title, content, InfoBarIcon.WARNING if icon is None else icon)
+        _polish_dialog_shell(self, title, content, InfoBarIcon.WARNING)
 
         while self.buttonLayout.count():
             self.buttonLayout.takeAt(0)
@@ -101,7 +98,7 @@ class ConfirmDialog(Dialog):
         self.cancelButton.setAutoDefault(False)
         self.cancelButton.hide()
 
-        self.no_button = PushButton(tr("common.cancel") if no_text is None else no_text, self.buttonGroup)
+        self.no_button = PushButton(tr("common.cancel"), self.buttonGroup)
         self.no_button.setMinimumWidth(96)
         self.no_button.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
         self.no_button.clicked.connect(self.reject)
@@ -113,9 +110,9 @@ class ConfirmDialog(Dialog):
 
         self.yes_button.setAutoDefault(True)
         self.no_button.setAutoDefault(True)
-        self.yes_button.setDefault(default_yes)
-        self.no_button.setDefault(not default_yes)
-        (self.yes_button if default_yes else self.no_button).setFocus()
+        self.yes_button.setDefault(False)
+        self.no_button.setDefault(True)
+        self.no_button.setFocus()
 
         _finalize_dialog_size(self)
 
@@ -127,10 +124,8 @@ class ConfirmDialog(Dialog):
         content: str,
         *,
         yes_text: str | None = None,
-        no_text: str | None = None,
-        default_yes: bool = False,
     ) -> bool:
-        dialog = cls(title, content, parent, yes_text=yes_text, no_text=no_text, default_yes=default_yes)
+        dialog = cls(title, content, parent, yes_text=yes_text)
         accepted = dialog.exec() == int(dialog.DialogCode.Accepted)
         dialog.deleteLater()
         return accepted

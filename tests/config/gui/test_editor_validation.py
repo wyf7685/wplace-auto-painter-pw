@@ -8,6 +8,7 @@ from PySide6.QtGui import QFocusEvent, QImage
 from PySide6.QtWidgets import QApplication
 from qfluentwidgets import BodyLabel, InfoBar, LineEdit
 
+from app import const
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.editor.header import EditorStatus
 from app.gui.config.forms.adapters import PurchaseAdapter
@@ -16,20 +17,20 @@ from app.gui.config.sections import Section
 from app.i18n import Lang, tr
 from app.schemas.errors import ValidationErrorCode
 from app.schemas.fields import FieldPath
-from tests.config.gui.helpers import fill_valid_user, save_users, wait_preview_image
+from tests.config.gui.helpers import fill_valid_user, save_users, wait_for_editor, wait_preview_image
 
 
 def test_proxy_focus_out_and_save_share_feedback(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
     app, editor = config_editor
-    assert not editor.global_button.is_selected()
+    assert not editor._sidebar.global_button._selected
     editor.select_globals()
-    assert editor.global_button.is_selected()
+    assert editor._sidebar.global_button._selected
     form = editor.global_form
     control = cast("LineEdit", form.adapters[("proxy",)].control)
     control.setFocus()
     control.setText("https://localhost:10809")
     assert not editor.error_summary.isVisible()
-    editor.save_global_button.setFocus()
+    editor._header.save_global_button.setFocus()
     app.processEvents()
     error = form._errors[("proxy",)]
     assert error.isVisible()
@@ -37,24 +38,24 @@ def test_proxy_focus_out_and_save_share_feedback(config_editor: tuple[QApplicati
     assert error.sizeHint().height() == error.heightForWidth(error.width())
     assert error.height() == error.heightForWidth(error.width())
     assert control.isError()
-    assert editor.global_button.toolTip() == tr("config.errors.count", count=1)
-    assert editor.status_label.text() == tr(EditorStatus.MODIFIED_INVALID.tr_key())
+    assert editor._sidebar.global_button.toolTip() == tr("config.errors.count", count=1)
+    assert editor._header.status_label.text() == tr(EditorStatus.MODIFIED_INVALID.tr_key())
     before = editor.issues
     editor.request_save(scope=Section.GLOBAL, show_message=False)
-    editor.finish_pending_operations()
+    wait_for_editor(editor)
     assert editor.issues == before
     control.setText("localhost:99999")
     assert not control.isError()
     assert not editor.error_button.isVisible()
-    assert not editor.global_button.toolTip()
+    assert not editor._sidebar.global_button.toolTip()
     QApplication.sendEvent(control, QFocusEvent(QEvent.Type.FocusOut))
     assert error.text() == tr(ValidationErrorCode.PROXY_PORT.tr_key())
-    assert editor.global_button.toolTip() == tr("config.errors.count", count=1)
+    assert editor._sidebar.global_button.toolTip() == tr("config.errors.count", count=1)
     control.clear()
     QApplication.sendEvent(control, QFocusEvent(QEvent.Type.FocusOut))
     assert not editor.error_summary.isVisible()
-    assert not editor.global_button.toolTip()
-    assert not editor.global_file.exists()
+    assert not editor._sidebar.global_button.toolTip()
+    assert not const.GLOBAL_CONFIG_FILE.exists()
 
 
 def test_blur_only_refreshes_related_constraints(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
@@ -121,7 +122,7 @@ def test_failed_import_keeps_other_field_errors(
     form.set_value(("identifier",), "new-name")
     assert form._errors[("credentials", "token")].text() == tr(ValidationErrorCode.TOKEN_EMPTY.tr_key())
     assert "old-name" not in form._errors[("credentials", "token")].text()
-    assert not editor.users_file.exists()
+    assert not const.USERS_CONFIG_FILE.exists()
 
 
 def test_template_change_only_clears_overlap_error(
@@ -155,26 +156,26 @@ def test_editor_retranslates_existing_feedback_without_reloading(
     path = ("selected_area",)
     form.set_value(path, "1,2,")
     form.field_blurred.emit(path)
-    editor.global_file.write_text("{", encoding="utf-8")
+    const.GLOBAL_CONFIG_FILE.write_text("{", encoding="utf-8")
     editor.reload_from_disk(Section.GLOBAL)
-    editor.finish_pending_operations()
+    wait_for_editor(editor)
     isolated_lang.set_language("en_US" if isolated_lang.get_language() != "en_US" else "zh_CN")
     editor.retranslate()
     assert form.value(path) == "1,2,"
     assert form._errors[path].text() == tr("config.validation.selected_area_format")
-    assert editor.status_label.text() == tr(EditorStatus.MODIFIED_INVALID.tr_key())
+    assert editor._header.status_label.text() == tr(EditorStatus.MODIFIED_INVALID.tr_key())
     summary = tr("config.errors.count", count=1)
-    assert editor.users_list.item(0).toolTip() == summary
-    assert editor.error_summary.text() == tr("config.load.read_failed", path=editor.global_file) + "\n" + summary
+    assert editor._sidebar.users_list.item(0).toolTip() == summary
+    assert editor.error_summary.text() == tr("config.load.read_failed", path=const.GLOBAL_CONFIG_FILE) + "\n" + summary
 
 
 def test_boolean_repair_clears_control_warning(
     config_editor: tuple[QApplication, ConfigEditorWidget], isolated_lang: Lang
 ) -> None:
     app, editor = config_editor
-    editor.global_file.write_text('{"check_update":0}', encoding="utf-8")
+    const.GLOBAL_CONFIG_FILE.write_text('{"check_update":0}', encoding="utf-8")
     editor.reload_from_disk(Section.GLOBAL)
-    editor.finish_pending_operations()
+    wait_for_editor(editor)
     editor.select_globals()
     app.processEvents()
     control = editor.global_form.adapters[("check_update",)].control
@@ -182,7 +183,7 @@ def test_boolean_repair_clears_control_warning(
     isolated_lang.set_language("en_US")
     editor.global_form.retranslate()
     assert control.text() == tr("config.value.invalid")
-    assert control.is_error()
+    assert control._error
     error = editor.global_form._errors[("check_update",)]
     assert error.isVisible()
     line_height = error.heightForWidth(error.width())
@@ -192,7 +193,7 @@ def test_boolean_repair_clears_control_warning(
     isolated_lang.set_language("zh_CN")
     editor.global_form.retranslate()
     assert not control.text()
-    assert not control.is_error()
+    assert not control._error
     assert not editor.issues
 
 
@@ -216,7 +217,7 @@ def test_purchase_parameters_focus_invalid_child_then_save_zero(
     for language in ("zh_CN", "en_US"):
         isolated_lang.set_language(language)
         for invalid in ("-1", "not-a-number"):
-            editor.save_users_button.setFocus()
+            editor._header.save_users_button.setFocus()
             control.setText(invalid)
 
             result = save_users(editor, show_message=True)
@@ -235,13 +236,13 @@ def test_purchase_parameters_focus_invalid_child_then_save_zero(
             assert control.text() == invalid
             assert QApplication.focusWidget() is control
             assert editor.has_unsaved_changes()
-            assert not editor.users_file.exists()
+            assert not const.USERS_CONFIG_FILE.exists()
 
             control.setText("0")
             assert not editor.issues
 
     assert save_users(editor).success
-    payload = json.loads(editor.users_file.read_text(encoding="utf-8"))
+    payload = json.loads(const.USERS_CONFIG_FILE.read_text(encoding="utf-8"))
     saved = payload["users"][0]["auto_purchase"]
     assert saved[field] == 0
     assert not editor.has_unsaved_changes()
@@ -272,7 +273,7 @@ def test_next_purchase_error_focuses_each_invalid_parameter(
     for widget in (purchase.target, form._errors[("auto_purchase", "target_max")]):
         assert viewport.rect().contains(widget.rect().translated(widget.mapTo(viewport, widget.rect().topLeft())))
     assert editor.error_button.text() == tr("config.errors.next")
-    assert editor.status_label.text() == tr(EditorStatus.MODIFIED_INVALID.tr_key())
+    assert editor._header.status_label.text() == tr(EditorStatus.MODIFIED_INVALID.tr_key())
     editor.error_button.click()
     app.processEvents()
     assert QApplication.focusWidget() is purchase.retain
@@ -307,8 +308,8 @@ def test_negative_area_reports_origin_error(
         expected = tr(ValidationErrorCode.SELECTED_AREA_ORIGIN.tr_key())
         assert editor.user_detail_card.preview.image.text() == expected
         result = save_users(editor)
-        assert result.error == expected
-        assert not editor.users_file.exists()
+        assert result.issues[0].message == expected
+        assert not const.USERS_CONFIG_FILE.exists()
 
 
 @pytest.mark.parametrize(
@@ -335,7 +336,7 @@ def test_charge_errors_focus_field_and_allow_corrected_save(
 
     for language in ("zh_CN", "en_US"):
         isolated_lang.set_language(language)
-        editor.save_users_button.setFocus()
+        editor._header.save_users_button.setFocus()
         form.scroll_area.verticalScrollBar().setValue(0)
         control.setText(invalid)
 
@@ -350,7 +351,7 @@ def test_charge_errors_focus_field_and_allow_corrected_save(
         assert QApplication.focusWidget() is control
         assert form.scroll_area.verticalScrollBar().value() > 0
         assert control.text() == invalid
-        assert not editor.users_file.exists()
+        assert not const.USERS_CONFIG_FILE.exists()
 
         control.setText(valid)
         assert not editor.issues
@@ -376,7 +377,7 @@ def test_save_summarizes_errors_and_keeps_detail_on_focused_field(
     bars[-1].close()
     error = editor.user_detail_card._errors[("selected_area",)]
     assert error.isVisible()
-    assert error.text() == result.error
+    assert error.text() == result.issues[0].message
     assert QApplication.focusWidget() is editor.user_detail_card.adapters[("selected_area",)].control
 
 
@@ -387,7 +388,7 @@ def test_share_link_saves_coords(config_editor: tuple[QApplication, ConfigEditor
     control.setText("https://wplace.live/?lat=0&lng=0")
 
     assert save_users(editor).success
-    saved = json.loads(editor.users_file.read_bytes())["users"][0]
+    saved = json.loads(const.USERS_CONFIG_FILE.read_bytes())["users"][0]
     assert saved["template"]["coords"] == {"tlx": 1024, "tly": 1024, "pxx": 0, "pxy": 0}
 
 
@@ -417,12 +418,12 @@ def test_model_errors_preserve_drafts_and_allow_corrected_save(
         assert result.issues[0].message in visible_errors
         assert form.value(field) == invalid
         assert editor.has_unsaved_changes()
-        assert not editor.users_file.exists()
-        assert not (tmp_path / "templates").exists()
+        assert not const.USERS_CONFIG_FILE.exists()
+        assert not const.TEMPLATES_DIR.exists()
 
         form.set_value(field, valid)
         assert not editor.issues
 
     assert save_users(editor).success
-    assert editor.users_file.is_file()
+    assert const.USERS_CONFIG_FILE.is_file()
     assert not editor.has_unsaved_changes()

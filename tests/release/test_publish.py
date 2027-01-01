@@ -9,6 +9,7 @@ import pytest
 
 from app.update.model import (
     UPDATE_DATA_NAME,
+    ReleaseCompatibility,
     UpdateManifest,
 )
 from scripts.release import declaration as declarations
@@ -30,19 +31,24 @@ def remote_asset(asset: publish.ReleaseAsset) -> dict[str, object]:
     }
 
 
-@pytest.mark.parametrize("case", ["commit", "updater_protocol", "min_upgrade_version", "chain"])
-def test_publish_rechecks_release_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+@pytest.fixture(autouse=True)
+def release_assets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[publish.ReleaseAsset]:
     declaration = declarations.UpdateDeclaration(
         version="0.4.0", min_upgrade_version="0.3.0", required_updater_protocol=2
     )
     monkeypatch.setattr(declarations, "read_declaration", lambda: declaration)
+    bridge = ReleaseCompatibility(version="0.3.14", min_upgrade_version="0.2.0")
+    return make_release_assets(tmp_path, bridges=(bridge,))
+
+
+@pytest.mark.parametrize("case", ["commit", "updater_protocol", "min_upgrade_version", "chain"])
+def test_publish_rechecks_release_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
     monkeypatch.setattr(git_tools, "tag_commit", lambda _: "b" * 40 if case == "commit" else "a" * 40)
     monkeypatch.setattr(publish, "prepare_draft_release", lambda _: pytest.fail("Unexpected remote modification"))
-    make_release_assets(tmp_path)
     path = tmp_path / "update-manifest.json"
     data = json.loads(path.read_bytes())
-    if case != "chain":
-        data["compatible_releases"] = [{"version": "0.3.4", "min_upgrade_version": "0.2.0"}]
+    if case == "chain":
+        data["compatible_releases"] = []
     if case == "updater_protocol":
         data[case] = 1
     if case == "min_upgrade_version":
@@ -56,7 +62,6 @@ def test_publish_rechecks_release_identity(tmp_path: Path, monkeypatch: pytest.M
 def test_publish_rejects_changed_container_before_creating_draft(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    make_release_assets(tmp_path)
     container = tmp_path / UPDATE_DATA_NAME
     container.write_bytes(bytes(container.stat().st_size))
     monkeypatch.setattr(publish, "prepare_draft_release", lambda _: pytest.fail("Unexpected remote modification"))
@@ -67,7 +72,6 @@ def test_publish_rejects_changed_container_before_creating_draft(
 def test_publish_rejects_index_from_another_release_before_creating_draft(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    make_release_assets(tmp_path)
     path = tmp_path / "update-manifest.json"
     manifest = json.loads(path.read_text("utf-8"))
     manifest["commit"] = "c" * 40
@@ -82,7 +86,6 @@ def test_publish_rejects_index_from_another_release_before_creating_draft(
 def test_publish_rejects_mismatched_index_platforms_before_creating_draft(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra_platform: bool
 ) -> None:
-    make_release_assets(tmp_path)
     path = tmp_path / "update-manifest.json"
     manifest = UpdateManifest.model_validate_json(path.read_bytes())
     archives = {platform: tmp_path / asset.name for platform, asset in manifest.assets.items()}
@@ -100,8 +103,9 @@ def test_publish_rejects_mismatched_index_platforms_before_creating_draft(
 def test_publish_release_retries_timeout_and_resumes_verified_assets(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    release_assets: list[publish.ReleaseAsset],
 ) -> None:
-    assets = make_release_assets(tmp_path)
+    assets = release_assets
     manifest = next(asset for asset in assets if asset.path.name == "update-manifest.json")
     windows = next(asset for asset in assets if asset.path.suffix == ".zip")
     remote_assets = {manifest.path.name: remote_asset(manifest)}
@@ -147,7 +151,6 @@ def test_publish_release_does_not_publish_after_upload_retries_fail(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    make_release_assets(tmp_path)
     state = {"published": False}
 
     def fake_run_gh(

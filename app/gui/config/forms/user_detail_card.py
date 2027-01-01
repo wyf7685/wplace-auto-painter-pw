@@ -27,10 +27,9 @@ if TYPE_CHECKING:
 class UserDetailCard(ConfigForm):
     """User-specific actions around an otherwise declarative form."""
 
-    def __init__(self, templates_dir: Path, operations: EditorOperations, parent: QWidget | None = None) -> None:
+    def __init__(self, operations: EditorOperations, parent: QWidget | None = None) -> None:
         super().__init__(USER_FIELD_GROUPS, parent)
         self._operations = operations
-        self._templates_dir = templates_dir
         self._file_id = ""
         self._share_restore: dict[FieldPath, RawValue] = {}
         self._staging: TemporaryDirectory[str] | None = None
@@ -88,7 +87,7 @@ class UserDetailCard(ConfigForm):
             file_id = TemplateConfig.validate_file_id(self._file_id)
         except ValueError:
             return None
-        return self._templates_dir / f"{file_id}.png"
+        return TemplateConfig.path_for_id(file_id)
 
     def _selected_area(self) -> Area | None:
         adapter = self.adapters[("selected_area",)]

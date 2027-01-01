@@ -48,6 +48,7 @@ def main() -> None:
     from app.gui.update import UpdateState
     from app.gui.update.controller import GuiUpdateController
     from app.gui.widgets import show_info_dialog
+    from app.i18n import tr_lazy
 
     def show_message(parent: QWidget | None, title: str, content: str) -> None:
         def dismiss() -> None:
@@ -73,7 +74,7 @@ def main() -> None:
 
         @override
         def fetch_installed_release_notes(self, version: str) -> None:
-            self.installed_notes_failed.emit(version, "Offline startup probe")
+            self.installed_notes_failed.emit(version, tr_lazy("update.error.network_failed"))
 
     patch.setattr(application, "GuiUpdateController", ProbeUpdater)
     patch.setattr(QSystemTrayIcon, "isSystemTrayAvailable", staticmethod(lambda: False))

@@ -77,7 +77,6 @@
   "update.error.platform_unsupported": "This platform or architecture is not supported by in-app updates.",
   "update.error.no_upgrade_path": "No compatible update path was found. Check the upgrade instructions on GitHub Releases.",
   "update.error.protocol_unsupported": "This release requires a newer version of the updater.",
-  "update.error.migration_pending": "Configuration migration is incomplete. Check and save your configuration, then retry.",
   "update.error.network_failed": "The update server could not be reached. Check your network connection and retry.",
   "update.error.http_status": "The update server returned an unexpected HTTP status: {status}.",
   "update.error.invalid_url": "The update address is untrusted or invalid.",

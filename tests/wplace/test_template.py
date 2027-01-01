@@ -8,7 +8,6 @@ from pydantic_core import PydanticCustomError
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QImage
 
-import app.schemas.template as template_module
 import app.wplace.template as diff_module
 from app.schemas import TemplateConfig, WplacePixelCoords
 from app.schemas.errors import ValidationErrorCode
@@ -51,12 +50,6 @@ def test_template_accepts_coordinate_boundaries_and_plain_file_ids(values: tuple
 
     assert template.coords.as_tuple() == values
     assert template.file.name == "fixture with.dots.png"
-
-
-@pytest.fixture
-def template_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    monkeypatch.setattr(template_module, "TEMPLATES_DIR", tmp_path)
-    return tmp_path
 
 
 def _write_template(directory: Path, width: int, height: int) -> TemplateConfig:

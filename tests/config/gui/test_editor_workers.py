@@ -2,7 +2,7 @@ import json
 import threading
 from pathlib import Path
 from typing import cast
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 from PySide6.QtCore import Qt, QTimer
@@ -11,16 +11,24 @@ from PySide6.QtWidgets import QApplication
 from qfluentwidgets import InfoBar
 
 import app.gui.config.editor.workers as editor_workers_module
+from app import const
 from app.config import UsersConfig
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.forms.adapters import PurchaseAdapter
 from app.gui.config.persistence import SaveRequest, SaveResult
-from app.gui.config.sections import Section
+from app.gui.config.sections import SECTIONS, Section
 from app.gui.config.session import SaveSnapshot
 from app.gui.widgets import ConfirmDialog
 from app.i18n import tr
 from app.schemas import PurchaseMaxChargeConfig
-from tests.config.gui.helpers import fill_valid_user, make_test_image, reload_users, save_users, wait_until
+from tests.config.gui.helpers import (
+    fill_valid_user,
+    make_test_image,
+    reload_users,
+    save_users,
+    wait_for_editor,
+    wait_until,
+)
 
 
 def test_initial_validation_and_scoped_reload(
@@ -29,15 +37,13 @@ def test_initial_validation_and_scoped_reload(
     app, source = config_editor
     fill_valid_user(source, tmp_path)
     assert save_users(source).success
-    source.global_file.write_text('{"proxy":"https://localhost:10809"}', encoding="utf-8")
-    document = json.loads(source.users_file.read_bytes())
+    const.GLOBAL_CONFIG_FILE.write_text('{"proxy":"https://localhost:10809"}', encoding="utf-8")
+    document = json.loads(const.USERS_CONFIG_FILE.read_bytes())
     document["users"][0]["min_paint_charges"] = 0
-    source.users_file.write_text(json.dumps(document), encoding="utf-8")
-    editor = ConfigEditorWidget(
-        global_file=source.global_file, users_file=source.users_file, templates_dir=source.templates_dir
-    )
+    const.USERS_CONFIG_FILE.write_text(json.dumps(document), encoding="utf-8")
+    editor = ConfigEditorWidget()
     try:
-        editor.finish_pending_operations()
+        wait_for_editor(editor)
         editor.show()
         app.processEvents()
         assert not editor.has_unsaved_changes()
@@ -45,23 +51,23 @@ def test_initial_validation_and_scoped_reload(
             (None, ("proxy",)),
             ("user-1", ("min_paint_charges",)),
         }
-        item = editor.users_list.item(0)
+        item = editor._sidebar.users_list.item(0)
         assert item.data(Qt.ItemDataRole.UserRole) == 1
-        assert editor.global_button.toolTip() == tr("config.errors.count", count=1)
+        assert editor._sidebar.global_button.toolTip() == tr("config.errors.count", count=1)
         assert item.toolTip() == tr("config.errors.count", count=1)
         assert editor.user_detail_card._errors[("min_paint_charges",)].isVisible()
-        editor.global_file.write_text("{}", encoding="utf-8")
+        const.GLOBAL_CONFIG_FILE.write_text("{}", encoding="utf-8")
         editor.reload_from_disk(Section.GLOBAL)
-        editor.finish_pending_operations()
+        wait_for_editor(editor)
         assert [issue.path for issue in editor.issues] == [("min_paint_charges",)]
         assert editor.error_button.text() == tr("config.errors.locate")
         document["users"][0]["min_paint_charges"] = 30
-        editor.users_file.write_text(json.dumps(document), encoding="utf-8")
+        const.USERS_CONFIG_FILE.write_text(json.dumps(document), encoding="utf-8")
         reload_users(editor)
         assert not editor.error_summary.isVisible()
         assert not editor.has_unsaved_changes()
     finally:
-        editor.finish_pending_operations()
+        editor.shutdown()
         editor.user_detail_card.preview.set_source(None, None)
         editor.close()
         editor.deleteLater()
@@ -74,18 +80,16 @@ def test_only_initial_load_prunes_templates(
     _, editor = config_editor
     fill_valid_user(editor, tmp_path)
     assert save_users(editor).success
-    orphan = editor.templates_dir / f"{uuid4()}.png"
+    orphan = const.TEMPLATES_DIR / f"{uuid4()}.png"
     make_test_image(orphan)
     reload_users(editor)
     assert orphan.exists()
-    restarted = ConfigEditorWidget(
-        global_file=editor.global_file, users_file=editor.users_file, templates_dir=editor.templates_dir
-    )
+    restarted = ConfigEditorWidget()
     try:
-        wait_until(lambda: not restarted.is_busy)
+        wait_for_editor(restarted)
         assert not orphan.exists()
     finally:
-        restarted.finish_pending_operations()
+        restarted.shutdown()
         restarted.user_detail_card.preview.set_source(None, None)
         restarted.close()
         restarted.deleteLater()
@@ -96,8 +100,8 @@ def test_unchanged_purchase_target_survives_save_and_reload(
     config_editor: tuple[QApplication, ConfigEditorWidget], target: int | None
 ) -> None:
     _, editor = config_editor
-    editor.templates_dir.mkdir()
-    make_test_image(editor.templates_dir / "template.png")
+    const.TEMPLATES_DIR.mkdir()
+    make_test_image(const.TEMPLATES_DIR / "template.png")
     raw = {
         "browser": "chromium",
         "users": [
@@ -109,7 +113,7 @@ def test_unchanged_purchase_target_survives_save_and_reload(
             },
         ],
     }
-    editor.users_file.write_text(json.dumps(raw), encoding="utf-8")
+    const.USERS_CONFIG_FILE.write_text(json.dumps(raw), encoding="utf-8")
     reload_users(editor)
     purchase = cast("PurchaseAdapter", editor.user_detail_card.adapters[("auto_purchase",)])
     expected_text = "" if target is None else str(target)
@@ -118,7 +122,7 @@ def test_unchanged_purchase_target_survives_save_and_reload(
 
     assert save_users(editor).success
 
-    saved = UsersConfig.model_validate_json(editor.users_file.read_text(encoding="utf-8"))
+    saved = UsersConfig.model_validate_json(const.USERS_CONFIG_FILE.read_text(encoding="utf-8"))
     assert isinstance(saved.users[0].auto_purchase, PurchaseMaxChargeConfig)
     assert saved.users[0].auto_purchase.target_max == target
     assert not editor.has_unsaved_changes()
@@ -132,7 +136,7 @@ def test_corrupt_config_is_read_only_until_reload(
     config_editor: tuple[QApplication, ConfigEditorWidget], show_message: bool, with_callback: bool
 ) -> None:
     app, editor = config_editor
-    editor.users_file.write_text("{", encoding="utf-8")
+    const.USERS_CONFIG_FILE.write_text("{", encoding="utf-8")
     reload_users(editor)
     assert editor.global_form.isEnabled()
     assert not editor.user_detail_card.isEnabled()
@@ -143,15 +147,15 @@ def test_corrupt_config_is_read_only_until_reload(
     app.processEvents()
     assert len(finished) == 1
     assert not finished[0].success
-    assert finished[0].error == tr("config.load.read_failed", path=editor.users_file)
+    assert finished[0].issues[0].message == tr("config.load.read_failed", path=const.USERS_CONFIG_FILE)
     assert callbacks == (finished if with_callback else [])
     assert not editor.is_busy
     bars = editor.findChildren(InfoBar)
     assert bool(bars) is show_message
     if show_message:
         assert bars[-1].duration < 0
-    assert editor.users_file.read_text(encoding="utf-8") == "{"
-    editor.users_file.unlink()
+    assert const.USERS_CONFIG_FILE.read_text(encoding="utf-8") == "{"
+    const.USERS_CONFIG_FILE.unlink()
     reload_users(editor)
     assert editor.editing_host.isEnabled()
 
@@ -161,19 +165,10 @@ def held_save_events(monkeypatch: pytest.MonkeyPatch) -> tuple[threading.Event, 
     entered, release = threading.Event(), threading.Event()
     real_save = editor_workers_module.save_session
 
-    def held_save(
-        session: SaveSnapshot,
-        *,
-        global_file: Path,
-        users_file: Path,
-        templates_dir: Path,
-        request: SaveRequest,
-    ) -> SaveResult:
+    def held_save(session: SaveSnapshot, *, request: SaveRequest) -> SaveResult:
         entered.set()
         assert release.wait(5)
-        return real_save(
-            session, global_file=global_file, users_file=users_file, templates_dir=templates_dir, request=request
-        )
+        return real_save(session, request=request)
 
     monkeypatch.setattr(editor_workers_module, "save_session", held_save)
     return entered, release
@@ -200,24 +195,24 @@ def test_save_keeps_event_loop_responsive_and_rejects_duplicate_request(
         QTimer.singleShot(0, lambda: ticks.append(True))
         QTest.qWait(10)
         assert ticks == [True]
-        assert not editor.reload_global_button.isEnabled()
-        assert not editor.reload_users_button.isEnabled()
+        assert not editor._header.reload_global_button.isEnabled()
+        assert not editor._header.reload_users_button.isEnabled()
         assert not editor.editing_host.isEnabled()
         duplicate: list[SaveResult] = []
         editor.request_save(duplicate.append if with_callback else None, show_message=show_message)
         assert len(finished) == 1
         assert not finished[0].success
-        assert finished[0].error == tr("config.save.busy")
+        assert finished[0].issues[0].message == tr("config.save.busy")
         assert duplicate == (finished if with_callback else [])
         assert editor.is_busy
-        assert not editor.reload_global_button.isEnabled()
-        assert not editor.reload_users_button.isEnabled()
+        assert not editor._header.reload_global_button.isEnabled()
+        assert not editor._header.reload_users_button.isEnabled()
         assert not editor.editing_host.isEnabled()
         assert bool(editor.findChildren(InfoBar)) is show_message
         assert not results
     finally:
         release.set()
-        editor.finish_pending_operations()
+        wait_for_editor(editor)
     assert len(results) == 1
     assert results[0].success
     assert len(finished) == 2
@@ -231,7 +226,7 @@ def test_queued_load_completion_does_not_drain_next_save(
     app, editor = config_editor
     entered, release = held_save_events
     editor.reload_from_disk(Section.GLOBAL)
-    editor.finish_pending_operations()
+    editor._operations.finish_pending()
     editor.global_form.set_value(("check_update",), False)
     results: list[SaveResult] = []
     try:
@@ -243,56 +238,48 @@ def test_queued_load_completion_does_not_drain_next_save(
         assert not results
     finally:
         release.set()
-        editor.finish_pending_operations()
+        wait_for_editor(editor)
     app.processEvents()
     assert [result.success for result in results] == [True]
     assert not editor.session.has_global_changes()
 
 
-def test_migration_keeps_editor_responsive(
+def test_users_reload_keeps_editor_responsive(
     config_editor: tuple[QApplication, ConfigEditorWidget], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _, editor = config_editor
-    source = fill_valid_user(editor, tmp_path)
+    fill_valid_user(editor, tmp_path)
     assert save_users(editor).success
-    document = json.loads(editor.users_file.read_text("utf-8"))
-    template = document["users"][0]["template"]
-    original_id = template["file_id"]
-    legacy = editor.templates_dir / "old.png"
-    (editor.templates_dir / f"{original_id}.png").rename(legacy)
-    template["file_id"] = "old"
-    editor.users_file.write_text(json.dumps(document), encoding="utf-8")
+    document = json.loads(const.USERS_CONFIG_FILE.read_bytes())
+    document["users"][0]["identifier"] = "reloaded"
+    const.USERS_CONFIG_FILE.write_text(json.dumps(document), encoding="utf-8")
     entered, release = threading.Event(), threading.Event()
-    read = Path.read_bytes
+    read = editor_workers_module.read_users_document
 
-    def held_read(path: Path) -> bytes:
-        if path == legacy:
-            entered.set()
-            assert release.wait(5)
-        return read(path)
+    def held_read(*, startup: bool = False) -> dict[str, object]:
+        entered.set()
+        assert release.wait(5)
+        return read(startup=startup)
 
-    monkeypatch.setattr(Path, "read_bytes", held_read)
+    monkeypatch.setattr(editor_workers_module, "read_users_document", held_read)
     try:
-        editor.reload_users_button.click()
+        editor._header.reload_users_button.click()
         assert entered.wait(5)
         ticks = []
         QTimer.singleShot(0, lambda: ticks.append(True))
         wait_until(lambda: bool(ticks))
-        assert not editor.reload_global_button.isEnabled()
-        assert not editor.reload_users_button.isEnabled()
+        assert not editor._header.reload_global_button.isEnabled()
+        assert not editor._header.reload_users_button.isEnabled()
         assert not editor.editing_host.isEnabled()
         results: list[SaveResult] = []
         editor.request_save(results.append, show_message=False)
-        assert results[0].error == tr("config.save.busy")
+        assert results[0].issues[0].message == tr("config.save.busy")
     finally:
         release.set()
-    wait_until(lambda: not editor.is_busy)
+    wait_for_editor(editor)
     assert editor.editing_host.isEnabled()
-    file_id = editor.session.users[0].fields[("template", "file_id")]
-    assert isinstance(file_id, str)
-    assert UUID(file_id).version == 4
-    assert file_id != original_id
-    assert (editor.templates_dir / f"{file_id}.png").read_bytes() == source.read_bytes()
+    assert editor.session.users[0].fields[("identifier",)] == "reloaded"
+    assert not editor.has_unsaved_changes()
 
 
 def test_save_settings_with_incomplete_user(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
@@ -300,29 +287,29 @@ def test_save_settings_with_incomplete_user(config_editor: tuple[QApplication, C
     editor.user_detail_card.set_value(("identifier",), "unfinished")
     editor.select_globals()
     editor.global_form.set_value(("check_update",), False)
-    editor.save_global_button.click()
-    wait_until(lambda: not editor.is_busy)
-    assert not json.loads(editor.global_file.read_bytes())["check_update"]
-    assert not editor.users_file.exists()
+    editor._header.save_global_button.click()
+    wait_for_editor(editor)
+    assert not json.loads(const.GLOBAL_CONFIG_FILE.read_bytes())["check_update"]
+    assert not const.USERS_CONFIG_FILE.exists()
     assert editor.session.has_users_changes()
     assert not editor.session.has_global_changes()
     editor.session.remove_user("user-1")
-    editor.save_users_button.click()
-    wait_until(lambda: not editor.is_busy)
-    assert json.loads(editor.users_file.read_bytes())["users"] == []
+    editor._header.save_users_button.click()
+    wait_for_editor(editor)
+    assert json.loads(const.USERS_CONFIG_FILE.read_bytes())["users"] == []
     results: list[SaveResult] = []
     editor.request_save(results.append, scope="start", show_message=False)
     wait_until(lambda: bool(results))
-    assert results[0].error == tr("config.save.no_users")
-    assert not editor.global_button.toolTip()
-    assert editor.global_button._count == 0
+    assert results[0].issues[0].message == tr("config.save.no_users")
+    assert not editor._sidebar.global_button.toolTip()
+    assert editor._sidebar.global_button._count == 0
 
 
 def test_raw_section_cannot_select_other_drafts(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
     _, editor = config_editor
     editor.global_form.set_value(("check_update",), False)
     editor.session.add_user()
-    before = editor.session.snapshot()
+    before = editor.session.snapshot(SECTIONS)
     for name in ("global", "users"):
         raw = cast("Section", name)
         with pytest.raises(TypeError, match="Section"):
@@ -330,7 +317,7 @@ def test_raw_section_cannot_select_other_drafts(config_editor: tuple[QApplicatio
         with pytest.raises(TypeError, match="Section"):
             editor.reload_from_disk(raw)
         assert not editor.is_busy
-        assert editor.session.snapshot() == before
+        assert editor.session.snapshot(SECTIONS) == before
 
 
 @pytest.mark.parametrize("global_section", [True, False])
@@ -342,7 +329,7 @@ def test_reload_discards_only_confirmed_section(
     assert save_users(editor).success
     editor.global_form.set_value(("check_update",), False)
     editor.user_detail_card.set_value(("identifier",), "draft")
-    button = editor.reload_global_button if global_section else editor.reload_users_button
+    button = editor._header.reload_global_button if global_section else editor._header.reload_users_button
     assert button.isVisible()
     assert button.isEnabled()
     for accept in (False, True):
@@ -354,7 +341,7 @@ def test_reload_discards_only_confirmed_section(
 
         QTimer.singleShot(0, respond)
         button.click()
-        wait_until(lambda: not editor.is_busy)
+        wait_for_editor(editor)
         if not accept:
             assert editor.session.has_users_changes()
             assert editor.session.has_global_changes()
