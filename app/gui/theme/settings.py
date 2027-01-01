@@ -15,14 +15,13 @@ def resolve_theme(mode: ThemeMode) -> Theme:
             return Theme.AUTO
 
 
-def apply_theme(mode: ThemeMode) -> Theme:
+def apply_theme(mode: ThemeMode) -> None:
     theme = resolve_theme(mode)
     if qconfig.themeMode.value != theme:
         setTheme(theme)
-    return theme
 
 
-def apply_configured_theme() -> Theme:
+def apply_configured_theme() -> None:
     try:
         mode = GlobalConfig.load().theme
     except Exception:
@@ -31,4 +30,4 @@ def apply_configured_theme() -> Theme:
             const.GLOBAL_CONFIG_FILE,
         )
         mode = ThemeMode.AUTO
-    return apply_theme(mode)
+    apply_theme(mode)

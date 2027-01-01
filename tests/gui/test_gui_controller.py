@@ -437,7 +437,7 @@ def test_apply_configured_theme_falls_back_to_auto_on_corrupt_config(app: QAppli
     const.GLOBAL_CONFIG_FILE.write_text("{", encoding="utf-8")
     try:
         setTheme(Theme.DARK)
-        assert apply_configured_theme() == Theme.AUTO
+        apply_configured_theme()
         assert qconfig.themeMode.value == Theme.AUTO
     finally:
         setTheme(previous_theme)
@@ -627,33 +627,25 @@ def test_stop_with_save_result_in_flight(controller: Controller, tmp_path: Path)
 
 
 def test_dialogs_activate_focused_button_on_return(app: QApplication) -> None:
-    confirm_no = ConfirmDialog("T", "C")
-    try:
-        confirm_no.show()
-        assert confirm_no.yes_button.text() == tr("common.ok")
-        assert confirm_no.no_button.text() == tr("common.cancel")
-        confirm_no.yes_button.setFocus()
-        app.processEvents()
-        QTest.keyClick(confirm_no.yes_button, Qt.Key.Key_Return)
-        app.processEvents()
-        assert confirm_no.result() == int(confirm_no.DialogCode.Accepted)
-    finally:
-        confirm_no.close()
-        confirm_no.deleteLater()
-
-    confirm_yes = ConfirmDialog("T", "C", yes_text="Yes", no_text="No", default_yes=True)
-    try:
-        confirm_yes.show()
-        assert confirm_yes.yes_button.text() == "Yes"
-        assert confirm_yes.no_button.text() == "No"
-        confirm_yes.no_button.setFocus()
-        app.processEvents()
-        QTest.keyClick(confirm_yes.no_button, Qt.Key.Key_Return)
-        app.processEvents()
-        assert confirm_yes.result() == int(confirm_yes.DialogCode.Rejected)
-    finally:
-        confirm_yes.close()
-        confirm_yes.deleteLater()
+    for accept in (False, True):
+        confirm = ConfirmDialog("T", "C", yes_text="Remove" if accept else None)
+        try:
+            confirm.show()
+            app.processEvents()
+            assert confirm.yes_button.text() == ("Remove" if accept else tr("common.ok"))
+            assert confirm.no_button.text() == tr("common.cancel")
+            assert confirm.no_button.isDefault()
+            target = confirm.yes_button if accept else confirm.no_button
+            target.setFocus()
+            app.processEvents()
+            QTest.keyClick(target, Qt.Key.Key_Return)
+            app.processEvents()
+            expected = confirm.DialogCode.Accepted if accept else confirm.DialogCode.Rejected
+            assert confirm.result() == int(expected)
+            assert not confirm.isVisible()
+        finally:
+            confirm.close()
+            confirm.deleteLater()
 
     for attr, expected in (("discard_button", "discard"), ("cancel_button", "cancel"), ("save_button", "save")):
         choices: list[str] = []
