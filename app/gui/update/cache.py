@@ -7,13 +7,9 @@ lazy from .model import UPDATE_TARGET_STATES, UpdateSnapshot, UpdateState
 
 
 class ReleaseNotesCache:
-    def __init__(self, state: GUIState, *, on_persist: Callable[[], None] | None = None) -> None:
+    def __init__(self, state: GUIState, *, on_persist: Callable[[], None]) -> None:
         self._state = state
-        self._on_persist = on_persist
-
-    def _persist(self) -> None:
-        if self._on_persist is not None:
-            self._on_persist()
+        self._persist = on_persist
 
     @property
     def dismissed_version(self) -> str | None:

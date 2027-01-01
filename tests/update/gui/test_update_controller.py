@@ -10,7 +10,6 @@ import pytest
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
-import app.gui.config.editor.widget as editor_module
 import app.gui.update.controller as update_module
 import app.update.service as service_module
 from app.config import GlobalConfig
@@ -18,8 +17,9 @@ from app.gui.controller import Controller
 from app.gui.logging import LogBridge
 from app.gui.runtime import TaskRuntime
 from app.gui.state import GUIState
+from app.gui.update import ReleaseNotesCache
 from app.gui.update.controller import GuiUpdateController
-from app.gui.update.model import DownloadProgress, UpdateErrorDetail, UpdateSnapshot, UpdateState
+from app.gui.update.model import DownloadProgress, UpdateSnapshot, UpdateState
 from app.gui.update.network import Metadata
 from app.gui.update.scheduler import AutoUpdateScheduler
 from app.i18n import LocalizedText, lang, tr
@@ -42,6 +42,7 @@ from app.update.model import (
 )
 from app.update.service import UpdateService
 from app.version import BuildInfo
+from tests.config.gui.helpers import wait_for_editor
 
 
 def _finish_worker(updater: GuiUpdateController) -> None:
@@ -67,7 +68,7 @@ def prepared(tmp_path: Path) -> PreparedUpdate:
         compatible_releases=[],
         tag="v0.4.0",
         commit="a" * 40,
-        updater_protocol=1,
+        updater_protocol=2,
         assets={"windows-x86_64": asset},
     )
     package = PackageManifest(
@@ -75,7 +76,7 @@ def prepared(tmp_path: Path) -> PreparedUpdate:
         version=manifest.version,
         tag=manifest.tag,
         commit=manifest.commit,
-        updater_protocol=1,
+        updater_protocol=manifest.updater_protocol,
         executable="app.exe",
         managed_entries=["app.exe"],
     )
@@ -123,7 +124,7 @@ def test_refresh_preserves_verified_target_on_failure_or_mutation(
     available: GuiUpdateController, prepared: PreparedUpdate
 ) -> None:
     info = prepared.info
-    events: list[UpdateSnapshot | UpdateErrorDetail] = []
+    events: list[UpdateSnapshot | LocalizedText] = []
     available.state_changed.connect(events.append)
     available.error_occurred.connect(events.append)
     request = _refresh(available)
@@ -152,7 +153,7 @@ def test_failed_bridge_refresh_rechecks_previous_tag(
     publication: str,
 ) -> None:
     urls: list[str] = []
-    events: list[UpdateSnapshot | UpdateErrorDetail] = []
+    events: list[UpdateSnapshot | LocalizedText] = []
     monkeypatch.setattr(Metadata, "start", lambda _job, url: urls.append(url))
     available.state_changed.connect(events.append)
     available.error_occurred.connect(events.append)
@@ -394,7 +395,7 @@ def test_incompatible_check_localizes_only_manual_errors(monkeypatch: pytest.Mon
     monkeypatch.setattr(update_module, "get_build_info", lambda: BuildInfo("0.3.0", "v0.3.0", None, 2))
     monkeypatch.setattr(Metadata, "start", lambda job, _url: job._fail(UpdateErrorCode.NO_UPGRADE_PATH.error()))
     updater = GuiUpdateController()
-    errors: list[UpdateErrorDetail] = []
+    errors: list[LocalizedText] = []
     updater.error_occurred.connect(errors.append)
     updater.check(notify_errors=False)
     _finish_worker(updater)
@@ -466,7 +467,7 @@ def test_download_discards_only_unclaimed_staging(
 def test_queued_worker_error_uses_language_at_delivery(monkeypatch: pytest.MonkeyPatch) -> None:
     app = QApplication.instance() or QApplication([])
     updater = GuiUpdateController()
-    errors: list[UpdateErrorDetail] = []
+    errors: list[LocalizedText] = []
     updater.error_occurred.connect(errors.append)
 
     def fail() -> BuildInfo:
@@ -497,7 +498,7 @@ def test_check_reports_local_build_unavailable(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(update_module, "IS_FROZEN", True)
     monkeypatch.setattr(update_module, "get_build_info", lambda: None)
     updater = GuiUpdateController()
-    errors: list[UpdateErrorDetail] = []
+    errors: list[LocalizedText] = []
     updater.error_occurred.connect(errors.append)
     try:
         updater.check(notify_errors=True)
@@ -554,7 +555,7 @@ def test_terminal_update_logs_stable_code_without_raw_details(monkeypatch: pytes
     monkeypatch.setattr(update_module, "get_build_info", fail)
     updater = GuiUpdateController()
     messages: list[loguru.Message] = []
-    errors: list[UpdateErrorDetail] = []
+    errors: list[LocalizedText] = []
     sink = logger.add(messages.append, level="ERROR", diagnose=False, backtrace=False)
     updater.error_occurred.connect(errors.append)
     try:
@@ -611,12 +612,11 @@ def test_update_errors_omit_signed_queries_and_credentials() -> None:
     assert "secret" not in str(logged)
 
 
+@pytest.mark.usefixtures("_isolated_config")
 def test_install_blocks_edits_and_exit_until_helper_succeeds(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, prepared: PreparedUpdate
+    monkeypatch: pytest.MonkeyPatch, prepared: PreparedUpdate
 ) -> None:
     app = QApplication.instance() or QApplication([])
-    monkeypatch.setattr(editor_module, "GLOBAL_CONFIG_FILE", tmp_path / "config.json")
-    monkeypatch.setattr(editor_module, "USERS_CONFIG_FILE", tmp_path / "users.json")
     monkeypatch.setattr(update_module, "IS_FROZEN", True)
     monkeypatch.setattr(update_module, "get_build_info", lambda: BuildInfo("0.3.0", "v0.3.0", None, 2))
     monkeypatch.setattr(Metadata, "start", lambda job, _url: job._finish(prepared.info))
@@ -633,15 +633,17 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
         if len(attempts) == 1:
             entered.set()
             assert release.wait(timeout=5)
-            raise UpdateErrorCode.MIGRATION_PENDING.error()
+            raise UpdateErrorCode.HELPER_FAILED.error()
         assert notes_cancelled.is_set()
 
     monkeypatch.setattr(UpdateService, "launch_helper", launch)
     updater = GuiUpdateController()
     exits: list[tuple[str, threading.Thread]] = []
-    errors: list[UpdateErrorDetail] = []
+    errors: list[LocalizedText] = []
+    state = GUIState()
     controller = Controller(
-        gui_state=GUIState(),
+        window_state=state.main_window,
+        notes_cache=ReleaseNotesCache(state, on_persist=lambda: None),
         icon=QIcon(),
         bridge=LogBridge(),
         runtime=TaskRuntime(),
@@ -654,7 +656,7 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
     window = controller.window
     editor = window.config_editor
     try:
-        editor.finish_pending_operations()
+        wait_for_editor(editor)
         assert editor.isEnabled()
         window.switchTo(window.about_page)
         page = window._about_content
@@ -691,7 +693,7 @@ def test_install_blocks_edits_and_exit_until_helper_succeeds(
                 assert len(attempts) == 1
                 release.set()
                 _finish_worker(updater)
-                assert [str(error) for error in errors] == [tr("update.error.migration_pending")]
+                assert [str(error) for error in errors] == [tr("update.error.helper_failed")]
                 assert not exits
                 assert editor.isEnabled()
                 assert button.isEnabled()

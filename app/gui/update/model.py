@@ -2,10 +2,7 @@ from dataclasses import dataclass
 from typing import LiteralString
 
 from app.i18n import TranslatableEnum
-lazy from app.i18n import LocalizedText
 lazy from app.update import DownloadPhase
-
-type UpdateErrorDetail = str | LocalizedText
 
 
 class UpdateState(TranslatableEnum, tr_prefix="update.state"):

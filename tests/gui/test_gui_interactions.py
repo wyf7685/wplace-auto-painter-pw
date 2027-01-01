@@ -14,14 +14,15 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
 from qfluentwidgets import NavigationDisplayMode
 
-import app.gui.config.editor.widget as editor_module
 import app.gui.runtime as runtime_module
+from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.forms.adapters import AreaAdapter
 from app.gui.config.template import Area, AreaEditorDialog
 from app.gui.config.template.image_selection_canvas import ImageSelectionCanvas
 from app.gui.runtime import RuntimeState, TaskRuntime
 from app.gui.shell import AppTrayIcon, MainWindow
 from app.gui.state import GUIStateStore
+from tests.config.gui.helpers import wait_for_editor
 
 
 @pytest.fixture
@@ -136,14 +137,12 @@ def test_area_editor_rejects_invalid_replacement_image(
         qt_app.processEvents()
 
 
+@pytest.mark.usefixtures("_isolated_config")
 def test_empty_image_preview_opens_file_picker_from_config_editor(
     qt_app: QApplication,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr(editor_module, "GLOBAL_CONFIG_FILE", tmp_path / "global.json")
-    monkeypatch.setattr(editor_module, "USERS_CONFIG_FILE", tmp_path / "users.json")
-    monkeypatch.setattr(editor_module, "TEMPLATES_DIR", tmp_path / "templates")
     selected_image = tmp_path / "selected.png"
     _write_image(selected_image, Qt.GlobalColor.green)
     monkeypatch.setattr(
@@ -152,10 +151,10 @@ def test_empty_image_preview_opens_file_picker_from_config_editor(
         lambda *_args, **_kwargs: (str(selected_image), ""),
     )
 
-    editor = editor_module.ConfigEditorWidget()
+    editor = ConfigEditorWidget()
     editor.show()
-    editor.finish_pending_operations()
-    editor.add_user_btn.click()
+    wait_for_editor(editor)
+    editor._sidebar.add_user_btn.click()
     qt_app.processEvents()
 
     def choose_image(dialog: AreaEditorDialog) -> int:
@@ -181,12 +180,10 @@ def test_empty_image_preview_opens_file_picker_from_config_editor(
         qt_app.processEvents()
 
 
+@pytest.mark.usefixtures("_isolated_config")
 @pytest.mark.parametrize("expanded", [False, True])
 def test_main_window_restores_geometry_and_sidebar_only_once(
-    qt_app: QApplication,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    expanded: bool,
+    qt_app: QApplication, tmp_path: Path, expanded: bool
 ) -> None:
     store = GUIStateStore(tmp_path / "gui_state.json")
     state = store.load()
@@ -194,9 +191,6 @@ def test_main_window_restores_geometry_and_sidebar_only_once(
     state.main_window.sidebar_expanded = expanded
     store.save(state)
     state = store.load()
-    monkeypatch.setattr(editor_module, "GLOBAL_CONFIG_FILE", tmp_path / "global.json")
-    monkeypatch.setattr(editor_module, "USERS_CONFIG_FILE", tmp_path / "users.json")
-    monkeypatch.setattr(editor_module, "TEMPLATES_DIR", tmp_path / "templates")
     window = MainWindow(
         QIcon(),
         window_state=state.main_window,
@@ -206,6 +200,7 @@ def test_main_window_restores_geometry_and_sidebar_only_once(
         on_save=lambda: None,
         on_update=lambda: None,
         on_exit=lambda: None,
+        on_show_release_notes=lambda _installed: None,
     )
     try:
         window.show_main_window()
@@ -229,7 +224,7 @@ def test_main_window_restores_geometry_and_sidebar_only_once(
         store.save(state)
         assert store.load().main_window.sidebar_expanded is not expanded
     finally:
-        window.config_editor.finish_pending_operations()
+        window.config_editor.shutdown()
         window.allow_exit()
         window.close()
         window.deleteLater()

@@ -1,11 +1,11 @@
 import json
-from pathlib import Path
 from typing import LiteralString
 
 import pytest
 from pydantic import ValidationError
 
 import app.config as config_module
+from app import const
 from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, USER_FIELD_BY_PATH
 from app.gui.config.sections import Section
 from app.gui.config.session import ConfigEditSession
@@ -50,10 +50,17 @@ def _raw(*users: dict[str, RawValue]) -> dict[str, RawValue]:
     }
 
 
+def _session(raw: dict[str, RawValue]) -> ConfigEditSession:
+    session = ConfigEditSession()
+    session.replace_globals(raw)
+    session.replace_users(raw)
+    return session
+
+
 def test_legacy_choice_values_round_trip_through_typed_models() -> None:
     user = _user("legacy")
     raw = _raw(user)
-    session = ConfigEditSession(raw)
+    session = _session(raw)
     settings = validate_globals(session).config
     users = validate_users(session).config
     assert settings is not None
@@ -68,18 +75,21 @@ def test_legacy_choice_values_round_trip_through_typed_models() -> None:
     assert not session.has_unsaved_changes()
 
 
-def test_incomplete_legacy_draft_is_not_rewritten(tmp_path: Path) -> None:
-    path = tmp_path / "config.json"
+@pytest.mark.usefixtures("_isolated_config")
+def test_incomplete_draft_keeps_file_id_without_inventing_an_alias() -> None:
+    path = const.USERS_CONFIG_FILE
     contents = json.dumps({"users": [{"template": {"file_id": "legacy"}}]})
     path.write_text(contents, encoding="utf-8")
-    draft = ConfigEditSession(config_module.read_users_document(path))
-    assert draft.users[0].fields[("template", "alias")] == "legacy"
+    draft = ConfigEditSession()
+    draft.replace_users(config_module.read_users_document())
+    assert draft.users[0].fields[("template", "file_id")] == "legacy"
+    assert draft.users[0].fields[("template", "alias")] == ""
     assert path.read_text(encoding="utf-8") == contents
 
 
 @pytest.mark.parametrize(("value", "expected"), [("  ", None), ("  a/b  ", "a/b")])
 def test_alias_is_display_only(value: str, expected: str | None) -> None:
-    session = ConfigEditSession(_raw(_user("old")))
+    session = _session(_raw(_user("old")))
     session.set_value("user-1", ("template", "alias"), value)
     result = validate_users(session)
     assert result.config is not None
@@ -96,7 +106,7 @@ def test_alias_is_display_only(value: str, expected: str | None) -> None:
 def test_nullable_text_drafts_validate_without_changing_raw_values(
     user_key: str | None, path: FieldPath, raw: RawValue, expected: str | None
 ) -> None:
-    session = ConfigEditSession(_raw(_user("nullable-user")))
+    session = _session(_raw(_user("nullable-user")))
     session.set_value(user_key, path, raw)
 
     if user_key is None:
@@ -134,7 +144,7 @@ def test_loaded_user_missing_required_fields_remains_invalid(
         parent = child
     del parent[missing[-1]]
 
-    session = ConfigEditSession(_raw(raw_user))
+    session = _session(_raw(raw_user))
     result = validate_users(session)
 
     assert not result.success
@@ -152,7 +162,7 @@ def test_loaded_user_missing_optional_fields_uses_model_defaults() -> None:
     }
     raw = _raw(raw_user)
 
-    result = validate_users(ConfigEditSession(raw))
+    result = validate_users(_session(raw))
 
     assert result.success
     assert result.config == config_module.UsersConfig.model_validate(raw)
@@ -175,14 +185,14 @@ def test_loaded_coordinates_preserve_invalid_drafts(coords: RawValue, expected: 
     assert isinstance(template, dict)
     template["coords"] = coords
 
-    session = ConfigEditSession(_raw(raw_user))
+    session = _session(_raw(raw_user))
 
     assert session.get_user("user-1").fields[("template", "coords")] == expected
     assert not session.has_unsaved_changes()
 
 
 def test_invalid_coordinates_and_area_survive_user_switching() -> None:
-    session = ConfigEditSession(_raw(_user("first"), _user("second")))
+    session = _session(_raw(_user("first"), _user("second")))
     session.set_value("user-1", ("template", "coords"), "not a coordinate")
     session.set_value("user-1", ("selected_area",), "1,2,nope,4")
     session.selected_key = "user-2"
@@ -199,8 +209,8 @@ def test_invalid_coordinates_and_area_survive_user_switching() -> None:
 
 
 def test_session_snapshot_is_isolated_from_edits() -> None:
-    session = ConfigEditSession(_raw(_user("snapshot-user")))
-    snapshot = session.snapshot()
+    session = _session(_raw(_user("snapshot-user")))
+    snapshot = session.snapshot((Section.USERS,))
     snapshot.users[0].fields[("identifier",)] = "snapshot-only"
 
     assert session.get_user("user-1").fields[("identifier",)] == "snapshot-user"
@@ -209,7 +219,7 @@ def test_session_snapshot_is_isolated_from_edits() -> None:
 
 
 def test_scoped_snapshots_exclude_unrelated_drafts() -> None:
-    session = ConfigEditSession(_raw(_user("existing")))
+    session = _session(_raw(_user("existing")))
     settings = session.snapshot((Section.GLOBAL,))
     assert settings.globals == session.globals
     assert not settings.users
@@ -221,7 +231,7 @@ def test_scoped_snapshots_exclude_unrelated_drafts() -> None:
 
 
 def test_user_removal_keeps_selection_safe_and_new_keys_stable() -> None:
-    session = ConfigEditSession(_raw(_user("one"), _user("two")))
+    session = _session(_raw(_user("one"), _user("two")))
     first, removed = (user.key for user in session.users)
     session.selected_key = removed
     session.remove_user(removed)
@@ -244,7 +254,7 @@ def test_user_removal_keeps_selection_safe_and_new_keys_stable() -> None:
     [("", None), ("0", 0), ("450", 450)],
 )
 def test_purchase_target_normalization_preserves_raw_draft(target: RawValue, expected: int | None) -> None:
-    session = ConfigEditSession(_raw(_user("target-user")))
+    session = _session(_raw(_user("target-user")))
     purchase: dict[str, RawValue] = {"type": "max_charges", "target_max": target, "retain_droplets": "1250"}
     session.set_value("user-1", ("auto_purchase",), purchase)
 
@@ -260,7 +270,7 @@ def test_purchase_target_normalization_preserves_raw_draft(target: RawValue, exp
 
 
 def test_negative_purchase_target_reports_field_error_without_discarding_draft() -> None:
-    session = ConfigEditSession(_raw(_user("target-user")))
+    session = _session(_raw(_user("target-user")))
     purchase: dict[str, RawValue] = {"type": "max_charges", "target_max": "-1", "retain_droplets": "1250"}
     session.set_value("user-1", ("auto_purchase",), purchase)
 
@@ -274,7 +284,7 @@ def test_negative_purchase_target_reports_field_error_without_discarding_draft()
 
 @pytest.mark.parametrize("mode", ["max_charges", "charges"])
 def test_negative_retained_droplets_reports_field_error_without_discarding_draft(mode: str) -> None:
-    session = ConfigEditSession(_raw(_user("purchase-user")))
+    session = _session(_raw(_user("purchase-user")))
     purchase: dict[str, RawValue] = {"type": mode, "target_max": "450", "retain_droplets": "-1"}
     session.set_value("user-1", ("auto_purchase",), purchase)
 
@@ -297,7 +307,7 @@ def test_credentials_preserve_nonblank_cookie_values(value: str) -> None:
 
 @pytest.mark.parametrize("mode", ["none", "charges"])
 def test_inactive_purchase_target_does_not_block_saving(mode: str) -> None:
-    session = ConfigEditSession(_raw(_user("target-user")))
+    session = _session(_raw(_user("target-user")))
     purchase: dict[str, RawValue] = {"type": mode, "target_max": "-1", "retain_droplets": "1250"}
     session.set_value("user-1", ("auto_purchase",), purchase)
 
@@ -316,7 +326,7 @@ def test_inactive_purchase_target_does_not_block_saving(mode: str) -> None:
 
 def test_existing_issue_retranslates_field_label_without_revalidation(isolated_lang: Lang) -> None:
     isolated_lang.set_language("zh_CN")
-    session = ConfigEditSession({"browser": "other"})
+    session = _session({"browser": "other"})
     (issue,) = validate_globals(session).issues
     original = issue.message
     label_key = GLOBAL_FIELD_BY_PATH[("browser",)].text_key("label")
@@ -329,7 +339,7 @@ def test_existing_issue_retranslates_field_label_without_revalidation(isolated_l
 
 def test_empty_token_is_rejected_without_token_content_in_issues() -> None:
     raw_user = _user("token-user", token="")
-    session = ConfigEditSession(_raw(raw_user))
+    session = _session(_raw(raw_user))
     result = validate_users(session)
 
     assert not result.success
@@ -384,7 +394,7 @@ def test_loaded_and_blurred_field_feedback(
             assert isinstance(parent, dict)
             parent[path[1]] = value
         raw = _raw(user)
-    session = ConfigEditSession(raw)
+    session = _session(raw)
     issues = validate_globals(session).issues if key is None else validate_users(session).issues
     (issue,) = issues
     assert issue.path == path
@@ -401,7 +411,7 @@ def test_bad_colors_report_one_based_positions(isolated_lang: Lang, language: st
     user = _user("sample")
     path: FieldPath = ("preferred_colors",)
     user["preferred_colors"] = [USER_FIELD_BY_PATH[path].choices[0], "unknown-color", 42]
-    session = ConfigEditSession(_raw(user))
+    session = _session(_raw(user))
     issues = validate_users(session).issues
     assert [(issue.path, issue.message) for issue in issues] == [
         (path, tr("config.validation.color_invalid", index=index)) for index in (2, 3)
@@ -414,7 +424,7 @@ def test_invalid_token_payload_is_not_echoed() -> None:
     credentials = raw_user["credentials"]
     assert isinstance(credentials, dict)
     credentials["token"] = {"value": "private-token-value"}
-    session = ConfigEditSession(_raw(raw_user))
+    session = _session(_raw(raw_user))
     result = validate_users(session)
 
     assert not result.success
@@ -440,7 +450,7 @@ def test_unknown_area_error_has_localized_fallback() -> None:
 
 
 def test_duplicate_identifiers_report_each_stable_user_key() -> None:
-    session = ConfigEditSession(_raw(_user("duplicate"), _user(" duplicate ")))
+    session = _session(_raw(_user("duplicate"), _user(" duplicate ")))
 
     result = validate_users(session)
 
@@ -453,8 +463,8 @@ def test_duplicate_identifiers_report_each_stable_user_key() -> None:
 def test_loaded_config_cannot_request_template_import() -> None:
     user = _user("existing")
     user["_template_source"] = "unexpected.png"
-    session = ConfigEditSession(_raw(user))
-    assert session.snapshot().users[0].fields[("_template_source",)] == ""
+    session = _session(_raw(user))
+    assert session.snapshot((Section.USERS,)).users[0].fields[("_template_source",)] == ""
     assert not session.has_unsaved_changes()
 
 
@@ -480,7 +490,7 @@ def test_proxy_error_is_actionable_and_redacted(
     isolated_lang: Lang, language: str, value: str, code: ValidationErrorCode
 ) -> None:
     isolated_lang.set_language(language)
-    session = ConfigEditSession({"proxy": value})
+    session = _session({"proxy": value})
     (issue,) = validate_globals(session).issues
     assert issue.path == ("proxy",)
     key = code.tr_key()
@@ -500,7 +510,7 @@ def test_proxy_error_is_actionable_and_redacted(
 def test_correcting_numeric_boolean_requires_save(number: int, flag: bool) -> None:
     raw = _raw(_user("existing"))
     raw["check_update"] = number
-    session = ConfigEditSession(raw)
+    session = _session(raw)
     assert not validate_globals(session).success
     session.set_value(None, ("check_update",), flag)
     assert validate_globals(session).success
@@ -512,19 +522,19 @@ def test_correcting_numeric_boolean_requires_save(number: int, flag: bool) -> No
 def test_integral_area_numbers_round_trip_without_truncating_fractions() -> None:
     user = _user("existing")
     user["selected_area"] = [1.0, 2.0, 3.0, 4.0]
-    session = ConfigEditSession(_raw(user))
+    session = _session(_raw(user))
     config = validate_users(session).config
     assert config is not None
     assert config.users[0].selected_area == (1, 2, 3, 4)
     assert not session.has_unsaved_changes()
     user["selected_area"] = [1.5, 2, 3, 4]
-    result = validate_users(ConfigEditSession(_raw(user)))
+    result = validate_users(_session(_raw(user)))
     assert [issue.path for issue in result.issues] == [("selected_area",)]
 
 
 @pytest.mark.parametrize(("maximum", "invalid"), [("10", False), ("0", True)])
 def test_invalid_minimum_skips_only_charge_comparison(maximum: str, invalid: bool) -> None:
-    session = ConfigEditSession(_raw(_user("existing")))
+    session = _session(_raw(_user("existing")))
     session.set_value("user-1", ("min_paint_charges",), "abc")
     session.set_value("user-1", ("max_paint_charges",), maximum)
     expected = [("min_paint_charges",)]

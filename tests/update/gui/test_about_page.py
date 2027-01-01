@@ -19,7 +19,7 @@ def test_about_card_text_and_layout_on_start_and_language_change(
     monkeypatch.setattr("app.gui.shell.about_page.get_commit_hash", lambda: commit_hash)
     previous = lang.get_language()
     lang.set_language(language)
-    page = AboutPage(QIcon(), lambda: None)
+    page = AboutPage(QIcon(), lambda: None, on_show_release_notes=lambda _installed: None)
     try:
         page.resize(960, 720)
         page.show()
@@ -53,7 +53,9 @@ def test_about_card_text_and_layout_on_start_and_language_change(
 def test_download_click_requires_the_target_seen_at_press() -> None:
     app = QApplication.instance() or QApplication([])
     actions: list[str] = []
-    page = AboutPage(QIcon(), lambda: actions.append(page.update_card.button.text()))
+    page = AboutPage(
+        QIcon(), lambda: actions.append(page.update_card.button.text()), on_show_release_notes=lambda _installed: None
+    )
     page.set_update_state(UpdateSnapshot(UpdateState.AVAILABLE, "1.2.3"))
     page.show()
     app.processEvents()
@@ -74,7 +76,8 @@ def test_download_click_requires_the_target_seen_at_press() -> None:
 def test_update_card_state_and_action() -> None:
     app = QApplication.instance() or QApplication([])
     invoked: list[bool] = []
-    page = AboutPage(QIcon(), lambda: invoked.append(True))
+    opened: list[bool] = []
+    page = AboutPage(QIcon(), lambda: invoked.append(True), on_show_release_notes=opened.append)
     assert page.update_progress_bar.isHidden()
     assert page.release_notes_card.isHidden()
 
@@ -85,6 +88,11 @@ def test_update_card_state_and_action() -> None:
     assert "1.2.3" in page.release_notes_title.text()
     assert "Highlights" in page.release_notes_browser.toPlainText()
     assert "Faster updates" in page.release_notes_browser.toPlainText()
+    assert not page.expand_release_notes_button.isHidden()
+    page.expand_release_notes_button.click()
+    page.set_current_release_notes_available(True)
+    page.current_release_notes_button.click()
+    assert opened == [False, True]
 
     page.update_card.button.click()
     assert invoked == [True]
@@ -119,7 +127,7 @@ def test_retranslate_keeps_download_and_selected_release_section() -> None:
     previous = lang.get_language()
     lang.set_language("zh_CN")
     actions: list[bool] = []
-    page = AboutPage(QIcon(), lambda: actions.append(True))
+    page = AboutPage(QIcon(), lambda: actions.append(True), on_show_release_notes=lambda _installed: None)
     notes = "## First\n\nOld\n\n## Second\n\n> [!WARNING]\n> Keep this text"
     snapshot = UpdateSnapshot(UpdateState.AVAILABLE, "1.2.3", notes, "2.0.0")
     dialog = ReleaseNotesDialog(page, snapshot, on_update=lambda: actions.append(True))
@@ -185,7 +193,7 @@ def test_retranslate_keeps_download_and_selected_release_section() -> None:
 def test_empty_release_notes_retranslate_until_cleared() -> None:
     app = QApplication.instance() or QApplication([])
     previous = lang.get_language()
-    page = AboutPage(QIcon(), lambda: None)
+    page = AboutPage(QIcon(), lambda: None, on_show_release_notes=lambda _installed: None)
     browser = page.release_notes_browser
     try:
         lang.set_language("zh_CN")
@@ -217,7 +225,7 @@ def test_retranslate_installed_notes_distinguishes_status_from_release_content()
         loading = tr("update.release_notes.loading", version="1.2.3")
         assert dialog.notes_browser.toPlainText() == loading
         assert dialog.yesButton.text() == tr("update.release_notes.close")
-        detail = "@user #123 [offline](https://example.com)"
+        detail = tr_lazy("update.error.content", detail="@user #123 [offline](https://example.com)")
         dialog.set_installed_status(detail)
         lang.set_language("zh_CN")
         dialog.retranslate()
@@ -248,51 +256,38 @@ def test_retranslate_installed_notes_distinguishes_status_from_release_content()
 # qfluentwidgets/components/navigation/navigation_widget.py:366 `.contains(e.pos())`
 # DeprecationWarning: Function: 'QMouseEvent.pos() const' is marked as deprecated
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")
-def test_about_page_initializes_with_latest_update_state() -> None:
-    app = QApplication.instance() or QApplication([])
-    window = MainWindow(
-        QIcon(),
-        latest_log_sequence=lambda: 0,
-        on_start=lambda: None,
-        on_stop=lambda: None,
-        on_save=lambda: None,
-        on_update=lambda: None,
-        on_exit=lambda: None,
-    )
-    try:
-        window.set_update_state(UpdateSnapshot(UpdateState.DOWNLOADING, "1.2.3", "## Changes", "2.0.0"))
-        window.set_update_progress(DownloadProgress(25, 100, 2 * 1024**2))
-        window.show_main_window()
-        app.processEvents()
-        navigation_item = window.navigationInterface.widget("AboutPage")
-        assert navigation_item is not None
-        QTest.mouseClick(navigation_item.itemWidget, Qt.MouseButton.LeftButton)
-        app.processEvents()
-        page = window._about_content
-        assert page is not None
-        assert page.isVisible()
-        assert page.update_progress_bar.value() == 25
-        assert page.download_details.speed_label.text() == "2.00 MiB/s"
-        assert page.download_details.isVisible()
-        assert "25%" in page.update_card.contentLabel.text()
-        assert "1.2.3" in page.update_card.contentLabel.text()
-        assert "2.0.0" in page.update_card.contentLabel.text()
+def test_about_page_initializes_with_latest_update_state(update_window: tuple[QApplication, MainWindow]) -> None:
+    app, window = update_window
+    window.set_update_state(UpdateSnapshot(UpdateState.DOWNLOADING, "1.2.3", "## Changes", "2.0.0"))
+    window.set_update_progress(DownloadProgress(25, 100, 2 * 1024**2))
+    window.show_main_window()
+    app.processEvents()
+    navigation_item = window.navigationInterface.widget("AboutPage")
+    assert navigation_item is not None
+    QTest.mouseClick(navigation_item.itemWidget, Qt.MouseButton.LeftButton)
+    app.processEvents()
+    page = window._about_content
+    assert page is not None
+    assert page.isVisible()
+    assert page.update_progress_bar.value() == 25
+    assert page.download_details.speed_label.text() == "2.00 MiB/s"
+    assert page.download_details.isVisible()
+    assert "25%" in page.update_card.contentLabel.text()
+    assert "1.2.3" in page.update_card.contentLabel.text()
+    assert "2.0.0" in page.update_card.contentLabel.text()
 
-        window.set_update_state(UpdateSnapshot(UpdateState.READY, "1.2.3", "## Changes"))
-        window.set_update_progress(DownloadProgress(99, 100))
-        assert page.download_details.isHidden()
-        assert "2.0.0" not in page.update_card.contentLabel.text()
-        assert page.update_progress_bar.isHidden()
-        assert "Changes" in page.release_notes_browser.toPlainText()
-        dialog = window.show_release_notes_dialog(UpdateSnapshot(UpdateState.READY, "1.2.3", "Old"))
-        url = "https://example.com/releases/v2.0.0"
-        window.set_update_state(UpdateSnapshot(UpdateState.AVAILABLE, "2.0.0", "New", release_url=url))
-        assert dialog._snapshot.release_url == url
-        assert "New" in dialog.notes_browser.toPlainText()
-        dialog.close()
-    finally:
-        window.deleteLater()
-        app.processEvents()
+    window.set_update_state(UpdateSnapshot(UpdateState.READY, "1.2.3", "## Changes"))
+    window.set_update_progress(DownloadProgress(99, 100))
+    assert page.download_details.isHidden()
+    assert "2.0.0" not in page.update_card.contentLabel.text()
+    assert page.update_progress_bar.isHidden()
+    assert "Changes" in page.release_notes_browser.toPlainText()
+    dialog = window.show_release_notes_dialog(UpdateSnapshot(UpdateState.READY, "1.2.3", "Old"))
+    url = "https://example.com/releases/v2.0.0"
+    window.set_update_state(UpdateSnapshot(UpdateState.AVAILABLE, "2.0.0", "New", release_url=url))
+    assert dialog._snapshot.release_url == url
+    assert "New" in dialog.notes_browser.toPlainText()
+    dialog.close()
 
 
 @pytest.mark.parametrize("language", lang.supported_languages)
@@ -300,7 +295,7 @@ def test_intermediate_update_keeps_target_notes_and_latest(language: str) -> Non
     app = QApplication.instance() or QApplication([])
     previous = lang.get_language()
     lang.set_language(language)
-    page = AboutPage(QIcon(), lambda: None)
+    page = AboutPage(QIcon(), lambda: None, on_show_release_notes=lambda _installed: None)
     try:
         states = (UpdateState.AVAILABLE, UpdateState.DOWNLOADING, UpdateState.READY, UpdateState.APPLYING)
         for state in states:

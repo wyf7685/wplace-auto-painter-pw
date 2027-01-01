@@ -47,11 +47,11 @@ class MainWindow(FluentWindow):
         on_save: Callable[[], None],
         on_update: Callable[[], None],
         on_exit: Callable[[], None],
-        on_show_release_notes: Callable[[bool], None] | None = None,
-        window_state: MainWindowState | None = None,
+        on_show_release_notes: Callable[[bool], None],
+        window_state: MainWindowState,
     ) -> None:
         super().__init__()
-        self._window_state = window_state if window_state is not None else MainWindowState()
+        self._window_state = window_state
         self._allow_close = False
         self._window_properties_loaded = False
         self._close_to_tray = True
@@ -215,10 +215,6 @@ class MainWindow(FluentWindow):
             and self.stackedWidget.currentWidget() is not self.about_page
         )
         self._update_badge.setVisible(visible)
-
-    @property
-    def has_update_badge(self) -> bool:
-        return not self._update_badge.isHidden()
 
     @property
     def has_open_installed_notes_dialog(self) -> bool:

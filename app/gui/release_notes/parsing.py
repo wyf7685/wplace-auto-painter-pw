@@ -17,6 +17,8 @@ class AlertKind(TranslatableEnum, tr_prefix="update.alert"):
 
 
 MAX_RELEASE_NOTES_CHARS = 256_000
+_SUMMARY_MAX_LINES = 2
+_SUMMARY_MAX_CHARS = 120
 _NEW_MARKER = "(NEW!!!)"
 _COMMENT_ANCHOR_PREFIXES = ("issuecomment-", "discussion_r", "pullrequestreview-")
 _TRAILING_URL_PUNCTUATION = ".,;:!?，。；：！？）)】"
@@ -24,7 +26,6 @@ _FENCE_RE = re.compile(r"^\s*(?:>\s*)*(`{3,}|~{3,})")
 _HEADING_RE = re.compile(r"^(#{1,3})\s+(.+?)\s*$")
 _ALERT_RE = re.compile(rf"^(\s*>\s*)\[!(?ai:({'|'.join(AlertKind)}))\]\s*(.*)$")
 _QUOTE_RE = re.compile(r"^\s*>")
-_GITHUB_REPO_RE = re.compile(r"^https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$", re.IGNORECASE)
 _GITHUB_URL_RE = re.compile(
     r"^https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/"
     r"(?:(compare)/([^\s/?#]+)"
@@ -81,17 +82,15 @@ def _safe_md_url(url: str) -> str:
     return url.replace("(", "%28").replace(")", "%29").replace("]", "%5D")
 
 
-def shorten_github_url(url: str, *, repository_url: str = "") -> str:
+def shorten_github_url(url: str) -> str:
     """Fold GitHub compare, PR/issue, commit, and tag URLs like GitHub Release Notes."""
     safe_target = _safe_md_url(url)
     match = _GITHUB_URL_RE.match(url)
     if match is None:
         return f"[{_sanitize_label(url)}]({safe_target})"
 
-    repo_match = _GITHUB_REPO_RE.match(repository_url.strip())
-    local_slug = repo_match.group(1).lower() if repo_match is not None else ""
     target_slug = match.group(1)
-    same_repo = bool(local_slug) and target_slug.lower() == local_slug
+    same_repo = target_slug.casefold() == REPOSITORY_URL.removeprefix("https://github.com/").casefold()
 
     def qualify(ref: str, sep: str = "@") -> str:
         return ref if same_repo else f"{target_slug}{sep}{ref}"
@@ -115,29 +114,26 @@ def shorten_github_url(url: str, *, repository_url: str = "") -> str:
     return f"[{label}]({safe_target})"
 
 
-def _linkify_line(line: str, repository_url: str) -> str:
-    base = repository_url.rstrip("/")
-
+def _linkify_line(line: str) -> str:
     def replace(match: re.Match[str]) -> str:
         if (code := match.group("code")) is not None:
             return code
         if (md_link := match.group("md_link")) is not None:
             label, url = match.group("md_label"), match.group("md_url")
             if label.strip() == url.strip() and url.lower().startswith(("https://", "http://")):
-                return shorten_github_url(url.strip(), repository_url=repository_url)
+                return shorten_github_url(url.strip())
             return md_link
         if (angle_url := match.group("angle_url")) is not None:
-            return shorten_github_url(angle_url, repository_url=repository_url)
+            return shorten_github_url(angle_url)
         if (bare := match.group("bare")) is not None:
             url = bare.rstrip(_TRAILING_URL_PUNCTUATION)
-            return f"{shorten_github_url(url, repository_url=repository_url)}{bare[len(url) :]}"
+            return f"{shorten_github_url(url)}{bare[len(url) :]}"
         if (mention := match.group("mention")) is not None:
             user = mention[1:]
             return f"[@{user}](https://github.com/{user})"
         issue = match.group("issue")
-        if issue is not None and base:
-            num = issue[1:]
-            return f"[#{num}]({base}/issues/{num})"
+        if issue is not None:
+            return f"[{issue}]({REPOSITORY_URL}/issues/{issue[1:]})"
         return match.group(0)
 
     return _INLINE_TOKEN_RE.sub(replace, line)
@@ -147,25 +143,24 @@ def _strip_new_marker(title: str) -> str:
     return re.sub(re.escape(_NEW_MARKER), "", title, flags=re.IGNORECASE).strip()
 
 
-def _transform_unfenced_line(raw_line: str, repo_url: str) -> tuple[str, AlertKind | None]:
+def _transform_unfenced_line(raw_line: str) -> tuple[str, AlertKind | None]:
     if (alert_match := _ALERT_RE.match(raw_line)) is not None:
         prefix, raw_kind, rest = alert_match.groups()
         typed_kind = AlertKind(raw_kind.lower())
         label = tr(typed_kind.tr_key())
-        tail = _linkify_line(rest.strip(), repo_url) if rest.strip() else ""
+        tail = _linkify_line(rest.strip()) if rest.strip() else ""
         return f"{prefix}**[{label}]** {tail}".rstrip(), typed_kind
 
     if (heading_match := _HEADING_RE.match(raw_line)) is not None:
         hashes, heading_title = heading_match.groups()
         cleaned_title = _strip_new_marker(heading_title)
-        return f"{hashes} {_linkify_line(cleaned_title, repo_url)}", None
+        return f"{hashes} {_linkify_line(cleaned_title)}", None
 
-    return _linkify_line(raw_line, repo_url), None
+    return _linkify_line(raw_line), None
 
 
-def preprocess_release_markdown(markdown: str, *, repository_url: str = "") -> tuple[str, dict[int, AlertKind]]:
+def preprocess_release_markdown(markdown: str) -> tuple[str, dict[int, AlertKind]]:
     """Enhance release notes Markdown with GitHub URL folding and alert metadata."""
-    repo_url = repository_url or REPOSITORY_URL
     out_lines: list[str] = []
     alert_groups: dict[int, AlertKind] = {}
     in_quote_group = False
@@ -189,7 +184,7 @@ def preprocess_release_markdown(markdown: str, *, repository_url: str = "") -> t
             out_lines.append(raw_line)
             continue
 
-        transformed, alert_kind = _transform_unfenced_line(raw_line, repo_url)
+        transformed, alert_kind = _transform_unfenced_line(raw_line)
         if alert_kind is not None:
             alert_groups[quote_group_index] = alert_kind
         out_lines.append(transformed)
@@ -260,7 +255,7 @@ def _clean_summary_line(raw_line: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
-def extract_release_summary(markdown: str, *, max_lines: int = 2, max_chars: int = 120) -> str:
+def extract_release_summary(markdown: str) -> str:
     """Extract a concise plain-text summary from release notes Markdown."""
     collected: list[str] = []
     for _idx, raw_line, in_fence in _iter_markdown_lines(_normalize_markdown(markdown)):
@@ -270,10 +265,10 @@ def extract_release_summary(markdown: str, *, max_lines: int = 2, max_chars: int
         if not cleaned:
             continue
         collected.append(cleaned)
-        if len(collected) >= max_lines:
+        if len(collected) >= _SUMMARY_MAX_LINES:
             break
 
     summary = " ".join(collected)
-    if len(summary) > max_chars:
-        return summary[: max_chars - 1].rstrip() + "…"
+    if len(summary) > _SUMMARY_MAX_CHARS:
+        return summary[: _SUMMARY_MAX_CHARS - 1].rstrip() + "…"
     return summary
