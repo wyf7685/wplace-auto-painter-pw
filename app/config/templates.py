@@ -10,7 +10,9 @@ from uuid import UUID, uuid4
 
 lazy from bot7685_ext.wplace import template_dimensions
 
+lazy from app import const
 lazy from app.log import logger
+lazy from app.schemas import TemplateConfig, UserConfig
 
 lazy from .storage import write_temp_bytes
 
@@ -23,13 +25,17 @@ def is_template_id(name: str) -> bool:
         return False
 
 
-def prune_orphan_templates(directory: Path, referenced: set[str]) -> None:
-    """Prune unreferenced UUID images before any painter can hold an older configuration."""
-    if not directory.is_dir(follow_symlinks=False) or directory.is_junction():
+def prune_orphan_templates(users: list[UserConfig]) -> None:
+    """Prune only at startup, when every user references a managed image."""
+    directory = const.TEMPLATES_DIR
+    if not users or not directory.is_dir(follow_symlinks=False) or directory.is_junction():
+        return
+    referenced = {user.template.file_id for user in users}
+    if not all(is_template_id(name) for name in referenced):
         return
     try:
-        # A legacy filename can be a link to a managed image.
-        live = {(directory / f"{name}.png").resolve(strict=True) for name in referenced}
+        # A referenced symlink also protects its target. A missing target aborts the scan.
+        live = {TemplateConfig.path_for_id(name).resolve(strict=True) for name in referenced}
         root = directory.resolve(strict=True)
         for path in root.iterdir():
             if path in live or path.suffix != ".png" or not is_template_id(path.stem):
@@ -67,8 +73,8 @@ class TemplatePlan:
     data: bytes
 
     @classmethod
-    def from_content(cls, directory: Path, user_key: str, data: bytes) -> TemplatePlan:
-        return cls(directory / f"{uuid4()}.png", user_key, data)
+    def from_content(cls, user_key: str, data: bytes) -> TemplatePlan:
+        return cls(TemplateConfig.path_for_id(str(uuid4())), user_key, data)
 
 
 def _config_identity(path: Path) -> tuple[int, int] | None:
@@ -134,14 +140,14 @@ class TemplateSaveError(Exception):
 class TemplateTransaction:
     """Track ownership until commit so rollback only removes our own publications."""
 
-    def __init__(self, directory: Path) -> None:
-        self.directory = directory
+    def __init__(self) -> None:
         self.changes: list[TemplateChange] = []
         self.created_directories: list[Path] = []
         self.rollback_errors: list[str] = []
 
     @contextmanager
-    def publish(self, templates: tuple[TemplatePlan, ...], config_file: Path) -> Generator[None]:
+    def publish(self, templates: tuple[TemplatePlan, ...]) -> Generator[None]:
+        config_file = const.USERS_CONFIG_FILE
         original = _config_identity(config_file)
         try:
             self.stage(templates)
@@ -165,11 +171,12 @@ class TemplateTransaction:
         if not templates:
             return
         template = templates[0]
+        directory = const.TEMPLATES_DIR
         try:
-            self.created_directories = _created_directories(self.directory)
-            self.directory.mkdir(parents=True, exist_ok=True)
+            self.created_directories = _created_directories(directory)
+            directory.mkdir(parents=True, exist_ok=True)
             for template in templates:
-                stage = write_temp_bytes(self.directory, prefix=".template.", suffix=".stage", data=template.data)
+                stage = write_temp_bytes(directory, prefix=".template.", suffix=".stage", data=template.data)
                 self.changes.append(TemplateChange(template, stage))
         except Exception as exc:
             raise TemplateSaveError(template, exc) from exc

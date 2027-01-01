@@ -4,7 +4,7 @@ from typing import Annotated
 from pydantic import BaseModel, Field, field_validator, model_validator
 lazy from bot7685_ext.wplace import template_dimensions
 
-lazy from app.const import TEMPLATES_DIR
+lazy from app import const
 
 from .coords import WplacePixelCoords
 from .fields import FieldKind, FieldMetadata
@@ -53,9 +53,14 @@ class TemplateConfig(BaseModel):
     def validate_coords(cls, value: WplacePixelCoords) -> WplacePixelCoords:
         return value.validate_bounds()
 
+    @staticmethod
+    def path_for_id(file_id: str) -> Path:
+        """Locate a validated template ID even when the rest of a draft is incomplete."""
+        return const.TEMPLATES_DIR / f"{file_id}.png"
+
     @property
     def file(self) -> Path:
-        return TEMPLATES_DIR / f"{self.file_id}.png"
+        return self.path_for_id(self.file_id)
 
     def read_bytes(self) -> bytes:
         return self.file.read_bytes()

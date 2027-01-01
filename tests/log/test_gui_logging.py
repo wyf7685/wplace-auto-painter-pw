@@ -48,20 +48,14 @@ def captured_logs() -> Iterator[list[loguru.Message]]:
         logger.remove(sink_id)
 
 
+@pytest.mark.usefixtures("_isolated_config")
 @pytest.mark.parametrize("section", ["global", "users"])
-def test_runtime_reports_config_section(
-    section: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, captured_logs: list[loguru.Message]
-) -> None:
+def test_runtime_reports_config_section(section: str, tmp_path: Path, captured_logs: list[loguru.Message]) -> None:
     import threading
 
-    import app.config.model as config
     from app.exception import ConfigError, ConfigParseFailed
     from app.gui.runtime import TaskRuntime
 
-    monkeypatch.setattr(config, "GLOBAL_CONFIG_FILE", tmp_path / "global.json")
-    monkeypatch.setattr(config, "USERS_CONFIG_FILE", tmp_path / "users.json")
-    monkeypatch.setattr(config.GlobalConfig, "_cache", None)
-    monkeypatch.setattr(config.UsersConfig, "_cache", None)
     (tmp_path / f"{section}.json").write_text("{", encoding="utf-8")
     runtime = TaskRuntime()
     errors: list[ConfigError] = []
@@ -110,6 +104,7 @@ constants.TEMPLATES_DIR = root / "templates"
 import app.gui.controller as controller_module
 import app.gui.config.editor as editor_module
 from app.log import logger, setup_logging
+from tests.config.gui.helpers import wait_for_editor
 setup_logging(constants.LOGS_DIR)
 app = QApplication([])
 source = root / "source.png"
@@ -117,8 +112,8 @@ image = QImage(2, 2, QImage.Format.Format_ARGB32)
 image.fill(0)
 assert image.save(str(source))
 editor = editor_module.ConfigEditorWidget()
-editor.finish_pending_operations()
-editor.add_user_btn.click()
+wait_for_editor(editor)
+editor._sidebar.add_user_btn.click()
 card = editor.user_detail_card
 card.set_value(("credentials", "token"), "private-test-token")
 card.set_value(("credentials", "cf_clearance"), "private-test-cookie")
@@ -128,7 +123,7 @@ editor.global_form.set_value(("proxy",), "http://private-test-user:private-test-
 editor.global_form.set_value(("browser",), "invalid-browser")
 results = []
 editor.request_save(results.append, show_message=False)
-editor.finish_pending_operations()
+wait_for_editor(editor)
 result = results[0]
 assert not result.success
 assert not constants.GLOBAL_CONFIG_FILE.exists()

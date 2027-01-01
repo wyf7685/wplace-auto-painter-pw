@@ -1,6 +1,5 @@
 import pytest
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QIcon
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -29,7 +28,8 @@ def test_release_sections_distinguish_default_and_literal_titles() -> None:
     assert [section.title for section in sections] == [None, "All", "Fixes"]
 
 
-def test_markdown_preprocessing_sections_summary_and_styles() -> None:
+def test_markdown_preprocessing_sections_summary_and_styles(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.gui.release_notes.parsing.REPOSITORY_URL", "https://github.com/example/repo")
     app = QApplication.instance() or QApplication([])
     raw = (
         "## 升级说明 (NEW!!!)\n\n"
@@ -44,7 +44,7 @@ def test_markdown_preprocessing_sections_summary_and_styles() -> None:
         "和 https://github.com/other/ext/commit/78f374b6ecacd0691836874bcd39df4da1aa27a5。\n\n"
         "**完整变更**：https://github.com/example/repo/compare/v0.2.7...v0.3.0。\n"
     )
-    processed, alerts = preprocess_release_markdown(raw, repository_url="https://github.com/example/repo")
+    processed, alerts = preprocess_release_markdown(raw)
     assert alerts == {0: AlertKind.WARNING}
     assert "[@wyf7685](https://github.com/wyf7685)" in processed
     assert "[#34](https://github.com/example/repo/issues/34)" in processed
@@ -66,7 +66,9 @@ def test_markdown_preprocessing_sections_summary_and_styles() -> None:
     assert "data/config.json" in sections[1].markdown
     assert "data/config.json" not in sections[2].markdown
 
-    summary = extract_release_summary(raw, max_lines=1)
+    summary = extract_release_summary(raw)
+    assert "@wyf7685" in summary
+    assert extract_release_summary("First\nSecond\nThird") == "First Second"
     assert "data/config.json" in summary
     assert "[!WARNING]" not in summary
     assert "##" not in summary
@@ -175,7 +177,7 @@ def test_release_notes_dialog_sections_progress_and_dismissal() -> None:
     )
     try:
         assert not dialog.section_tabs.isHidden()
-        assert dialog.section_count == 3
+        assert len(dialog.section_tabs.items) == 3
         assert not dialog._bridge_banner.isHidden()
         assert "0.4.0" in dialog._bridge_banner.label.text()
 
@@ -224,42 +226,27 @@ def test_release_notes_dialog_sections_progress_and_dismissal() -> None:
         app.processEvents()
 
 
-def test_release_notes_host_preserves_installed_dialog_across_tray_hide() -> None:
-    app = QApplication.instance() or QApplication([])
-    noop = lambda *_a, **_k: None  # noqa: E731
-    win = MainWindow(
-        QIcon(),
-        latest_log_sequence=lambda: 0,
-        on_start=noop,
-        on_stop=noop,
-        on_save=noop,
-        on_update=noop,
-        on_exit=noop,
-        on_show_release_notes=noop,
+def test_release_notes_host_preserves_installed_dialog_across_tray_hide(
+    update_window: tuple[QApplication, MainWindow],
+) -> None:
+    app, win = update_window
+    win.show()
+    app.processEvents()
+    win.show_release_notes_dialog(UpdateSnapshot(UpdateState.CURRENT, "0.3.1", "Loading..."), installed_mode=True)
+    win.hide()
+    app.processEvents()
+    assert win.has_open_installed_notes_dialog
+    reused = win.release_notes.show(
+        UpdateSnapshot(UpdateState.AVAILABLE, "0.3.2", "Upgrade notes"),
+        installed=False,
+        dismissed_version="0.3.2",
+        progress=None,
     )
-    try:
-        win.show()
-        app.processEvents()
-        win.show_release_notes_dialog(UpdateSnapshot(UpdateState.CURRENT, "0.3.1", "Loading..."), installed_mode=True)
-        win.hide()
-        app.processEvents()
-        assert win.has_open_installed_notes_dialog
-        reused = win.release_notes.show(
-            UpdateSnapshot(UpdateState.AVAILABLE, "0.3.2", "Upgrade notes"),
-            installed=False,
-            dismissed_version="0.3.2",
-            progress=None,
-        )
-        win.show()
-        app.processEvents()
-        active_dialogs = [d for d in win.findChildren(ReleaseNotesDialog) if not d.is_closing]
-        assert len(active_dialogs) == 1
-        assert reused.do_not_remind_checkbox.isChecked()
-    finally:
-        win.allow_exit()
-        win.close()
-        win.deleteLater()
-        app.processEvents()
+    win.show()
+    app.processEvents()
+    active_dialogs = [d for d in win.findChildren(ReleaseNotesDialog) if not d.is_closing]
+    assert len(active_dialogs) == 1
+    assert reused.do_not_remind_checkbox.isChecked()
 
 
 @pytest.mark.parametrize("url", ["file:///tmp/notes", "https://user:pass@example.com/", "https://example.com/\npath"])

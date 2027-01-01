@@ -13,18 +13,24 @@ from unittest.mock import MagicMock, patch
 import pytest
 from packaging.version import Version
 
-import app.config.model as config_module
-import app.config.storage as storage
 import app.update.service as service
 import app.update_helper as helper_module
+from app.config import GlobalConfig
 from app.const import REPOSITORY_API_URL
 from app.proxy import proxy_url
 from app.update import DownloadPhase, UpdateCancelled, cancellation_scope, checkpoint, safe_update_exception
 from app.update.archive import _copy_bounded, extract_archive
-from app.update.compatibility import select_update_target, validate_target
+from app.update.compatibility import select_update_target
 from app.update.errors import UpdateError, UpdateErrorCode
 from app.update.model import PackageManifest, UpdateInfo, UpdateManifest, expected_executable_name
-from app.update.release import MAX_METADATA_BYTES, check_release, release_notes, release_published, validate_url
+from app.update.release import (
+    MAX_METADATA_BYTES,
+    ReleaseRequest,
+    check_release,
+    release_notes,
+    release_published,
+    validate_url,
+)
 from app.update.service import UpdateService
 from app.update_helper import UpdatePlan, apply_update, wait_for_process_exit
 from app.version import BuildInfo
@@ -32,36 +38,18 @@ from app.version import BuildInfo
 MANAGED_ENTRIES = ("wplace-auto-painter.exe", "_internal", "package-manifest.json")
 
 
-@pytest.mark.parametrize("split", [False, True], ids=["legacy-only", "split-files"])
-def test_update_proxy_does_not_migrate_legacy_config(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, split: bool
-) -> None:
+@pytest.mark.usefixtures("_isolated_config")
+@pytest.mark.parametrize("configured", [False, True])
+def test_update_proxy_uses_global_config(tmp_path: Path, configured: bool) -> None:
     settings = tmp_path / "global.json"
-    users = tmp_path / "users.json"
-    for module in (config_module, storage):
-        monkeypatch.setattr(module, "GLOBAL_CONFIG_FILE", settings)
-        monkeypatch.setattr(module, "USERS_CONFIG_FILE", users)
-    monkeypatch.setattr(config_module, "TEMPLATES_DIR", tmp_path / "templates")
-    monkeypatch.setattr(config_module.GlobalConfig, "_cache", None)
-    monkeypatch.setattr(config_module.UsersConfig, "_cache", None)
-
+    (tmp_path / "config.json").write_text('{"proxy":"http://legacy:8080"}', encoding="utf-8")
+    (tmp_path / "users.json").write_text("{", encoding="utf-8")
     proxy = "http://127.0.0.1:8080"
-    user = {
-        "identifier": "test",
-        "credentials": {"token": "test"},
-        "template": {"file_id": "legacy", "coords": {"tlx": 1, "tly": 2, "pxx": 3, "pxy": 4}},
-    }
-    files = {tmp_path / "config.json": json.dumps({"proxy": "http://legacy:8080", "users": [user]})}
-    if split:
-        files[settings] = json.dumps({"proxy": proxy})
-        files[users] = json.dumps({"users": [user]})
-    for path, content in files.items():
-        path.write_text(content, encoding="utf-8")
+    if configured:
+        settings.write_text(json.dumps({"proxy": proxy}), encoding="utf-8")
 
-    assert proxy_url(config_module.GlobalConfig.load().proxy) == (proxy if split else None)
-    assert set(tmp_path.iterdir()) == set(files)
-    for path, content in files.items():
-        assert path.read_text(encoding="utf-8") == content
+    assert proxy_url(GlobalConfig.load().proxy) == (proxy if configured else None)
+    assert settings.exists() == configured
 
 
 def write_package(root: Path, marker: str) -> None:
@@ -439,7 +427,7 @@ def _release_json(version: str, *, host: str = "github.com", manifest_size: int 
 @pytest.mark.parametrize("flag", ["draft", "prerelease", None])
 def test_publication_probe_checks_previous_tag(flag: str | None) -> None:
     workflow = release_published("v1.1.0")
-    assert next(workflow).endswith("/releases/tags/v1.1.0")
+    assert next(workflow) == ReleaseRequest("publication", f"{REPOSITORY_API_URL}/releases/tags/v1.1.0")
     data = json.loads(_release_json("1.1.0"))
     if flag:
         data[flag] = True
@@ -451,7 +439,7 @@ def test_publication_probe_checks_previous_tag(flag: str | None) -> None:
 @pytest.mark.parametrize("version", ["1.1.0", "v1.1.0"])
 def test_release_notes_accepts_version_or_tag(version: str) -> None:
     workflow = release_notes(version)
-    assert next(workflow) == f"{REPOSITORY_API_URL}/releases/tags/v1.1.0"
+    assert next(workflow) == ReleaseRequest("installed_notes", f"{REPOSITORY_API_URL}/releases/tags/v1.1.0")
     with pytest.raises(StopIteration) as done:
         workflow.send(_release_json("1.1.0"))
     assert done.value.value == ("Notes for 1.1.0", "https://github.com/releases/v1.1.0")
@@ -467,8 +455,8 @@ def test_release_notes_rejects_invalid_tag(version: str) -> None:
 @pytest.mark.parametrize("installed", ["1.0.0", "1.1.0"])
 def test_check_release_selects_newer_platform_asset(installed: str) -> None:
     workflow = check_release(BuildInfo(installed, f"v{installed}", "a" * 40, 2))
-    assert next(workflow) == f"{REPOSITORY_API_URL}/releases/latest"
-    assert workflow.send(_release_json("1.1.0")) == "https://github.com/1.1.0.json"
+    assert next(workflow) == ReleaseRequest("latest", f"{REPOSITORY_API_URL}/releases/latest")
+    assert workflow.send(_release_json("1.1.0")) == ReleaseRequest("manifest", "https://github.com/1.1.0.json")
     manifest = _manifest("1.1.0", "1.0.0")
     with (
         patch("app.update.release.current_platform_key", return_value="linux-x86_64"),
@@ -714,10 +702,12 @@ def test_check_release_resolves_and_rechecks_bridge(mismatch: bool) -> None:
     latest = _manifest("0.6.0", "0.5.0", ("0.5.3", "0.3.0"), protocol=3)
     bridge = _manifest("0.5.3", "0.3.1" if mismatch else "0.3.0")
     workflow = check_release(BuildInfo("0.3.0", "v0.3.0", None, 2))
-    assert next(workflow) == f"{REPOSITORY_API_URL}/releases/latest"
-    assert workflow.send(_release_json("0.6.0")) == "https://github.com/0.6.0.json"
-    assert workflow.send(latest.model_dump_json().encode()) == f"{REPOSITORY_API_URL}/releases/tags/v0.5.3"
-    assert workflow.send(_release_json("0.5.3")) == "https://github.com/0.5.3.json"
+    assert next(workflow) == ReleaseRequest("latest", f"{REPOSITORY_API_URL}/releases/latest")
+    assert workflow.send(_release_json("0.6.0")) == ReleaseRequest("manifest", "https://github.com/0.6.0.json")
+    assert workflow.send(latest.model_dump_json().encode()) == ReleaseRequest(
+        "target_release", f"{REPOSITORY_API_URL}/releases/tags/v0.5.3"
+    )
+    assert workflow.send(_release_json("0.5.3")) == ReleaseRequest("target_manifest", "https://github.com/0.5.3.json")
     if mismatch:
         with pytest.raises(UpdateError) as error:
             workflow.send(bridge.model_dump_json().encode())
@@ -777,29 +767,27 @@ def test_cancellation_is_local_to_worker() -> None:
         thread.join()
 
 
-def test_install_blocks_protocol_and_migration_before_helper(monkeypatch: pytest.MonkeyPatch) -> None:
-    local = BuildInfo("0.3.0", "v0.3.0", None, 2)
-    latest = _manifest("0.4.0", "0.3.0")
-    with pytest.raises(UpdateError) as error:
-        validate_target(BuildInfo("0.3.0", "v0.3.0", None, 1), latest)
-    assert error.value.code is UpdateErrorCode.PROTOCOL_UNSUPPORTED
-    with pytest.raises(UpdateError) as error:
-        validate_target(BuildInfo("0.2.7", "v0.2.7", None, 2), latest)
-    assert error.value.code is UpdateErrorCode.NO_UPGRADE_PATH
+@pytest.mark.parametrize(
+    ("version", "protocol", "expected"),
+    [
+        ("0.2.7", 2, UpdateErrorCode.NO_UPGRADE_PATH),
+        ("0.3.0", 1, UpdateErrorCode.PROTOCOL_UNSUPPORTED),
+        ("0.3.0", 2, UpdateErrorCode.HELPER_MISSING),
+        ("0.3.14", 2, UpdateErrorCode.HELPER_MISSING),
+    ],
+)
+def test_install_rechecks_version_and_protocol_before_helper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str, protocol: int, expected: UpdateErrorCode
+) -> None:
+    local = BuildInfo(version, f"v{version}", None, protocol)
     monkeypatch.setattr(service, "IS_FROZEN", True)
     monkeypatch.setattr(service, "get_build_info", lambda: local)
-    monkeypatch.setattr(service, "migration_complete", lambda: False)
-    monkeypatch.setattr(service, "assets", MagicMock(update_helper=Path("missing-helper")))
-    updater = UpdateService()
+    monkeypatch.setattr(service, "assets", MagicMock(update_helper=tmp_path / "missing-helper"))
     prepared = MagicMock()
-    prepared.info.manifest = latest
+    prepared.info.manifest = _manifest("0.4.0", "0.3.0")
     with pytest.raises(UpdateError) as error:
-        updater.launch_helper(prepared)
-    assert error.value.code is UpdateErrorCode.MIGRATION_PENDING
-    prepared.info.manifest = _manifest("0.3.8", "0.2.0", protocol=1)
-    with pytest.raises(UpdateError) as error:
-        updater.launch_helper(prepared)
-    assert error.value.code is UpdateErrorCode.HELPER_MISSING
+        UpdateService().launch_helper(prepared)
+    assert error.value.code is expected
 
 
 def test_cancel_before_helper_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -830,9 +818,9 @@ def test_launch_verifies_current_helper_copy(tmp_path: Path, monkeypatch: pytest
     metadata = assets / "build_info.json"
     updates = plan.log_file.parent
     plan_file = plan.ready_file.parent / "update-plan.json"
-    local = BuildInfo("0.3.5", "v0.3.5", None, 2)
+    local = BuildInfo("0.4.0", "v0.4.0", None, 2)
     prepared = MagicMock(payload_dir=plan.staging_dir)
-    prepared.info.manifest = _manifest("0.3.6", "0.2.0", protocol=1)
+    prepared.info.manifest = _manifest("0.4.1", "0.3.0")
     prepared.package_manifest.managed_entries = list(MANAGED_ENTRIES)
     prepared.package_manifest.executable = plan.executable
     monkeypatch.setattr(service, "IS_FROZEN", True)

@@ -42,14 +42,9 @@ def make_session(
     return session
 
 
-def save_all(session: ConfigEditSession, config_file: Path, templates_dir: Path) -> SaveResult:
-    return save_session(
-        session.snapshot(),
-        request=SaveRequest.resolve(session, "all"),
-        global_file=config_file.parent / "global.json",
-        users_file=config_file,
-        templates_dir=templates_dir,
-    )
+def save_all(session: ConfigEditSession) -> SaveResult:
+    request = SaveRequest.resolve(session, "all", runtime_active=False)
+    return save_session(session.snapshot(request.check), request=request)
 
 
 def symlink_to(link: Path, target: Path) -> None:

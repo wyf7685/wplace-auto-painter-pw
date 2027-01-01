@@ -16,6 +16,7 @@ from app.update.model import (
     UPDATE_DATA_NAME,
     PackageManifest,
     ReleaseAssetSpec,
+    ReleaseCompatibility,
     UpdateDataSpec,
     UpdateManifest,
 )
@@ -26,7 +27,9 @@ from scripts.release.update_data import generate_update_data
 COMMIT = "a" * 40
 
 
-def make_release_assets(root: Path, commit: str = COMMIT) -> list[publish.ReleaseAsset]:
+def make_release_assets(
+    root: Path, commit: str = COMMIT, *, bridges: tuple[ReleaseCompatibility, ...] = ()
+) -> list[publish.ReleaseAsset]:
     declaration = declarations.read_declaration()
     version = declaration.version
     archives = {
@@ -49,7 +52,7 @@ def make_release_assets(root: Path, commit: str = COMMIT) -> list[publish.Releas
         commit=commit,
         min_upgrade_version=declaration.min_upgrade_version,
         updater_protocol=declaration.required_updater_protocol,
-        compatible_releases=[],
+        compatible_releases=list(bridges),
         assets={
             platform: ReleaseAssetSpec(name=path.name, size=path.stat().st_size, sha256=package.sha256_file(path))
             for platform, path in archives.items()

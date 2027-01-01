@@ -23,7 +23,7 @@ lazy from .runtime import TaskRuntime
 lazy from .shell import MainWindow
 lazy from .state import GUIState, GUIStateStore
 lazy from .theme import apply_configured_theme, apply_theme
-lazy from .update import AutoUpdateScheduler, GuiUpdateController
+lazy from .update import AutoUpdateScheduler, GuiUpdateController, ReleaseNotesCache
 lazy from .widgets import show_info_dialog
 
 
@@ -150,15 +150,14 @@ class Application:
 
         controller = Controller(
             icon=_load_icon(),
-            gui_state=state,
+            window_state=state.main_window,
+            notes_cache=ReleaseNotesCache(state, on_persist=persist_state),
             bridge=bridge,
             runtime=runtime,
             updater=updater,
             scheduler=AutoUpdateScheduler(updater),
             tray_available=QSystemTrayIcon.isSystemTrayAvailable(),
             on_exit=self._quit,
-            fetch_installed_notes_on_startup=True,
-            on_persist_state=persist_state,
         )
         # Join worker threads before releasing the single-instance data/ lock in run().
         resources.callback(controller.close)

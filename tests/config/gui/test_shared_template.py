@@ -10,6 +10,7 @@ from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication, QFileDialog
 from qfluentwidgets import InfoBar
 
+from app import const
 from app.config import load_shared_template
 from app.config.shared_template import SharedTemplate
 from app.gui.capture import CaptureDialog
@@ -115,7 +116,7 @@ def test_capture_replaces_staged_share_without_overwriting_saved_template(
     form.set_value(("selected_area",), "1,2,3,4")
     assert save_users(editor).success
     saved = editor.session.users[0].fields.copy()
-    stored = editor.templates_dir / f"{saved[('template', 'file_id')]}.png"
+    stored = const.TEMPLATES_DIR / f"{saved[('template', 'file_id')]}.png"
     original = stored.read_bytes()
     source = form.adapters[("_template_source",)]
     assert isinstance(source, SourceAdapter)
@@ -146,9 +147,9 @@ def test_capture_replaces_staged_share_without_overwriting_saved_template(
     assert save_users(editor).success
     wait_until(lambda: not staged.exists())
     assert not source.original_paths
-    saved_template = json.loads(editor.users_file.read_text(encoding="utf-8"))["users"][0]["template"]
+    saved_template = json.loads(const.USERS_CONFIG_FILE.read_text(encoding="utf-8"))["users"][0]["template"]
     assert saved_template["coords"] == {"tlx": 1023, "tly": 1023, "pxx": 989, "pxy": 994}
-    image = QImage(str(editor.templates_dir / f"{saved_template['file_id']}.png"))
+    image = QImage(str(const.TEMPLATES_DIR / f"{saved_template['file_id']}.png"))
     assert image.pixelColor(27, 16).name() == "#aaaaaa"
 
 
@@ -198,12 +199,12 @@ def test_unlocked_share_preview_and_save(
     assert save_users(editor).success
     wait_until(lambda: not staged.exists())
     assert not source.original_paths
-    saved = json.loads(editor.users_file.read_text(encoding="utf-8"))["users"][0]
+    saved = json.loads(const.USERS_CONFIG_FILE.read_text(encoding="utf-8"))["users"][0]
     assert saved.get("selected_area") is None
     template = saved["template"]
     assert template["alias"] == "overlay.png"
     assert template["coords"] == {"tlx": 1023, "tly": 1023, "pxx": 989, "pxy": 994}
-    stored = QImage(str(editor.templates_dir / f"{template['file_id']}.png"))
+    stored = QImage(str(const.TEMPLATES_DIR / f"{template['file_id']}.png"))
     assert stored.pixelColor(27, 16).name() == "#aaaaaa"
 
 
@@ -286,7 +287,7 @@ def test_clear_restores_saved_template_and_unsaved_edits(
     source.clear_button.click()
     assert editor.session.users[0].fields == draft
     assert save_users(editor).success
-    saved = json.loads(editor.users_file.read_text(encoding="utf-8"))["users"][0]
+    saved = json.loads(const.USERS_CONFIG_FILE.read_text(encoding="utf-8"))["users"][0]
     assert saved["template"]["file_id"] == before[("template", "file_id")]
     assert saved["template"]["coords"] == {"tlx": 2, "tly": 3, "pxx": 4, "pxy": 5}
     assert saved["selected_area"] == [2, 3, 4, 5]
@@ -362,7 +363,7 @@ def test_staged_images_follow_live_accounts(
     current = Path(str(form.value(("_template_source",))))
     wait_until(lambda: not old.exists())
     assert set(source.original_paths) == {str(current)}
-    editor.add_user_btn.click()
+    editor._sidebar.add_user_btn.click()
     form._import_template(share)
     other = Path(str(form.value(("_template_source",))))
     assert other.is_file()
@@ -373,7 +374,7 @@ def test_staged_images_follow_live_accounts(
     editor.select_user(first.key)
     assert source.line_edit.text() == str(share)
     monkeypatch.setattr(ConfirmDialog, "ask", staticmethod(lambda *_args, **_kwargs: True))
-    editor.remove_user_btn.click()
+    editor._sidebar.remove_user_btn.click()
     wait_until(lambda: not current.exists())
     assert not source.original_paths
     assert original.is_file()

@@ -13,10 +13,10 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QScrollArea, QVBoxLayout, QWidget
 from qfluentwidgets import TeachingTip
 
-import app.gui.config.editor.widget as editor_module
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.help_hint import HelpHintButton
 from app.i18n import tr, tr_lazy
+from tests.config.gui.helpers import wait_for_editor
 
 
 @pytest.fixture
@@ -163,22 +163,15 @@ def test_help_hint_switches_and_closes_for_outside_press_or_scroll(qapp: QApplic
         _cleanup(host)
 
 
+@pytest.mark.usefixtures("_isolated_config")
 @pytest.mark.parametrize("same_window", [True, False])
-def test_config_scroll_dismisses_only_same_window_help(
-    qapp: QApplication,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    same_window: bool,
-) -> None:
-    monkeypatch.setattr(editor_module, "GLOBAL_CONFIG_FILE", tmp_path / "global.json")
-    monkeypatch.setattr(editor_module, "USERS_CONFIG_FILE", tmp_path / "users.json")
-    monkeypatch.setattr(editor_module, "TEMPLATES_DIR", tmp_path / "templates")
+def test_config_scroll_dismisses_only_same_window_help(qapp: QApplication, same_window: bool) -> None:
     editor = ConfigEditorWidget()
     editor.resize(960, 360)
     editor.show()
     scrolling_editor = editor if same_window else ConfigEditorWidget()
-    editor.finish_pending_operations()
-    scrolling_editor.finish_pending_operations()
+    wait_for_editor(editor)
+    wait_for_editor(scrolling_editor)
     scrolling_editor.resize(960, 360)
     scrolling_editor.show()
     editor.select_globals()

@@ -1,5 +1,4 @@
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any, override
 
 from PySide6.QtCore import Qt
@@ -7,7 +6,6 @@ from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QApplication, QSplitter, QStackedWidget, QVBoxLayout, QWidget
 from qfluentwidgets import InfoBar, InfoBarPosition
 
-from app.const import GLOBAL_CONFIG_FILE, TEMPLATES_DIR, USERS_CONFIG_FILE
 from app.i18n import lang, tr
 from app.schemas.fields import FieldPath, RawValue
 
@@ -35,15 +33,10 @@ class ConfigEditorWidget(QWidget):
     global_config_reloaded = TypedSignal[str]()
     save_finished = TypedSignal[SaveResult]()
 
-    def __init__(
-        self, *, global_file: Path | None = None, users_file: Path | None = None, templates_dir: Path | None = None
-    ) -> None:
+    def __init__(self) -> None:
         super().__init__()
-        self.global_file = GLOBAL_CONFIG_FILE if global_file is None else global_file
-        self.users_file = USERS_CONFIG_FILE if users_file is None else users_file
-        self.templates_dir = TEMPLATES_DIR if templates_dir is None else templates_dir
         self._issue_tracker = IssueTracker()
-        self._operations = EditorOperations(self)
+        self._operations = EditorOperations()
         self.session = self._operations.session
         self._operations.started.connect(self._operation_started)
         self._operations.loaded.connect(self._finish_load)
@@ -72,18 +65,11 @@ class ConfigEditorWidget(QWidget):
         root.setSpacing(10)
 
         self._header = EditorHeader(self)
-        self.title_label = self._header.title_label
-        self.status_label = self._header.status_label
-        self.save_global_button = self._header.save_global_button
-        self.reload_global_button = self._header.reload_global_button
-        self.save_users_button = self._header.save_users_button
-        self.reload_users_button = self._header.reload_users_button
         self._header.save_requested.connect(lambda section: self.request_save(scope=section))
         self._header.reload_requested.connect(self.reload_from_disk)
         root.addWidget(self._header)
 
         self._runtime_banner = RuntimeLockBanner()
-        self.runtime_hint = self._runtime_banner.label
         root.addWidget(self._runtime_banner)
 
         self._banner = ErrorBanner()
@@ -98,10 +84,6 @@ class ConfigEditorWidget(QWidget):
         self.editing_host.setHandleWidth(12)
 
         self._sidebar = NavigationSidebar(self)
-        self.global_button = self._sidebar.global_button
-        self.users_list = self._sidebar.users_list
-        self.add_user_btn = self._sidebar.add_user_btn
-        self.remove_user_btn = self._sidebar.remove_user_btn
         self._sidebar.globals_selected.connect(self.select_globals)
         self._sidebar.user_selected.connect(self.select_user)
         self._sidebar.add_user_requested.connect(self._add_user)
@@ -109,7 +91,7 @@ class ConfigEditorWidget(QWidget):
         self.editing_host.addWidget(self._sidebar)
 
         self.global_form = ConfigForm(GLOBAL_FIELD_GROUPS)
-        self.user_detail_card = UserDetailCard(self.templates_dir, self._operations)
+        self.user_detail_card = UserDetailCard(self._operations)
         self.global_form.field_changed.connect(lambda path, value: self._field_changed(None, path, value))
         self.user_detail_card.field_changed.connect(self._user_field_changed)
         self.global_form.field_blurred.connect(lambda path: self._validate_field(None, path))
@@ -397,14 +379,10 @@ class ConfigEditorWidget(QWidget):
             self._refresh_feedback()
         if result.success:
             if show_message and result.saved_scopes:
-                paths = [
-                    str(self.global_file if section is Section.GLOBAL else self.users_file)
-                    for section in SECTIONS
-                    if section in result.saved_scopes
-                ]
+                paths = ", ".join(str(section.config_file) for section in SECTIONS if section in result.saved_scopes)
                 InfoBar.success(
                     tr("config.save.success.title"),
-                    tr("config.save.success.content", path=", ".join(paths)),
+                    tr("config.save.success.content", path=paths),
                     **self.infobar_options(),
                 )
         elif show_message:
@@ -419,10 +397,6 @@ class ConfigEditorWidget(QWidget):
     @slot
     def shutdown(self) -> None:
         self._operations.shutdown()
-
-    @slot
-    def finish_pending_operations(self) -> None:
-        self._operations.finish_pending()
 
     @override
     def closeEvent(self, event: QCloseEvent) -> None:
