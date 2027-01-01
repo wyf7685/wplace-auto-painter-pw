@@ -1,8 +1,8 @@
 from typing import override
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QKeyEvent
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtGui import QKeyEvent, QResizeEvent
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 from qfluentwidgets import CaptionLabel, PlainTextEdit, PrimaryPushButton, PushButton
 
 from app.i18n import tr
@@ -14,6 +14,27 @@ from .region import Locations
 
 class _Lines(PlainTextEdit):
     submitted = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._full_placeholder = ""
+
+    def set_full_placeholder(self, text: str) -> None:
+        self._full_placeholder = text
+        self._apply_placeholder()
+
+    def _apply_placeholder(self) -> None:
+        width = self.viewport().width() - 8
+        if width <= 0 or not self._full_placeholder:
+            self.setPlaceholderText(self._full_placeholder)
+        else:
+            elided = self.fontMetrics().elidedText(self._full_placeholder, Qt.TextElideMode.ElideRight, width)
+            self.setPlaceholderText(elided)
+
+    @override
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._apply_placeholder()
 
     @override
     def keyPressEvent(self, event: QKeyEvent) -> None:
@@ -29,16 +50,18 @@ class PositionInput(QWidget):
     """Editing previews the request. Only explicit submission changes the canvas."""
 
     requested = Signal()
+    clipboard_empty = Signal()
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         self.locations: Locations | None = None
         self._file = False
         self._ready = True
         self._invalid_line = 0
         self.edit = _Lines(self)
         self.edit.setLineWrapMode(PlainTextEdit.LineWrapMode.NoWrap)
-        self.edit.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.edit.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.append = PushButton(self)
         self.clear = PushButton(self)
         self.apply = PrimaryPushButton(self)
@@ -62,8 +85,9 @@ class PositionInput(QWidget):
         self.retranslate()
 
     def retranslate(self) -> None:
-        self.edit.setPlaceholderText(tr("capture.positions"))
-        self.edit.setAccessibleName(tr("capture.positions"))
+        placeholder = tr("capture.positions")
+        self.edit.set_full_placeholder(placeholder)
+        self.edit.setAccessibleName(placeholder)
         self.append.setText(tr("capture.append"))
         self.clear.setText(tr("config.template_source.clear"))
         self.apply.setToolTip("Ctrl+Enter")
@@ -79,12 +103,14 @@ class PositionInput(QWidget):
         if text:
             self.edit.appendPlainText(text)
             self.edit.setFocus()
+        else:
+            self.clipboard_empty.emit()
 
     def _parse(self) -> None:
         lines = self.edit.toPlainText().split("\n")
         line_height = self.edit.fontMetrics().height()
         self.edit.setFixedHeight(max(36, line_height * min(len(lines), 5) + 18))
-        self.setFixedHeight(self.edit.height() + self.summary.fontMetrics().height() + 6)
+        self.updateGeometry()
         points: list[WplacePixelCoords] = []
         self._invalid_line = 0
         for number, line in enumerate(lines, start=1):
@@ -119,3 +145,4 @@ class PositionInput(QWidget):
             width, height = loc.start.size_with(loc.end)
             text = tr("capture.points", count=loc.count, point=loc.start.human_repr(), width=width, height=height)
         self.summary.setText(text)
+        self.updateGeometry()

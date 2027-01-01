@@ -120,6 +120,10 @@ def test_capture_canvas_edits_in_source_pixels(qt_app: QApplication) -> None:
         QTest.keyClick(canvas, Qt.Key.Key_Left, Qt.KeyboardModifier.ShiftModifier)
         assert canvas.selection() == (13, 5, 1, 12)
         QTest.keyClick(canvas, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+        # A plain click outside an active selection focuses without wiping it.
+        canvas.set_selection((13, 5, 4, 4))
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=QPoint(10, 10))
+        assert canvas.selection() == (13, 5, 4, 4)
         QTest.keyClick(canvas, Qt.Key.Key_Escape)
         assert edits[-2:] == [(0, 0, 24, 18), None]
         QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=QPoint(239, 179))

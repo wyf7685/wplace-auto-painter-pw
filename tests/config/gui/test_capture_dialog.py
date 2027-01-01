@@ -8,10 +8,11 @@ from PySide6.QtCore import Qt, QThreadPool
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
+from qfluentwidgets import PrimaryPushButton
 
 from app.gui.capture import CaptureDialog
 from app.gui.widgets import ConfirmDialog
-from app.i18n import tr
+from app.i18n import lang, tr, tr_lazy
 from app.wplace import capture
 from tests.config.gui.helpers import make_shared_template, wait_until
 
@@ -174,6 +175,62 @@ def test_close_cancels_map_download(dialog: CaptureDialog, monkeypatch: pytest.M
     dialog.positions.edit.setPlainText("0,0,0,0")
     dialog.positions.apply.click()
     wait_until(started.is_set)
+    assert dialog.spinner.isVisible()
     dialog.reject()
     wait_until(cancelled.is_set)
     assert dialog.frame is None
+
+
+def test_dialog_layout_focus_and_empty_clipboard_feedback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = QApplication.instance() or QApplication([])
+    previous_lang = lang.get_language()
+    try:
+        lang.set_language("en_US")
+        host = QWidget()
+        host.resize(700, 500)
+        host.show()
+        standalone = CaptureDialog(host, None)
+        standalone.show()
+        app.processEvents()
+        try:
+            # Dialog stays within a small host window and adapts on host resize.
+            assert standalone.widget.width() <= host.width()
+            assert standalone.widget.height() <= host.height()
+            assert isinstance(standalone.export, PrimaryPushButton)
+            assert standalone.buttonLayout.indexOf(standalone.cancelButton) < standalone.buttonLayout.indexOf(
+                standalone.export
+            )
+
+            host.resize(800, 600)
+            app.processEvents()
+            assert standalone.widget.width() == 752
+            assert standalone.widget.height() == 560
+
+            # Multi-line status expands the footer instead of clipping vertically.
+            standalone._notify(tr_lazy("config.share.unlocked"))
+            wait_until(
+                lambda: standalone.status.height() >= standalone.status.heightForWidth(standalone.status.width())
+            )
+
+            # Empty clipboard append reports feedback instead of failing silently.
+            QApplication.clipboard().clear()
+            standalone.positions.append.click()
+            assert standalone.status.text() == tr("capture.clipboard_empty")
+
+            # Applying positions focuses the canvas so arrow keys nudge immediately.
+            _open_file(standalone, make_shared_template(tmp_path), monkeypatch)
+            standalone.positions.edit.setPlainText("(1023, 1023, 995, 995)\n(1024, 1024, 2, 1)")
+            standalone.positions.apply.click()
+            app.processEvents()
+            assert standalone.canvas.selection() == (6, 1, 8, 7)
+            QTest.keyClick(standalone.canvas, Qt.Key.Key_Right)
+            assert standalone.canvas.selection() == (7, 1, 8, 7)
+        finally:
+            standalone.reject()
+            assert QThreadPool.globalInstance().waitForDone(5000)
+            standalone.deleteLater()
+            host.close()
+            host.deleteLater()
+            app.processEvents()
+    finally:
+        lang.set_language(previous_lang)

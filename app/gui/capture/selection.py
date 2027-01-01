@@ -1,6 +1,14 @@
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QVBoxLayout, QWidget
-from qfluentwidgets import BodyLabel, CaptionLabel, CompactSpinBox, PushButton, StrongBodyLabel, TransparentPushButton
+from qfluentwidgets import (
+    BodyLabel,
+    CaptionLabel,
+    CompactSpinBox,
+    FluentIcon,
+    PushButton,
+    StrongBodyLabel,
+    TransparentToolButton,
+)
 
 from app.i18n import tr
 
@@ -25,19 +33,27 @@ class SelectionPanel(QWidget):
         self.bottom_right = CaptionLabel(self)
         self.start = BodyLabel(self)
         self.end = BodyLabel(self)
-        self.copy_start = TransparentPushButton(self)
-        self.copy_end = TransparentPushButton(self)
-        for label, value, button in (
-            (self.top_left, self.start, self.copy_start),
-            (self.bottom_right, self.end, self.copy_end),
+        self.copy_start = TransparentToolButton(FluentIcon.COPY, self)
+        self.copy_end = TransparentToolButton(FluentIcon.COPY, self)
+        for index, (label, value, button) in enumerate(
+            (
+                (self.top_left, self.start, self.copy_start),
+                (self.bottom_right, self.end, self.copy_end),
+            )
         ):
+            if index:
+                panel.addSpacing(4)
             set_label_color(label, colors.TEXT_MUTED)
-            row = QHBoxLayout()
-            row.addWidget(label, 1)
-            row.addWidget(button)
-            panel.addLayout(row)
+            panel.addWidget(label)
             value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            panel.addWidget(value)
+            button.setFixedSize(26, 26)
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(4)
+            row.addWidget(value, 1, Qt.AlignmentFlag.AlignVCenter)
+            row.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
+            panel.addLayout(row)
+        panel.addSpacing(4)
         self.copy_start.clicked.connect(lambda: self._copy(self.start))
         self.copy_end.clicked.connect(lambda: self._copy(self.end))
         self.width_label = CaptionLabel(self)
@@ -72,14 +88,16 @@ class SelectionPanel(QWidget):
         self.heading.setText(tr("capture.selection"))
         self.top_left.setText(tr("capture.start"))
         self.bottom_right.setText(tr("capture.end"))
-        self.copy_start.setText(tr("capture.copy"))
-        self.copy_end.setText(tr("capture.copy"))
+        copy_text = tr("capture.copy")
+        for button in (self.copy_start, self.copy_end):
+            button.setToolTip(copy_text)
+            button.setAccessibleName(copy_text)
         self.width_label.setText(tr("capture.width"))
         self.height_label.setText(tr("capture.height"))
         self.width_box.setAccessibleName(self.width_label.text())
         self.height_box.setAccessibleName(self.height_label.text())
         self.select_all.setText(tr("capture.all"))
-        self.clear.setText(tr("area_editor.clear_selection"))
+        self.clear.setText(tr("capture.clear"))
         self.hint.setText(tr("capture.edit_hint"))
 
     def _copy(self, label: BodyLabel) -> None:
@@ -105,7 +123,7 @@ class SelectionPanel(QWidget):
             start = frame.origin.offset(x, y)
             self.start.setText(str(start.as_tuple()))
             self.end.setText(str(start.offset(w - 1, h - 1).as_tuple()))
-            self.pixels.setText(tr("capture.pixels", count=w * h))
+            self.pixels.setText(tr("capture.pixels", count=f"{w * h:,}"))
             self.width_box.setRange(1, frame.image.width() - x)
             self.height_box.setRange(1, frame.image.height() - y)
             self.width_box.setValue(w)

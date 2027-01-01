@@ -14,6 +14,7 @@ lazy from PySide6.QtGui import (
     QKeyEvent,
     QMouseEvent,
     QPainter,
+    QPainterPath,
     QPaintEvent,
     QPen,
     QPixmap,
@@ -76,9 +77,18 @@ class ImageSelectionCanvas(QFrame):
         self._area: Area | None = None
         self._pan: QPointF | None = None
         self._drag: QPointF | None = None
+        self._press_pos: QPointF | None = None
         self._initial: Area | None = None
+        self._creating = False
+        self._pending_new = False
         self._edges = Qt.Edge(0)
         bind_theme(self)
+
+    def retranslate(self) -> None:
+        self._placeholder = tr("capture.canvas_empty") if self._capture else tr("image_drop.placeholder")
+        if self._image.isNull():
+            self._set_message(self._placeholder)
+            self.update()
 
     def _set_message(self, message: str) -> None:
         self._message = message
@@ -92,24 +102,37 @@ class ImageSelectionCanvas(QFrame):
             painter.fillRect(0, 0, 10, 10, color)
             painter.fillRect(10, 10, 10, 10, color)
         self._checker = QBrush(tile)
-        border_color = theme.choose("rgba(0, 0, 0, 0.18)", "rgba(255, 255, 255, 0.24)")
         text_color = theme.color(colors.TEXT_MUTED)
         base_bg = theme.choose("rgba(0, 0, 0, 0.018)", "rgba(255, 255, 255, 0.025)")
-        hover_bg = theme.choose("rgba(0, 0, 0, 0.035)", "rgba(255, 255, 255, 0.05)")
-        self.setStyleSheet(f"""
-            ImageSelectionCanvas {{
-                border: 1.5px dashed {border_color};
-                border-radius: 10px;
-                padding: 12px;
-                color: {text_color};
-                font-size: 14px;
-                background-color: {base_bg};
-            }}
-            ImageSelectionCanvas:hover {{
-                background-color: {hover_bg};
-                border-color: {theme.accent};
-            }}
-        """)
+        if self._capture:
+            border_color = theme.choose("rgba(0, 0, 0, 0.14)", "rgba(255, 255, 255, 0.18)")
+            self.setStyleSheet(f"""
+                ImageSelectionCanvas {{
+                    border: 1px solid {border_color};
+                    border-radius: 10px;
+                    padding: 12px;
+                    color: {text_color};
+                    font-size: 14px;
+                    background-color: {base_bg};
+                }}
+            """)
+        else:
+            border_color = theme.choose("rgba(0, 0, 0, 0.18)", "rgba(255, 255, 255, 0.24)")
+            hover_bg = theme.choose("rgba(0, 0, 0, 0.035)", "rgba(255, 255, 255, 0.05)")
+            self.setStyleSheet(f"""
+                ImageSelectionCanvas {{
+                    border: 1.5px dashed {border_color};
+                    border-radius: 10px;
+                    padding: 12px;
+                    color: {text_color};
+                    font-size: 14px;
+                    background-color: {base_bg};
+                }}
+                ImageSelectionCanvas:hover {{
+                    background-color: {hover_bg};
+                    border-color: {theme.accent};
+                }}
+            """)
 
     # --- Drag & drop ---
     @override
@@ -198,6 +221,9 @@ class ImageSelectionCanvas(QFrame):
 
     def set_selection(self, area: Area | None) -> None:
         self._drag = None
+        self._press_pos = None
+        self._creating = False
+        self._pending_new = False
         self._area = None
         if area is not None:
             x, y, w, h = area
@@ -253,13 +279,18 @@ class ImageSelectionCanvas(QFrame):
     def _drag_to(self, pos: QPointF) -> None:
         if self._drag is None:
             return
+        if self._pending_new:
+            if self._press_pos is not None and (pos - self._press_pos).manhattanLength() < 4:
+                return
+            self._pending_new = False
         previous = self._area
         point = (pos - self._offset) / self._scale
-        if self._initial is None:
+        if self._creating:
             x, w = _pixel_span(self._drag.x(), point.x(), self._image.width())
             y, h = _pixel_span(self._drag.y(), point.y(), self._image.height())
             self._area = x, y, w, h
         else:
+            assert self._initial is not None
             delta = point - self._drag
             dx, dy = round(delta.x()), round(delta.y())
             if not self._edges:
@@ -298,9 +329,14 @@ class ImageSelectionCanvas(QFrame):
             if edges is None and not (0 <= point.x() < self._image.width() and 0 <= point.y() < self._image.height()):
                 return
             self._drag = point
-            self._initial = self._area if edges is not None else None
+            self._press_pos = pos
+            self._initial = self._area
+            self._creating = edges is None
+            # Keep an existing selection on a plain click outside it (e.g. clicking to focus).
+            self._pending_new = edges is None and self._area is not None
             self._edges = edges or Qt.Edge(0)
-            self._drag_to(pos)
+            if not self._pending_new:
+                self._drag_to(pos)
 
     def _pan_to(self, pos: QPointF) -> None:
         if self._pan is None:
@@ -328,6 +364,9 @@ class ImageSelectionCanvas(QFrame):
         if event.button() == Qt.MouseButton.LeftButton and self._drag is not None:
             self._drag_to(event.position())
             self._drag = None
+            self._press_pos = None
+            self._creating = False
+            self._pending_new = False
             self._hover(event.position())
             if self._area != self._initial:
                 self.selection_changed.emit()
@@ -374,9 +413,17 @@ class ImageSelectionCanvas(QFrame):
                 painter.drawText(self.contentsRect(), flags, self._message)
                 return
 
+            inset = 1.5 if self._capture else 2.0
+            clip_rect = QRectF(self.rect()).adjusted(inset, inset, -inset, -inset)
+            if clip_rect.isEmpty():
+                return
+            clip = QPainterPath()
+            clip.addRoundedRect(clip_rect, max(0.0, 10.0 - inset), max(0.0, 10.0 - inset))
+            painter.setClipPath(clip)
+
             # Keep raster coordinates small and let Qt sample only the visible pixels.
             bounds = self._display_rect((0, 0, self._image.width(), self._image.height()))
-            target = bounds.intersected(QRectF(self.rect()))
+            target = bounds.intersected(clip_rect)
             if target.isEmpty():
                 return
             source = QRectF((target.topLeft() - self._offset) / self._scale, target.size() / self._scale)
@@ -387,16 +434,30 @@ class ImageSelectionCanvas(QFrame):
                 rect = self._display_rect(self._area)
                 color = themeColor()
                 if self._capture:
+                    draw_rect = QRectF(rect)
+                    if -1.0 <= draw_rect.left() < clip_rect.left() + 0.5:
+                        draw_rect.setLeft(clip_rect.left() + 0.5)
+                    if -1.0 <= draw_rect.top() < clip_rect.top() + 0.5:
+                        draw_rect.setTop(clip_rect.top() + 0.5)
+                    if clip_rect.right() - 0.5 < draw_rect.right() <= self.width() + 1.0:
+                        draw_rect.setRight(clip_rect.right() - 0.5)
+                    if clip_rect.bottom() - 0.5 < draw_rect.bottom() <= self.height() + 1.0:
+                        draw_rect.setBottom(clip_rect.bottom() - 0.5)
                     painter.setPen(QPen(Qt.GlobalColor.white, 3))
-                    painter.drawRect(rect)
+                    painter.drawRect(draw_rect)
                     painter.setPen(QPen(color, 1))
-                    painter.drawRect(rect)
+                    painter.drawRect(draw_rect)
                     if min(rect.width(), rect.height()) >= 24:
                         painter.setBrush(Qt.GlobalColor.white)
-                        for x in (rect.left(), rect.center().x(), rect.right()):
-                            for y in (rect.top(), rect.center().y(), rect.bottom()):
-                                if x != rect.center().x() or y != rect.center().y():
-                                    painter.drawRect(QRectF(x - 3, y - 3, 6, 6))
+                        visible_bounds = clip_rect.adjusted(-4, -4, 4, 4)
+                        for x in (draw_rect.left(), draw_rect.center().x(), draw_rect.right()):
+                            for y in (draw_rect.top(), draw_rect.center().y(), draw_rect.bottom()):
+                                if (
+                                    x != draw_rect.center().x() or y != draw_rect.center().y()
+                                ) and visible_bounds.contains(QPointF(x, y)):
+                                    hx = min(max(x, clip_rect.left() + 3.5), clip_rect.right() - 3.5)
+                                    hy = min(max(y, clip_rect.top() + 3.5), clip_rect.bottom() - 3.5)
+                                    painter.drawRect(QRectF(hx - 3, hy - 3, 6, 6))
                 else:
                     painter.setPen(color)
                     color.setAlpha(50)

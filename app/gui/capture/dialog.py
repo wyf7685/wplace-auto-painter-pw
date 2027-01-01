@@ -1,10 +1,19 @@
 from pathlib import Path
 from typing import override
 
-from PySide6.QtCore import Qt, QThreadPool
-from PySide6.QtGui import QImage
+from PySide6.QtCore import QEvent, QObject, Qt, QThreadPool
+from PySide6.QtGui import QImage, QResizeEvent
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
-from qfluentwidgets import CaptionLabel, ComboBox, MessageBoxBase, PushButton, SubtitleLabel, TransparentPushButton
+from qfluentwidgets import (
+    CaptionLabel,
+    ComboBox,
+    IndeterminateProgressRing,
+    MessageBoxBase,
+    PrimaryPushButton,
+    PushButton,
+    SubtitleLabel,
+    TransparentPushButton,
+)
 
 from app.i18n import LocalizedText, tr, tr_lazy
 from app.schemas.coords import WplacePixelCoords
@@ -20,6 +29,33 @@ from .pending import PendingImage
 from .positions import PositionInput
 from .region import Frame, Locations
 from .selection import SelectionPanel
+
+
+class _ElidedCaptionLabel(CaptionLabel):
+    """Single-line muted label that middle-elides instead of clipping mid-character."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._full_text = ""
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def set_full_text(self, text: str) -> None:
+        self._full_text = text
+        self.setToolTip(text)
+        self._apply_elision()
+
+    def _apply_elision(self) -> None:
+        width = self.contentsRect().width()
+        if width <= 0 or not self._full_text:
+            super().setText(self._full_text)
+        else:
+            super().setText(self.fontMetrics().elidedText(self._full_text, Qt.TextElideMode.ElideMiddle, width))
+
+    @override
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._apply_elision()
 
 
 class CaptureDialog(MessageBoxBase):
@@ -38,10 +74,12 @@ class CaptureDialog(MessageBoxBase):
         self._job: CaptureJob | None = None
         self._closing = False
         self._message: LocalizedText | None = None
-        self.widget.setFixedSize(min(1240, max(740, parent.width() - 48)), min(900, max(550, parent.height() - 40)))
+        self._sync_size()
         self.viewLayout.setContentsMargins(20, 16, 20, 12)
         self.viewLayout.setSpacing(9)
-        self.buttonGroup.setFixedHeight(64)
+        self.buttonGroup.setMinimumHeight(64)
+        self.buttonGroup.setMaximumHeight(16_777_215)
+        self.buttonGroup.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         self._content = QWidget(self)
         layout = QVBoxLayout(self._content)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -52,9 +90,7 @@ class CaptureDialog(MessageBoxBase):
         self.title = SubtitleLabel(self)
         self.source = ComboBox(self)
         self.source.addItems([tr("capture.map"), tr("capture.file")])
-        self.description = CaptionLabel(self)
-        self.description.setTextFormat(Qt.TextFormat.PlainText)
-        self.description.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.description = _ElidedCaptionLabel(self)
         set_label_color(self.description, colors.TEXT_MUTED)
         self.browse = PushButton(self)
         self.expand = PushButton(self)
@@ -73,7 +109,7 @@ class CaptureDialog(MessageBoxBase):
         middle.setSpacing(16)
         self.canvas = ImageSelectionCanvas(self, capture=True)
         self.panel = SelectionPanel(self)
-        self.panel.setFixedWidth(230)
+        self.panel.setFixedWidth(244)
         middle.addWidget(self.canvas, 1)
         middle.addWidget(self.panel)
         layout.addLayout(middle, 1)
@@ -85,20 +121,42 @@ class CaptureDialog(MessageBoxBase):
         tools.addWidget(self.help_label, 1)
         self.minus = TransparentPushButton("−", self)
         self.zoom = CaptionLabel(self)
+        self.zoom.setFixedWidth(52)
+        self.zoom.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.plus = TransparentPushButton("+", self)
         self.fit = TransparentPushButton(self)
         self.recenter = TransparentPushButton(self)
         for control in (self.minus, self.zoom, self.plus, self.fit, self.recenter):
             tools.addWidget(control)
         layout.addLayout(tools)
-        self.status = CaptionLabel(self)
+
+        self._status_box = QWidget(self.buttonGroup)
+        status_layout = QHBoxLayout(self._status_box)
+        status_layout.setContentsMargins(0, 0, 0, 0)
+        status_layout.setSpacing(8)
+        self.spinner = IndeterminateProgressRing(self._status_box)
+        self.spinner.setFixedSize(16, 16)
+        self.spinner.setStrokeWidth(2)
+        self.spinner.stop()
+        self.spinner.hide()
+        self.status = CaptionLabel(self._status_box)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
-        self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.export = PushButton(self)
-        configure_dialog_footer(self, left_widgets=(self.status, self.export))
+        self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
+        status_layout.addWidget(self.spinner, 0, Qt.AlignmentFlag.AlignVCenter)
+        status_layout.addWidget(self.status, 1, Qt.AlignmentFlag.AlignVCenter)
+
+        self.export: PushButton = PushButton(self) if directory is not None else PrimaryPushButton(self)
+        self.export.setMinimumWidth(104)
+        self.export.setAutoDefault(False)
+        configure_dialog_footer(self, left_widgets=(self._status_box,))
         self.buttonLayout.setStretch(0, 1)
-        self.buttonLayout.setStretch(2, 0)
+        self.buttonLayout.setStretch(1, 0)
+        self.buttonLayout.insertWidget(
+            self.buttonLayout.indexOf(self.yesButton),
+            self.export,
+            alignment=Qt.AlignmentFlag.AlignVCenter,
+        )
         self.yesButton.setVisible(directory is not None)
         self.yesButton.setAutoDefault(False)
         self.cancelButton.setAutoDefault(False)
@@ -108,6 +166,7 @@ class CaptureDialog(MessageBoxBase):
         self.expand.clicked.connect(self._expand)
         self.refresh.clicked.connect(self._refresh)
         self.positions.requested.connect(self._apply_positions)
+        self.positions.clipboard_empty.connect(lambda: self._notify(tr_lazy("capture.clipboard_empty")))
         self.canvas.selection_changed.connect(self._selection_changed)
         self.canvas.selection_preview.connect(self._selection_changed)
         self.canvas.view_changed.connect(self._view_changed)
@@ -142,9 +201,27 @@ class CaptureDialog(MessageBoxBase):
         self.yesButton.setText(tr("capture.use"))
         self.cancelButton.setText(tr("capture.close"))
         self.positions.retranslate()
+        self.canvas.retranslate()
         self.panel.retranslate()
         self._update_controls()
         self._show_message()
+
+    def _sync_size(self) -> None:
+        parent = self.parentWidget()
+        if parent is None:
+            return
+        max_w = max(320, parent.width() - 32)
+        max_h = max(320, parent.height() - 32)
+        width = min(1240, max_w, max(740, parent.width() - 48))
+        height = min(900, max_h, max(550, parent.height() - 40))
+        self.widget.setFixedSize(width, height)
+
+    @override
+    def eventFilter(self, obj: QObject, e: QEvent) -> bool:
+        handled = super().eventFilter(obj, e)
+        if obj is self.window() and e.type() == QEvent.Type.Resize:
+            self._sync_size()
+        return handled
 
     def _notify(self, message: LocalizedText | None = None, *, error: bool = False) -> None:
         self._message = message
@@ -171,13 +248,13 @@ class CaptureDialog(MessageBoxBase):
             text = f"{size} · {frame.path.name}" if frame.path else size
         else:
             text = tr("capture.open_file") if self._file_mode else ""
-        self.description.setText(text)
-        self.description.setToolTip(text)
+        self.description.set_full_text(text)
         self._selection_changed()
         self._view_changed()
 
     def _view_changed(self) -> None:
-        self.zoom.setText(f"{self.canvas.scale:.0%}" if self.frame else "")
+        set_label_color(self.zoom, colors.TEXT_PRIMARY if self.frame else colors.TEXT_MUTED)
+        self.zoom.setText(f"{self.canvas.scale:.0%}" if self.frame else "—")
 
     def _source_changed(self) -> None:
         self.frame = None
@@ -249,6 +326,7 @@ class CaptureDialog(MessageBoxBase):
             margin = max(1, max(w, h) // 12)
             self.canvas.focus_area((x - margin, y - margin, w + 2 * margin, h + 2 * margin))
         self.recenter.setVisible(loc.single)
+        self.canvas.setFocus()
 
     def _marker_position(self) -> tuple[int, int]:
         assert self._marker
@@ -269,6 +347,7 @@ class CaptureDialog(MessageBoxBase):
     def _select_all(self) -> None:
         assert self.frame
         self._set_selection((0, 0, self.frame.image.width(), self.frame.image.height()))
+        self.canvas.setFocus()
 
     @slot
     def _resize_area(self, width: int, height: int) -> None:
@@ -306,6 +385,8 @@ class CaptureDialog(MessageBoxBase):
         self.export.setEnabled(False)
         self.yesButton.setEnabled(False)
         self.cancelButton.setEnabled(not isinstance(request, Export))
+        self.spinner.show()
+        self.spinner.start()
         self._notify(tr_lazy("capture.saving") if isinstance(request, Export) else tr_lazy("capture.loading"))
         job.signals.finished.connect(self._finished, Qt.ConnectionType.QueuedConnection)
         QThreadPool.globalInstance().start(job)
@@ -317,6 +398,8 @@ class CaptureDialog(MessageBoxBase):
         assert self._job
         self.destroyed.disconnect(self._job.stop.set)
         self._job = None
+        self.spinner.stop()
+        self.spinner.hide()
         self._content.setEnabled(True)
         self.cancelButton.setEnabled(True)
         self._notify()
@@ -355,6 +438,7 @@ class CaptureDialog(MessageBoxBase):
                 self._set_selection((x + old_x - new_x, y + old_y - new_y, w, h))
             if self._marker:
                 self.canvas.set_marker(self._marker_position())
+        self.canvas.setFocus()
 
     def take_source(self) -> str | None:
         path = self._pending.take()
@@ -365,6 +449,7 @@ class CaptureDialog(MessageBoxBase):
         if self._closing:
             return
         self._closing = True
+        self.spinner.stop()
         if self._job:
             self._job.stop.set()
         if code == self.DialogCode.Rejected:
