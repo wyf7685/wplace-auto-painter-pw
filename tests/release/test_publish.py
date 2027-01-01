@@ -100,6 +100,49 @@ def test_publish_rejects_mismatched_index_platforms_before_creating_draft(
         publish.publish_release(argparse.Namespace(assets_dir=tmp_path, tag=manifest.tag))
 
 
+@pytest.mark.parametrize("conflict", [{"digest": "sha256:" + "0" * 64}, {"size": 0}, {"state": "starter"}])
+def test_upload_never_replaces_conflicting_asset(
+    monkeypatch: pytest.MonkeyPatch, release_assets: list[publish.ReleaseAsset], conflict: dict[str, object]
+) -> None:
+    asset = release_assets[0]
+    remote = remote_asset(asset) | conflict
+    monkeypatch.setattr(github, "read_release", lambda _: {"isDraft": True, "assets": [remote]})
+    monkeypatch.setattr(github, "run_gh", lambda *_a, **_kw: pytest.fail("Unexpected GitHub edit"))
+    monkeypatch.setattr(publish, "upload_release_asset_data", lambda *_a: pytest.fail("Unexpected upload"))
+    with pytest.raises(RuntimeError, match="Conflicting release asset"):
+        publish.upload_release_asset("v0.4.0", asset)
+
+
+@pytest.mark.parametrize("published_before_upload", [True, False], ids=["before", "after"])
+def test_upload_rejects_published_release(
+    monkeypatch: pytest.MonkeyPatch, release_assets: list[publish.ReleaseAsset], published_before_upload: bool
+) -> None:
+    asset = release_assets[0]
+    uploaded: list[dict[str, object]] = []
+
+    def read_release(_tag: str) -> dict[str, object]:
+        return {"isDraft": not published_before_upload and not uploaded, "assets": uploaded}
+
+    def upload(_release: dict[str, object], item: publish.ReleaseAsset) -> None:
+        uploaded.append(remote_asset(item))
+
+    monkeypatch.setattr(github, "read_release", read_release)
+    monkeypatch.setattr(publish, "upload_release_asset_data", upload)
+    monkeypatch.setattr(github, "run_gh", lambda *_a, **_kw: pytest.fail("Unexpected GitHub edit"))
+    with pytest.raises(RuntimeError, match="published"):
+        publish.upload_release_asset("v0.4.0", asset)
+    assert uploaded == ([] if published_before_upload else [remote_asset(asset)])
+
+
+def test_final_verification_requires_draft_even_when_all_assets_match(
+    monkeypatch: pytest.MonkeyPatch, release_assets: list[publish.ReleaseAsset]
+) -> None:
+    uploaded = [remote_asset(asset) for asset in release_assets]
+    monkeypatch.setattr(github, "read_release", lambda _: {"isDraft": False, "assets": uploaded})
+    with pytest.raises(RuntimeError, match="published"):
+        publish.verify_release_assets("v0.4.0", release_assets)
+
+
 def test_publish_release_retries_timeout_and_resumes_verified_assets(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -133,6 +176,9 @@ def test_publish_release_retries_timeout_and_resumes_verified_assets(
         if asset == windows and attempts[asset.path.name] == 1:
             raise subprocess.TimeoutExpired(["curl"], publish.UPLOAD_TIMEOUT_SECONDS)
         remote_assets[asset.path.name] = remote_asset(asset)
+        if asset.path.name == UPDATE_DATA_NAME:
+            # The server accepted this upload before the response timed out.
+            raise subprocess.TimeoutExpired(["curl"], publish.UPLOAD_TIMEOUT_SECONDS)
 
     monkeypatch.setattr(github, "run_gh", fake_run_gh)
     monkeypatch.setattr(git_tools, "tag_commit", lambda _: "a" * 40)
