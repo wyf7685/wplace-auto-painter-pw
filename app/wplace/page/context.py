@@ -173,17 +173,6 @@ class UserContext:
     def _invalidate_map(self, _page: Page) -> None:
         self._loaded_map = None
 
-    @contextlib.asynccontextmanager
-    async def new_page(self) -> AsyncGenerator[Page]:
-        """Open an independent temporary tab without navigating the main tab."""
-        context = await self.get_context()
-        page = await context.new_page()
-        try:
-            yield page
-        finally:
-            with anyio.CancelScope(shield=True), contextlib.suppress(Error):
-                await page.close()
-
     async def _ensure_site(self, page: Page) -> None:
         if not page.url.startswith(_APP_URL):
             await page.goto(_APP_URL, timeout=60_000, wait_until="domcontentloaded")
@@ -251,11 +240,8 @@ class UserContext:
             if resp.status != 200:
                 raise FetchFailed(f"User info request failed with HTTP {resp.status}")
             text = await resp.text()
-        return await self.consume_user_info(page, text, expected)
 
-    async def consume_user_info(self, page: Page, text: str, expected: WplaceCredentials) -> WplaceUserInfo:
         cookies = await page.context.cookies(_USER_INFO_URL)
-
         clearance = self._check_clearance(cookies)
         try:
             user_info = self._parse_user_info(text)

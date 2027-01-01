@@ -124,7 +124,7 @@ def _user(clearance: str | None = "config-secret") -> UserConfig:
     return cast("UserConfig", SimpleNamespace(identifier="test-user", credentials=credentials))
 
 
-def test_first_fetch_and_subsequent_page_share_one_visible_profile(browser: SimpleNamespace) -> None:
+def test_first_fetch_and_paint_share_one_visible_tab(browser: SimpleNamespace) -> None:
     user = _user()
     original = user.credentials
     browser.cookies.return_value = [_PROFILE_COOKIE | {"expires": 4_102_444_800}]
@@ -132,12 +132,13 @@ def test_first_fetch_and_subsequent_page_share_one_visible_profile(browser: Simp
     async def run() -> None:
         async with UserContext.create(user) as context:
             assert (await context.fetch_user_info()).id == 123
+            [page] = browser.pages
+            async with context.open_user_page(_batch(), _resolved_js()) as batch:
+                assert batch.page is page
+                await _submit(batch)
+            assert browser.pages == [page]
             assert browser.modes == [False]
             assert not browser.closed
-            assert len(browser.pages) == 1
-            async with context.new_page() as page:
-                assert page.context is browser
-                assert browser.modes == [False]
         assert browser.closed
 
     anyio.run(run)
