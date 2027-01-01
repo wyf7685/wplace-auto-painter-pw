@@ -12,6 +12,5 @@ include = ["app/utils/toast.py"]
 [overrides.analysis]
 allowed-unresolved-imports = [
   "windows_toasts",
-  "winerror",
   "winrt.windows.ui.notifications",
 ]

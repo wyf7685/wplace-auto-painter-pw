@@ -323,6 +323,7 @@
   "capture.end": "Bottom right",
   "capture.copy": "Copy",
   "capture.copied": "Coordinates copied.",
+  "capture.copy_failed": "Could not copy coordinates. Try again or select the text and copy it manually.",
   "capture.width": "Width",
   "capture.height": "Height",
   "capture.pixels": "{count} pixels",

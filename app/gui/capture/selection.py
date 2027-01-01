@@ -1,5 +1,5 @@
-from PySide6.QtCore import QSignalBlocker, Qt, Signal
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
@@ -20,7 +20,6 @@ from .region import Frame
 
 class SelectionPanel(QWidget):
     resized = TypedSignal[int, int]()
-    copied = Signal()
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
@@ -54,8 +53,6 @@ class SelectionPanel(QWidget):
             row.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
             panel.addLayout(row)
         panel.addSpacing(4)
-        self.copy_start.clicked.connect(lambda: self._copy(self.start))
-        self.copy_end.clicked.connect(lambda: self._copy(self.end))
         self.width_label = CaptionLabel(self)
         self.height_label = CaptionLabel(self)
         self.width_box = CompactSpinBox(self)
@@ -99,10 +96,6 @@ class SelectionPanel(QWidget):
         self.select_all.setText(tr("capture.all"))
         self.clear.setText(tr("capture.clear"))
         self.hint.setText(tr("capture.edit_hint"))
-
-    def _copy(self, label: BodyLabel) -> None:
-        QApplication.clipboard().setText(label.text())
-        self.copied.emit()
 
     def _resize(self) -> None:
         self.resized.emit(self.width_box.value(), self.height_box.value())

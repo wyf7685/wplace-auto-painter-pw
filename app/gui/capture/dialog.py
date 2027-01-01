@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import override
 
-from PySide6.QtCore import QEvent, QObject, Qt, QThreadPool
+from PySide6.QtCore import QEvent, QObject, Qt, QThreadPool, QTimer
 from PySide6.QtGui import QImage, QResizeEvent
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 from qfluentwidgets import (
@@ -24,6 +24,7 @@ from ..config.template.image_selection_canvas import ImageSelectionCanvas
 from ..signals import slot
 from ..theme import colors, set_label_color
 from ..widgets import ConfirmDialog, configure_dialog_footer
+from .clipboard import ClipboardWrite
 from .jobs import CaptureJob, Export, MapLoad
 from .pending import PendingImage
 from .positions import PositionInput
@@ -171,7 +172,11 @@ class CaptureDialog(MessageBoxBase):
         self.canvas.selection_preview.connect(self._selection_changed)
         self.canvas.view_changed.connect(self._view_changed)
         self.panel.resized.connect(self._resize_area)
-        self.panel.copied.connect(lambda: self._notify(tr_lazy("capture.copied")))
+        self._copy_timer = QTimer(self)
+        self._copy_timer.setSingleShot(True)
+        self._copy_timer.timeout.connect(self._try_copy)
+        self.panel.copy_start.clicked.connect(lambda: self._copy(self.panel.start.text()))
+        self.panel.copy_end.clicked.connect(lambda: self._copy(self.panel.end.text()))
         self.panel.select_all.clicked.connect(self._select_all)
         self.panel.clear.clicked.connect(lambda: self._set_selection(None))
         self.minus.clicked.connect(lambda: self.canvas.zoom_by(0.5))
@@ -361,6 +366,25 @@ class CaptureDialog(MessageBoxBase):
         self.export.setEnabled(can_save)
         self.yesButton.setEnabled(can_save and self._directory is not None)
 
+    def _copy(self, text: str) -> None:
+        self._copy_timer.stop()
+        self._notify()
+        self._copy_request = ClipboardWrite(text)
+        self._copy_delays = iter((50, 100, 150, 200))
+        self._try_copy()
+
+    def _try_copy(self) -> None:
+        request = self._copy_request
+        if request.text not in (self.panel.start.text(), self.panel.end.text()):
+            return
+        copied = request.attempt(self)
+        if copied is None and (delay := next(self._copy_delays, None)) is not None:
+            self._copy_timer.start(delay)
+        elif copied:
+            self._notify(tr_lazy("capture.copied"))
+        else:
+            self._notify(tr_lazy("capture.copy_failed"), error=True)
+
     def _save_png(self) -> None:
         area = self.canvas.selection()
         assert self.frame
@@ -377,6 +401,7 @@ class CaptureDialog(MessageBoxBase):
         return False
 
     def _start(self, request: Path | MapLoad | Export, loc: Locations | None = None) -> None:
+        self._copy_timer.stop()
         job = CaptureJob(request)
         self._job = job
         self.destroyed.connect(job.stop.set)
@@ -450,6 +475,7 @@ class CaptureDialog(MessageBoxBase):
             return
         self._closing = True
         self.spinner.stop()
+        self._copy_timer.stop()
         if self._job:
             self._job.stop.set()
         if code == self.DialogCode.Rejected:

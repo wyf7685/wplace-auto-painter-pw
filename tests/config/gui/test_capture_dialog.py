@@ -1,6 +1,8 @@
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import anyio
 import pytest
@@ -10,7 +12,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
 from qfluentwidgets import PrimaryPushButton
 
-from app.gui.capture import CaptureDialog
+from app.gui.capture import CaptureDialog, clipboard
 from app.gui.widgets import ConfirmDialog
 from app.i18n import lang, tr, tr_lazy
 from app.wplace import capture
@@ -42,6 +44,72 @@ def _open_file(box: CaptureDialog, path: Path, monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(path), ""))
     box.browse.click()
     wait_until(lambda: box.frame is not None)
+
+
+class _ClipboardBusy(Exception):
+    winerror = 5
+
+
+@pytest.fixture
+def windows_clipboard(dialog: CaptureDialog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Mock:
+    _open_file(dialog, make_shared_template(tmp_path), monkeypatch)
+    dialog.panel.select_all.click()
+    backend = Mock(error=_ClipboardBusy, CF_UNICODETEXT=13)
+    backend.GetClipboardSequenceNumber.return_value = 42
+    monkeypatch.setattr(clipboard, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(clipboard, "QApplication", SimpleNamespace(platformName=lambda: "windows"))
+    monkeypatch.setattr(clipboard, "win32clipboard", backend, raising=False)
+    monkeypatch.setattr(clipboard, "ERROR_ACCESS_DENIED", _ClipboardBusy.winerror, raising=False)
+    return backend
+
+
+def test_only_latest_coordinate_is_copied_after_contention(dialog: CaptureDialog, windows_clipboard: Mock) -> None:
+    panel = dialog.panel
+    windows_clipboard.OpenClipboard.side_effect = [_ClipboardBusy(), _ClipboardBusy(), None]
+    windows_clipboard.GetClipboardData.return_value = panel.end.text()
+    panel.copy_start.click()
+    panel.copy_end.click()
+    assert dialog.status.text() != tr("capture.copied")
+    wait_until(lambda: dialog.status.text() == tr("capture.copied"))
+    windows_clipboard.SetClipboardText.assert_called_once_with(panel.end.text(), windows_clipboard.CF_UNICODETEXT)
+    windows_clipboard.CloseClipboard.assert_called_once()
+
+
+@pytest.mark.parametrize("newer_copy", [False, True])
+def test_failed_copy_preserves_other_clipboard_contents(
+    dialog: CaptureDialog, windows_clipboard: Mock, newer_copy: bool
+) -> None:
+    windows_clipboard.OpenClipboard.side_effect = _ClipboardBusy()
+    dialog.panel.copy_start.click()
+    if newer_copy:
+        windows_clipboard.GetClipboardSequenceNumber.return_value = 43
+        windows_clipboard.OpenClipboard.side_effect = None
+    wait_until(lambda: dialog.status.text() == tr("capture.copy_failed"))
+    windows_clipboard.EmptyClipboard.assert_not_called()
+    if newer_copy:
+        windows_clipboard.CloseClipboard.assert_called_once()
+
+
+def test_copy_checks_text_before_reporting_success(dialog: CaptureDialog, windows_clipboard: Mock) -> None:
+    windows_clipboard.GetClipboardData.return_value = dialog.panel.start.text()
+    dialog.panel.copy_start.click()
+    assert dialog.status.text() == tr("capture.copied")
+    dialog.panel.copy_end.click()
+    assert dialog.status.text() == tr("capture.copy_failed")
+    assert windows_clipboard.CloseClipboard.call_count == 2
+
+
+def test_qt_copy_checks_clipboard_contents(
+    dialog: CaptureDialog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _open_file(dialog, make_shared_template(tmp_path), monkeypatch)
+    dialog.panel.select_all.click()
+    qt = Mock()
+    qt.platformName.return_value = "offscreen"
+    qt.clipboard.return_value.text.return_value = dialog.panel.start.text()
+    monkeypatch.setattr(clipboard, "QApplication", qt)
+    dialog.panel.copy_end.click()
+    assert dialog.status.text() == tr("capture.copy_failed")
 
 
 def test_multiline_input_keeps_feedback_visible(dialog: CaptureDialog) -> None:

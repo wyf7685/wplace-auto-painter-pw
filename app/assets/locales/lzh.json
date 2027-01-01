@@ -323,6 +323,7 @@
   "capture.end": "右下隅",
   "capture.copy": "複製",
   "capture.copied": "座標已複製。",
+  "capture.copy_failed": "座標未能複製，請再試或選文自複之。",
   "capture.width": "寬",
   "capture.height": "高",
   "capture.pixels": "共 {count} 像素",
