@@ -18,6 +18,7 @@ from ..template import Area, AreaEditorDialog, TemplatePreview
 from ..validation import area_error_message
 from .adapters import SourceAdapter
 from .form import ConfigForm
+lazy from ...capture import CaptureDialog
 lazy from ..template import ShareDialog
 
 if TYPE_CHECKING:
@@ -33,6 +34,8 @@ class UserDetailCard(ConfigForm):
         self._file_id = ""
         self._share_restore: dict[FieldPath, RawValue] = {}
         self._staging: TemporaryDirectory[str] | None = None
+        self._source = cast("SourceAdapter", self.adapters[("_template_source",)])
+        self._source.capture_button.clicked.connect(lambda: self._import_template())
         self.preview = TemplatePreview(self)
         self.preview.load_finished.connect(self.release_unused_images)
         self._group_layouts[FieldGroup.TEMPLATE].addRow(self.preview)
@@ -58,10 +61,10 @@ class UserDetailCard(ConfigForm):
         self._refresh_preview()
 
     def release_unused_images(self) -> None:
-        paths = cast("SourceAdapter", self.adapters[("_template_source",)]).original_paths
+        paths = self._source.original_paths
         if not paths or self._operations.worker_active:
             return
-        # Only files handed off by ShareDialog belong to us. A queued preview may still read its old source.
+        # Only staged files belong to us. A queued preview may still read its old source.
         unused = set(paths)
         for user in self._operations.session.users:
             source = user.fields.get(("_template_source",))
@@ -73,7 +76,7 @@ class UserDetailCard(ConfigForm):
             try:
                 Path(source).unlink(missing_ok=True)
             except OSError:
-                logger.exception("Cannot remove unused shared template")
+                logger.exception("Cannot remove unused staged template")
             else:
                 del paths[source]
 
@@ -143,15 +146,15 @@ class UserDetailCard(ConfigForm):
         )
         if file_path and user is not None and user is self._current_user():
             if Path(file_path).suffix.lower() == ".wplace":
-                self._import_share(Path(file_path))
+                self._import_template(Path(file_path))
             else:
                 self.set_value(("_template_source",), file_path)
 
-    def _import_share(self, path: Path) -> None:
+    def _import_template(self, path: Path | None = None) -> None:
         if user := self._current_user():
-            self._operations.run_modal(lambda: self._convert_share(path, user))
+            self._operations.run_modal(lambda: self._open_import(path, user))
 
-    def _convert_share(self, path: Path, user: UserDraft) -> None:
+    def _open_import(self, path: Path | None, user: UserDraft) -> None:
         if self._staging is None:
             try:
                 self._staging = TemporaryDirectory(prefix="wplace-share-", ignore_cleanup_errors=True)
@@ -161,17 +164,19 @@ class UserDetailCard(ConfigForm):
                 )
                 return
             self.destroyed.connect(self._staging.cleanup)
-        dialog = ShareDialog(self.window(), path, Path(self._staging.name))
+        directory = Path(self._staging.name)
+        dialog = (
+            CaptureDialog(self.window(), directory) if path is None else ShareDialog(self.window(), path, directory)
+        )
         try:
             accepted = dialog.exec() == int(dialog.DialogCode.Accepted)
-            if dialog.error:
+            if isinstance(dialog, ShareDialog) and dialog.error:
                 InfoBar.warning(
                     tr("config.template_dialog.title"), dialog.error.resolve(), duration=6000, parent=self.window()
                 )
             if not accepted or user is not self._current_user() or not (source := dialog.take_source()):
                 return
-            adapter = cast("SourceAdapter", self.adapters[("_template_source",)])
-            adapter.original_paths[source] = str(path)
+            self._source.original_paths[source] = dialog.display_name
             updates: dict[FieldPath, RawValue] = {
                 ("template", "alias"): dialog.name,
                 ("template", "coords"): dialog.coords,

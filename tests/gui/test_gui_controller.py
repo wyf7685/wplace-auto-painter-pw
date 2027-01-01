@@ -14,7 +14,9 @@ from qfluentwidgets import InfoBar, Theme, qconfig, setTheme
 
 from app import const
 from app.config import GlobalConfig, ThemeMode, UsersConfig
+from app.gui.capture import CaptureDialog
 from app.gui.config.editor import ConfigEditorWidget
+from app.gui.config.forms.adapters import SourceAdapter
 from app.gui.config.persistence import SaveResult
 from app.gui.config.sections import Section
 from app.gui.config.template import ShareDialog
@@ -32,7 +34,7 @@ from app.gui.widgets import ConfirmDialog, UnsavedChangesDialog
 from app.i18n import lang, tr
 from app.log import logger
 from app.version import get_app_version
-from tests.config.gui.helpers import wait_for_editor
+from tests.config.gui.helpers import wait_for_editor, wait_until
 
 
 class LocalUpdater(GuiUpdateController):
@@ -190,6 +192,40 @@ def test_reload_confirmation_blocks_tray_actions(controller: Controller, exits: 
     assert editor.session.has_global_changes()
 
 
+def test_capture_without_accounts_keeps_current_page_and_blocks_tray(
+    controller: Controller, exits: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = controller.window
+    editor = window.config_editor
+    monkeypatch.setattr(ConfirmDialog, "ask", staticmethod(lambda *_args, **_kwargs: True))
+    editor._sidebar.remove_user_btn.click()
+    assert not editor.session.users
+    window.goto_logs_page()
+    wait_until(lambda: window._navigation_items[NavigationPage.LOGS].isSelected)
+    blocked: list[bool] = []
+    monkeypatch.setattr(controller, "show_busy", lambda: blocked.append(True))
+    execute = CaptureDialog.exec
+
+    def exec_with_interrupt(dialog: CaptureDialog) -> int:
+        def interrupt() -> None:
+            controller.actions.start()
+            controller.actions.exit("tray")
+            controller.actions.save()
+            dialog.reject()
+
+        QTimer.singleShot(0, interrupt)
+        return execute(dialog)
+
+    monkeypatch.setattr(CaptureDialog, "exec", exec_with_interrupt)
+    QTest.mouseClick(window._capture_item.itemWidget, Qt.MouseButton.LeftButton)
+    assert blocked == [True, True, True]
+    assert not exits
+    assert not editor.is_busy
+    assert not editor.session.users
+    assert window.stackedWidget.currentWidget() is window.logs_page
+    assert window._navigation_items[NavigationPage.LOGS].isSelected
+
+
 def test_share_import_blocks_tray_actions(
     controller: Controller, exits: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -218,7 +254,7 @@ def test_share_import_blocks_tray_actions(
         return execute(dialog)
 
     monkeypatch.setattr(ShareDialog, "exec", exec_with_interrupt)
-    editor.user_detail_card._import_share(path)
+    editor.user_detail_card._import_template(path)
     assert blocked == [True, True, True]
     assert [result.issues[0].message for result in results] == [tr("config.save.busy")]
     assert not exits
@@ -353,6 +389,10 @@ def test_live_language_preserves_active_window_and_invalid_draft(controller: Con
         assert controller.tray.start_action.text() == tr("tray.start")
         assert not controller.tray.start_action.isEnabled()
         assert window._navigation_items[NavigationPage.LOGS].toolTip() == tr("main.nav.logs")
+        assert window._capture_item.text() == window._capture_item.toolTip() == tr("capture.title")
+        source = form.adapters[("_template_source",)]
+        assert isinstance(source, SourceAdapter)
+        assert source.capture_button.text() == tr("capture.action")
         for row in window._tool_rows:
             assert row.start_btn.text() == tr("main.action.start")
             assert row.status_label.text() == tr("main.status", state=tr("runtime.state.running"))

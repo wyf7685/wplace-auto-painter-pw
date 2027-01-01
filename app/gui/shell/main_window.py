@@ -13,6 +13,7 @@ lazy from app.const import APP_NAME
 
 from ..signals import TypedSignal, slot
 from ..widgets import FluentWindow
+lazy from ..capture import CaptureDialog
 lazy from ..config import ConfigEditorWidget
 lazy from ..logging import AnsiLogViewer, LogEntry
 lazy from ..release_notes import ReleaseNotesDialog, ReleaseNotesHost
@@ -86,6 +87,15 @@ class MainWindow(FluentWindow):
         self.about_page.setObjectName("AboutPage")
 
         # Only non-empty initial text installs NavigationToolTipFilter; setToolTip() alone cannot add it later.
+        self._capture_item = self.navigationInterface.addItem(
+            "CaptureImage",
+            FluentIcon.CAMERA,
+            " ",
+            onClick=self._open_capture,
+            selectable=False,
+            position=NavigationItemPosition.BOTTOM,
+            tooltip=" ",
+        )
         self._navigation_items: dict[NavigationPage, NavigationTreeWidget] = {
             page: self.addSubInterface(widget, icon, " ", position=position)
             for page, widget, icon, position in (
@@ -106,10 +116,22 @@ class MainWindow(FluentWindow):
         self._update_badge.hide()
         self.switchTo(self.config_page)
 
+    def _open_capture(self) -> None:
+        if self.config_editor.is_busy or self._allow_close or self._update_state.state is UpdateState.APPLYING:
+            return
+
+        def show_dialog() -> None:
+            dialog = CaptureDialog(self)
+            try:
+                dialog.exec()
+            finally:
+                dialog.deleteLater()
+
+        self.config_editor.run_modal(show_dialog)
+
     def _adjust_nav_expand_width(self) -> None:
-        max_width = max(
-            item.itemWidget.fontMetrics().horizontalAdvance(item.text()) for item in self._navigation_items.values()
-        )
+        items = (*self._navigation_items.values(), self._capture_item)
+        max_width = max(item.itemWidget.fontMetrics().horizontalAdvance(item.text()) for item in items)
         width = max_width + 80
         self.navigationInterface.setExpandWidth(width)
         panel = self.navigationInterface.panel
@@ -117,7 +139,7 @@ class MainWindow(FluentWindow):
             return
 
         # setExpandWidth only updates the sizes used on the next expansion.
-        for item in self._navigation_items.values():
+        for item in items:
             item.setFixedWidth(item.EXPAND_WIDTH)
             item.itemWidget.setFixedWidth(item.EXPAND_WIDTH)
 
@@ -132,6 +154,9 @@ class MainWindow(FluentWindow):
 
     def _translate_navigation(self) -> None:
         self.setWindowTitle(tr("main.window_title", app_name=APP_NAME))
+        capture = tr("capture.title")
+        self._capture_item.setText(capture)
+        self._capture_item.setToolTip(capture)
         for page, item in self._navigation_items.items():
             text = tr(page.tr_key())
             item.setText(text)

@@ -1,3 +1,5 @@
+from collections.abc import Iterable
+
 lazy import anyio
 lazy import bot7685_ext.wplace
 lazy import httpx2
@@ -22,15 +24,8 @@ def _parse_rgb_str(s: str) -> tuple[int, int, int] | None:
     return r, g, b
 
 
-@PerfLog.for_method()
-async def download_preview(
-    coord1: WplacePixelCoords,
-    coord2: WplacePixelCoords,
-    background: str | None = None,
-) -> bytes:
-    coord1, coord2 = coord1.fix_with(coord2)
+async def download_tiles(coords: Iterable[tuple[int, int]]) -> dict[tuple[int, int], bytes]:
     tiles: dict[tuple[int, int], bytes] = {}
-    logger.info(f"Downloading preview from <y>{coord1.human_repr()}</> to <y>{coord2.human_repr()}</>")
 
     @with_semaphore(4)
     @with_retry(
@@ -46,9 +41,21 @@ async def download_preview(
         httpx2.AsyncClient(proxy=proxy_url(GlobalConfig.load().proxy)) as client,
         anyio.create_task_group() as tg,
     ):
-        for x, y in coord1.all_tile_coords(coord2):
+        for x, y in coords:
             tg.start_soon(fetch_tile, x, y)
     logger.info(f"Downloaded <g>{len(tiles)}</> tiles (<y>{perf.elapsed:.2f}</>s)")
+    return tiles
+
+
+@PerfLog.for_method()
+async def download_preview(
+    coord1: WplacePixelCoords,
+    coord2: WplacePixelCoords,
+    background: str | None = None,
+) -> bytes:
+    coord1, coord2 = coord1.fix_with(coord2)
+    logger.info(f"Downloading preview from <y>{coord1.human_repr()}</> to <y>{coord2.human_repr()}</>")
+    tiles = await download_tiles(coord1.all_tile_coords(coord2))
 
     with PerfLog.for_action("creating image") as perf:
         image = await bot7685_ext.wplace.compose_tiles(

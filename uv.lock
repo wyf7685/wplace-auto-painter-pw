@@ -3159,6 +3159,15 @@ wheels = [
 ]
 
 [[package]]
+name = "types-pywin32"
+version = "312.0.0.20261224"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/b9/65/bec1b4276d85ba7258ac995940d2d44e0c5e09c8075977380fc47b0fafd0/types_pywin32-312.0.0.20261224.tar.gz", hash = "sha256:620f8ab7bf687d85a08b6d369248bbc1f724c889b8639b92f1e2e47dd269a223", size = 362978, upload-time = "2026-12-24T07:59:05.348Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/20/11/750924cb2437221cbfbba0f2ccccc7b06401e1ca975b8959064354216b1b/types_pywin32-312.0.0.20261224-py3-none-any.whl", hash = "sha256:af45a995933ff06886914175d8d4a05e2c038f1c3bc836755c1c750196650ae0", size = 424491, upload-time = "2026-12-24T07:59:03.999Z" },
+]
+
+[[package]]
 name = "typing-extensions"
 version = "4.16.0"
 source = { registry = "https://pypi.org/simple" }
@@ -3327,6 +3336,7 @@ dependencies = [
     { name = "pydantic" },
     { name = "pyside6" },
     { name = "pyside6-fluent-widgets" },
+    { name = "pywin32", marker = "sys_platform == 'win32'" },
     { name = "tzlocal" },
     { name = "windows-toasts", marker = "sys_platform == 'win32'" },
 ]
@@ -3343,11 +3353,13 @@ dev = [
     { name = "pytest-xdist" },
     { name = "ruff" },
     { name = "ty" },
+    { name = "types-pywin32" },
 ]
 lint = [
     { name = "prek" },
     { name = "ruff" },
     { name = "ty" },
+    { name = "types-pywin32" },
 ]
 test = [
     { name = "pytest" },
@@ -3367,6 +3379,7 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.14.4" },
     { name = "pyside6", specifier = ">=6.12.1" },
     { name = "pyside6-fluent-widgets", specifier = ">=1.11.3" },
+    { name = "pywin32", marker = "sys_platform == 'win32'", specifier = ">=312" },
     { name = "tzlocal", specifier = ">=5.4.4" },
     { name = "windows-toasts", marker = "sys_platform == 'win32'", specifier = ">=1.3.1" },
 ]
@@ -3381,11 +3394,13 @@ dev = [
     { name = "pytest-xdist", specifier = ">=3.8.0" },
     { name = "ruff", specifier = ">=0.17.8" },
     { name = "ty", specifier = ">=1.5.0" },
+    { name = "types-pywin32", specifier = ">=312.0.0.20261224" },
 ]
 lint = [
     { name = "prek", specifier = ">=0.6.2" },
     { name = "ruff", specifier = ">=0.17.8" },
     { name = "ty", specifier = ">=1.5.0" },
+    { name = "types-pywin32", specifier = ">=312.0.0.20261224" },
 ]
 test = [
     { name = "pytest", specifier = ">=9.2.0" },

@@ -52,6 +52,9 @@ class ConfigEditorWidget(QWidget):
     def is_busy(self) -> bool:
         return self._operations.busy
 
+    def run_modal[T](self, action: Callable[[], T]) -> T | None:
+        return self._operations.run_modal(action)
+
     @property
     def issues(self) -> tuple[ValidationIssue, ...]:
         return self._issue_tracker.issues
