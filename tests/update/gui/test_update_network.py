@@ -15,8 +15,9 @@ from PySide6.QtWidgets import QApplication
 
 from app.config import GlobalConfig
 from app.gui.update import network
+from app.log import logger
 from app.update import IncrementalError, IncrementalErrorCode, UpdateCancelled, UpdateError, UpdateErrorCode
-from app.update.release import validate_url
+from app.update.release import ReleaseRequest, validate_url
 
 _PAYLOAD = bytes(range(251)) * 521 + b"tail"
 _RANGE_RE = re.compile(r"bytes=([0-9]+)-([0-9]+)")
@@ -85,8 +86,30 @@ def server(
                 self.wfile.write(b"a")
                 release.wait(timeout=5)
                 return
+            if path in {"/limited", "/denied"}:
+                self.send_response(403)
+                if path == "/limited":
+                    body = b'{"message":"API rate limit exceeded for private-address"}'
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("X-GitHub-Request-Id", "123A:45BC:6DEF:123456:ABCDEF01")
+                    self.send_header("X-RateLimit-Limit", "60")
+                    self.send_header("X-RateLimit-Remaining", "0")
+                    self.send_header("X-RateLimit-Reset", "1798761600")
+                    self.send_header("Retry-After", "120")
+                else:
+                    body = b"<html>private-body</html>"
+                    self.send_header("Content-Type", "text/html; private-param")
+                    self.send_header("X-GitHub-Request-Id", "private-id")
+                    self.send_header("X-RateLimit-Limit", "private-limit")
+                    self.send_header("Retry-After", "private-retry")
+                self.send_header("Set-Cookie", "session=private-cookie")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             redirects = {
                 "/redirect": "/ok",
+                "/asset": "/denied?signature=private-redirect",
                 "/blocked": "/outside",
                 "/loop": "/loop",
                 "/range-redirect": "/ranged?signature=redirect-secret",
@@ -209,9 +232,9 @@ def test_metadata(
     manager = network.create_manager(app)
     monkeypatch.setattr(network, "MAX_METADATA_BYTES", 6 if path == "oversized" else 7)
 
-    def workflow() -> Generator[str, bytes, bytes]:
-        first = yield f"{server}/{path}"
-        second = yield f"{server}/ok"
+    def workflow() -> Generator[ReleaseRequest, bytes, bytes]:
+        first = yield ReleaseRequest("latest", f"{server}/{path}")
+        second = yield ReleaseRequest("manifest", f"{server}/ok")
         return first + second
 
     results: list[bytes | Exception] = []
@@ -243,6 +266,48 @@ def test_metadata(
         assert request_paths == ["/blocked"]
     elif path == "loop":
         assert request_paths == ["/loop"] * 11
+
+
+@pytest.fixture
+def network_warnings() -> Iterator[list[str]]:
+    messages: list[str] = []
+    sink = logger.add(messages.append, level="WARNING", format="{message}", filter="app.gui.update.network")
+    try:
+        yield messages
+    finally:
+        logger.remove(sink)
+
+
+def test_metadata_failure_logs_current_stage_and_safe_rate_limit(server: str, network_warnings: list[str]) -> None:
+    app = QApplication.instance() or QApplication([])
+    manager = network.create_manager(app)
+
+    def workflow() -> Generator[ReleaseRequest, bytes, bytes]:
+        yield ReleaseRequest("latest", f"{server}/redirect")
+        return (yield ReleaseRequest("manifest", f"{server}/limited?signature=private-query"))
+
+    results: list[bytes | Exception] = []
+    job = network.Metadata(manager, workflow())
+    job.completed.connect(results.append)
+    try:
+        job.run()
+        _wait_until(lambda: bool(results))
+    finally:
+        manager.deleteLater()
+    assert len(results) == 1
+    assert isinstance(results[0], UpdateError)
+    assert results[0].context == {"status": 403}
+    (message,) = network_warnings
+    assert "stage=manifest" in message
+    assert "initial_host=127.0.0.1, host=127.0.0.1, redirects=0, proxy=direct" in message
+    assert "status=403, expected=200" in message
+    assert "X-GitHub-Request-Id=123A:45BC:6DEF:123456:ABCDEF01" in message
+    assert "X-RateLimit-Limit=60" in message
+    assert "X-RateLimit-Remaining=0" in message
+    assert "X-RateLimit-Reset=1798761600" in message
+    assert "Retry-After=120" in message
+    assert "reason=api_rate_limit" in message
+    assert "private" not in message
 
 
 @pytest.mark.parametrize("cancel", [False, True])
@@ -345,6 +410,27 @@ def _collect_range(
             job.cancel()
         worker.join(timeout=2)
     return bytes(received), errors[0] if errors else None, buffers, sizes
+
+
+def test_range_failure_logs_stage_across_redirects_without_secrets(server: str, network_warnings: list[str]) -> None:
+    app = QApplication.instance() or QApplication([])
+    manager = network.create_manager(app)
+    job = network.RangeDownload(manager)
+    try:
+        for offset, stage in ((0, "index"), (50, "payload")):
+            _, failure, _, _ = _collect_range(job, f"{server}/asset?signature=private-query", offset, 50, 100)
+            assert isinstance(failure, UpdateError)
+            assert failure.context == {"status": 403}
+            (message,) = network_warnings
+            assert f"stage={stage}" in message
+            assert "redirects=1" in message
+            assert "status=403, expected=206" in message
+            assert "content_type=text/html" in message
+            assert "private" not in message
+            network_warnings.clear()
+    finally:
+        job.cancel()
+        manager.deleteLater()
 
 
 @pytest.mark.parametrize("path", ["/ranged?signature=secret", "/range-redirect?signature=secret"])

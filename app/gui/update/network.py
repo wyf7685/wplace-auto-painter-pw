@@ -4,15 +4,18 @@ from collections.abc import Buffer, Iterator
 from dataclasses import dataclass
 from queue import SimpleQueue
 from typing import cast, override
+lazy import json
 
 from PySide6.QtCore import QObject, QUrl, Signal
-from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxy, QNetworkReply, QNetworkRequest
 
 from app.const import UPDATER_NAME
 lazy from app.config import GlobalConfig
+lazy from app.log import logger
 lazy from app.update import (
     API_VERSION,
     MAX_METADATA_BYTES,
+    DownloadPhase,
     IncrementalErrorCode,
     ReleaseWorkflow,
     UpdateCancelled,
@@ -26,6 +29,43 @@ lazy from .proxy import network_proxy
 DOWNLOAD_BUFFER_SIZE = 1024 * 1024
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _CONTENT_RANGE_RE = re.compile(r"bytes ([0-9]+)-([0-9]+)/([0-9]+)", re.IGNORECASE)
+
+
+_DIAGNOSTIC_HEADERS = {
+    "X-GitHub-Request-Id": rb"[0-9A-Fa-f]{1,16}(?::[0-9A-Fa-f]{1,16}){4}",
+    "X-RateLimit-Limit": rb"[0-9]{1,12}",
+    "X-RateLimit-Remaining": rb"[0-9]{1,12}",
+    "X-RateLimit-Reset": rb"[0-9]{1,12}",
+    "Retry-After": rb"[0-9]{1,12}|[A-Z][a-z]{2}, [0-9]{2} [A-Z][a-z]{2} [0-9]{4} [0-9:]{8} GMT",
+}
+
+
+def _response_details(reply: QNetworkReply, status: int | None) -> str:
+    # Only log known fields and categories. Error pages can echo credentials or signed URLs.
+    details: list[str] = []
+    for name, pattern in _DIAGNOSTIC_HEADERS.items():
+        value = bytes(reply.rawHeader(name).data()).strip()
+        if re.fullmatch(pattern, value):
+            details.append(f"{name}={value.decode('ascii')}")
+    media = bytes(reply.rawHeader("Content-Type").data()).partition(b";")[0].strip().lower()
+    if media in {b"application/json", b"application/octet-stream", b"text/html", b"text/plain", b"application/xml"}:
+        details.append(f"content_type={media.decode('ascii')}")
+    elif media:
+        details.append("content_type=other")
+    if status in {403, 429} and media == b"application/json" and reply.bytesAvailable():
+        # Never wait for an error body or consume the stream for diagnostics.
+        try:
+            data = json.loads(bytes(cast("Buffer", reply.peek(4096))).decode("utf-8"))
+        except ValueError, RecursionError:
+            data = None
+        message = data.get("message") if isinstance(data, dict) else None
+        if isinstance(message, str):
+            message = message.lower()
+            if "secondary rate limit" in message:
+                details.append("reason=secondary_rate_limit")
+            elif "api rate limit exceeded" in message:
+                details.append("reason=api_rate_limit")
+    return ", ".join(details)
 
 
 def _parse_content_range(value: bytes) -> tuple[int, int, int] | None:
@@ -55,6 +95,9 @@ def create_manager(parent: QObject) -> QNetworkAccessManager:
 
 class _Transfer(QObject):
     expected_status = 200
+    _stage: str
+    _initial_host: str
+    _proxy_type: QNetworkProxy.ProxyType
 
     def __init__(self, manager: QNetworkAccessManager) -> None:
         super().__init__(manager)
@@ -76,7 +119,11 @@ class _Transfer(QObject):
         if not target.isValid():
             raise UpdateErrorCode.INVALID_URL.error()
         validate_url(target.toString())
-        self.manager.setProxy(network_proxy(url, self._proxy))
+        if not self._redirects:
+            self._initial_host = target.host()
+        proxy = network_proxy(url, self._proxy)
+        self._proxy_type = proxy.type()
+        self.manager.setProxy(proxy)
         request = QNetworkRequest(target)
         request.setRawHeader(b"User-Agent", UPDATER_NAME.encode("ascii"))
         request.setRawHeader(b"Accept", b"application/vnd.github+json")
@@ -109,6 +156,26 @@ class _Transfer(QObject):
         self._release()
         self.deleteLater()
 
+    def _log_failure(self, reply: QNetworkReply, status: int | None, error: QNetworkReply.NetworkError) -> None:
+        route = "direct"
+        if self._proxy_type != QNetworkProxy.ProxyType.NoProxy:
+            source = "explicit" if self._proxy is not None else "system"
+            route = f"{source}:{self._proxy_type.name}"
+        details = _response_details(reply, status)
+        logger.warning(
+            "Update request failed; stage={}, initial_host={}, host={}, redirects={}, proxy={}, "
+            "status={}, expected={}, qt_error={}{}",
+            self._stage,
+            self._initial_host,
+            reply.url().host(),
+            self._redirects,
+            route,
+            status,
+            self.expected_status,
+            error.name,
+            f", {details}" if details else "",
+        )
+
     @slot
     def _pump(self) -> None:
         reply = self.reply
@@ -117,7 +184,8 @@ class _Transfer(QObject):
         try:
             status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
             error = reply.error()
-            if error != QNetworkReply.NetworkError.NoError:
+            if error != QNetworkReply.NetworkError.NoError or status is None:
+                self._log_failure(reply, status, error)
                 if status is not None and not (200 <= int(status) < 300):
                     raise UpdateErrorCode.HTTP_STATUS.error(status=int(status))
                 raise UpdateErrorCode.NETWORK_FAILED.error()
@@ -130,10 +198,9 @@ class _Transfer(QObject):
                 self._release()
                 self._get(url)
                 return
-            if status is None:
-                raise UpdateErrorCode.NETWORK_FAILED.error()
             code = int(status)
             if code != self.expected_status:
+                self._log_failure(reply, code, error)
                 raise self._unexpected_status(code)
             if not self._validated:
                 self._validate_response(reply)
@@ -159,13 +226,14 @@ class Metadata[T](_Transfer):
 
     def run(self) -> None:
         try:
-            url = next(self._workflow)
+            request = next(self._workflow)
         except StopIteration as result:
             self._finish(result.value)
         except Exception as exc:
             self._fail(exc)
         else:
-            self.start(url)
+            self._stage = request.stage
+            self.start(request.url)
 
     @override
     def _consume(self, reply: QNetworkReply) -> None:
@@ -179,12 +247,13 @@ class Metadata[T](_Transfer):
         self._release()
         self._redirects = 0
         try:
-            url = self._workflow.send(bytes(self._data))
+            request = self._workflow.send(bytes(self._data))
         except StopIteration as result:
             self._finish(result.value)
             return
         self._data.clear()
-        self._get(url)
+        self._stage = request.stage
+        self._get(request.url)
 
     @override
     def _fail(self, error: Exception) -> None:
@@ -201,6 +270,7 @@ class Download(_Transfer):
     def __init__(self, manager: QNetworkAccessManager, url: str) -> None:
         super().__init__(manager)
         self._url = url
+        self._stage = DownloadPhase.FULL.value
         self._buffer = bytearray(DOWNLOAD_BUFFER_SIZE)
         self._sizes = SimpleQueue[int | Exception | UpdateCancelled | None]()
         self._waiting = False
@@ -341,6 +411,7 @@ class RangeDownload(_Transfer):
             self._redirects = 0
             self._request = request
             self._waiting = True
+            self._stage = DownloadPhase.INDEX.value if request.offset == 0 else DownloadPhase.PAYLOAD.value
             self.start(request.url)
             return
         if self.reply is None:
