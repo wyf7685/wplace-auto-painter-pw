@@ -14,7 +14,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeout
 import app.wplace.page.context as context_module
 import app.wplace.page.window as window_module
 import app.wplace.paint as paint_module
-from app.const import assets
+from app import assets
 from app.exception import ElementNotFound, FetchFailed, PaintRequestFailed, RetryableError, ShouldQuit, TokenExpired
 from app.log import logger, user_logger
 from app.schemas import PaintInputMode, PurchaseChargeConfig, UserConfig, WplaceCredentials, WplacePixelCoords

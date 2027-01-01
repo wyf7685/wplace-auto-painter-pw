@@ -1,4 +1,3 @@
-import json
 from dataclasses import replace
 from typing import cast
 
@@ -9,7 +8,7 @@ from PySide6.QtWidgets import QApplication
 from qfluentwidgets import BodyLabel, CheckBox, ComboBox, LineEdit, MessageBoxBase, TextEdit, Theme, qconfig, setTheme
 
 import app.gui.config.editor.navigation as navigation_module
-from app.const import assets
+from app import assets
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, USER_FIELD_BY_PATH, FieldGroup
 from app.gui.config.forms import ConfigForm
@@ -173,9 +172,7 @@ def test_optional_field_text_uses_fallback_or_stays_absent(
 ) -> None:
     app, editor = config_editor
     spec = GLOBAL_FIELD_BY_PATH[("proxy",)]
-    tables = {
-        code: json.loads((assets.locales / f"{code}.json").read_text(encoding="utf-8")) for code in ("zh_CN", "en_US")
-    }
+    tables = {code: dict(assets.load_locale(code) or {}) for code in ("zh_CN", "en_US")}
     help_key = spec.text_key("help")
     placeholder_key = spec.text_key("placeholder")
     for key in (help_key, placeholder_key):

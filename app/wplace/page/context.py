@@ -12,9 +12,10 @@ lazy import anyio.to_thread
 lazy from playwright.async_api import BrowserContext, Error, Page
 lazy from pydantic import SecretStr
 
+lazy from app import assets
 lazy from app.browser import get_persistent_context
 lazy from app.config import UsersConfig
-lazy from app.const import APP_NAME_HUMAN_READABLE, USER_CONTEXT_DIR, assets
+lazy from app.const import APP_NAME_HUMAN_READABLE, USER_CONTEXT_DIR
 lazy from app.exception import FetchFailed, RetryableError, TokenExpired
 lazy from app.i18n import tr
 lazy from app.log import escape_tag, user_logger

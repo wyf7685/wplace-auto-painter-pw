@@ -13,8 +13,9 @@ lazy import asyncio
 lazy import anyio
 lazy from playwright.async_api import ConsoleMessage, Error, Locator, Page, Request, Response
 
+lazy from app import assets
 lazy from app.browser import pw_timeout_error
-lazy from app.const import APP_NAME_HUMAN_READABLE, assets
+lazy from app.const import APP_NAME_HUMAN_READABLE
 lazy from app.exception import (
     ElementNotFound,
     PaintAccountBanned,

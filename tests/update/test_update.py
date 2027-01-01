@@ -61,8 +61,7 @@ def write_package(root: Path, marker: str) -> None:
     (assets / "updater").mkdir(parents=True)
     (assets / "updater" / "helper").write_bytes(marker.encode())
     metadata = {"size": len(marker), "sha256": hashlib.sha256(marker.encode()).hexdigest()}
-    (assets / "build_info.json").write_text(json.dumps({"update_helper": metadata}), encoding="utf-8")
-    root.joinpath("package-manifest.json").write_text(f"manifest-{marker}", encoding="utf-8")
+    root.joinpath("package-manifest.json").write_text(json.dumps({"update_helper": metadata}), encoding="utf-8")
 
 
 def make_plan(root: Path) -> UpdatePlan:
@@ -162,7 +161,7 @@ def test_helper_success_replaces_managed_entries_and_preserves_data() -> None:
         assets = plan.install_dir / "_internal" / "app" / "assets"
         assert (assets / "updater" / "helper").read_bytes() == b"new"
         assert (
-            json.loads((assets / "build_info.json").read_bytes())["update_helper"]["sha256"]
+            json.loads((plan.install_dir / "package-manifest.json").read_bytes())["update_helper"]["sha256"]
             == hashlib.sha256(b"new").hexdigest()
         )
         assert plan.install_dir.joinpath("data", "config.json").read_text(encoding="utf-8") == "preserved"
@@ -206,7 +205,7 @@ def test_helper_failed_new_version_restores_old_package(logging_fails: bool) -> 
         assets = plan.install_dir / "_internal" / "app" / "assets"
         assert (assets / "updater" / "helper").read_bytes() == b"old"
         assert (
-            json.loads((assets / "build_info.json").read_bytes())["update_helper"]["sha256"]
+            json.loads((plan.install_dir / "package-manifest.json").read_bytes())["update_helper"]["sha256"]
             == hashlib.sha256(b"old").hexdigest()
         )
         assert plan.install_dir.joinpath("data", "config.json").read_text(encoding="utf-8") == "preserved"
@@ -513,7 +512,7 @@ def full_package(
     helper.write_bytes(b"installed helper")
     monkeypatch.setattr(service, "IS_FROZEN", True)
     monkeypatch.setattr(service, "UPDATES_DIR", tmp_path / "updates")
-    monkeypatch.setattr(service, "assets", MagicMock(update_helper=helper))
+    monkeypatch.setattr(service.assets, "UPDATE_HELPER", helper)
     manifest = _manifest("0.3.6", "0.2.0", protocol=1)
     executable = expected_executable_name()
     package = PackageManifest(
@@ -782,7 +781,7 @@ def test_install_rechecks_version_and_protocol_before_helper(
     local = BuildInfo(version, f"v{version}", None, protocol)
     monkeypatch.setattr(service, "IS_FROZEN", True)
     monkeypatch.setattr(service, "get_build_info", lambda: local)
-    monkeypatch.setattr(service, "assets", MagicMock(update_helper=tmp_path / "missing-helper"))
+    monkeypatch.setattr(service.assets, "UPDATE_HELPER", tmp_path / "missing-helper")
     prepared = MagicMock()
     prepared.info.manifest = _manifest("0.4.0", "0.3.0")
     with pytest.raises(UpdateError) as error:
@@ -793,7 +792,7 @@ def test_install_rechecks_version_and_protocol_before_helper(
 def test_cancel_before_helper_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(service, "IS_FROZEN", True)
     monkeypatch.setattr(service, "get_build_info", lambda: BuildInfo("0.3.0", "v0.3.0", None, 2))
-    monkeypatch.setattr(service, "assets", MagicMock(update_helper=Path(__file__)))
+    monkeypatch.setattr(service.assets, "UPDATE_HELPER", Path(__file__))
     monkeypatch.setattr(service, "INSTALL_DIR", tmp_path)
     monkeypatch.setattr(service, "load_package_manifest", MagicMock())
     prepared = MagicMock()
@@ -815,7 +814,6 @@ def test_launch_verifies_current_helper_copy(tmp_path: Path, monkeypatch: pytest
     plan = make_plan(tmp_path)
     assets = plan.install_dir / "_internal" / "app" / "assets"
     helper = assets / "updater" / "helper"
-    metadata = assets / "build_info.json"
     updates = plan.log_file.parent
     plan_file = plan.ready_file.parent / "update-plan.json"
     local = BuildInfo("0.4.0", "v0.4.0", None, 2)
@@ -827,21 +825,21 @@ def test_launch_verifies_current_helper_copy(tmp_path: Path, monkeypatch: pytest
     monkeypatch.setattr(service, "INSTALL_DIR", plan.install_dir)
     monkeypatch.setattr(service, "UPDATES_DIR", updates)
     monkeypatch.setattr(service, "get_build_info", lambda: local)
-    monkeypatch.setattr(service, "assets", MagicMock(update_helper=helper, build_info=metadata))
+    monkeypatch.setattr(service.assets, "UPDATE_HELPER", helper)
     monkeypatch.setattr(service, "load_package_manifest", lambda _: prepared.package_manifest)
+    metadata = frozendict(
+        update_helper=frozendict(size=4 if case == "size" else 3, sha256=hashlib.sha256(b"old").hexdigest())
+    )
     if case == "missing":
-        metadata.write_text("{}", encoding="utf-8")
+        metadata = frozendict()
     elif case == "invalid":
-        metadata.write_text('{"update_helper":{"size":true,"sha256":"bad"}}', encoding="utf-8")
-    elif case == "size":
-        info = json.loads(metadata.read_bytes())
-        info["update_helper"]["size"] += 1
-        metadata.write_text(json.dumps(info), encoding="utf-8")
+        metadata = frozendict(update_helper=frozendict(size=True, sha256="bad"))
     elif case == "corrupt-copy":
         monkeypatch.setattr(service.shutil, "copyfile", lambda _src, dest: dest.write_bytes(b"bad"))
     elif case == "plan-failure":
         monkeypatch.setattr(service, "write_document", MagicMock(side_effect=OSError("disk full")))
 
+    monkeypatch.setattr(service.assets, "load_build_info", lambda: metadata)
     with patch("app.update.service.subprocess.Popen") as launch:
         if case == "valid":
             UpdateService().launch_helper(prepared)

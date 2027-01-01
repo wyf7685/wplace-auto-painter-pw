@@ -9,7 +9,7 @@ type Entries = {
 };
 
 export function script(name: keyof Entries | "page_init" | "paint_init") {
-  const url = new URL(`../../../app/assets/js/${name}.js`, import.meta.url);
+  const url = new URL(`../../../app/assets/scripts/${name}.js`, import.meta.url);
   return readFileSync(url, "utf8");
 }
 
