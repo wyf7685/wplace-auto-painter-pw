@@ -72,8 +72,8 @@ class Assets:
     def module_verify(self) -> str:
         return self._read("js", "module_verify.js")
 
-    def purchase(self) -> str:
-        return self._read("js", "purchase.js")
+    def site_request(self) -> str:
+        return self._read("js", "site_request.js")
 
     def page_init(self) -> str:
         return self._read("js", "page_init.js")

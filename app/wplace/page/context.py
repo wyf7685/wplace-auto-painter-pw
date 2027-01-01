@@ -9,27 +9,30 @@ from typing import TYPE_CHECKING, Self
 
 lazy import anyio
 lazy import anyio.to_thread
-lazy from playwright.async_api import BrowserContext, Page
+lazy from playwright.async_api import BrowserContext, Error, Page
 lazy from pydantic import SecretStr
 
 lazy from app.browser import get_persistent_context
 lazy from app.config import UsersConfig
 lazy from app.const import APP_NAME_HUMAN_READABLE, USER_CONTEXT_DIR, assets
-lazy from app.exception import FetchFailed, TokenExpired
+lazy from app.exception import FetchFailed, RetryableError, TokenExpired
 lazy from app.i18n import tr
 lazy from app.log import escape_tag, user_logger
 lazy from app.schemas import UserConfig, WplaceUserInfo
 lazy from app.utils import toast
 
-lazy from ..script_data import PaintBatch, ResolvedJs
+lazy from ..script_data import PaintBatch, ResolvedJs, SiteResponse
 lazy from .page import WplacePage
+lazy from .window import paint_window
 
 if TYPE_CHECKING:
     from playwright._impl._api_structures import Cookie
 
     from app.schemas import WplaceCredentials
 
+_APP_URL = "https://wplace.live/"
 _USER_INFO_URL = "https://backend.wplace.live/me"
+_PURCHASE_URL = "https://backend.wplace.live/purchase"
 
 
 def _clearance_scope(cookie: Cookie) -> str:
@@ -50,7 +53,9 @@ class UserContext:
         self._context: BrowserContext | None = None
         self._stack = contextlib.AsyncExitStack()
         self._context_lock = anyio.Lock()
-        self._paint_page: tuple[Page, ResolvedJs] | None = None
+        self._page: Page | None = None
+        self._patch_version: str | None = None
+        self._loaded_map: ResolvedJs | None = None
         self._clearance_digest: bytes | None = None
 
     @property
@@ -66,7 +71,11 @@ class UserContext:
                 yield self
         finally:
             self.log.debug("Closing browser context...")
-            self._paint_page = None
+            if self._page is not None:
+                self._page.remove_listener("domcontentloaded", self._invalidate_map)
+            self._page = None
+            self._patch_version = None
+            self._loaded_map = None
             self._context = None
 
     async def notify_open_browser(self) -> None:
@@ -148,37 +157,50 @@ class UserContext:
 
         return self._context
 
-    async def _create_page(self, *, close_others: bool) -> Page:
-        context = await self.get_context()
-        page = await context.new_page()
-        self.log.debug("New page created")
+    async def get_page(self) -> Page:
+        """Borrow the account's main tab for one of UserSession's serial operations."""
+        if self._page is None:
+            context = await self.get_context()
+            # Creating a tab restores a minimized Chromium window, even with CDP background=true.
+            page = next((tab for tab in context.pages if tab.url == "about:blank"), None)
+            self._page = page or await context.new_page()
+            self._page.on("domcontentloaded", self._invalidate_map)
+        if self._page.is_closed():
+            # A persistent context may already be shutting down after losing its last tab.
+            raise RetryableError("Main tab closed; restarting browser context", retry_at=time.monotonic() + 1)
+        return self._page
 
-        if close_others:
-            for other in context.pages:
-                if other is not page:
-                    with contextlib.suppress(Exception):
-                        await other.close()
+    def _invalidate_map(self, _page: Page) -> None:
+        self._loaded_map = None
 
-        return page
+    async def _ensure_site(self, page: Page) -> None:
+        if not page.url.startswith(_APP_URL):
+            await page.goto(_APP_URL, timeout=60_000, wait_until="domcontentloaded")
+            if not page.url.startswith(_APP_URL):
+                raise FetchFailed("Failed to open WPlace")
 
-    @contextlib.asynccontextmanager
-    async def new_page(self, close_others: bool = True) -> AsyncGenerator[Page]:
-        page = await self._create_page(close_others=close_others)
+    async def post_purchase(self, product_id: int, amount: int) -> None:
+        page = await self.get_page()
+        await self._ensure_site(page)
+        await self._site_request(page, product={"id": product_id, "amount": amount})
+
+    async def _site_request(self, page: Page, *, product: dict[str, int] | None = None) -> str:
+        operation = "purchase" if product is not None else "user info"
+        payload = {"url": _PURCHASE_URL, "product": product} if product is not None else {"url": _USER_INFO_URL}
         try:
-            yield page
-        finally:
-            await self._close_page(page)
-
-    async def _close_page(self, page: Page) -> None:
-        if page.is_closed():
-            return
-        with anyio.CancelScope(shield=True):
-            if len(page.context.pages) == 1:
-                # Keep one page alive so closing the last tab does not destroy the persistent context.
-                with contextlib.suppress(Exception):
-                    await page.context.new_page()
-            with contextlib.suppress(Exception):
-                await page.close()
+            result = await page.evaluate(assets.site_request(), payload)
+            response = SiteResponse.model_validate(result, strict=True)
+        except (Error, ValueError) as exc:
+            if product is not None:
+                raise FetchFailed("Purchase result unknown; refresh user info before purchasing again") from exc
+            raise FetchFailed("User info request failed") from exc
+        if response.status == 401:
+            raise TokenExpired(f"Authentication token expired during {operation}")
+        if response.cf_mitigated and response.cf_mitigated.lower() == "challenge":
+            raise FetchFailed(f"WPlace {operation} request was challenged by Cloudflare")
+        if response.status != 200:
+            raise FetchFailed(f"WPlace {operation} request failed with HTTP {response.status}")
+        return response.body
 
     def _parse_user_info(self, text: str) -> WplaceUserInfo:
         try:
@@ -205,13 +227,21 @@ class UserContext:
 
     async def fetch_user_info(self) -> WplaceUserInfo:
         expected = self.user.credentials
-        async with self.new_page(close_others=False) as page:
-            resp = await page.goto(_USER_INFO_URL, wait_until="networkidle")
-            if not resp:
+        page = await self.get_page()
+        if page.url.startswith(_APP_URL):
+            text = await self._site_request(page)
+        else:
+            # A low-charge account should not have to initialize the map just to check its balance.
+            resp = await page.goto(_USER_INFO_URL, wait_until="domcontentloaded")
+            if resp is None:
                 raise FetchFailed("Failed to fetch user info")
+            if resp.status == 401:
+                raise TokenExpired("Authentication token expired during user info request")
+            if resp.status != 200:
+                raise FetchFailed(f"User info request failed with HTTP {resp.status}")
             text = await resp.text()
-            cookies = await page.context.cookies(_USER_INFO_URL)
 
+        cookies = await page.context.cookies(_USER_INFO_URL)
         clearance = self._check_clearance(cookies)
         try:
             user_info = self._parse_user_info(text)
@@ -259,27 +289,29 @@ class UserContext:
 
     @contextlib.asynccontextmanager
     async def open_user_page(self, batch: PaintBatch, resolved_js: ResolvedJs) -> AsyncGenerator[WplacePage]:
-        # UserSession runs batches serially. Only return a tab to the cache after successful cleanup.
-        cached, self._paint_page = self._paint_page, None
-        if (
-            cached is not None
-            and not cached[0].is_closed()
-            and cached[0].url.startswith("https://wplace.live/")
-            # Build metadata is diagnostic; only the injected patch and imports affect reuse.
-            and cached[1].patch_version == resolved_js.patch_version
-            and cached[1].modules == resolved_js.modules
-        ):
-            page = cached[0]
-            reuse = True
-        else:
-            page = await self._create_page(close_others=True)
-            reuse = False
+        page = await self.get_page()
+        if self._patch_version != resolved_js.patch_version:
+            # Playwright 1.55 cannot remove an init script. Update its per-tab override before reloading.
+            if self._patch_version is None:
+                await page.add_init_script(assets.paint_init(resolved_js.patch_version))
+            else:
+                await self._ensure_site(page)
+                await page.evaluate(
+                    "version => sessionStorage.setItem('wap:patch', version)",
+                    resolved_js.patch_version,
+                )
+            self._patch_version = resolved_js.patch_version
 
-        try:
+        async with paint_window(page, self.log, activate=len(page.context.pages) > 1):
+            # Navigation during window setup can invalidate the map even if the URL stays the same.
+            cached, self._loaded_map = self._loaded_map, None
+            reuse = (
+                cached is not None
+                and page.url.startswith(_APP_URL)
+                and cached.patch_version == resolved_js.patch_version
+                and cached.modules == resolved_js.modules
+            )
             async with WplacePage.create(self, page, batch, resolved_js, reuse=reuse) as paint_page:
                 yield paint_page
             if paint_page.reusable:
-                self._paint_page = page, resolved_js
-        finally:
-            if self._paint_page is None:
-                await self._close_page(page)
+                self._loaded_map = resolved_js

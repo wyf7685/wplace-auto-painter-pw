@@ -3,7 +3,9 @@ import logging
 import socket
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast
+from unittest.mock import AsyncMock, Mock
 
 import anyio
 import pytest
@@ -93,6 +95,24 @@ def test_playwright_context_waits_for_in_progress_idle_shutdown(
 
         assert lifecycle_exited.is_set()
         assert playwright_state.instance is None
+
+    anyio.run(run)
+
+
+def test_last_tab_close_does_not_replace_inflight_failure(
+    playwright_state: manager._PlaywrightState, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    context = SimpleNamespace(close=AsyncMock(side_effect=manager.TargetClosedError()))
+    browser = SimpleNamespace(launch_persistent_context=AsyncMock(return_value=context))
+    monkeypatch.setattr(manager, "_acquire_browser_type", AsyncMock(return_value=(browser, "chromium", None, "test")))
+    monkeypatch.setattr(manager, "proxy_settings", lambda: None)
+    monkeypatch.setattr(manager, "logger", Mock())
+
+    async def run() -> None:
+        with pytest.raises(RuntimeError, match="result unknown"):
+            async with manager.get_persistent_context(tmp_path):
+                raise RuntimeError("result unknown")
+        assert playwright_state.in_use == 0
 
     anyio.run(run)
 

@@ -26,7 +26,7 @@ class PaintPanel:
         try:
             await self.close()
         except PlaywrightError, ElementNotFound:
-            self.log.opt(exception=True).warning("Paint succeeded but panel cleanup failed; discarding page")
+            self.log.opt(exception=True).warning("Paint succeeded but panel cleanup failed; invalidating map")
         else:
             self.wplace_page.reusable = not self.wplace_page.document_lost
 

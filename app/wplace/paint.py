@@ -295,6 +295,8 @@ class Painter:
 
         if finished:
             return "finished"
+        # A lost purchase response may still have changed the balance. Recompute from a fresh /me on retry.
+        self._user_info_cache = None
         now = time.monotonic()
         retry_at = max(now + 1, retry_at)
         logger.warning(f"Sleeping for <y>{(retry_at - now) / 60:.2f}</> minutes before retrying...")
