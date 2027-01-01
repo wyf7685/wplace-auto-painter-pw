@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import sys
 import tarfile
 import zipfile
 from pathlib import Path
@@ -9,6 +10,46 @@ import pytest
 
 from app.const import APP_NAME, UPDATER_NAME
 from scripts.release import package
+from scripts.release.declaration import read_project_version
+from scripts.release.inventory import inventory_archive
+
+from .helpers import platform_files
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux packaging requires POSIX executable bits")
+def test_tar_writes_manifest_and_helper_first_without_changing_install_order(tmp_path: Path) -> None:
+    bundle = tmp_path / APP_NAME
+    helper = f"app/assets/updater/{UPDATER_NAME}"
+    files = platform_files(
+        "linux-x86_64", {helper: b"exe", f"other/{UPDATER_NAME}": b"other"}, version=read_project_version()
+    )
+    manifest = json.loads(files["package-manifest.json"])
+    manifest["update_helper"] = {"size": 3, "sha256": hashlib.sha256(b"exe").hexdigest()}
+    files["package-manifest.json"] = json.dumps(manifest).encode()
+    for name, data in files.items():
+        path = bundle / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    (bundle / APP_NAME).chmod(0o755)
+    (bundle / "_internal" / helper).chmod(0o755)
+
+    path, _ = package.package_asset(bundle, "linux-x86_64", tmp_path)
+    with tarfile.open(path, "r|gz") as archive:
+        first = archive.next()
+        assert first is not None
+        assert first.name == f"{APP_NAME}/package-manifest.json"
+        stream = archive.extractfile(first)
+        assert stream is not None
+        with stream:
+            assert stream.read() == files["package-manifest.json"]
+        second = archive.next()
+        assert second is not None
+        assert second.name == f"{APP_NAME}/_internal/{helper}"
+        assert second.mode & 0o100
+
+    # The release inventory rejects duplicates, including a second copy under _internal.
+    inventory, _ = inventory_archive(path, destination=None)
+    assert {entry.path for entry in inventory.files} == files.keys()
 
 
 @pytest.mark.parametrize("suffix", [".zip", ".tar.gz"])

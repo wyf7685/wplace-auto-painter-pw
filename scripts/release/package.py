@@ -60,6 +60,10 @@ def _verify_archived_helper(path: Path) -> HelperDigest:
     return actual
 
 
+def _exclude_helper(member: tarfile.TarInfo) -> tarfile.TarInfo | None:
+    return None if member.name == _HELPER_MEMBER else member
+
+
 def package_asset(bundle_dir: Path, platform: str, output_dir: Path) -> tuple[Path, HelperDigest]:
     version = read_project_version()
     suffix = PLATFORM_SUFFIXES.get(platform)
@@ -90,12 +94,19 @@ def package_asset(bundle_dir: Path, platform: str, output_dir: Path) -> tuple[Pa
                 else:
                     raise FileNotFoundError(f"Managed package entry is missing: {source}")
     else:
+        if _MANIFEST_NAME not in managed_entries or "_internal" not in managed_entries:
+            raise ValueError("Package manifest and _internal must be managed entries")
         with tarfile.open(asset_path, "w:gz") as archive:
             archive.dereference = True
+            # Streaming verification needs only these two members, before any application payload.
+            archive.add(package_manifest_path, arcname=_MANIFEST_MEMBER, recursive=False)
+            archive.add(bundle_dir / _HELPER_PATH, arcname=_HELPER_MEMBER, recursive=False)
             for entry in managed_entries:
+                if entry == _MANIFEST_NAME:
+                    continue
                 source = bundle_dir / entry
                 if not source.exists():
                     raise FileNotFoundError(f"Managed package entry is missing: {source}")
-                archive.add(source, arcname=Path(APP_NAME) / entry, recursive=True)
+                archive.add(source, arcname=Path(APP_NAME) / entry, filter=_exclude_helper)
 
     return asset_path, _verify_archived_helper(asset_path)
