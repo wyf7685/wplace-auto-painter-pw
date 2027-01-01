@@ -10,6 +10,7 @@ from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication, QFileDialog
 from qfluentwidgets import InfoBar
 
+from app import const
 from app.config import load_shared_template
 from app.config.shared_template import SharedTemplate
 from app.gui.config.editor import ConfigEditorWidget
@@ -101,12 +102,12 @@ def test_unlocked_share_preview_and_save(
     assert save_users(editor).success
     wait_until(lambda: not staged.exists())
     assert not source.original_paths
-    saved = json.loads(editor.users_file.read_text(encoding="utf-8"))["users"][0]
+    saved = json.loads(const.USERS_CONFIG_FILE.read_text(encoding="utf-8"))["users"][0]
     assert saved.get("selected_area") is None
     template = saved["template"]
     assert template["alias"] == "overlay.png"
     assert template["coords"] == {"tlx": 1023, "tly": 1023, "pxx": 989, "pxy": 994}
-    stored = QImage(str(editor.templates_dir / f"{template['file_id']}.png"))
+    stored = QImage(str(const.TEMPLATES_DIR / f"{template['file_id']}.png"))
     assert stored.pixelColor(27, 16).name() == "#aaaaaa"
 
 
@@ -189,7 +190,7 @@ def test_clear_restores_saved_template_and_unsaved_edits(
     source.clear_button.click()
     assert editor.session.users[0].fields == draft
     assert save_users(editor).success
-    saved = json.loads(editor.users_file.read_text(encoding="utf-8"))["users"][0]
+    saved = json.loads(const.USERS_CONFIG_FILE.read_text(encoding="utf-8"))["users"][0]
     assert saved["template"]["file_id"] == before[("template", "file_id")]
     assert saved["template"]["coords"] == {"tlx": 2, "tly": 3, "pxx": 4, "pxy": 5}
     assert saved["selected_area"] == [2, 3, 4, 5]

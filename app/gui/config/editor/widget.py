@@ -1,5 +1,4 @@
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any, override
 
 from PySide6.QtCore import Qt
@@ -7,7 +6,6 @@ from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QApplication, QSplitter, QStackedWidget, QVBoxLayout, QWidget
 from qfluentwidgets import InfoBar, InfoBarPosition
 
-from app.const import GLOBAL_CONFIG_FILE, TEMPLATES_DIR, USERS_CONFIG_FILE
 from app.i18n import lang, tr
 from app.schemas.fields import FieldPath, RawValue
 
@@ -35,15 +33,10 @@ class ConfigEditorWidget(QWidget):
     global_config_reloaded = TypedSignal[str]()
     save_finished = TypedSignal[SaveResult]()
 
-    def __init__(
-        self, *, global_file: Path | None = None, users_file: Path | None = None, templates_dir: Path | None = None
-    ) -> None:
+    def __init__(self) -> None:
         super().__init__()
-        self.global_file = GLOBAL_CONFIG_FILE if global_file is None else global_file
-        self.users_file = USERS_CONFIG_FILE if users_file is None else users_file
-        self.templates_dir = TEMPLATES_DIR if templates_dir is None else templates_dir
         self._issue_tracker = IssueTracker()
-        self._operations = EditorOperations(self)
+        self._operations = EditorOperations()
         self.session = self._operations.session
         self._operations.started.connect(self._operation_started)
         self._operations.loaded.connect(self._finish_load)
@@ -106,7 +99,7 @@ class ConfigEditorWidget(QWidget):
         self.editing_host.addWidget(self._sidebar)
 
         self.global_form = ConfigForm(GLOBAL_FIELD_GROUPS)
-        self.user_detail_card = UserDetailCard(self.templates_dir, self._operations)
+        self.user_detail_card = UserDetailCard(self._operations)
         self.global_form.field_changed.connect(lambda path, value: self._field_changed(None, path, value))
         self.user_detail_card.field_changed.connect(self._user_field_changed)
         self.global_form.field_blurred.connect(lambda path: self._validate_field(None, path))
@@ -394,14 +387,10 @@ class ConfigEditorWidget(QWidget):
             self._refresh_feedback()
         if result.success:
             if show_message and result.saved_scopes:
-                paths = [
-                    str(self.global_file if section is Section.GLOBAL else self.users_file)
-                    for section in SECTIONS
-                    if section in result.saved_scopes
-                ]
+                paths = ", ".join(str(section.config_file) for section in SECTIONS if section in result.saved_scopes)
                 InfoBar.success(
                     tr("config.save.success.title"),
-                    tr("config.save.success.content", path=", ".join(paths)),
+                    tr("config.save.success.content", path=paths),
                     **self.infobar_options(),
                 )
         elif show_message:

@@ -1,6 +1,5 @@
 import contextlib
 from collections import Counter
-from pathlib import Path
 from threading import RLock
 from typing import Any, ClassVar, LiteralString, override
 
@@ -10,7 +9,7 @@ from app.i18n import LanguageCode, TranslatableEnum
 from app.schemas import UserConfig, WplaceCredentials
 from app.schemas.errors import ValidationErrorCode
 from app.schemas.user import CREDENTIALS_STORAGE_CONTEXT
-lazy from app.const import GLOBAL_CONFIG_FILE, GLOBAL_SCHEMA_FILE, TEMPLATES_DIR, USERS_CONFIG_FILE, USERS_SCHEMA_FILE
+lazy from app import const
 lazy from app.exception import ConfigParseFailed, NoUsersConfigured, UserTemplateInvalid
 lazy from app.log import get_log_level
 lazy from app.proxy import ProxyError, parse_proxy
@@ -98,17 +97,15 @@ class GlobalConfig(BaseModel):
     def load(cls) -> GlobalConfig:
         with _global_lock:
             if cls._cache is None:
-                cls._cache = cls.model_validate(read_document(GLOBAL_CONFIG_FILE))
+                cls._cache = cls.model_validate(read_document(const.GLOBAL_CONFIG_FILE))
             return cls._cache
 
-    def save(self, *, path: Path | None = None) -> None:
-        target = GLOBAL_CONFIG_FILE if path is None else path
-        document = {"$schema": GLOBAL_SCHEMA_FILE.name} | self.model_dump()
+    def save(self) -> None:
+        document = {"$schema": const.GLOBAL_SCHEMA_FILE.name} | self.model_dump()
         with _global_lock:
-            write_document(target, document)
-            if target == GLOBAL_CONFIG_FILE:
-                GlobalConfig._cache = self.model_copy()
-                get_log_level.cache_clear()
+            write_document(const.GLOBAL_CONFIG_FILE, document)
+            GlobalConfig._cache = self.model_copy()
+            get_log_level.cache_clear()
 
 
 class UsersConfig(BaseModel):
@@ -128,29 +125,28 @@ class UsersConfig(BaseModel):
     def load(cls, *, startup: bool = False) -> UsersConfig:
         with users_lock:
             if cls._cache is None or startup:
-                document = read_document(USERS_CONFIG_FILE)
+                document = read_document(const.USERS_CONFIG_FILE)
                 config = cls.model_validate(document)
                 if startup:
-                    prune_orphan_templates(TEMPLATES_DIR, config.users)
+                    prune_orphan_templates(config.users)
                 cls._cache = config, document
             return cls._cache[0]
 
-    def save(self, *, path: Path | None = None) -> None:
-        target = USERS_CONFIG_FILE if path is None else path
+    def save(self) -> None:
         with users_lock:
-            document = {"$schema": USERS_SCHEMA_FILE.name} | self.model_dump(context=CREDENTIALS_STORAGE_CONTEXT)
-            self.commit_document(target, document)
-
-    def commit_document(self, path: Path, document: dict[str, Any]) -> None:
-        write_document(path, document)
-        if path == USERS_CONFIG_FILE:
-            UsersConfig._cache = self, document
+            document = {"$schema": const.USERS_SCHEMA_FILE.name} | self.model_dump(context=CREDENTIALS_STORAGE_CONTEXT)
+            UsersConfig._commit_document(self, document)
 
     @classmethod
-    def committed_credentials(cls, path: Path) -> dict[str, WplaceCredentials]:
+    def _commit_document(cls, config: UsersConfig, document: dict[str, Any]) -> None:
+        write_document(const.USERS_CONFIG_FILE, document)
+        cls._cache = config, document
+
+    @classmethod
+    def committed_credentials(cls) -> dict[str, WplaceCredentials]:
         # Only the active painter can refresh credentials, and it always loads the cache first.
         with users_lock:
-            if path != USERS_CONFIG_FILE or cls._cache is None:
+            if cls._cache is None:
                 return {}
             return {user.identifier: user.credentials for user in cls._cache[0].users}
 
@@ -177,31 +173,31 @@ class UsersConfig(BaseModel):
                 rows = document["users"].copy()
                 row = rows[index]
                 rows[index] = row | {"credentials": row["credentials"] | values}
-                candidate.commit_document(USERS_CONFIG_FILE, document | {"users": rows})
+                cls._commit_document(candidate, document | {"users": rows})
                 return True
             return False
 
 
-def read_global_document(path: Path) -> dict[str, Any]:
+def read_global_document() -> dict[str, Any]:
     with _global_lock:
-        return read_document(path)
+        return read_document(const.GLOBAL_CONFIG_FILE)
 
 
-def read_users_document(path: Path, *, startup_templates_dir: Path | None = None) -> dict[str, Any]:
+def read_users_document(*, startup: bool = False) -> dict[str, Any]:
     with users_lock:
-        document = read_document(path)
-        if startup_templates_dir is not None:
+        document = read_document(const.USERS_CONFIG_FILE)
+        if startup:
             try:
                 config = UsersConfig.model_validate(document)
             except ValidationError:
                 # The editor can repair invalid drafts, but they cannot establish which files are live.
                 return document
-            prune_orphan_templates(startup_templates_dir, config.users)
+            prune_orphan_templates(config.users)
         return document
 
 
 def export_config_schema() -> None:
-    for path, model in ((GLOBAL_SCHEMA_FILE, GlobalConfig), (USERS_SCHEMA_FILE, UsersConfig)):
+    for path, model in ((const.GLOBAL_SCHEMA_FILE, GlobalConfig), (const.USERS_SCHEMA_FILE, UsersConfig)):
         with contextlib.suppress(OSError):
             path.parent.mkdir(parents=True, exist_ok=True)
             write_document(path, model.model_json_schema())
@@ -211,11 +207,11 @@ def load_runtime_config(*, startup: bool = False) -> UsersConfig:
     try:
         GlobalConfig.load()
     except (OSError, ValueError, TypeError) as exc:
-        raise ConfigParseFailed(f"Failed to load {GLOBAL_CONFIG_FILE}", section="global") from exc
+        raise ConfigParseFailed(f"Failed to load {const.GLOBAL_CONFIG_FILE}", section="global") from exc
     try:
         return UsersConfig.load(startup=startup)
     except (OSError, ValueError, TypeError) as exc:
-        raise ConfigParseFailed(f"Failed to load {USERS_CONFIG_FILE}", section="users") from exc
+        raise ConfigParseFailed(f"Failed to load {const.USERS_CONFIG_FILE}", section="users") from exc
 
 
 def ensure_config_ready() -> None:

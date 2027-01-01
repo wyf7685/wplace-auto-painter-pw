@@ -15,6 +15,7 @@ lazy from app.config import (
 )
 lazy from app.i18n import LocalizedText, tr_lazy
 lazy from app.log import logger
+lazy from app.schemas import TemplateConfig
 
 from .sections import SECTIONS, Section
 lazy from .fields import USER_FIELD_BY_PATH
@@ -87,7 +88,7 @@ def _read_template_image(path: Path, user_key: str) -> tuple[bytes, tuple[int, i
     return data, size
 
 
-def _build_save_plan(snapshot: SaveSnapshot, templates_dir: Path) -> _SavePlan | SaveResult:
+def _build_save_plan(snapshot: SaveSnapshot) -> _SavePlan | SaveResult:
     sources: dict[Path, bytes] = {}
     imports: list[TemplatePlan] = []
     dimensions: dict[Path, tuple[int, int]] = {}
@@ -104,7 +105,7 @@ def _build_save_plan(snapshot: SaveSnapshot, templates_dir: Path) -> _SavePlan |
                 issues.append(loaded)
                 continue
             sources[path], dimensions[path] = loaded
-        plan = TemplatePlan.from_content(templates_dir, draft.key, sources[path])
+        plan = TemplatePlan.from_content(draft.key, sources[path])
         if plan.target.exists(follow_symlinks=False) or plan.target in dimensions:
             issues.append(
                 ValidationIssue(draft.key, ("_template_source",), tr_lazy("config.save.template_import_conflict"))
@@ -128,19 +129,18 @@ def _build_save_plan(snapshot: SaveSnapshot, templates_dir: Path) -> _SavePlan |
             continue
         if validated.config is not None:
             user = validated.config.users[index]
-            file_id = user.template.file_id
+            target = user.template.file
             area = user.selected_area
         else:
             # Unrelated model errors must not hide valid fields' image checks.
             file_id = draft.fields[("template", "file_id")]
             assert isinstance(file_id, str)
-            file_id = file_id.strip()
+            target = TemplateConfig.path_for_id(file_id.strip())
             area = None
             if (draft.key, ("selected_area",)) not in blocked:
                 parsed = USER_FIELD_BY_PATH[("selected_area",)].to_config(draft.fields[("selected_area",)])
                 if isinstance(parsed, list):
                     area = parsed
-        target = templates_dir / f"{file_id}.png"
         if target not in dimensions:
             loaded = _read_template_image(target, draft.key)
             if isinstance(loaded, ValidationIssue):
@@ -167,7 +167,7 @@ def _build_save_plan(snapshot: SaveSnapshot, templates_dir: Path) -> _SavePlan |
     return _SavePlan(validated.config, tuple(imports))
 
 
-def _save_failure(exc: Exception, rollback_errors: list[str], config_file: Path, saved: SaveResult) -> SaveResult:
+def _save_failure(exc: Exception, rollback_errors: list[str], section: Section, saved: SaveResult) -> SaveResult:
     template = exc.template if isinstance(exc, TemplateSaveError) else None
     error = exc.error if isinstance(exc, TemplateSaveError) else exc
     user_key = template.import_user_key if template is not None else None
@@ -181,7 +181,7 @@ def _save_failure(exc: Exception, rollback_errors: list[str], config_file: Path,
         logger.opt(exception=error).error(
             "Configuration save file operation failed; user_key={!r}, config_file={!s}, template_file_id={!r}",
             user_key,
-            config_file,
+            section.config_file,
             template.target.stem if template is not None else None,
         )
     if rollback_errors:
@@ -189,14 +189,7 @@ def _save_failure(exc: Exception, rollback_errors: list[str], config_file: Path,
     return SaveResult((ValidationIssue(user_key, issue_path, tuple(messages)),), saved.saved_scopes)
 
 
-def save_session(
-    snapshot: SaveSnapshot,
-    *,
-    global_file: Path,
-    users_file: Path,
-    templates_dir: Path,
-    request: SaveRequest,
-) -> SaveResult:
+def save_session(snapshot: SaveSnapshot, *, request: SaveRequest) -> SaveResult:
     issues: list[ValidationIssue] = []
     globals_config = None
     if Section.GLOBAL in request.check:
@@ -211,26 +204,26 @@ def save_session(
             issues.append(ValidationIssue(None, (), tr_lazy("config.save.no_users")))
         with users_lock:
             if request.runtime_active:
-                sync_user_credentials(snapshot.users, UsersConfig.committed_credentials(users_file))
-            plan = _build_save_plan(snapshot, templates_dir)
+                sync_user_credentials(snapshot.users, UsersConfig.committed_credentials())
+            plan = _build_save_plan(snapshot)
             if isinstance(plan, SaveResult):
                 return SaveResult((*issues, *plan.issues))
             if Section.USERS in request.write and not issues:
-                transaction = TemplateTransaction(templates_dir)
+                transaction = TemplateTransaction()
                 try:
-                    with transaction.publish(plan.imports, users_file):
-                        plan.config.save(path=users_file)
+                    with transaction.publish(plan.imports):
+                        plan.config.save()
                 except Exception as exc:
-                    return _save_failure(exc, transaction.rollback_errors, users_file, saved)
+                    return _save_failure(exc, transaction.rollback_errors, Section.USERS, saved)
                 saved = SaveResult(saved_scopes=frozenset({Section.USERS}))
 
     if issues:
         return SaveResult(tuple(issues))
     if Section.GLOBAL in request.write and globals_config is not None:
         try:
-            globals_config.save(path=global_file)
+            globals_config.save()
         except Exception as exc:
-            return _save_failure(exc, [], global_file, saved)
+            return _save_failure(exc, [], Section.GLOBAL, saved)
         saved = SaveResult(saved_scopes=frozenset((*saved.saved_scopes, Section.GLOBAL)))
 
     return saved

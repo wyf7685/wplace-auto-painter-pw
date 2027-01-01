@@ -5,8 +5,8 @@ lazy from PySide6.QtGui import QIcon
 lazy from PySide6.QtWidgets import QSystemTrayIcon
 lazy from qfluentwidgets import InfoBar, InfoBarPosition
 
+lazy from app import const
 lazy from app.config import GlobalConfig
-lazy from app.const import APP_NAME, GLOBAL_CONFIG_FILE
 lazy from app.exception import ConfigError
 lazy from app.i18n import lang, tr
 lazy from app.log import logger
@@ -72,7 +72,7 @@ class Controller:
         runtime.config_error_occurred.connect(self.handle_config_error)
         runtime.user_failed.connect(self._handle_user_failure)
         self.tray = AppTrayIcon(icon, parent=self.window)
-        self.tray.setToolTip(APP_NAME)
+        self.tray.setToolTip(const.APP_NAME)
         self.tray.setup_menu(
             on_show=self.window.show_main_window,
             on_start=self.actions.start,
@@ -117,7 +117,7 @@ class Controller:
         except Exception:
             logger.exception(
                 "Failed to read automatic update setting; config_file={!s}; disabling automatic update checks",
-                GLOBAL_CONFIG_FILE,
+                const.GLOBAL_CONFIG_FILE,
             )
             return False
 
@@ -128,14 +128,14 @@ class Controller:
         except Exception:
             logger.exception(
                 "Failed to read desktop notification setting; config_file={!s}; keeping notifications enabled",
-                GLOBAL_CONFIG_FILE,
+                const.GLOBAL_CONFIG_FILE,
             )
             return True
 
     def _show_tray_message(self, message: str, icon: QSystemTrayIcon.MessageIcon, timeout: int) -> bool:
         if not self._tray_available or not self._desktop_notifications_enabled():
             return False
-        self.tray.showMessage(APP_NAME, message, icon, timeout)
+        self.tray.showMessage(const.APP_NAME, message, icon, timeout)
         return True
 
     def _window_backgrounded(self) -> bool:

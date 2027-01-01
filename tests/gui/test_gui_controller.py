@@ -12,8 +12,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 from qfluentwidgets import InfoBar, Theme, qconfig, setTheme
 
-import app.config.model as config_module
-import app.gui.config.editor.widget as editor_module
+from app import const
 from app.config import GlobalConfig, ThemeMode, UsersConfig
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.persistence import SaveResult
@@ -69,17 +68,8 @@ def updater() -> LocalUpdater:
 
 @pytest.fixture
 def controller(
-    app: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exits: list[str], updater: LocalUpdater
+    app: QApplication, _isolated_config: None, monkeypatch: pytest.MonkeyPatch, exits: list[str], updater: LocalUpdater
 ) -> Iterator[Controller]:
-    monkeypatch.setattr(GlobalConfig, "_cache", None)
-    monkeypatch.setattr(UsersConfig, "_cache", None)
-    for module in (config_module, editor_module):
-        monkeypatch.setattr(module, "USERS_CONFIG_FILE", tmp_path / "users.json")
-    monkeypatch.setattr(config_module, "USERS_SCHEMA_FILE", tmp_path / ".users.schema.json")
-    monkeypatch.setattr(config_module, "GLOBAL_CONFIG_FILE", tmp_path / "config.json")
-    monkeypatch.setattr(config_module, "GLOBAL_SCHEMA_FILE", tmp_path / ".config.schema.json")
-    monkeypatch.setattr(editor_module, "GLOBAL_CONFIG_FILE", tmp_path / "config.json")
-    monkeypatch.setattr(editor_module, "TEMPLATES_DIR", tmp_path / "templates")
     controller = Controller(
         gui_state=GUIState(),
         icon=QIcon(),
@@ -290,11 +280,9 @@ def test_only_saved_preferences_change_auto_checks(
     assert updater.checks == [False, False]
 
 
-def test_corrupt_config_disables_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    path = tmp_path / "config.json"
-    path.write_text("{", encoding="utf-8")
-    monkeypatch.setattr(config_module, "GLOBAL_CONFIG_FILE", path)
-    monkeypatch.setattr(GlobalConfig, "_cache", None)
+@pytest.mark.usefixtures("_isolated_config")
+def test_corrupt_config_disables_checks() -> None:
+    const.GLOBAL_CONFIG_FILE.write_text("{", encoding="utf-8")
     assert not Controller._auto_update_check_enabled()
 
 
@@ -322,12 +310,11 @@ def test_partial_save_defers_language_until_global_retry(controller: Controller,
     editor = controller.window.config_editor
     _configure(editor, tmp_path)
     editor.global_form.set_value(("language",), "en_US")
-    global_file = editor.global_file
-    editor.global_file = tmp_path
+    const.GLOBAL_CONFIG_FILE.mkdir()
     save = controller.window._tool_rows[0].save_btn.click
     assert _save_result(editor, save).saved_scopes == {Section.USERS}
     assert lang.get_language() == "zh_CN"
-    editor.global_file = global_file
+    const.GLOBAL_CONFIG_FILE.rmdir()
     assert _save_result(editor, save).saved_scopes == {Section.GLOBAL}
     assert lang.get_language() == "en_US"
 
@@ -378,7 +365,7 @@ def test_language_change_avoids_rebuilding_users_in_old_language(controller: Con
     resets: list[str] = []
     editor.users_list.model().modelReset.connect(lambda: resets.append(lang.get_language()))
     if reload:
-        editor.global_file.write_text('{"language":"en_US"}', encoding="utf-8")
+        const.GLOBAL_CONFIG_FILE.write_text('{"language":"en_US"}', encoding="utf-8")
         editor.reload_from_disk(Section.GLOBAL)
     else:
         editor.global_form.set_value(("language",), "en_US")
@@ -392,16 +379,16 @@ def test_language_change_avoids_rebuilding_users_in_old_language(controller: Con
 
 def test_language_follows_valid_global_reload(controller: Controller) -> None:
     editor = controller.window.config_editor
-    editor.global_file.write_text('{"language":"en_US"}', encoding="utf-8")
+    const.GLOBAL_CONFIG_FILE.write_text('{"language":"en_US"}', encoding="utf-8")
     editor.reload_from_disk(Section.GLOBAL)
     editor.finish_pending_operations()
     assert lang.get_language() == "en_US"
     assert editor.title_label.text() == tr("config.title")
-    editor.global_file.write_text("{", encoding="utf-8")
+    const.GLOBAL_CONFIG_FILE.write_text("{", encoding="utf-8")
     editor.reload_from_disk(Section.GLOBAL)
     editor.finish_pending_operations()
     assert lang.get_language() == "en_US"
-    assert editor.error_summary.text() == tr("config.load.read_failed", path=editor.global_file)
+    assert editor.error_summary.text() == tr("config.load.read_failed", path=const.GLOBAL_CONFIG_FILE)
 
 
 def test_only_saved_theme_preference_updates_application_theme(controller: Controller, app: QApplication) -> None:
@@ -439,14 +426,10 @@ def test_only_saved_theme_preference_updates_application_theme(controller: Contr
     assert qconfig.themeMode.value == Theme.AUTO
 
 
-def test_apply_configured_theme_falls_back_to_auto_on_corrupt_config(
-    app: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.mark.usefixtures("_isolated_config")
+def test_apply_configured_theme_falls_back_to_auto_on_corrupt_config(app: QApplication) -> None:
     previous_theme = qconfig.themeMode.value
-    path = tmp_path / "global.json"
-    path.write_text("{", encoding="utf-8")
-    monkeypatch.setattr(config_module, "GLOBAL_CONFIG_FILE", path)
-    monkeypatch.setattr(GlobalConfig, "_cache", None)
+    const.GLOBAL_CONFIG_FILE.write_text("{", encoding="utf-8")
     try:
         setTheme(Theme.DARK)
         assert apply_configured_theme() == Theme.AUTO
@@ -508,7 +491,7 @@ def test_start_with_saved_https_proxy(controller: Controller, tmp_path: Path, ap
     editor = controller.window.config_editor
     _configure(editor, tmp_path)
     assert _save_result(editor, lambda: editor.request_save(show_message=False, scope=Section.USERS)).success
-    editor.global_file.write_text('{"proxy":"https://127.0.0.1:10809"}', encoding="utf-8")
+    const.GLOBAL_CONFIG_FILE.write_text('{"proxy":"https://127.0.0.1:10809"}', encoding="utf-8")
     editor.reload_from_disk(Section.GLOBAL)
     editor.finish_pending_operations()
     assert not editor.has_unsaved_changes()

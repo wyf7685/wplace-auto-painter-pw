@@ -1,15 +1,12 @@
 import os
 import time
 from dataclasses import replace
-from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
-import app.config.model as config_module
-import app.gui.config.editor.widget as editor_module
 import app.gui.update.controller as update_module
 import app.gui.update.coordinator as controller_module
 from app.config import GlobalConfig, UsersConfig
@@ -26,6 +23,8 @@ from app.i18n import lang, tr
 from app.update import UpdateErrorCode
 from app.update.model import ReleaseAssetSpec, UpdateInfo, UpdateManifest
 from app.version import BuildInfo
+
+pytestmark = pytest.mark.usefixtures("_isolated_config")
 
 
 def _wait_dialog_finished(dialog: ReleaseNotesDialog) -> None:
@@ -51,27 +50,17 @@ def _wait_dialog_finished(dialog: ReleaseNotesDialog) -> None:
 
 
 def _patch_controller_env(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    *,
-    version: str,
-    check_update: bool,
-    empty_users_cache: bool = True,
+    monkeypatch: pytest.MonkeyPatch, *, version: str, check_update: bool, empty_users_cache: bool = True
 ) -> None:
-    monkeypatch.setattr(GlobalConfig, "_cache", GlobalConfig.model_construct(check_update=check_update))
-    monkeypatch.setattr(UsersConfig, "_cache", UsersConfig.model_construct(users=[]) if empty_users_cache else None)
-    for mod in (config_module, editor_module):
-        monkeypatch.setattr(mod, "GLOBAL_CONFIG_FILE", tmp_path / "global.json")
-        monkeypatch.setattr(mod, "USERS_CONFIG_FILE", tmp_path / "users.json")
-    monkeypatch.setattr(editor_module, "TEMPLATES_DIR", tmp_path / "templates")
+    GlobalConfig(check_update=check_update).save()
+    if empty_users_cache:
+        UsersConfig.load()
     monkeypatch.setattr(controller_module, "get_app_version", lambda: version)
 
 
-def test_proactive_notification_tray_deferral_and_first_boot_popup(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_proactive_notification_tray_deferral_and_first_boot_popup(monkeypatch: pytest.MonkeyPatch) -> None:
     app = QApplication.instance() or QApplication([])
-    _patch_controller_env(monkeypatch, tmp_path, version="0.2.6", check_update=False)
+    _patch_controller_env(monkeypatch, version="0.2.6", check_update=False)
     state = GUIState()
 
     updater = GuiUpdateController()
@@ -207,10 +196,10 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(
 
 @pytest.mark.parametrize("action", ["startup", "close", "hide", "download", "notification", "minimize", "modal"])
 def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, action: str
+    monkeypatch: pytest.MonkeyPatch, action: str
 ) -> None:
     app = QApplication.instance() or QApplication([])
-    _patch_controller_env(monkeypatch, tmp_path, version="0.3.0", check_update=True)
+    _patch_controller_env(monkeypatch, version="0.3.0", check_update=True)
     monkeypatch.setattr(update_module, "IS_FROZEN", False)
     fetched: list[str] = []
     monkeypatch.setattr(Metadata, "start", lambda _job, url: fetched.append(url))
@@ -369,10 +358,10 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
 
 @pytest.mark.parametrize("bridge_withdrawn", [False, True])
 def test_refresh_waits_for_notes_and_replaces_only_the_latest_notification(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bridge_withdrawn: bool
+    monkeypatch: pytest.MonkeyPatch, bridge_withdrawn: bool
 ) -> None:
     app = QApplication.instance() or QApplication([])
-    _patch_controller_env(monkeypatch, tmp_path, version="0.3.6", check_update=False)
+    _patch_controller_env(monkeypatch, version="0.3.6", check_update=False)
     monkeypatch.setattr(update_module, "IS_FROZEN", True)
     requests: list[Metadata[UpdateInfo | bool | None]] = []
     monkeypatch.setattr(Metadata, "start", lambda job, _url: requests.append(job))
@@ -475,11 +464,9 @@ def test_refresh_waits_for_notes_and_replaces_only_the_latest_notification(
         app.processEvents()
 
 
-def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(monkeypatch: pytest.MonkeyPatch) -> None:
     app = QApplication.instance() or QApplication([])
-    _patch_controller_env(monkeypatch, tmp_path, version="0.3.1", check_update=False)
+    _patch_controller_env(monkeypatch, version="0.3.1", check_update=False)
 
     monkeypatch.setattr(Metadata, "start", lambda _job, _url: None)
     updater = GuiUpdateController()
@@ -552,11 +539,9 @@ def test_dialog_reuse_update_callback_and_manual_fetch_error_or_dismiss(
         app.processEvents()
 
 
-def test_available_update_viewed_in_open_dialog_is_not_announced_again(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_available_update_viewed_in_open_dialog_is_not_announced_again(monkeypatch: pytest.MonkeyPatch) -> None:
     app = QApplication.instance() or QApplication([])
-    _patch_controller_env(monkeypatch, tmp_path, version="0.3.1", check_update=False)
+    _patch_controller_env(monkeypatch, version="0.3.1", check_update=False)
     updater = GuiUpdateController()
     controller = Controller(
         gui_state=GUIState(),
@@ -587,9 +572,9 @@ def test_available_update_viewed_in_open_dialog_is_not_announced_again(
         app.processEvents()
 
 
-def test_failed_dialog_open_keeps_first_boot_pending(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_failed_dialog_open_keeps_first_boot_pending(monkeypatch: pytest.MonkeyPatch) -> None:
     app = QApplication.instance() or QApplication([])
-    _patch_controller_env(monkeypatch, tmp_path, version="1.0.0", check_update=False, empty_users_cache=False)
+    _patch_controller_env(monkeypatch, version="1.0.0", check_update=False, empty_users_cache=False)
     state = GUIState(
         cached_release_notes=CachedReleaseNotes(version="1.0.0", release_notes="Notes", pending_first_boot=True)
     )
@@ -628,9 +613,9 @@ def test_failed_dialog_open_keeps_first_boot_pending(monkeypatch: pytest.MonkeyP
         app.processEvents()
 
 
-def test_update_error_notification_localizes_and_retranslates(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_update_error_notification_localizes_and_retranslates(monkeypatch: pytest.MonkeyPatch) -> None:
     app = QApplication.instance() or QApplication([])
-    _patch_controller_env(monkeypatch, tmp_path, version="0.3.1", check_update=False)
+    _patch_controller_env(monkeypatch, version="0.3.1", check_update=False)
     updater = GuiUpdateController()
     controller = Controller(
         gui_state=GUIState(),

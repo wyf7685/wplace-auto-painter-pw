@@ -5,13 +5,15 @@ from uuid import UUID, uuid4
 
 import pytest
 
-import app.config.model as config_module
 import app.config.templates as store
-from app.config import UsersConfig
+from app import const
+from app.config import UsersConfig, read_users_document
 from app.gui.config.persistence import SaveRequest, save_session
 from app.gui.config.sections import Section
 from app.gui.config.validation import validate_users
 from tests.config.persistence.helpers import make_png, make_session, save_all, symlink_to
+
+pytestmark = pytest.mark.usefixtures("_isolated_config")
 
 
 @pytest.mark.usefixtures("publication")
@@ -20,24 +22,20 @@ def test_save_uses_uuid_on_snapshot_only(tmp_path: Path, old_id: str) -> None:
     source = tmp_path / "new-template.png"
     image = make_png()
     source.write_bytes(image)
-    config_file = tmp_path / "config.json"
-    templates_dir = tmp_path / "templates"
+    config_file = const.USERS_CONFIG_FILE
+    templates_dir = const.TEMPLATES_DIR
     session = make_session(file_id=old_id, source=source, selected_area=(1, 1, 4, 5))
     session.set_value(session.users[0].key, ("template", "alias"), "My image")
     snapshot = session.snapshot()
 
-    result = save_session(
-        snapshot,
-        request=SaveRequest.resolve(session, "all"),
-        global_file=tmp_path / "global.json",
-        users_file=config_file,
-        templates_dir=templates_dir,
-    )
+    UsersConfig.load()
+    result = save_session(snapshot, request=SaveRequest.resolve(session, "all"))
 
     assert result.success
     assert result.saved_scopes == {Section.USERS}
-    assert UsersConfig._cache is None
-    file_id = UsersConfig.model_validate_json(config_file.read_bytes()).users[0].template.file_id
+    template = UsersConfig.load().users[0].template
+    file_id = template.file_id
+    assert template.read_bytes() == image
     assert UUID(file_id).version == 4
     assert snapshot.users[0].fields[("template", "file_id")] == file_id
     assert session.users[0].fields[("template", "file_id")] == old_id
@@ -49,7 +47,7 @@ def test_save_uses_uuid_on_snapshot_only(tmp_path: Path, old_id: str) -> None:
     assert saved["users"][0]["selected_area"] == [1, 1, 4, 5]
     assert sorted(path.name for path in templates_dir.iterdir()) == [f"{file_id}.png"]
     session.accept_saved_users(snapshot)
-    assert save_all(session, config_file, templates_dir).success
+    assert save_all(session).success
     assert json.loads(config_file.read_text("utf-8"))["users"][0]["template"]["file_id"] == file_id
 
 
@@ -60,8 +58,8 @@ def test_config_replace_failure_removes_new_template_target(
 ) -> None:
     source = tmp_path / "new.png"
     source.write_bytes(make_png())
-    config_file = tmp_path / "config.json"
-    templates_dir = tmp_path / "templates"
+    config_file = const.USERS_CONFIG_FILE
+    templates_dir = const.TEMPLATES_DIR
 
     def fail_config_replace(source_path: str | Path, destination: str | Path) -> None:
         assert Path(source_path).is_file()
@@ -71,7 +69,7 @@ def test_config_replace_failure_removes_new_template_target(
         raise OSError("config replace blocked")
 
     monkeypatch.setattr(os, "replace", fail_config_replace)
-    result = save_all(make_session(file_id="new", source=source), config_file, templates_dir)
+    result = save_all(make_session(file_id="new", source=source))
 
     assert "config replace blocked" in result.issues[0].message
     assert not config_file.exists()
@@ -86,7 +84,7 @@ def test_later_import_failure_rolls_back_all_attempted_targets(
     second_source = tmp_path / "second-source.png"
     first_source.write_bytes(make_png(color=(1, 2, 3, 255)))
     second_source.write_bytes(make_png(color=(4, 5, 6, 255)))
-    templates_dir = tmp_path / "templates"
+    templates_dir = const.TEMPLATES_DIR
     templates_dir.mkdir()
     first_target = templates_dir / "first.png"
     first_id, second_id = uuid4(), uuid4()
@@ -94,7 +92,7 @@ def test_later_import_failure_rolls_back_all_attempted_targets(
     second_target = templates_dir / f"{second_id}.png"
     original = b"original first template"
     first_target.write_bytes(original)
-    config_file = tmp_path / "config.json"
+    config_file = const.USERS_CONFIG_FILE
     config_file.write_bytes(b"old config")
     session = make_session(file_id="first", source=first_source)
     second = session.add_user()
@@ -116,7 +114,7 @@ def test_later_import_failure_rolls_back_all_attempted_targets(
 
     monkeypatch.setattr(os, "link", fail_second_install)
 
-    result = save_all(session, config_file, templates_dir)
+    result = save_all(session)
 
     assert not result.success
     assert result.issues[0].user_key == second.key
@@ -131,7 +129,7 @@ def test_later_import_failure_rolls_back_all_attempted_targets(
 
 @pytest.mark.parametrize("entry_kind", ["file", "symlink", "dangling_symlink", "directory"])
 def test_import_rejects_occupied_uuid(tmp_path: Path, entry_kind: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    templates_dir = tmp_path / "templates"
+    templates_dir = const.TEMPLATES_DIR
     templates_dir.mkdir()
     image = make_png()
     source = tmp_path / "source.png"
@@ -147,10 +145,10 @@ def test_import_rejects_occupied_uuid(tmp_path: Path, entry_kind: str, monkeypat
         (target / "marker").write_bytes(original)
     else:
         symlink_to(target, source if entry_kind == "symlink" else tmp_path / "missing")
-    config_file = tmp_path / "config.json"
+    config_file = const.USERS_CONFIG_FILE
     session = make_session(file_id="previous", source=source)
 
-    result = save_all(session, config_file, templates_dir)
+    result = save_all(session)
 
     assert [(issue.user_key, issue.path) for issue in result.issues] == [(session.users[0].key, ("_template_source",))]
     assert not config_file.exists()
@@ -168,7 +166,7 @@ def test_import_rejects_occupied_uuid(tmp_path: Path, entry_kind: str, monkeypat
 def test_imports_read_each_source_once_but_get_independent_ids(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, same_path: bool
 ) -> None:
-    templates_dir = tmp_path / "templates"
+    templates_dir = const.TEMPLATES_DIR
     image = make_png()
     source = tmp_path / "one.png"
     other = source if same_path else tmp_path / "two.png"
@@ -179,7 +177,7 @@ def test_imports_read_each_source_once_but_get_independent_ids(
     session.set_value(second.key, ("identifier",), "second-user")
     session.set_value(second.key, ("credentials", "token"), "not-a-real-token")
     session.set_value(second.key, ("_template_source",), str(other))
-    config_file = tmp_path / "config.json"
+    config_file = const.USERS_CONFIG_FILE
     read_bytes = Path.read_bytes
 
     def mutate_after_read(path: Path) -> bytes:
@@ -189,7 +187,7 @@ def test_imports_read_each_source_once_but_get_independent_ids(
         return data
 
     monkeypatch.setattr(Path, "read_bytes", mutate_after_read)
-    result = save_all(session, config_file, templates_dir)
+    result = save_all(session)
 
     assert result.success
     saved = json.loads(config_file.read_text("utf-8"))
@@ -197,13 +195,13 @@ def test_imports_read_each_source_once_but_get_independent_ids(
     assert len(ids) == 2
     assert set(templates_dir.iterdir()) == {templates_dir / f"{file_id}.png" for file_id in ids}
     source.write_bytes(image)
-    assert save_all(make_session(file_id="", source=source), config_file, templates_dir).success
+    assert save_all(make_session(file_id="", source=source)).success
     new_id = json.loads(config_file.read_text("utf-8"))["users"][0]["template"]["file_id"]
     assert new_id not in ids
     target = templates_dir / f"{new_id}.png"
     for previous in ids:
         assert (templates_dir / f"{previous}.png").read_bytes() == image
-    config_module.read_users_document(config_file, startup_templates_dir=templates_dir)
+    read_users_document(startup=True)
     assert list(templates_dir.iterdir()) == [target]
     assert target.read_bytes() == image
 
@@ -215,10 +213,10 @@ def test_failure_after_config_replace_keeps_referenced_image(
     source = tmp_path / "new.png"
     image = make_png()
     source.write_bytes(image)
-    config_file = tmp_path / "config.json"
+    config_file = const.USERS_CONFIG_FILE
     if exists:
         config_file.write_bytes(b"old config")
-    templates_dir = tmp_path / "templates"
+    templates_dir = const.TEMPLATES_DIR
     replace = os.replace
 
     def fail_after_replace(source_path: str | Path, destination: str | Path) -> None:
@@ -227,7 +225,7 @@ def test_failure_after_config_replace_keeps_referenced_image(
             raise OSError("error after config commit")
 
     monkeypatch.setattr(os, "replace", fail_after_replace)
-    result = save_all(make_session(file_id="old", source=source), config_file, templates_dir)
+    result = save_all(make_session(file_id="old", source=source))
 
     assert not result.success
     saved = json.loads(config_file.read_text("utf-8"))
@@ -242,8 +240,8 @@ def test_collision_during_install_never_overwrites_or_removes_other_image(
 ) -> None:
     source = tmp_path / "new.png"
     source.write_bytes(make_png())
-    config_file = tmp_path / "config.json"
-    templates_dir = tmp_path / "templates"
+    config_file = const.USERS_CONFIG_FILE
+    templates_dir = const.TEMPLATES_DIR
     link = os.link
 
     def racing_link(stage: Path, destination: Path) -> None:
@@ -251,7 +249,7 @@ def test_collision_during_install_never_overwrites_or_removes_other_image(
         link(stage, destination)
 
     monkeypatch.setattr(os, "link", racing_link)
-    result = save_all(make_session(file_id="", source=source), config_file, templates_dir)
+    result = save_all(make_session(file_id="", source=source))
 
     assert result.issues[0].path == ("_template_source",)
     assert not config_file.exists()
@@ -260,7 +258,7 @@ def test_collision_during_install_never_overwrites_or_removes_other_image(
 
 
 def test_config_failure_rolls_back_only_new_content(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    templates_dir = tmp_path / "templates"
+    templates_dir = const.TEMPLATES_DIR
     templates_dir.mkdir()
     image = make_png()
     reused = templates_dir / f"{uuid4()}.png"
@@ -274,7 +272,7 @@ def test_config_failure_rolls_back_only_new_content(tmp_path: Path, monkeypatch:
     source = tmp_path / "new.png"
     source.write_bytes(make_png(3, 3))
     session.set_value(second.key, ("_template_source",), str(source))
-    config_file = tmp_path / "config.json"
+    config_file = const.USERS_CONFIG_FILE
     config_file.write_bytes(b"old config")
 
     def fail_commit(source_path: str | Path, destination: str | Path) -> None:
@@ -283,7 +281,7 @@ def test_config_failure_rolls_back_only_new_content(tmp_path: Path, monkeypatch:
         raise OSError("commit refused")
 
     monkeypatch.setattr(os, "replace", fail_commit)
-    result = save_all(session, config_file, templates_dir)
+    result = save_all(session)
 
     assert "commit refused" in result.issues[0].message
     assert config_file.read_bytes() == b"old config"

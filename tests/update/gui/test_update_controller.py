@@ -10,7 +10,6 @@ import pytest
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
-import app.gui.config.editor.widget as editor_module
 import app.gui.update.controller as update_module
 import app.update.service as service_module
 from app.config import GlobalConfig
@@ -611,12 +610,11 @@ def test_update_errors_omit_signed_queries_and_credentials() -> None:
     assert "secret" not in str(logged)
 
 
+@pytest.mark.usefixtures("_isolated_config")
 def test_install_blocks_edits_and_exit_until_helper_succeeds(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, prepared: PreparedUpdate
+    monkeypatch: pytest.MonkeyPatch, prepared: PreparedUpdate
 ) -> None:
     app = QApplication.instance() or QApplication([])
-    monkeypatch.setattr(editor_module, "GLOBAL_CONFIG_FILE", tmp_path / "global.json")
-    monkeypatch.setattr(editor_module, "USERS_CONFIG_FILE", tmp_path / "users.json")
     monkeypatch.setattr(update_module, "IS_FROZEN", True)
     monkeypatch.setattr(update_module, "get_build_info", lambda: BuildInfo("0.3.0", "v0.3.0", None, 2))
     monkeypatch.setattr(Metadata, "start", lambda job, _url: job._finish(prepared.info))

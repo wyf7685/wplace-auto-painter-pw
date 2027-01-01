@@ -11,19 +11,17 @@ from PySide6.QtCore import QThreadPool
 from PySide6.QtWidgets import QApplication
 
 import app.gui.config.template.preview as template_preview_module
-from app.config import UsersConfig
 from app.gui.config.editor import ConfigEditorWidget
 
 
 @pytest.fixture
-def config_editor(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[tuple[QApplication, ConfigEditorWidget]]:
-    monkeypatch.setattr(UsersConfig, "_cache", None)
+def config_editor(
+    monkeypatch: pytest.MonkeyPatch, _isolated_config: None
+) -> Iterator[tuple[QApplication, ConfigEditorWidget]]:
     monkeypatch.setattr(template_preview_module, "_PREVIEW_DEBOUNCE_MS", 0)
     app = QApplication.instance() or QApplication([])
     assert isinstance(app, QApplication)
-    editor = ConfigEditorWidget(
-        global_file=tmp_path / "global.json", users_file=tmp_path / "users.json", templates_dir=tmp_path / "templates"
-    )
+    editor = ConfigEditorWidget()
     editor.finish_pending_operations()
     editor.add_user_btn.click()
     editor.session.accept_saved_users(editor.session.snapshot())

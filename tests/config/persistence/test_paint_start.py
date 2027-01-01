@@ -12,6 +12,8 @@ from app.i18n import tr
 from app.schemas.fields import RawValue
 from tests.config.persistence.helpers import make_png, make_session
 
+pytestmark = pytest.mark.usefixtures("_isolated_config")
+
 
 def _raw_user(
     identifier: str,
@@ -60,13 +62,7 @@ def test_start_checks_existing_template_when_users_clean(tmp_path: Path, templat
     global_file = tmp_path / "global.json"
     users_file = tmp_path / "users.json"
 
-    start = save_session(
-        session.snapshot(),
-        global_file=global_file,
-        users_file=users_file,
-        templates_dir=templates,
-        request=SaveRequest.resolve(session, "start"),
-    )
+    start = save_session(session.snapshot(), request=SaveRequest.resolve(session, "start"))
     assert not start.success
     if template_case == "area_no_overlap":
         assert [(issue.path, issue.code) for issue in start.issues] == [(("selected_area",), "area_no_overlap")]
@@ -76,25 +72,18 @@ def test_start_checks_existing_template_when_users_clean(tmp_path: Path, templat
     assert not users_file.exists()
 
 
-def test_start_accepts_large_stored_template(tmp_path: Path) -> None:
-    image = tmp_path / f"{uuid4()}.png"
+def test_start_accepts_large_stored_template(template_dir: Path) -> None:
+    image = template_dir / f"{uuid4()}.png"
     image.write_bytes(make_png())
     with image.open("ab") as stream:
         stream.truncate(32 * 1024 * 1024 + 1)
     session = _session(_raw_user("alice", file_id=image.stem))
-    result = save_session(
-        session.snapshot(),
-        request=SaveRequest.resolve(session, "start"),
-        global_file=tmp_path / "global.json",
-        users_file=tmp_path / "users.json",
-        templates_dir=tmp_path,
-    )
+    result = save_session(session.snapshot(), request=SaveRequest.resolve(session, "start"))
     assert result.success, result.error
     assert not result.saved_scopes
 
 
 def test_start_blocks_dirty_global_when_clean_users_have_missing_template(tmp_path: Path) -> None:
-    templates = tmp_path / "templates"
     session = _session(_raw_user("alice", file_id="missing"))
     session.set_value(None, ("check_update",), False)
     assert session.has_global_changes()
@@ -102,13 +91,7 @@ def test_start_blocks_dirty_global_when_clean_users_have_missing_template(tmp_pa
     global_file = tmp_path / "global.json"
     users_file = tmp_path / "users.json"
 
-    result = save_session(
-        session.snapshot(),
-        global_file=global_file,
-        users_file=users_file,
-        templates_dir=templates,
-        request=SaveRequest.resolve(session, "start"),
-    )
+    result = save_session(session.snapshot(), request=SaveRequest.resolve(session, "start"))
 
     assert [issue.path for issue in result.issues] == [("_template_source",)]
     assert not result.saved_scopes
@@ -121,13 +104,7 @@ def test_start_requires_at_least_one_user(tmp_path: Path) -> None:
     global_file = tmp_path / "global.json"
     users_file = tmp_path / "users.json"
 
-    result = save_session(
-        session.snapshot(),
-        global_file=global_file,
-        users_file=users_file,
-        templates_dir=tmp_path / "templates",
-        request=SaveRequest.resolve(session, "start"),
-    )
+    result = save_session(session.snapshot(), request=SaveRequest.resolve(session, "start"))
 
     assert not result.success
     assert result.saved_scopes == frozenset()
@@ -178,13 +155,7 @@ def test_start_validates_clean_configuration(
     global_file = tmp_path / "global.json"
     users_file = tmp_path / "users.json"
 
-    result = save_session(
-        session.snapshot(),
-        global_file=global_file,
-        users_file=users_file,
-        templates_dir=tmp_path / "templates",
-        request=SaveRequest.resolve(session, "start"),
-    )
+    result = save_session(session.snapshot(), request=SaveRequest.resolve(session, "start"))
 
     assert not result.success
     assert result.saved_scopes == frozenset()
@@ -206,13 +177,7 @@ def test_start_imports_and_saves_dirty_users(tmp_path: Path) -> None:
     users_file = tmp_path / "users.json"
     templates_dir = tmp_path / "templates"
 
-    result = save_session(
-        snapshot,
-        global_file=global_file,
-        users_file=users_file,
-        templates_dir=templates_dir,
-        request=SaveRequest.resolve(session, "start"),
-    )
+    result = save_session(snapshot, request=SaveRequest.resolve(session, "start"))
 
     assert result.success
     assert result.saved_scopes == {Section.GLOBAL, Section.USERS}
@@ -232,13 +197,7 @@ def test_start_checks_existing_template_for_dirty_users(tmp_path: Path) -> None:
     global_file = tmp_path / "global.json"
     users_file = tmp_path / "users.json"
 
-    result = save_session(
-        session.snapshot(),
-        global_file=global_file,
-        users_file=users_file,
-        templates_dir=tmp_path / "templates",
-        request=SaveRequest.resolve(session, "start"),
-    )
+    result = save_session(session.snapshot(), request=SaveRequest.resolve(session, "start"))
 
     assert not result.success
     assert result.saved_scopes == frozenset()
@@ -253,13 +212,7 @@ def test_start_invalid_import_blocks_global_save(tmp_path: Path) -> None:
     global_file = tmp_path / "global.json"
     users_file = tmp_path / "users.json"
 
-    result = save_session(
-        session.snapshot(),
-        global_file=global_file,
-        users_file=tmp_path / "users.json",
-        templates_dir=tmp_path / "templates",
-        request=SaveRequest.resolve(session, "start"),
-    )
+    result = save_session(session.snapshot(), request=SaveRequest.resolve(session, "start"))
 
     assert not result.success
     assert result.saved_scopes == frozenset()

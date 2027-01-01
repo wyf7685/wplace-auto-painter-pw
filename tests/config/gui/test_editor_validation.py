@@ -8,6 +8,7 @@ from PySide6.QtGui import QFocusEvent, QImage
 from PySide6.QtWidgets import QApplication
 from qfluentwidgets import BodyLabel, InfoBar, LineEdit
 
+from app import const
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.editor.header import EditorStatus
 from app.gui.config.forms.adapters import PurchaseAdapter
@@ -54,7 +55,7 @@ def test_proxy_focus_out_and_save_share_feedback(config_editor: tuple[QApplicati
     QApplication.sendEvent(control, QFocusEvent(QEvent.Type.FocusOut))
     assert not editor.error_summary.isVisible()
     assert not editor.global_button.toolTip()
-    assert not editor.global_file.exists()
+    assert not const.GLOBAL_CONFIG_FILE.exists()
 
 
 def test_blur_only_refreshes_related_constraints(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
@@ -121,7 +122,7 @@ def test_failed_import_keeps_other_field_errors(
     form.set_value(("identifier",), "new-name")
     assert form._errors[("credentials", "token")].text() == tr(ValidationErrorCode.TOKEN_EMPTY.tr_key())
     assert "old-name" not in form._errors[("credentials", "token")].text()
-    assert not editor.users_file.exists()
+    assert not const.USERS_CONFIG_FILE.exists()
 
 
 def test_template_change_only_clears_overlap_error(
@@ -155,7 +156,7 @@ def test_editor_retranslates_existing_feedback_without_reloading(
     path = ("selected_area",)
     form.set_value(path, "1,2,")
     form.field_blurred.emit(path)
-    editor.global_file.write_text("{", encoding="utf-8")
+    const.GLOBAL_CONFIG_FILE.write_text("{", encoding="utf-8")
     editor.reload_from_disk(Section.GLOBAL)
     editor.finish_pending_operations()
     isolated_lang.set_language("en_US" if isolated_lang.get_language() != "en_US" else "zh_CN")
@@ -165,14 +166,14 @@ def test_editor_retranslates_existing_feedback_without_reloading(
     assert editor.status_label.text() == tr(EditorStatus.MODIFIED_INVALID.tr_key())
     summary = tr("config.errors.count", count=1)
     assert editor.users_list.item(0).toolTip() == summary
-    assert editor.error_summary.text() == tr("config.load.read_failed", path=editor.global_file) + "\n" + summary
+    assert editor.error_summary.text() == tr("config.load.read_failed", path=const.GLOBAL_CONFIG_FILE) + "\n" + summary
 
 
 def test_boolean_repair_clears_control_warning(
     config_editor: tuple[QApplication, ConfigEditorWidget], isolated_lang: Lang
 ) -> None:
     app, editor = config_editor
-    editor.global_file.write_text('{"check_update":0}', encoding="utf-8")
+    const.GLOBAL_CONFIG_FILE.write_text('{"check_update":0}', encoding="utf-8")
     editor.reload_from_disk(Section.GLOBAL)
     editor.finish_pending_operations()
     editor.select_globals()
@@ -235,13 +236,13 @@ def test_purchase_parameters_focus_invalid_child_then_save_zero(
             assert control.text() == invalid
             assert QApplication.focusWidget() is control
             assert editor.has_unsaved_changes()
-            assert not editor.users_file.exists()
+            assert not const.USERS_CONFIG_FILE.exists()
 
             control.setText("0")
             assert not editor.issues
 
     assert save_users(editor).success
-    payload = json.loads(editor.users_file.read_text(encoding="utf-8"))
+    payload = json.loads(const.USERS_CONFIG_FILE.read_text(encoding="utf-8"))
     saved = payload["users"][0]["auto_purchase"]
     assert saved[field] == 0
     assert not editor.has_unsaved_changes()
@@ -308,7 +309,7 @@ def test_negative_area_reports_origin_error(
         assert editor.user_detail_card.preview.image.text() == expected
         result = save_users(editor)
         assert result.error == expected
-        assert not editor.users_file.exists()
+        assert not const.USERS_CONFIG_FILE.exists()
 
 
 @pytest.mark.parametrize(
@@ -350,7 +351,7 @@ def test_charge_errors_focus_field_and_allow_corrected_save(
         assert QApplication.focusWidget() is control
         assert form.scroll_area.verticalScrollBar().value() > 0
         assert control.text() == invalid
-        assert not editor.users_file.exists()
+        assert not const.USERS_CONFIG_FILE.exists()
 
         control.setText(valid)
         assert not editor.issues
@@ -387,7 +388,7 @@ def test_share_link_saves_coords(config_editor: tuple[QApplication, ConfigEditor
     control.setText("https://wplace.live/?lat=0&lng=0")
 
     assert save_users(editor).success
-    saved = json.loads(editor.users_file.read_bytes())["users"][0]
+    saved = json.loads(const.USERS_CONFIG_FILE.read_bytes())["users"][0]
     assert saved["template"]["coords"] == {"tlx": 1024, "tly": 1024, "pxx": 0, "pxy": 0}
 
 
@@ -417,12 +418,12 @@ def test_model_errors_preserve_drafts_and_allow_corrected_save(
         assert result.issues[0].message in visible_errors
         assert form.value(field) == invalid
         assert editor.has_unsaved_changes()
-        assert not editor.users_file.exists()
-        assert not (tmp_path / "templates").exists()
+        assert not const.USERS_CONFIG_FILE.exists()
+        assert not const.TEMPLATES_DIR.exists()
 
         form.set_value(field, valid)
         assert not editor.issues
 
     assert save_users(editor).success
-    assert editor.users_file.is_file()
+    assert const.USERS_CONFIG_FILE.is_file()
     assert not editor.has_unsaved_changes()

@@ -5,20 +5,23 @@ from uuid import UUID
 
 import pytest
 
+from app import const
 from tests.config.persistence.helpers import make_png, make_session, save_all, symlink_to
+
+pytestmark = pytest.mark.usefixtures("_isolated_config")
 
 
 @pytest.mark.parametrize("image", [None, b"not an image"])
-def test_unreadable_existing_template_blocks_save(tmp_path: Path, image: bytes | None) -> None:
-    templates_dir = tmp_path / "templates"
+def test_unreadable_existing_template_blocks_save(image: bytes | None) -> None:
+    templates_dir = const.TEMPLATES_DIR
     templates_dir.mkdir()
     target = templates_dir / "existing.png"
     if image is not None:
         target.write_bytes(image)
-    config_file = tmp_path / "config.json"
+    config_file = const.USERS_CONFIG_FILE
     session = make_session(file_id="existing")
 
-    result = save_all(session, config_file, templates_dir)
+    result = save_all(session)
 
     assert not result.success
     assert (result.issues[0].user_key, result.issues[0].path) == (session.users[0].key, ("_template_source",))
@@ -34,7 +37,7 @@ def test_unreadable_existing_template_blocks_save(tmp_path: Path, image: bytes |
 def test_nonregular_image_rejected_before_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_source: bool, kind: str
 ) -> None:
-    templates_dir = tmp_path / "templates"
+    templates_dir = const.TEMPLATES_DIR
     templates_dir.mkdir()
     target = templates_dir / "existing.png"
     image = tmp_path / "source.png" if is_source else target
@@ -45,7 +48,7 @@ def test_nonregular_image_rejected_before_read(
     else:
         image.mkdir()
     session = make_session(file_id="existing", source=image if is_source else None)
-    config_file = tmp_path / "config.json"
+    config_file = const.USERS_CONFIG_FILE
     read_bytes = Path.read_bytes
 
     def guarded_read(path: Path) -> bytes:
@@ -54,7 +57,7 @@ def test_nonregular_image_rejected_before_read(
         return read_bytes(path)
 
     monkeypatch.setattr(Path, "read_bytes", guarded_read)
-    result = save_all(session, config_file, templates_dir)
+    result = save_all(session)
 
     assert [(issue.user_key, issue.path) for issue in result.issues] == [(session.users[0].key, ("_template_source",))]
     assert not config_file.exists()
@@ -70,10 +73,10 @@ def test_invalid_later_user_does_not_write_earlier_import(tmp_path: Path) -> Non
     session.set_value(later.key, ("identifier",), "same-user")
     session.set_value(later.key, ("credentials", "token"), "must-not-appear-in-errors")
     session.set_value(later.key, ("template", "file_id"), "later")
-    config_file = tmp_path / "config.json"
-    templates_dir = tmp_path / "templates"
+    config_file = const.USERS_CONFIG_FILE
+    templates_dir = const.TEMPLATES_DIR
 
-    result = save_all(session, config_file, templates_dir)
+    result = save_all(session)
 
     assert not result.success
     assert "must-not-appear-in-errors" not in " ".join(issue.message for issue in result.issues)
@@ -81,15 +84,15 @@ def test_invalid_later_user_does_not_write_earlier_import(tmp_path: Path) -> Non
     assert not config_file.exists()
 
 
-def test_selected_area_must_intersect_template_dimensions(tmp_path: Path) -> None:
-    templates_dir = tmp_path / "templates"
+def test_selected_area_must_intersect_template_dimensions() -> None:
+    templates_dir = const.TEMPLATES_DIR
     templates_dir.mkdir()
     target = templates_dir / "existing.png"
     image = make_png(2, 2)
     target.write_bytes(image)
-    config_file = tmp_path / "config.json"
+    config_file = const.USERS_CONFIG_FILE
 
-    result = save_all(make_session(file_id="existing", selected_area=(2, 0, 1, 1)), config_file, templates_dir)
+    result = save_all(make_session(file_id="existing", selected_area=(2, 0, 1, 1)))
 
     assert not result.success
     assert result.issues[0].path == ("selected_area",)
@@ -108,10 +111,10 @@ def test_distinct_images_with_shared_old_id_are_independent(tmp_path: Path) -> N
     session.set_value(second.key, ("credentials", "token"), "another-not-real-token")
     session.set_value(second.key, ("template", "file_id"), "shared")
     session.set_value(second.key, ("_template_source",), str(second_source))
-    config_file = tmp_path / "config.json"
-    templates_dir = tmp_path / "templates"
+    config_file = const.USERS_CONFIG_FILE
+    templates_dir = const.TEMPLATES_DIR
 
-    result = save_all(session, config_file, templates_dir)
+    result = save_all(session)
 
     assert result.success
     saved = json.loads(config_file.read_text("utf-8"))
@@ -124,10 +127,10 @@ def test_distinct_images_with_shared_old_id_are_independent(tmp_path: Path) -> N
 
 @pytest.mark.parametrize("file_id", ["../escape", r"..\escape"])
 def test_template_file_id_cannot_traverse_directories(tmp_path: Path, file_id: str) -> None:
-    config_file = tmp_path / "config.json"
-    templates_dir = tmp_path / "templates"
+    config_file = const.USERS_CONFIG_FILE
+    templates_dir = const.TEMPLATES_DIR
 
-    result = save_all(make_session(file_id=file_id), config_file, templates_dir)
+    result = save_all(make_session(file_id=file_id))
 
     assert not result.success
     assert result.issues[0].path == ("_template_source",)
@@ -141,12 +144,12 @@ def test_shared_source_validates_each_users_selection(tmp_path: Path, selection_
     source = tmp_path / "source.png"
     image = make_png(2, 2)
     source.write_bytes(image)
-    templates_dir = tmp_path / "templates"
+    templates_dir = const.TEMPLATES_DIR
     templates_dir.mkdir()
     target = templates_dir / "shared.png"
     original = make_png(1, 1)
     target.write_bytes(original)
-    config_file = tmp_path / "config.json"
+    config_file = const.USERS_CONFIG_FILE
     session = make_session(file_id="shared", source=source, selected_area=(selection_x, 0, 1, 1))
     importer = session.add_user()
     session.set_value(importer.key, ("identifier",), "import-user")
@@ -155,7 +158,7 @@ def test_shared_source_validates_each_users_selection(tmp_path: Path, selection_
     session.set_value(importer.key, ("_template_source",), str(source))
     session.set_value(importer.key, ("selected_area",), "0,0,1,1")
 
-    result = save_all(session, config_file, templates_dir)
+    result = save_all(session)
 
     if selection_x == 1:
         assert result.success
@@ -173,7 +176,7 @@ def test_shared_source_validates_each_users_selection(tmp_path: Path, selection_
 
 @pytest.mark.parametrize("reverse_users", [False, True])
 def test_link_and_referent_accept_independent_imports(tmp_path: Path, reverse_users: bool) -> None:
-    templates_dir = tmp_path / "templates"
+    templates_dir = const.TEMPLATES_DIR
     templates_dir.mkdir()
     actual = templates_dir / "actual.png"
     alias = templates_dir / "alias.png"
@@ -193,9 +196,9 @@ def test_link_and_referent_accept_independent_imports(tmp_path: Path, reverse_us
     session.set_value(second.key, ("selected_area",), "2,0,1,1")
     if reverse_users:
         session.users.reverse()
-    config_file = tmp_path / "config.json"
+    config_file = const.USERS_CONFIG_FILE
 
-    result = save_all(session, config_file, templates_dir)
+    result = save_all(session)
 
     assert result.success
     assert alias.is_symlink()
@@ -212,7 +215,7 @@ def test_link_and_referent_accept_independent_imports(tmp_path: Path, reverse_us
 def test_unchanged_link_uses_original_referent_dimensions(
     tmp_path: Path, reverse_users: bool, old_width: int, new_width: int
 ) -> None:
-    templates_dir = tmp_path / "templates"
+    templates_dir = const.TEMPLATES_DIR
     templates_dir.mkdir()
     actual = templates_dir / "actual.png"
     alias = templates_dir / "alias.png"
@@ -231,9 +234,9 @@ def test_unchanged_link_uses_original_referent_dimensions(
     session.set_value(second.key, ("_template_source",), str(source))
     if reverse_users:
         session.users.reverse()
-    config_file = tmp_path / "config.json"
+    config_file = const.USERS_CONFIG_FILE
 
-    result = save_all(session, config_file, templates_dir)
+    result = save_all(session)
 
     assert alias.is_symlink()
     assert alias.readlink() == Path(actual.name)
@@ -254,7 +257,7 @@ def test_unchanged_link_uses_original_referent_dimensions(
 
 @pytest.mark.parametrize("reverse_users", [False, True])
 def test_link_import_does_not_supply_referent_selection_dimensions(tmp_path: Path, reverse_users: bool) -> None:
-    templates_dir = tmp_path / "templates"
+    templates_dir = const.TEMPLATES_DIR
     templates_dir.mkdir()
     actual = templates_dir / "actual.png"
     alias = templates_dir / "alias.png"
@@ -271,9 +274,9 @@ def test_link_import_does_not_supply_referent_selection_dimensions(tmp_path: Pat
     session.set_value(second.key, ("selected_area",), "1,0,1,1")
     if reverse_users:
         session.users.reverse()
-    config_file = tmp_path / "config.json"
+    config_file = const.USERS_CONFIG_FILE
 
-    result = save_all(session, config_file, templates_dir)
+    result = save_all(session)
 
     assert [(issue.user_key, issue.path) for issue in result.issues] == [(second.key, ("selected_area",))]
     assert alias.is_symlink()
@@ -294,10 +297,10 @@ def test_invalid_later_source_blocks_all_imports(tmp_path: Path, bad_source: byt
     if bad_source is not None:
         invalid.write_bytes(bad_source)
     session.set_value(second.key, ("_template_source",), str(invalid))
-    config_file = tmp_path / "config.json"
-    templates_dir = tmp_path / "templates"
+    config_file = const.USERS_CONFIG_FILE
+    templates_dir = const.TEMPLATES_DIR
 
-    result = save_all(session, config_file, templates_dir)
+    result = save_all(session)
 
     assert [(issue.user_key, issue.path) for issue in result.issues] == [(second.key, ("_template_source",))]
     assert not config_file.exists()

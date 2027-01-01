@@ -13,9 +13,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 from packaging.version import Version
 
-import app.config.model as config_module
 import app.update.service as service
 import app.update_helper as helper_module
+from app.config import GlobalConfig
 from app.const import REPOSITORY_API_URL
 from app.proxy import proxy_url
 from app.update import DownloadPhase, UpdateCancelled, cancellation_scope, checkpoint, safe_update_exception
@@ -31,19 +31,17 @@ from app.version import BuildInfo
 MANAGED_ENTRIES = ("wplace-auto-painter.exe", "_internal", "package-manifest.json")
 
 
+@pytest.mark.usefixtures("_isolated_config")
 @pytest.mark.parametrize("configured", [False, True])
-def test_update_proxy_uses_global_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, configured: bool) -> None:
+def test_update_proxy_uses_global_config(tmp_path: Path, configured: bool) -> None:
     settings = tmp_path / "global.json"
-    monkeypatch.setattr(config_module, "GLOBAL_CONFIG_FILE", settings)
-    monkeypatch.setattr(config_module, "USERS_CONFIG_FILE", tmp_path / "users.json")
-    monkeypatch.setattr(config_module.GlobalConfig, "_cache", None)
     (tmp_path / "config.json").write_text('{"proxy":"http://legacy:8080"}', encoding="utf-8")
     (tmp_path / "users.json").write_text("{", encoding="utf-8")
     proxy = "http://127.0.0.1:8080"
     if configured:
         settings.write_text(json.dumps({"proxy": proxy}), encoding="utf-8")
 
-    assert proxy_url(config_module.GlobalConfig.load().proxy) == (proxy if configured else None)
+    assert proxy_url(GlobalConfig.load().proxy) == (proxy if configured else None)
     assert settings.exists() == configured
 
 
@@ -814,8 +812,6 @@ def test_launch_verifies_current_helper_copy(tmp_path: Path, monkeypatch: pytest
     local = BuildInfo("0.4.0", "v0.4.0", None, 2)
     prepared = MagicMock(payload_dir=plan.staging_dir)
     prepared.info.manifest = _manifest("0.4.1", "0.3.0")
-    monkeypatch.setattr(config_module, "GLOBAL_CONFIG_FILE", plan.install_dir / "data" / "global.json")
-    monkeypatch.setattr(config_module, "USERS_CONFIG_FILE", plan.install_dir / "data" / "users.json")
     prepared.package_manifest.managed_entries = list(MANAGED_ENTRIES)
     prepared.package_manifest.executable = plan.executable
     monkeypatch.setattr(service, "IS_FROZEN", True)

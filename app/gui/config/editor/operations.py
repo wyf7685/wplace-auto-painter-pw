@@ -1,6 +1,4 @@
 from collections.abc import Callable
-from pathlib import Path
-from typing import Protocol
 
 from PySide6.QtCore import QObject, Signal
 
@@ -16,21 +14,14 @@ from ..validation import ValidationIssue
 from .workers import ConfigLoadThread, ConfigSaveThread
 
 
-class EditorPaths(Protocol):
-    global_file: Path
-    users_file: Path
-    templates_dir: Path
-
-
 class EditorOperations(QObject):
     started = Signal()
     loaded = TypedSignal[ConfigLoadThread]()
     saved = TypedSignal[SaveRequest | None, SaveResult, bool, RawValue]()
     credentials_synced = Signal()
 
-    def __init__(self, paths: EditorPaths) -> None:
+    def __init__(self) -> None:
         super().__init__()
-        self._paths = paths
         self.session = ConfigEditSession()
         self.load_errors: dict[Section, LocalizedText] = {}
         self.runtime_active = False
@@ -80,22 +71,13 @@ class EditorOperations(QObject):
     def _sync_credentials(self) -> None:
         if self._sync_pending and not self.busy:
             self._sync_pending = False
-            self.session.sync_credentials(UsersConfig.committed_credentials(self._paths.users_file))
+            self.session.sync_credentials(UsersConfig.committed_credentials())
             self.credentials_synced.emit()
 
     def load(self, sections: tuple[Section, ...], *, startup: bool) -> None:
         if self.busy:
             return
-        self._start(
-            ConfigLoadThread(
-                global_file=self._paths.global_file,
-                users_file=self._paths.users_file,
-                templates_dir=self._paths.templates_dir,
-                sections=sections,
-                startup=startup,
-                parent=self,
-            )
-        )
+        self._start(ConfigLoadThread(sections=sections, startup=startup, parent=self))
 
     def save(self, scope: SaveIntent, callback: Callable[[SaveResult], None] | None, *, show_message: bool) -> None:
         request = SaveRequest.resolve(self.session, scope, runtime_active=self.runtime_active)
@@ -112,16 +94,7 @@ class EditorOperations(QObject):
             return
         self._callback = callback
         self._show_message = show_message
-        self._start(
-            ConfigSaveThread(
-                self.session.snapshot(request.check),
-                request,
-                global_file=self._paths.global_file,
-                users_file=self._paths.users_file,
-                templates_dir=self._paths.templates_dir,
-                parent=self,
-            )
-        )
+        self._start(ConfigSaveThread(self.session.snapshot(request.check), request, parent=self))
 
     def _start(self, worker: ConfigLoadThread | ConfigSaveThread) -> None:
         self._worker = worker
@@ -150,8 +123,7 @@ class EditorOperations(QObject):
                 if section in worker.loaded:
                     self.load_errors.pop(section, None)
                 else:
-                    path = self._paths.global_file if section is Section.GLOBAL else self._paths.users_file
-                    self.load_errors[section] = tr_lazy("config.load.read_failed", path=str(path))
+                    self.load_errors[section] = tr_lazy("config.load.read_failed", path=str(section.config_file))
             self._sync_credentials()
             self.loaded.emit(worker)
             return

@@ -1,7 +1,7 @@
 lazy from qfluentwidgets import Theme, qconfig, setTheme
 
+lazy from app import const
 lazy from app.config import GlobalConfig, ThemeMode
-lazy from app.const import GLOBAL_CONFIG_FILE
 lazy from app.log import logger
 
 
@@ -28,7 +28,7 @@ def apply_configured_theme() -> Theme:
     except Exception:
         logger.exception(
             "Failed to read application theme setting; config_file={!s}; falling back to auto theme",
-            GLOBAL_CONFIG_FILE,
+            const.GLOBAL_CONFIG_FILE,
         )
         mode = ThemeMode.AUTO
     return apply_theme(mode)

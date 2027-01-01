@@ -7,6 +7,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 from qfluentwidgets import BodyLabel, ComboBox, LineEdit
 
+from app import const
 from app.config import UsersConfig
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.forms.adapters import PurchaseAdapter
@@ -34,7 +35,7 @@ def test_nondefault_paint_mode_survives_switch_save_and_reload(
     assert editor.user_detail_card.value(("_template_source",)) == ""
     source.unlink()
     assert save_users(editor).success
-    payload = json.loads(editor.users_file.read_text(encoding="utf-8"))
+    payload = json.loads(const.USERS_CONFIG_FILE.read_text(encoding="utf-8"))
     assert payload["users"][0]["paint_input_mode"] == "space_drag_retrace"
     reload_users(editor)
     editor.select_user(editor.session.users[0].key)
@@ -102,13 +103,13 @@ def test_loaded_user_missing_required_field_blocks_save_until_corrected(
     app, editor = config_editor
     fill_valid_user(editor, tmp_path)
     assert save_users(editor).success
-    raw = json.loads(editor.users_file.read_text(encoding="utf-8"))
+    raw = json.loads(const.USERS_CONFIG_FILE.read_text(encoding="utf-8"))
     parent = raw["users"][0]
     for part in path[:-1]:
         parent = parent[part]
     del parent[path[-1]]
     original = json.dumps(raw)
-    editor.users_file.write_text(original, encoding="utf-8")
+    const.USERS_CONFIG_FILE.write_text(original, encoding="utf-8")
     reload_users(editor)
     form = editor.user_detail_card
     control = cast("LineEdit", form.adapters[path].control)
@@ -122,11 +123,11 @@ def test_loaded_user_missing_required_field_blocks_save_until_corrected(
     assert [issue.path for issue in result.issues] == [path]
     assert result.issues[0].message in [label.text() for label in form.findChildren(BodyLabel) if label.isVisible()]
     assert QApplication.focusWidget() is control
-    assert editor.users_file.read_text(encoding="utf-8") == original
+    assert const.USERS_CONFIG_FILE.read_text(encoding="utf-8") == original
 
     control.setText(corrected)
     assert save_users(editor).success
-    saved = UsersConfig.model_validate_json(editor.users_file.read_text(encoding="utf-8")).users[0]
+    saved = UsersConfig.model_validate_json(const.USERS_CONFIG_FILE.read_text(encoding="utf-8")).users[0]
     if path == ("identifier",):
         assert saved.identifier == corrected
     else:
@@ -216,7 +217,7 @@ def test_identifier_conflicts_refresh_related_users_without_discarding_other_err
 
 def test_unknown_enum_is_preserved_and_reported(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
     _, editor = config_editor
-    editor.users_file.write_text(json.dumps({"users": [{"paint_input_mode": "future-mode"}]}), encoding="utf-8")
+    const.USERS_CONFIG_FILE.write_text(json.dumps({"users": [{"paint_input_mode": "future-mode"}]}), encoding="utf-8")
     reload_users(editor)
     form = editor.user_detail_card
     assert form.value(("paint_input_mode",)) == "future-mode"

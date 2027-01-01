@@ -1,11 +1,11 @@
 import json
-from pathlib import Path
 from typing import LiteralString
 
 import pytest
 from pydantic import ValidationError
 
 import app.config as config_module
+from app import const
 from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, USER_FIELD_BY_PATH
 from app.gui.config.sections import Section
 from app.gui.config.session import ConfigEditSession
@@ -68,11 +68,12 @@ def test_legacy_choice_values_round_trip_through_typed_models() -> None:
     assert not session.has_unsaved_changes()
 
 
-def test_incomplete_draft_keeps_file_id_without_inventing_an_alias(tmp_path: Path) -> None:
-    path = tmp_path / "users.json"
+@pytest.mark.usefixtures("_isolated_config")
+def test_incomplete_draft_keeps_file_id_without_inventing_an_alias() -> None:
+    path = const.USERS_CONFIG_FILE
     contents = json.dumps({"users": [{"template": {"file_id": "legacy"}}]})
     path.write_text(contents, encoding="utf-8")
-    draft = ConfigEditSession(config_module.read_users_document(path))
+    draft = ConfigEditSession(config_module.read_users_document())
     assert draft.users[0].fields[("template", "file_id")] == "legacy"
     assert draft.users[0].fields[("template", "alias")] == ""
     assert path.read_text(encoding="utf-8") == contents

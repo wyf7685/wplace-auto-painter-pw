@@ -11,6 +11,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog
 from qfluentwidgets import LineEdit
 
+from app import const
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.forms.adapters import SourceAdapter
 from app.i18n import Lang, tr
@@ -78,7 +79,7 @@ def test_template_preview_tracks_crop_alias_saved_image_and_user(
     assert rendered.pixelColor(center * rendered.devicePixelRatio()).name() == "#ff0000"
     assert save_users(editor).success
     source.unlink()
-    saved = json.loads(editor.users_file.read_text(encoding="utf-8"))["users"][0]["template"]
+    saved = json.loads(const.USERS_CONFIG_FILE.read_text(encoding="utf-8"))["users"][0]["template"]
     assert UUID(saved["file_id"]).version == 4
     assert saved["alias"] == "Red tile"
     reload_users(editor)
