@@ -200,25 +200,56 @@ def test_proactive_notification_tray_deferral_and_first_boot_popup(monkeypatch: 
         app.processEvents()
 
 
-@pytest.mark.parametrize("action", ["startup", "close", "hide", "download", "notification", "minimize", "modal"])
-def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
-    monkeypatch: pytest.MonkeyPatch, action: str
-) -> None:
+def test_source_mode_only_fetches_notes_on_explicit_request(monkeypatch: pytest.MonkeyPatch) -> None:
     app = QApplication.instance() or QApplication([])
-    _patch_controller_env(monkeypatch, version="0.3.0", check_update=True)
+    _patch_controller_env(monkeypatch, version="0.4.0", check_update=True)
     monkeypatch.setattr(update_module, "IS_FROZEN", False)
     fetched: list[str] = []
     monkeypatch.setattr(Metadata, "start", lambda _job, url: fetched.append(url))
-    state = GUIState()
-
     updater = GuiUpdateController()
-    assert updater.state is UpdateState.UNSUPPORTED
-    controller = _make_controller(updater, state)
+    controller = _make_controller(updater, GUIState())
     try:
         controller.start()
         wait_for_editor(controller.window.config_editor)
-        # A source-mode check would reset the simulated available update to unsupported.
+        app.processEvents()
+        assert updater.state is UpdateState.UNSUPPORTED
+        assert not fetched
+        assert controller.window.release_notes.current is None
+        controller.window.switchTo(controller.window.about_page)
+        about = controller.window._about_content
+        assert about is not None
+        opened: list[str] = []
+        monkeypatch.setattr(controller_module, "open_safe_https_url", opened.append)
+        assert about.update_card.button.text() == tr("update.action.open_releases")
+        about.update_card.button.click()
+        assert opened == [controller_module.REPOSITORY_RELEASES_URL]
+        about.current_release_notes_button.click()
+        assert len(fetched) == 1
+        assert updater._notes is not None
+        updater._notes._finish(("## Manual notes", "https://example.com/releases/tag/v0.4.0"))
+        app.processEvents()
+        dialog = controller.window.release_notes.current
+        assert dialog is not None
+        assert "Manual notes" in dialog.notes_browser.toPlainText()
+    finally:
+        controller.close()
+        app.processEvents()
+
+
+@pytest.mark.parametrize("action", ["startup", "close", "hide", "download", "notification", "minimize", "modal"])
+def test_frozen_startup_fetches_and_caches_current_version_notes(monkeypatch: pytest.MonkeyPatch, action: str) -> None:
+    app = QApplication.instance() or QApplication([])
+    _patch_controller_env(monkeypatch, version="0.3.0", check_update=True)
+    monkeypatch.setattr(update_module, "IS_FROZEN", True)
+    fetched: list[str] = []
+    monkeypatch.setattr(Metadata, "start", lambda _job, url: fetched.append(url))
+    state = GUIState()
+    updater = GuiUpdateController()
+    controller = _make_controller(updater, state)
+    try:
+        controller.start()
         controller._scheduler.stop()
+        wait_for_editor(controller.window.config_editor)
         notes_job = updater._notes
         assert notes_job is not None
         window = controller.window
@@ -334,11 +365,6 @@ def test_source_mode_fetches_current_version_notes_on_startup_and_about_button(
         controller.window.switchTo(controller.window.about_page)
         about = controller.window._about_content
         assert about is not None
-        opened: list[str] = []
-        monkeypatch.setattr(controller_module, "open_safe_https_url", opened.append)
-        assert about.update_card.button.text() == tr("update.action.open_releases")
-        about.update_card.button.click()
-        assert opened == [controller_module.REPOSITORY_RELEASES_URL]
         assert not about.current_release_notes_button.isHidden()
         about.current_release_notes_button.click()
         app.processEvents()

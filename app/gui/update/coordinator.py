@@ -90,7 +90,7 @@ class UpdateCoordinator:
         elif known_version and not self._cache.has_seen(current):
             if self._cache.installed(current) is not None:
                 self._schedule_startup_notes()
-            elif auto_check:
+            elif auto_check and self.updater.state is not UpdateState.UNSUPPORTED:
                 self._startup_notes_pending = True
                 self.updater.fetch_installed_release_notes(current)
 
