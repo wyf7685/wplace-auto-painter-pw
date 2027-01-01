@@ -6,11 +6,11 @@ from PySide6.QtGui import QImage, QResizeEvent
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 from qfluentwidgets import (
     CaptionLabel,
-    ComboBox,
     IndeterminateProgressRing,
     MessageBoxBase,
     PrimaryPushButton,
     PushButton,
+    SegmentedWidget,
     SubtitleLabel,
     TransparentPushButton,
 )
@@ -89,8 +89,10 @@ class CaptureDialog(MessageBoxBase):
 
         header = QHBoxLayout()
         self.title = SubtitleLabel(self)
-        self.source = ComboBox(self)
-        self.source.addItems([tr("capture.map"), tr("capture.file")])
+        self.source = SegmentedWidget(self)
+        self.source.addItem("map", tr("capture.map"))
+        self.source.addItem("file", tr("capture.file"))
+        self.source.setCurrentItem("map")
         self.description = _ElidedCaptionLabel(self)
         set_label_color(self.description, colors.TEXT_MUTED)
         self.browse = PushButton(self)
@@ -162,7 +164,7 @@ class CaptureDialog(MessageBoxBase):
         self.yesButton.setAutoDefault(False)
         self.cancelButton.setAutoDefault(False)
 
-        self.source.currentIndexChanged.connect(self._source_changed)
+        self.source.currentItemChanged.connect(self._source_changed)
         self.browse.clicked.connect(self._browse)
         self.expand.clicked.connect(self._expand)
         self.refresh.clicked.connect(self._refresh)
@@ -189,13 +191,13 @@ class CaptureDialog(MessageBoxBase):
 
     @property
     def _file_mode(self) -> bool:
-        return self.source.currentIndex() == 1
+        return self.source.currentRouteKey() == "file"
 
     def retranslate(self) -> None:
         self.setWindowTitle(tr("capture.title"))
         self.title.setText(self.windowTitle())
-        self.source.setItemText(0, tr("capture.map"))
-        self.source.setItemText(1, tr("capture.file"))
+        self.source.setItemText("map", tr("capture.map"))
+        self.source.setItemText("file", tr("capture.file"))
         self.browse.setText(tr("area_editor.browse"))
         self.expand.setText(tr("capture.expand"))
         self.refresh.setText(tr("capture.refresh"))

@@ -70,7 +70,7 @@ def _capture_file(
         timeout.setSingleShot(True)
 
         def load() -> None:
-            dialog.source.setCurrentIndex(1)
+            dialog.source.setCurrentItem("file")
             dialog.browse.click()
             poll.start(10)
 

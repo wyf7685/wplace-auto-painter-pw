@@ -41,7 +41,7 @@ def dialog(tmp_path: Path) -> Iterator[CaptureDialog]:
 
 
 def _open_file(box: CaptureDialog, path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    box.source.setCurrentIndex(1)
+    box.source.setCurrentItem("file")
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(path), ""))
     box.browse.click()
     wait_until(lambda: box.frame is not None)
@@ -348,5 +348,48 @@ def test_dialog_layout_focus_and_empty_clipboard_feedback(tmp_path: Path, monkey
             host.close()
             host.deleteLater()
             app.processEvents()
+    finally:
+        lang.set_language(previous_lang)
+
+
+def test_source_tabs_switch_keep_active_frame_and_retranslate(
+    dialog: CaptureDialog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    previous_lang = lang.get_language()
+    try:
+        assert dialog.source.currentRouteKey() == "map"
+        assert dialog.expand.isVisible()
+        assert dialog.refresh.isVisible()
+        assert not dialog.browse.isVisible()
+
+        _open_file(dialog, make_shared_template(tmp_path), monkeypatch)
+        dialog.panel.select_all.click()
+        loaded = dialog.frame
+        assert loaded is not None
+        assert dialog.source.currentRouteKey() == "file"
+        assert dialog.browse.isVisible()
+        assert not dialog.expand.isVisible()
+
+        # Re-clicking the active tab keeps the loaded frame and selection.
+        dialog.source.widget("file").click()
+        assert dialog.frame is loaded
+        assert dialog.canvas.selection() is not None
+
+        # Retranslating updates tab labels without resetting mode or frame.
+        target_lang = "en_US" if previous_lang != "en_US" else "zh_CN"
+        lang.set_language(target_lang)
+        dialog.retranslate()
+        assert dialog.source.widget("map").text() == tr("capture.map")
+        assert dialog.source.widget("file").text() == tr("capture.file")
+        assert dialog.source.currentRouteKey() == "file"
+        assert dialog.frame is loaded
+
+        # Switching tabs resets the frame and restores map actions.
+        dialog.source.widget("map").click()
+        assert dialog.source.currentRouteKey() == "map"
+        assert dialog.frame is None
+        assert dialog.canvas.selection() is None
+        assert dialog.expand.isVisible()
+        assert not dialog.browse.isVisible()
     finally:
         lang.set_language(previous_lang)
