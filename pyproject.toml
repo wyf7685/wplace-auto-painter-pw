@@ -10,7 +10,7 @@ dependencies = [
   "bot7685-ext==0.6.1",
   "httpx2[socks]>=2.17.0",
   "loguru>=0.8.0",
-  "playwright==1.55.0",
+  "playwright==1.66.1",
   "pydantic>=2.14.4",
   "packaging>=26.4",
   "pyside6>=6.12.1",
