@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import shlex
 import socket
 import sys
 from pathlib import Path
@@ -325,21 +326,22 @@ _MISSING_LIBRARY = (
 @pytest.mark.parametrize(
     ("platform", "message", "repair"),
     [
-        ("win32", "Host system is missing dependencies to run browsers.", True),
-        ("linux", "Executable doesn't exist at /tmp/chrome", True),
-        ("linux", _MISSING_LIBRARY, True),
-        ("linux", _MISSING_LIBRARY.replace("libnss3.so", "libX11.so.6"), True),
-        ("win32", _MISSING_LIBRARY, False),
-        ("linux", _MISSING_LIBRARY.replace("No such file or directory", "Permission denied"), False),
-        ("linux", "libc.so.6: version `GLIBC_2.38' not found", False),
-        ("linux", "symbol lookup error: undefined symbol", False),
-        ("linux", "Missing X server or $DISPLAY", False),
-        ("linux", "No usable sandbox!", False),
-        ("linux", "Browser process crashed", False),
+        ("win32", "Host system is missing dependencies to run browsers.", "browser"),
+        ("linux", "Executable doesn't exist at /tmp/chrome", "browser"),
+        ("linux", "Host system is missing dependencies to run browsers.", "dependencies"),
+        ("linux", _MISSING_LIBRARY, "dependencies"),
+        ("linux", _MISSING_LIBRARY.replace("libnss3.so", "libX11.so.6"), "dependencies"),
+        ("win32", _MISSING_LIBRARY, None),
+        ("linux", _MISSING_LIBRARY.replace("No such file or directory", "Permission denied"), None),
+        ("linux", "libc.so.6: version `GLIBC_2.38' not found", None),
+        ("linux", "symbol lookup error: undefined symbol", None),
+        ("linux", "Missing X server or $DISPLAY", None),
+        ("linux", "No usable sandbox!", None),
+        ("linux", "Browser process crashed", None),
     ],
 )
 def test_only_installable_launch_errors_trigger_repair(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, platform: str, message: str, repair: bool
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, platform: str, message: str, repair: str | None
 ) -> None:
     monkeypatch.setattr(manager, "sys", SimpleNamespace(platform=platform))
     monkeypatch.setattr(install, "PLAYWRIGHT_BROWSERS_PATH", tmp_path)
@@ -356,7 +358,10 @@ def test_only_installable_launch_errors_trigger_repair(
     monkeypatch.setattr(manager, "install_playwright_browser", installer)
     if repair:
         anyio.run(manager._ensure_browser, browser_type, "chromium", None)
-        installer.assert_awaited_once_with("chromium")
+        if repair == "dependencies":
+            installer.assert_awaited_once_with("chromium", dependencies_only=True)
+        else:
+            installer.assert_awaited_once_with("chromium")
         probe.close.assert_awaited_once()
     else:
         with pytest.raises(BrowserNotAvailable) as error:
@@ -364,6 +369,85 @@ def test_only_installable_launch_errors_trigger_repair(
         assert message in str(error.value)
         installer.assert_not_awaited()
     assert marker.is_file()
+
+
+@pytest.mark.parametrize("outcome", ["ready", "repaired", "denied", "still-missing"])
+def test_linux_download_precedes_optional_dependency_repair(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, outcome: str
+) -> None:
+    monkeypatch.setattr(manager, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(install, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(install, "PLAYWRIGHT_BROWSERS_PATH", tmp_path)
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))
+    driver = ("/opt/My App/node", "/opt/My App/driver's package/cli.js")
+    monkeypatch.setattr(install, "compute_driver_executable", lambda: driver)
+    executable = tmp_path / "chromium-42" / "chrome"
+    commands: list[tuple[str, ...]] = []
+
+    async def run_installer(command: tuple[str, ...], _env: dict[str, str]) -> tuple[int, bool]:
+        commands.append(command[2:])
+        if command[2] == "install-deps":
+            return (1 if outcome == "denied" else 0), False
+        await anyio.Path(executable.parent).mkdir()
+        await anyio.Path(executable).touch()
+        await anyio.Path(executable.parent / "INSTALLATION_COMPLETE").touch()
+        return 0, False
+
+    monkeypatch.setattr(install, "_run_installer", run_installer)
+    probe = AsyncMock()
+    launch = AsyncMock(return_value=probe)
+    if outcome != "ready":
+        launch.side_effect = [Error(_MISSING_LIBRARY), Error(_MISSING_LIBRARY) if outcome == "still-missing" else probe]
+    browser = cast("BrowserType", SimpleNamespace(executable_path=str(executable), launch=launch))
+    if outcome in {"denied", "still-missing"}:
+        with pytest.raises(BrowserNotAvailable, match=r"libnss3\.so") as error:
+            anyio.run(manager._ensure_browser, browser, "chromium", None)
+        assert shlex.split(str(error.value).splitlines()[-1]) == [*driver, "install-deps", "chromium"]
+    else:
+        anyio.run(manager._ensure_browser, browser, "chromium", None)
+        probe.close.assert_awaited_once()
+    assert set(commands[0]) == {"install", "--no-remove", "--no-shell", "chromium"}
+    assert commands[1:] == ([] if outcome == "ready" else [("install-deps", "chromium")])
+
+
+@pytest.mark.parametrize("name", ["firefox", "webkit"])
+def test_windows_repairs_only_the_bundled_winldd_revision(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str
+) -> None:
+    monkeypatch.setattr(install, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(install, "PLAYWRIGHT_BROWSERS_PATH", tmp_path)
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))
+    monkeypatch.setattr(install, "compute_driver_executable", lambda: ("node", str(tmp_path / "cli.js")))
+    (tmp_path / "browsers.json").write_text('{"browsers":[{"name":"winldd","revision":"77"}]}')
+    executable = tmp_path / f"{name}-42" / "browser.exe"
+    helper = tmp_path / "winldd-77" / "PrintDeps.exe"
+    old = tmp_path / "winldd-76"
+    for directory in (executable.parent, helper.parent, old):
+        directory.mkdir()
+        (directory / "INSTALLATION_COMPLETE").touch()
+    executable.touch()
+    probe = AsyncMock()
+
+    async def launch(**_options: object) -> AsyncMock:
+        if not await anyio.Path(helper).is_file():
+            raise Error(f"Executable doesn't exist at {helper}")
+        return probe
+
+    async def run_installer(command: tuple[str, ...], _env: dict[str, str]) -> tuple[int, bool]:
+        assert command[-1] == name
+        assert "--force" not in command
+        marker = anyio.Path(helper.parent / "INSTALLATION_COMPLETE")
+        if not await marker.exists():
+            await anyio.Path(helper).touch()
+            await marker.touch()
+        return 0, False
+
+    monkeypatch.setattr(install, "_run_installer", run_installer)
+    browser = cast("BrowserType", SimpleNamespace(executable_path=str(executable), launch=launch))
+    anyio.run(manager._ensure_browser, browser, name, None)
+    probe.close.assert_awaited_once()
+    assert (old / "INSTALLATION_COMPLETE").is_file()
+    assert (executable.parent / "INSTALLATION_COMPLETE").is_file()
 
 
 def test_full_chromium_headless_keeps_managed_profile(
@@ -396,6 +480,52 @@ def test_full_chromium_headless_keeps_managed_profile(
     anyio.run(run)
 
 
+@pytest.mark.parametrize("stage", ["spawn", "handshake"])
+def test_driver_failure_stops_all_accounts_until_next_run(
+    monkeypatch: pytest.MonkeyPatch, playwright_state: manager._PlaywrightState, stage: str
+) -> None:
+    monkeypatch.setattr(manager.GlobalConfig, "load", manager.GlobalConfig)
+    monkeypatch.setattr(manager, "setup_playwright_env", lambda: None)
+    driver = SimpleNamespace(chromium=object(), stop=AsyncMock())
+    failure = Error("Cannot launch Node.js") if stage == "spawn" else Exception("Connection closed during handshake")
+    start = AsyncMock(side_effect=[failure, driver])
+    monkeypatch.setattr(manager, "async_playwright", lambda: SimpleNamespace(start=start))
+    monkeypatch.setattr(manager, "_probe_browser", AsyncMock(return_value=None))
+
+    async def run() -> None:
+        async with manager.create_playwright_context():
+            for _ in range(2):
+                with pytest.raises(BrowserNotAvailable, match="Cannot start Playwright driver") as error:
+                    await manager._get_browser_type()
+                assert str(failure) in str(error.value)
+            start.assert_awaited_once()
+            assert playwright_state.instance is None
+        async with manager.create_playwright_context():
+            assert (await manager._get_browser_type())[0] is driver.chromium
+
+    anyio.run(run)
+
+
+def test_cancelled_driver_start_can_retry_in_same_run(
+    monkeypatch: pytest.MonkeyPatch, playwright_state: manager._PlaywrightState
+) -> None:
+    monkeypatch.setattr(manager.GlobalConfig, "load", manager.GlobalConfig)
+    monkeypatch.setattr(manager, "setup_playwright_env", lambda: None)
+    driver = SimpleNamespace(chromium=object(), stop=AsyncMock())
+    start = AsyncMock(side_effect=[asyncio.CancelledError(), driver])
+    monkeypatch.setattr(manager, "async_playwright", lambda: SimpleNamespace(start=start))
+    monkeypatch.setattr(manager, "_probe_browser", AsyncMock(return_value=None))
+
+    async def run() -> None:
+        async with manager.create_playwright_context():
+            with pytest.raises(asyncio.CancelledError):
+                await manager._get_browser_type()
+            assert (await manager._get_browser_type())[0] is driver.chromium
+        assert playwright_state.instance is None
+
+    anyio.run(run)
+
+
 @pytest.mark.parametrize("installed", [False, True])
 def test_browser_failure_is_shared_until_last_owner_exits(
     monkeypatch: pytest.MonkeyPatch, playwright_state: manager._PlaywrightState, installed: bool
@@ -406,7 +536,7 @@ def test_browser_failure_is_shared_until_last_owner_exits(
     start = AsyncMock(return_value=driver)
     monkeypatch.setattr(manager, "async_playwright", lambda: SimpleNamespace(start=start))
     monkeypatch.setattr(manager, "setup_playwright_env", lambda: None)
-    probe = AsyncMock(return_value="missing executable")
+    probe = AsyncMock(return_value=manager._InstallRequired("missing executable"))
     monkeypatch.setattr(manager, "_probe_browser", probe)
 
     async def run() -> None:
@@ -456,7 +586,8 @@ def test_browser_preparation_can_resume_after_cancel_or_channel_change(
     monkeypatch.setattr(manager.GlobalConfig, "load", lambda: config)
     driver = SimpleNamespace(chromium=object(), stop=AsyncMock())
     playwright_state.instance = cast("Playwright", driver)
-    monkeypatch.setattr(manager, "_probe_browser", AsyncMock(side_effect=["missing", None]))
+    probe = AsyncMock(side_effect=[manager._InstallRequired("missing"), None])
+    monkeypatch.setattr(manager, "_probe_browser", probe)
 
     async def run() -> None:
         async def install_browser(_name: str) -> bool:
@@ -529,6 +660,7 @@ if failure != 'deps':
 sys.exit(1)
 """
     )
+    (tmp_path / "browsers.json").write_text('{"browsers":[{"name":"winldd","revision":"77"}]}')
     for key in ("PLAYWRIGHT_DOWNLOAD_HOST", f"PLAYWRIGHT_{browser.upper()}_DOWNLOAD_HOST"):
         monkeypatch.delenv(key, raising=False)
         for prefix in ("npm_config_", "npm_package_config_"):
@@ -553,7 +685,7 @@ sys.exit(1)
         assert "--no-remove" in args
         assert "--force" not in args
         assert ("--no-shell" in args) == (browser == "chromium")
-        assert ("--with-deps" in args) == (index == 0)
+        assert ("--with-deps" in args) == (sys.platform == "win32" and index == 0)
     assert "10% of 300 MiB" in messages
     assert "Downloading Chrome from https://example.invalid/browser.zip" in messages
     assert "Using proxy http://***@proxy.invalid:8080/path for downloads" in messages

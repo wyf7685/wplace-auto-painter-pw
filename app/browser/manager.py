@@ -37,6 +37,7 @@ from collections.abc import AsyncGenerator
 from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING
+lazy import shlex
 
 import anyio
 lazy from playwright._impl._errors import TargetClosedError
@@ -58,7 +59,12 @@ lazy from app.log import escape_tag, logger
 lazy from app.proxy import parse_proxy
 
 lazy from .const import PLAYWRIGHT_IDLE_TIMEOUT
-lazy from .install import check_installation, install_playwright_browser, setup_playwright_env
+lazy from .install import (
+    check_installation,
+    dependency_install_command,
+    install_playwright_browser,
+    setup_playwright_env,
+)
 lazy from .profile import prepare_profile
 
 if TYPE_CHECKING:
@@ -138,19 +144,27 @@ def _missing_dependencies(message: str) -> bool:
     return sys.platform == "linux" and _MISSING_SHARED_LIBRARY.search(message) is not None
 
 
-async def _probe_browser(browser_type: BrowserType, name: str, channel: str | None) -> str | None:
+@dataclasses.dataclass(frozen=True, slots=True)
+class _InstallRequired:
+    reason: str
+    dependencies_only: bool = False
+
+
+async def _probe_browser(browser_type: BrowserType, name: str, channel: str | None) -> _InstallRequired | None:
     """Return an installable failure, or raise if installation cannot fix the launch."""
     if channel is None:
         missing = await anyio.to_thread.run_sync(check_installation, name, browser_type.executable_path)
         if missing:
-            return missing
+            return _InstallRequired(missing)
     try:
         probe = await browser_type.launch(channel=_launch_channel(name, channel, headless=True), headless=True)
     except PlaywrightError as exc:
         if channel is not None:
             raise BrowserNotAvailable(f"Cannot launch system browser {channel!r}: {exc}") from exc
-        if "Executable doesn't exist" in exc.message or _missing_dependencies(exc.message):
-            return exc.message
+        if "Executable doesn't exist" in exc.message:
+            return _InstallRequired(exc.message)
+        if _missing_dependencies(exc.message):
+            return _InstallRequired(exc.message, dependencies_only=sys.platform == "linux")
         raise BrowserNotAvailable(f"Cannot launch {name!r}: {exc}") from exc
     with anyio.CancelScope(shield=True):
         await probe.close()
@@ -189,12 +203,34 @@ def proxy_settings() -> ProxySettings | None:
 
 
 async def _ensure_browser(browser_type: BrowserType, name: str, channel: str | None) -> None:
-    if missing := await _probe_browser(browser_type, name, channel):
-        logger.warning(f"{missing}\nAttempting automatic installation...")
+    missing = await _probe_browser(browser_type, name, channel)
+    if missing and not missing.dependencies_only:
+        logger.warning(f"{missing.reason}\nAttempting automatic installation...")
         if not await install_playwright_browser(name):
             raise BrowserNotAvailable(f"Failed to install Playwright browser: {name!r}")
-        if missing := await _probe_browser(browser_type, name, channel):
-            raise BrowserNotAvailable(f"Browser {name!r} still unavailable after installation: {missing}")
+        missing = await _probe_browser(browser_type, name, channel)
+    if missing and missing.dependencies_only:
+        logger.warning(f"{missing.reason}\nAttempting to install system dependencies...")
+        if await install_playwright_browser(name, dependencies_only=True):
+            missing = await _probe_browser(browser_type, name, channel)
+        if missing and missing.dependencies_only:
+            command = shlex.join(dependency_install_command(name))
+            raise BrowserNotAvailable(
+                f"Missing system dependencies for {name!r}: {missing.reason}\n"
+                f"Run this command in a terminal with administrator privileges, then restart the task:\n{command}"
+            )
+    if missing:
+        raise BrowserNotAvailable(f"Browser {name!r} still unavailable after installation: {missing.reason}")
+
+
+async def _start_playwright() -> Playwright:
+    setup_playwright_env()
+    logger.debug("Starting Playwright...")
+    try:
+        return await async_playwright().start()
+    except Exception as exc:
+        # Playwright also raises a plain Exception on EOF during the driver handshake.
+        raise BrowserNotAvailable(f"Cannot start Playwright driver: {exc}") from exc
 
 
 async def _get_browser_type() -> tuple[BrowserType, str, str | None]:
@@ -206,18 +242,16 @@ async def _get_browser_type() -> tuple[BrowserType, str, str | None]:
             if state.failure.browser == browser:
                 raise BrowserNotAvailable(state.failure.message)
             state.failure = None
-        if state.instance is None:
-            setup_playwright_env()
-            logger.debug("Starting Playwright...")
-            state.instance = await async_playwright().start()
-        browser_type: BrowserType = getattr(state.instance, name)
-        if state.ready_browser != browser:
-            try:
+        try:
+            if state.instance is None:
+                state.instance = await _start_playwright()
+            browser_type: BrowserType = getattr(state.instance, name)
+            if state.ready_browser != browser:
                 await _ensure_browser(browser_type, name, channel)
-            except BrowserNotAvailable as exc:
-                state.failure = _BrowserFailure(browser, str(exc))
-                raise
-            state.ready_browser = browser
+                state.ready_browser = browser
+        except BrowserNotAvailable as exc:
+            state.failure = _BrowserFailure(browser, str(exc))
+            raise
         return browser_type, name, channel
 
 

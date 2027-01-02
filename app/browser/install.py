@@ -10,6 +10,7 @@ import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 lazy import asyncio
+lazy import json
 
 lazy import anyio
 lazy from playwright._impl._driver import compute_driver_executable, get_driver_env
@@ -71,6 +72,15 @@ def check_installation(name: str, executable: str) -> str | None:
     except OSError as exc:
         raise BrowserNotAvailable(f"Cannot check {name} installation: {exc}") from exc
     return None
+
+
+def _check_winldd(driver_cli: str) -> None:
+    # Firefox and WebKit validate DLLs with this shared tool. Never take a deletion path from a launch error.
+    registry = json.loads(Path(driver_cli).with_name("browsers.json").read_bytes())
+    revision = next(item["revision"] for item in registry["browsers"] if item["name"] == "winldd")
+    executable = PLAYWRIGHT_BROWSERS_PATH.resolve() / f"winldd-{revision}" / "PrintDeps.exe"
+    if missing := check_installation("winldd", str(executable)):
+        logger.warning(missing)
 
 
 def _has_custom_host(browser: str) -> bool:
@@ -170,18 +180,11 @@ def _installer_message(line: str) -> str:
     return redact_url_credentials(_URL_SUFFIX.sub(r"\1", line))
 
 
-async def _run_installer(browser: str, env: dict[str, str], *, with_deps: bool) -> tuple[int, bool]:
-    driver_executable, driver_cli = compute_driver_executable()
+async def _run_installer(command: tuple[str, ...], env: dict[str, str]) -> tuple[int, bool]:
     # Take ownership before a pending stop can interrupt subprocess creation.
     with anyio.CancelScope(shield=True):
         process = await asyncio.create_subprocess_exec(
-            driver_executable,
-            driver_cli,
-            "install",
-            "--no-remove",
-            *(("--no-shell",) if browser == "chromium" else ()),
-            *(("--with-deps",) if with_deps else ()),
-            browser,
+            *command,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -231,29 +234,54 @@ async def _run_installer(browser: str, env: dict[str, str], *, with_deps: bool) 
         raise
 
 
+def dependency_install_command(browser: str) -> tuple[str, ...]:
+    return (*compute_driver_executable(), "install-deps", browser)
+
+
+async def _install_browser_files(browser: str, env: dict[str, str]) -> int:
+    driver, cli = compute_driver_executable()
+    if sys.platform == "win32" and browser in {"firefox", "webkit"}:
+        await anyio.to_thread.run_sync(_check_winldd, cli)
+    # Linux --with-deps runs apt even when all libraries are present. Probe the downloaded build first.
+    command = (driver, cli, "install", "--no-remove")
+    if browser == "chromium":
+        command += ("--no-shell",)
+    primary = (*command, "--with-deps", browser) if sys.platform == "win32" else (*command, browser)
+    code, download_failed = await _run_installer(primary, env)
+    if code and download_failed and not _has_custom_host(browser):
+        logger.warning("Playwright download failed; retrying via npmmirror.")
+        env["PLAYWRIGHT_DOWNLOAD_HOST"] = PLAYWRIGHT_DOWNLOAD_MIRROR
+        code, _ = await _run_installer((*command, browser), env)
+    return code
+
+
 @with_semaphore(1)
-async def install_playwright_browser(browser: str, timeout: float = 900.0) -> bool:  # noqa: ASYNC109
-    """Use Playwright's per-artifact CDNs, with one mirror fallback within the same deadline."""
+async def install_playwright_browser(
+    browser: str,
+    timeout: float = 900.0,  # noqa: ASYNC109
+    *,
+    dependencies_only: bool = False,
+) -> bool:
+    """Install a browser or its system dependencies, keeping download retries within one deadline."""
     setup_playwright_env()
-    logger.info(f"Installing Playwright browser: {browser!r} ...")
+    target = f"system dependencies for {browser!r}" if dependencies_only else f"browser {browser!r}"
+    logger.info(f"Installing Playwright {target} ...")
     try:
-        PLAYWRIGHT_BROWSERS_PATH.mkdir(parents=True, exist_ok=True)
-        custom_host = _has_custom_host(browser)
         env = get_driver_env()
         with anyio.fail_after(timeout):
-            code, download_failed = await _run_installer(browser, env, with_deps=True)
-            if code and download_failed and not custom_host:
-                logger.warning("Playwright download failed; retrying via npmmirror.")
-                env["PLAYWRIGHT_DOWNLOAD_HOST"] = PLAYWRIGHT_DOWNLOAD_MIRROR
-                code, _ = await _run_installer(browser, env, with_deps=False)
+            if dependencies_only:
+                code, _ = await _run_installer(dependency_install_command(browser), env)
+            else:
+                PLAYWRIGHT_BROWSERS_PATH.mkdir(parents=True, exist_ok=True)
+                code = await _install_browser_files(browser, env)
     except TimeoutError:
-        logger.error(f"Playwright browser installation timed out after {timeout:.0f}s.")
+        logger.error(f"Playwright {target} installation timed out after {timeout:.0f}s.")
         return False
     except Exception:
-        logger.exception("Unexpected error during Playwright browser installation")
+        logger.exception(f"Unexpected error installing Playwright {target}")
         return False
     if code:
-        logger.error(f"Playwright browser installation failed (exit {code}).")
+        logger.error(f"Playwright {target} installation failed (exit {code}).")
         return False
-    logger.success(f"Playwright browser {browser!r} installed successfully.")
+    logger.success(f"Playwright {target} installed successfully.")
     return True
