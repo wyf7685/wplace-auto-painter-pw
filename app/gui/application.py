@@ -10,9 +10,10 @@ lazy from PySide6.QtCore import QEvent, QLockFile, QTimer
 lazy from PySide6.QtGui import QColor, QIcon, QPixmap
 lazy from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
+lazy from app import assets
 lazy from app.bootstrap import initialize_runtime
 lazy from app.config import ThemeMode, write_atomic_bytes
-lazy from app.const import APP_NAME, DATA_DIR, assets
+lazy from app.const import APP_NAME, DATA_DIR
 lazy from app.i18n import lang, tr
 lazy from app.log import log_archiving, logger
 lazy from app.version import get_version_display
@@ -23,7 +24,7 @@ lazy from .runtime import TaskRuntime
 lazy from .shell import MainWindow
 lazy from .state import GUIState, GUIStateStore
 lazy from .theme import apply_configured_theme, apply_theme
-lazy from .update import AutoUpdateScheduler, GuiUpdateController
+lazy from .update import AutoUpdateScheduler, GuiUpdateController, ReleaseNotesCache
 lazy from .widgets import show_info_dialog
 
 
@@ -52,8 +53,8 @@ class _StartupPaintFilter(QObject):
 
 
 def _load_icon() -> QIcon:
-    if assets.icon.is_file():
-        return QIcon(str(assets.icon))
+    if assets.ICON.is_file():
+        return QIcon(str(assets.ICON))
     pixmap = QPixmap(16, 16)
     pixmap.fill(QColor(0, 120, 215))
     return QIcon(pixmap)
@@ -150,15 +151,14 @@ class Application:
 
         controller = Controller(
             icon=_load_icon(),
-            gui_state=state,
+            window_state=state.main_window,
+            notes_cache=ReleaseNotesCache(state, on_persist=persist_state),
             bridge=bridge,
             runtime=runtime,
             updater=updater,
             scheduler=AutoUpdateScheduler(updater),
             tray_available=QSystemTrayIcon.isSystemTrayAvailable(),
             on_exit=self._quit,
-            fetch_installed_notes_on_startup=True,
-            on_persist_state=persist_state,
         )
         # Join worker threads before releasing the single-instance data/ lock in run().
         resources.callback(controller.close)

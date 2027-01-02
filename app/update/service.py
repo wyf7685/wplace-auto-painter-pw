@@ -8,10 +8,9 @@ lazy import shutil
 lazy import subprocess
 lazy import tempfile
 
-lazy from packaging.version import Version
-
-lazy from app.config import migration_complete, write_document
-lazy from app.const import APP_NAME, INSTALL_DIR, IS_FROZEN, PACKAGE_MANIFEST_FILE, UPDATES_DIR, assets
+lazy from app import assets
+lazy from app.config import write_document
+lazy from app.const import APP_NAME, INSTALL_DIR, IS_FROZEN, PACKAGE_MANIFEST_FILE, UPDATES_DIR
 lazy from app.log import logger
 lazy from app.utils import subprocess_options
 lazy from app.version import UNKNOWN_VERSION, get_build_info
@@ -168,7 +167,7 @@ class UpdateService:
 
         checkpoint()
         try:
-            helper_size = assets.update_helper.stat().st_size
+            helper_size = assets.UPDATE_HELPER.stat().st_size
         except FileNotFoundError:
             raise UpdateErrorCode.HELPER_MISSING.error() from None
         except OSError as exc:
@@ -292,12 +291,8 @@ class UpdateService:
         local = get_build_info()
         if local is None or local.version == UNKNOWN_VERSION:
             raise UpdateErrorCode.LOCAL_BUILD_UNAVAILABLE.error()
-        target = prepared.info.manifest
-        validate_target(local, target)
-        # v0.3.x can repair incomplete migrations; later releases drop both importers.
-        if Version(target.version) >= Version("0.4.0") and not migration_complete():
-            raise UpdateErrorCode.MIGRATION_PENDING.error()
-        if not assets.update_helper.is_file():
+        validate_target(local, prepared.info.manifest)
+        if not assets.UPDATE_HELPER.is_file():
             raise UpdateErrorCode.HELPER_MISSING.error()
 
         current_package = load_package_manifest(PACKAGE_MANIFEST_FILE)
@@ -316,8 +311,8 @@ class UpdateService:
         helper_suffix = ".exe" if os.name == "nt" else ""
         helper_path = UPDATES_DIR / f"helper-{uuid.uuid4().hex}{helper_suffix}"
         try:
-            expected = HelperBuildInfo.model_validate_json(assets.build_info.read_bytes()).update_helper
-        except OSError, ValueError:
+            expected = HelperBuildInfo.model_validate(assets.load_build_info()).update_helper
+        except ValueError:
             raise UpdateErrorCode.HELPER_INVALID.error() from None
 
         ready_file = update_root / "ready"
@@ -338,7 +333,7 @@ class UpdateService:
             "readiness_timeout": 45.0,
         }
         try:
-            shutil.copyfile(assets.update_helper, helper_path)
+            shutil.copyfile(assets.UPDATE_HELPER, helper_path)
             # Verify the exact copy we will execute against this installation, not the target.
             with helper_path.open("rb") as stream:
                 if (

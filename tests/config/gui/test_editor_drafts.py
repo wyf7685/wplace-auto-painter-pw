@@ -7,9 +7,11 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 from qfluentwidgets import BodyLabel, ComboBox, LineEdit
 
+from app import const
 from app.config import UsersConfig
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.forms.adapters import PurchaseAdapter
+from app.gui.config.sections import Section
 from app.gui.widgets import ConfirmDialog
 from app.i18n import tr
 from app.schemas.fields import FieldPath
@@ -34,7 +36,7 @@ def test_nondefault_paint_mode_survives_switch_save_and_reload(
     assert editor.user_detail_card.value(("_template_source",)) == ""
     source.unlink()
     assert save_users(editor).success
-    payload = json.loads(editor.users_file.read_text(encoding="utf-8"))
+    payload = json.loads(const.USERS_CONFIG_FILE.read_text(encoding="utf-8"))
     assert payload["users"][0]["paint_input_mode"] == "space_drag_retrace"
     reload_users(editor)
     editor.select_user(editor.session.users[0].key)
@@ -53,7 +55,7 @@ def test_invalid_draft_switches_users_and_dirty_query_is_pure(
     editor.select_user(first)
     assert editor.user_detail_card.value(("selected_area",)) == "1,2,"
     assert editor.user_detail_card.value(("template", "coords")) == "half entered"
-    before = editor.session.snapshot()
+    before = editor.session.snapshot((Section.USERS,))
     assert editor.has_unsaved_changes()
     assert editor.user_detail_card.value(("selected_area",)) == before.users[0].fields[("selected_area",)]
 
@@ -102,13 +104,13 @@ def test_loaded_user_missing_required_field_blocks_save_until_corrected(
     app, editor = config_editor
     fill_valid_user(editor, tmp_path)
     assert save_users(editor).success
-    raw = json.loads(editor.users_file.read_text(encoding="utf-8"))
+    raw = json.loads(const.USERS_CONFIG_FILE.read_text(encoding="utf-8"))
     parent = raw["users"][0]
     for part in path[:-1]:
         parent = parent[part]
     del parent[path[-1]]
     original = json.dumps(raw)
-    editor.users_file.write_text(original, encoding="utf-8")
+    const.USERS_CONFIG_FILE.write_text(original, encoding="utf-8")
     reload_users(editor)
     form = editor.user_detail_card
     control = cast("LineEdit", form.adapters[path].control)
@@ -122,11 +124,11 @@ def test_loaded_user_missing_required_field_blocks_save_until_corrected(
     assert [issue.path for issue in result.issues] == [path]
     assert result.issues[0].message in [label.text() for label in form.findChildren(BodyLabel) if label.isVisible()]
     assert QApplication.focusWidget() is control
-    assert editor.users_file.read_text(encoding="utf-8") == original
+    assert const.USERS_CONFIG_FILE.read_text(encoding="utf-8") == original
 
     control.setText(corrected)
     assert save_users(editor).success
-    saved = UsersConfig.model_validate_json(editor.users_file.read_text(encoding="utf-8")).users[0]
+    saved = UsersConfig.model_validate_json(const.USERS_CONFIG_FILE.read_text(encoding="utf-8")).users[0]
     if path == ("identifier",):
         assert saved.identifier == corrected
     else:
@@ -147,7 +149,7 @@ def test_removing_middle_user_preserves_other_drafts(
     editor.select_user(middle.key)
     editor.user_detail_card.set_value(("identifier",), "removed")
     monkeypatch.setattr(ConfirmDialog, "ask", staticmethod(lambda *_args, **_kwargs: True))
-    editor.remove_user_btn.click()
+    editor._sidebar.remove_user_btn.click()
     assert [user.key for user in editor.session.users] == [first, last.key]
     assert editor.session.get_user(first).fields[("identifier",)] == "first"
     assert editor.session.get_user(last.key).fields[("identifier",)] == "last"
@@ -185,14 +187,14 @@ def test_identifier_conflicts_refresh_related_users_without_discarding_other_err
         editor.user_detail_card.set_value(("identifier",), "renamed")
     else:
         monkeypatch.setattr(ConfirmDialog, "ask", staticmethod(lambda *_args, **_kwargs: True))
-        editor.remove_user_btn.click()
+        editor._sidebar.remove_user_btn.click()
     app.processEvents()
 
     expected_conflicts = set(keys[1:]) if count > 2 else set()
     assert {issue.user_key for issue in editor.issues if issue.user_key in keys} == expected_conflicts
     assert tuple(issue for issue in editor.issues if issue.user_key == other.key) == other_issues
     for index, user in enumerate(editor.session.users):
-        item = editor.users_list.item(index)
+        item = editor._sidebar.users_list.item(index)
         assert bool(item.data(Qt.ItemDataRole.UserRole)) == (user.key in expected_conflicts or user.key == other.key)
         if user.key == other.key:
             assert item.toolTip() == tr("config.errors.count", count=len(other_issues))
@@ -216,7 +218,7 @@ def test_identifier_conflicts_refresh_related_users_without_discarding_other_err
 
 def test_unknown_enum_is_preserved_and_reported(config_editor: tuple[QApplication, ConfigEditorWidget]) -> None:
     _, editor = config_editor
-    editor.users_file.write_text(json.dumps({"users": [{"paint_input_mode": "future-mode"}]}), encoding="utf-8")
+    const.USERS_CONFIG_FILE.write_text(json.dumps({"users": [{"paint_input_mode": "future-mode"}]}), encoding="utf-8")
     reload_users(editor)
     form = editor.user_detail_card
     assert form.value(("paint_input_mode",)) == "future-mode"

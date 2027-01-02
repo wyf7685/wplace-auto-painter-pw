@@ -10,6 +10,14 @@ class _ScriptModel(BaseModel):
     model_config = ConfigDict(frozen=True, alias_generator=to_camel_case, validate_by_name=True)
 
 
+class SiteResponse(_ScriptModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    status: int
+    body: str
+    cf_mitigated: str | None
+
+
 class ModuleReference(_ScriptModel):
     export_name: str
     module_path: str

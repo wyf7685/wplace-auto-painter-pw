@@ -8,20 +8,21 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import anyio
 import pytest
-from PySide6.QtCore import QPoint, QPointF, Qt
-from PySide6.QtGui import QIcon, QImage, QWheelEvent
+from PySide6.QtCore import QPoint, QPointF, QSize, Qt
+from PySide6.QtGui import QColor, QIcon, QImage, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
 from qfluentwidgets import NavigationDisplayMode
 
-import app.gui.config.editor.widget as editor_module
 import app.gui.runtime as runtime_module
+from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.forms.adapters import AreaAdapter
 from app.gui.config.template import Area, AreaEditorDialog
 from app.gui.config.template.image_selection_canvas import ImageSelectionCanvas
 from app.gui.runtime import RuntimeState, TaskRuntime
 from app.gui.shell import AppTrayIcon, MainWindow
 from app.gui.state import GUIStateStore
+from tests.config.gui.helpers import wait_for_editor
 
 
 @pytest.fixture
@@ -36,6 +37,21 @@ def _write_image(path: Path, color: Qt.GlobalColor) -> None:
     image = QImage(20, 20, QImage.Format.Format_ARGB32)
     image.fill(color)
     assert image.save(str(path))
+
+
+def _zoom_in(canvas: ImageSelectionCanvas, pos: QPoint, buttons: Qt.MouseButton = Qt.MouseButton.NoButton) -> None:
+    anchor = QPointF(pos)
+    wheel = QWheelEvent(
+        anchor,
+        canvas.mapToGlobal(anchor),
+        QPoint(),
+        QPoint(0, 120),
+        buttons,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.ScrollUpdate,
+        False,
+    )
+    QApplication.sendEvent(canvas, wheel)
 
 
 def test_canvas_preserves_original_selection_across_view_changes(qt_app: QApplication, tmp_path: Path) -> None:
@@ -55,18 +71,7 @@ def test_canvas_preserves_original_selection_across_view_changes(qt_app: QApplic
         canvas.set_selection(area)
         assert canvas.selection() == area
 
-        anchor = QPointF(200, 150)
-        wheel = QWheelEvent(
-            anchor,
-            canvas.mapToGlobal(anchor),
-            QPoint(),
-            QPoint(0, 120),
-            Qt.MouseButton.NoButton,
-            Qt.KeyboardModifier.NoModifier,
-            Qt.ScrollPhase.ScrollUpdate,
-            False,
-        )
-        QApplication.sendEvent(canvas, wheel)
+        _zoom_in(canvas, QPoint(200, 150))
         assert canvas.selection() == area
         QTest.mousePress(canvas, Qt.MouseButton.RightButton, pos=QPoint(200, 150))
         QTest.mouseMove(canvas, QPoint(189, 139))
@@ -85,6 +90,227 @@ def test_canvas_preserves_original_selection_across_view_changes(qt_app: QApplic
     finally:
         canvas.close()
         canvas.deleteLater()
+        qt_app.processEvents()
+
+
+def test_area_canvas_bounds_zoom_pan_and_resize(qt_app: QApplication) -> None:
+    canvas = ImageSelectionCanvas()
+    canvas.resize(400, 300)
+    canvas.show()
+    try:
+        image = QImage(100, 300, QImage.Format.Format_ARGB32)
+        image.fill(Qt.GlobalColor.blue)
+        canvas.set_pixels(image)
+        # Zooming over the empty left margin must keep the narrow image centered.
+        for _ in range(11):
+            _zoom_in(canvas, QPoint(10, 150))
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=QPoint(200, 150))
+        assert canvas.selection() == (50, 150, 1, 1)
+
+        # The image is taller than the view. Panning stops at its top edge.
+        canvas.set_selection(None)
+        QTest.mousePress(canvas, Qt.MouseButton.RightButton, pos=QPoint(5, 5))
+        QTest.mouseRelease(canvas, Qt.MouseButton.RightButton, pos=QPoint(395, 295))
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=QPoint(200, 1))
+        assert canvas.selection() == (50, 0, 1, 1)
+
+        canvas.set_selection(None)
+        canvas.resize(740, 300)
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=QPoint(370, 1))
+        assert canvas.selection() == (50, 0, 1, 1)
+    finally:
+        canvas.close()
+        canvas.deleteLater()
+        qt_app.processEvents()
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_wheel_during_pan_keeps_image_under_pointer(qt_app: QApplication, capture: bool) -> None:
+    canvas = ImageSelectionCanvas(capture=capture)
+    size = QSize(400, 300)
+    canvas.resize(size.grownBy(canvas.contentsMargins()) if capture else size)
+    canvas.show()
+    try:
+        image = QImage(size, QImage.Format.Format_ARGB32)
+        image.fill(Qt.GlobalColor.blue)
+        red = QColor(Qt.GlobalColor.red)
+        image.setPixelColor(200, 150, red)
+        canvas.set_pixels(image)
+        canvas.zoom_by(2)
+        area = (125, 85, 8, 8)
+        canvas.set_selection(area)
+        rendered = QImage(canvas.size(), QImage.Format.Format_ARGB32)
+        start = (canvas.contentsRect() if capture else canvas.rect()).topLeft() + QPoint(201, 151)
+        anchor = start + QPoint(12, 10)
+        end = anchor + QPoint(-7, 8)
+        right = Qt.MouseButton.RightButton
+        QTest.mousePress(canvas, right, pos=start)
+        QTest.mouseMove(canvas, anchor)
+        _zoom_in(canvas, anchor, right)
+        assert canvas.scale > 2
+        QTest.mouseMove(canvas, end)
+        canvas.render(rendered)
+        assert rendered.pixelColor(end) == red
+
+        _zoom_in(canvas, end, right)
+        QTest.mouseRelease(canvas, right, pos=end)
+        canvas.render(rendered)
+        assert rendered.pixelColor(end) == red
+        assert canvas.selection() == area
+    finally:
+        canvas.close()
+        canvas.deleteLater()
+        qt_app.processEvents()
+
+
+def test_capture_canvas_edits_in_source_pixels(qt_app: QApplication) -> None:
+    canvas = ImageSelectionCanvas(capture=True)
+    canvas.resize(QSize(240, 180).grownBy(canvas.contentsMargins()))
+    canvas.show()
+    origin = canvas.contentsRect().topLeft()
+    edits: list[Area | None] = []
+    canvas.selection_changed.connect(lambda: edits.append(canvas.selection()))
+    image = QImage(24, 18, QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.transparent)
+
+    def drag(start: QPoint, end: QPoint) -> None:
+        QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=origin + start)
+        QTest.mouseMove(canvas, origin + end)
+        QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=origin + end)
+
+    try:
+        canvas.set_pixels(image)
+        # Pixel interiors include both endpoints, even in a reverse drag.
+        drag(QPoint(119, 97), QPoint(41, 25))
+        assert edits == [(4, 2, 8, 8)]
+        drag(QPoint(80, 60), QPoint(230, 170))
+        assert canvas.selection() == (16, 10, 8, 8)
+        drag(QPoint(160, 100), QPoint(130, 60))
+        assert canvas.selection() == (13, 6, 11, 12)
+        drag(QPoint(130, 120), QPoint(239, 90))
+        assert canvas.selection() == (23, 6, 1, 12)
+        QTest.keyClick(canvas, Qt.Key.Key_Right)
+        assert len(edits) == 4
+        QTest.keyClick(canvas, Qt.Key.Key_Up)
+        QTest.keyClick(canvas, Qt.Key.Key_Left, Qt.KeyboardModifier.ShiftModifier)
+        assert canvas.selection() == (13, 5, 1, 12)
+        QTest.keyClick(canvas, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+        # A plain click outside an active selection focuses without wiping it.
+        canvas.set_selection((13, 5, 4, 4))
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=origin + QPoint(10, 10))
+        assert canvas.selection() == (13, 5, 4, 4)
+        QTest.keyClick(canvas, Qt.Key.Key_Escape)
+        assert edits[-2:] == [(0, 0, 24, 18), None]
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=origin + QPoint(239, 179))
+        assert edits[-1] == (23, 17, 1, 1)
+        canvas.set_pixels(image)
+        assert canvas.selection() is None
+        assert edits[-1] == (23, 17, 1, 1)
+    finally:
+        canvas.close()
+        canvas.deleteLater()
+        qt_app.processEvents()
+
+
+def test_capture_canvas_keeps_virtual_focus_at_image_boundary(qt_app: QApplication) -> None:
+    canvas = ImageSelectionCanvas(capture=True)
+    canvas.resize(QSize(200, 200).grownBy(canvas.contentsMargins()))
+    canvas.show()
+    origin = canvas.contentsRect().topLeft()
+    requests: list[bool] = []
+    canvas.image_requested.connect(lambda: requests.append(True))
+    scales: list[float] = []
+    canvas.view_changed.connect(lambda: scales.append(canvas.scale))
+    try:
+        placeholder = canvas.accessibleName()
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton)
+        assert not requests
+        assert not canvas.acceptDrops()
+        image = QImage(100, 100, QImage.Format.Format_ARGB32)
+        image.fill(Qt.GlobalColor.blue)
+        canvas.set_pixels(image)
+        canvas.set_marker((0, 0))
+        canvas.focus_area((-5, -5, 10, 10))
+        canvas.zoom_by(2)
+        assert scales[-2:] == [20, 40]
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=origin + QPoint(99, 99))
+        assert canvas.selection() is None
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=origin + QPoint(139, 139))
+        assert canvas.selection() == (0, 0, 1, 1)
+        canvas.focus_area(None)
+        assert canvas.scale == 2
+        assert canvas.selection() == (0, 0, 1, 1)
+        canvas.set_pixels(QImage())
+        assert canvas.selection() is None
+        assert canvas.accessibleName() == placeholder
+    finally:
+        canvas.close()
+        canvas.deleteLater()
+        qt_app.processEvents()
+
+
+def test_capture_edges_remain_visible_and_interactive(qt_app: QApplication) -> None:
+    canvas = ImageSelectionCanvas(capture=True)
+    canvas.resize(240, 180)
+    canvas.show()
+    try:
+        view = canvas.contentsRect()
+        image = QImage(view.size(), QImage.Format.Format_ARGB32)
+        image.fill(Qt.GlobalColor.black)
+        red, blue = QColor(Qt.GlobalColor.red), QColor(Qt.GlobalColor.blue)
+        image.setPixelColor(image.rect().topLeft(), red)
+        image.setPixelColor(image.rect().bottomRight(), blue)
+        canvas.set_pixels(image)
+        rendered = QImage(canvas.size(), QImage.Format.Format_ARGB32)
+        canvas.render(rendered)
+        assert rendered.pixelColor(view.topLeft()) == red
+        assert rendered.pixelColor(view.bottomRight()) == blue
+
+        canvas.zoom_by(2)
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=view.bottomRight() + QPoint(1, 0))
+        assert canvas.selection() is None
+        canvas.focus_area(None)
+        canvas.set_selection((0, 0, image.width(), image.height()))
+        # The corner handle straddles the image boundary, including its outer half.
+        handle = view.topLeft() - QPoint(2, 2)
+        QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=handle)
+        QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=handle + QPoint(5, 6))
+        assert canvas.selection() == (5, 6, image.width() - 5, image.height() - 6)
+
+        canvas.set_selection(None)
+        QTest.mousePress(canvas, Qt.MouseButton.RightButton, pos=view.topLeft())
+        QTest.mouseRelease(canvas, Qt.MouseButton.RightButton, pos=canvas.rect().bottomRight())
+        canvas.render(rendered)
+        assert rendered.pixelColor(view.bottomRight()) == red
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=view.bottomRight())
+        assert canvas.selection() == (0, 0, 1, 1)
+    finally:
+        canvas.close()
+        canvas.deleteLater()
+        qt_app.processEvents()
+
+
+def test_area_editor_outside_click_replaces_existing_selection(qt_app: QApplication, tmp_path: Path) -> None:
+    path = tmp_path / "original.png"
+    _write_image(path, Qt.GlobalColor.red)
+    host = QWidget()
+    host.resize(960, 720)
+    host.show()
+    dialog = AreaEditorDialog(host, image_path=str(path), selected_area=(2, 3, 4, 5))
+    try:
+        dialog.show()
+        qt_app.processEvents()
+        canvas = dialog._canvas
+        assert canvas.selection() == (2, 3, 4, 5)
+        pos = QPoint(canvas.width() // 2 + 1, canvas.height() // 2 + 1)
+        QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=pos)
+        assert dialog.validate()
+        assert dialog.result_area == (10, 10, 1, 1)
+    finally:
+        dialog.reject()
+        dialog.deleteLater()
+        host.close()
+        host.deleteLater()
         qt_app.processEvents()
 
 
@@ -136,14 +362,12 @@ def test_area_editor_rejects_invalid_replacement_image(
         qt_app.processEvents()
 
 
+@pytest.mark.usefixtures("_isolated_config")
 def test_empty_image_preview_opens_file_picker_from_config_editor(
     qt_app: QApplication,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr(editor_module, "GLOBAL_CONFIG_FILE", tmp_path / "global.json")
-    monkeypatch.setattr(editor_module, "USERS_CONFIG_FILE", tmp_path / "users.json")
-    monkeypatch.setattr(editor_module, "TEMPLATES_DIR", tmp_path / "templates")
     selected_image = tmp_path / "selected.png"
     _write_image(selected_image, Qt.GlobalColor.green)
     monkeypatch.setattr(
@@ -152,10 +376,10 @@ def test_empty_image_preview_opens_file_picker_from_config_editor(
         lambda *_args, **_kwargs: (str(selected_image), ""),
     )
 
-    editor = editor_module.ConfigEditorWidget()
+    editor = ConfigEditorWidget()
     editor.show()
-    editor.finish_pending_operations()
-    editor.add_user_btn.click()
+    wait_for_editor(editor)
+    editor._sidebar.add_user_btn.click()
     qt_app.processEvents()
 
     def choose_image(dialog: AreaEditorDialog) -> int:
@@ -181,12 +405,10 @@ def test_empty_image_preview_opens_file_picker_from_config_editor(
         qt_app.processEvents()
 
 
+@pytest.mark.usefixtures("_isolated_config")
 @pytest.mark.parametrize("expanded", [False, True])
 def test_main_window_restores_geometry_and_sidebar_only_once(
-    qt_app: QApplication,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    expanded: bool,
+    qt_app: QApplication, tmp_path: Path, expanded: bool
 ) -> None:
     store = GUIStateStore(tmp_path / "gui_state.json")
     state = store.load()
@@ -194,9 +416,6 @@ def test_main_window_restores_geometry_and_sidebar_only_once(
     state.main_window.sidebar_expanded = expanded
     store.save(state)
     state = store.load()
-    monkeypatch.setattr(editor_module, "GLOBAL_CONFIG_FILE", tmp_path / "global.json")
-    monkeypatch.setattr(editor_module, "USERS_CONFIG_FILE", tmp_path / "users.json")
-    monkeypatch.setattr(editor_module, "TEMPLATES_DIR", tmp_path / "templates")
     window = MainWindow(
         QIcon(),
         window_state=state.main_window,
@@ -206,6 +425,7 @@ def test_main_window_restores_geometry_and_sidebar_only_once(
         on_save=lambda: None,
         on_update=lambda: None,
         on_exit=lambda: None,
+        on_show_release_notes=lambda _installed: None,
     )
     try:
         window.show_main_window()
@@ -229,7 +449,7 @@ def test_main_window_restores_geometry_and_sidebar_only_once(
         store.save(state)
         assert store.load().main_window.sidebar_expanded is not expanded
     finally:
-        window.config_editor.finish_pending_operations()
+        window.config_editor.shutdown()
         window.allow_exit()
         window.close()
         window.deleteLater()

@@ -29,7 +29,7 @@ lazy from app.update import (
 lazy from app.version import UNKNOWN_VERSION, BuildInfo, get_build_info, get_version_display
 
 from ..signals import TypedSignal, slot
-lazy from .model import CHECKABLE_UPDATE_STATES, DownloadProgress, UpdateErrorDetail, UpdateSnapshot, UpdateState
+lazy from .model import CHECKABLE_UPDATE_STATES, DownloadProgress, UpdateSnapshot, UpdateState
 lazy from .network import Download, Metadata, RangeDownload, create_manager
 lazy from .progress import format_bytes
 
@@ -61,7 +61,7 @@ def _localized_error(error: UpdateError) -> LocalizedText:
     return tr_lazy(key)
 
 
-def _error_detail(exc: Exception) -> UpdateErrorDetail:
+def _error_detail(exc: Exception) -> LocalizedText:
     if isinstance(exc, UpdateError):
         return _localized_error(exc)
     return tr_lazy(UpdateErrorCode.UNEXPECTED.tr_key())
@@ -75,7 +75,7 @@ class _CheckReady:
 
 @dataclass(frozen=True, slots=True)
 class _Failed:
-    detail: UpdateErrorDetail | None
+    detail: LocalizedText | None
 
 
 type _Result = _CheckReady | PreparedUpdate | _Failed | None
@@ -85,10 +85,10 @@ class GuiUpdateController(QObject):
     state_changed = TypedSignal["UpdateSnapshot"]()
     _operation_finished = TypedSignal[_Result]()
     installed_notes_loaded = TypedSignal[str, str, str]()
-    installed_notes_failed = TypedSignal[str, "UpdateErrorDetail"]()
+    installed_notes_failed = TypedSignal[str, "LocalizedText"]()
     _bytes_received = TypedSignal["tuple[DownloadPhase, int, int]"]()
     progress_changed = TypedSignal["DownloadProgress"]()
-    error_occurred = TypedSignal["UpdateErrorDetail"]()
+    error_occurred = TypedSignal["LocalizedText"]()
     restart_requested = Signal()
 
     def __init__(self) -> None:

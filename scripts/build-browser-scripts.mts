@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { build, type BuildOptions, type OutputFile } from "esbuild";
 
 const source = join(import.meta.dirname, "browser");
-const outdir = join(import.meta.dirname, "../app/assets/js");
+const outdir = join(import.meta.dirname, "../app/assets/scripts");
 const spec: unknown = JSON.parse(await readFile(join(source, "spec.json"), "utf8"));
 type ModeOptions = Pick<BuildOptions, "globalName" | "banner" | "footer">;
 const modes: Record<string, ModeOptions> = {

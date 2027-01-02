@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     from app.gui.runtime import TaskRuntime
     from app.gui.update.controller import GuiUpdateController
     from app.gui.update.network import Metadata
+    from app.i18n import LocalizedText
 
     # Each ignore expects one diagnostic. If a signature widens, ty reports an unused ignore.
     def _check_signal_types(source: _Source, relay: _Relay, other: BoundSignal[int, bool]) -> None:
@@ -60,7 +61,11 @@ if TYPE_CHECKING:
         other.disconnect(relay.record)  # ty: ignore[invalid-argument-type]
         relay.record(1, "ready")  # ty: ignore[invalid-argument-type]
 
-    def _check_application_signals(runtime: TaskRuntime, updater: GuiUpdateController) -> None:
+    def _check_application_signals(runtime: TaskRuntime, updater: GuiUpdateController, detail: LocalizedText) -> None:
+        updater.error_occurred.emit(detail)
+        updater.installed_notes_failed.emit("1.0.0", detail)
+        updater.error_occurred.emit("offline")  # ty: ignore[invalid-argument-type]
+        updater.installed_notes_failed.emit("1.0.0", "offline")  # ty: ignore[invalid-argument-type]
         runtime.state_changed.emit(runtime.state)
         runtime.state_changed.emit("idle")  # ty: ignore[invalid-argument-type]
         runtime._finished.emit("running")  # ty: ignore[invalid-argument-type]

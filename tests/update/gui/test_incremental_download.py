@@ -25,8 +25,8 @@ from app.config import GlobalConfig
 from app.gui.release_notes.dialog import ReleaseNotesDialog
 from app.gui.shell import AboutPage
 from app.gui.update.controller import GuiUpdateController
-from app.gui.update.model import DownloadProgress, UpdateErrorDetail, UpdateSnapshot, UpdateState
-from app.i18n import lang, tr
+from app.gui.update.model import DownloadProgress, UpdateSnapshot, UpdateState
+from app.i18n import LocalizedText, lang, tr
 from app.update import DownloadPhase, UpdateCancelled, UpdateError, UpdateErrorCode, checkpoint
 from app.update.container import UpdateDataIndex
 from app.update.model import (
@@ -273,7 +273,7 @@ def test_release_to_qt_staging(
     monkeypatch.setattr(sys.modules[__name__], "_ASSET", full)
     monkeypatch.setattr(service, "IS_FROZEN", True)
     monkeypatch.setattr(service, "INSTALL_DIR", install)
-    monkeypatch.setattr(service.assets, "update_helper", install / executable)
+    monkeypatch.setattr(service.assets, "UPDATE_HELPER", install / executable)
     monkeypatch.setattr(service, "UPDATES_DIR", tmp_path / "updates")
     monkeypatch.setattr(service, "get_build_info", lambda: old)
     updater = GuiUpdateController()
@@ -429,7 +429,7 @@ def test_failed_partial_range_falls_back_to_idle_full_download(
     monkeypatch.setattr(UpdateService, "prepare", prepare)
     updater = GuiUpdateController()
     events: list[DownloadProgress] = []
-    errors: list[UpdateErrorDetail] = []
+    errors: list[LocalizedText] = []
     updater.progress_changed.connect(events.append)
     updater.error_occurred.connect(errors.append)
     try:
@@ -493,7 +493,7 @@ def test_controller_retries_failed_range_with_fresh_transfer_and_redacted_error(
     monkeypatch.setattr(UpdateService, "prepare", prepare)
     updater = GuiUpdateController()
     events: list[DownloadProgress] = []
-    errors: list[UpdateErrorDetail] = []
+    errors: list[LocalizedText] = []
     updater.progress_changed.connect(events.append)
     updater.error_occurred.connect(errors.append)
     try:
@@ -566,7 +566,7 @@ def test_abandoned_partial_range_releases_reply_and_full_fallback_succeeds(
 
     monkeypatch.setattr(UpdateService, "prepare", prepare)
     updater = GuiUpdateController()
-    errors: list[UpdateErrorDetail] = []
+    errors: list[LocalizedText] = []
     updater.error_occurred.connect(errors.append)
     try:
         updater._info = info
@@ -620,7 +620,7 @@ def test_closing_during_running_range_stops_without_fallback(
 
     monkeypatch.setattr(UpdateService, "prepare", prepare)
     updater = GuiUpdateController()
-    errors: list[UpdateErrorDetail] = []
+    errors: list[LocalizedText] = []
     updater.error_occurred.connect(errors.append)
     try:
         updater._info = info
@@ -643,7 +643,7 @@ def test_phase_progress_refreshes_widgets_and_retranslates(language: str) -> Non
     app = QApplication.instance() or QApplication([])
     previous = lang.get_language()
     lang.set_language(language)
-    page = AboutPage(QIcon(), lambda: None)
+    page = AboutPage(QIcon(), lambda: None, on_show_release_notes=lambda _installed: None)
     host = QWidget()
     host.resize(960, 680)
     snapshot = UpdateSnapshot(UpdateState.DOWNLOADING, "1.2.3", "## Changes", "2.0.0")

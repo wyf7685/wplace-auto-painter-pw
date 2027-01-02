@@ -19,14 +19,15 @@ def main() -> None:
     const.GLOBAL_SCHEMA_FILE = const.DATA_DIR / ".global.schema.json"
     const.USERS_SCHEMA_FILE = const.DATA_DIR / ".users.schema.json"
 
-    if "--frozen" in sys.argv:
-        sys.argv.remove("--frozen")
-        const.IS_FROZEN = True
-
     from app import __main__ as entry
 
     patch = pytest.MonkeyPatch()
-    if "--version" in sys.argv or ("--no-gui" in sys.argv and not const.IS_FROZEN):
+    if "--frozen" in sys.argv:
+        sys.argv.remove("--frozen")
+        # Exercise frozen argument handling while using the source tree's assets.
+        patch.setattr(entry, "IS_FROZEN", True)
+
+    if "--version" in sys.argv or ("--no-gui" in sys.argv and not entry.IS_FROZEN):
         if "--no-gui" in sys.argv:
 
             async def offline_painter() -> bool:
@@ -48,6 +49,7 @@ def main() -> None:
     from app.gui.update import UpdateState
     from app.gui.update.controller import GuiUpdateController
     from app.gui.widgets import show_info_dialog
+    from app.i18n import tr_lazy
 
     def show_message(parent: QWidget | None, title: str, content: str) -> None:
         def dismiss() -> None:
@@ -73,7 +75,7 @@ def main() -> None:
 
         @override
         def fetch_installed_release_notes(self, version: str) -> None:
-            self.installed_notes_failed.emit(version, "Offline startup probe")
+            self.installed_notes_failed.emit(version, tr_lazy("update.error.network_failed"))
 
     patch.setattr(application, "GuiUpdateController", ProbeUpdater)
     patch.setattr(QSystemTrayIcon, "isSystemTrayAvailable", staticmethod(lambda: False))

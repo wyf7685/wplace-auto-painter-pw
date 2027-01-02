@@ -5,8 +5,8 @@ lazy from PySide6.QtGui import QIcon
 lazy from PySide6.QtWidgets import QSystemTrayIcon
 lazy from qfluentwidgets import InfoBar, InfoBarPosition
 
+lazy from app import const
 lazy from app.config import GlobalConfig
-lazy from app.const import APP_NAME, GLOBAL_CONFIG_FILE
 lazy from app.exception import ConfigError
 lazy from app.i18n import lang, tr
 lazy from app.log import logger
@@ -16,9 +16,9 @@ lazy from .configuration_actions import ConfigurationActions, Confirmation
 lazy from .logging import LogBridge
 lazy from .runtime import RuntimeState, TaskRuntime
 lazy from .shell import AppTrayIcon, MainWindow
-lazy from .state import GUIState
+lazy from .state import MainWindowState
 lazy from .theme import apply_configured_theme
-lazy from .update import AutoUpdateScheduler, GuiUpdateController, UpdateCoordinator
+lazy from .update import AutoUpdateScheduler, GuiUpdateController, ReleaseNotesCache, UpdateCoordinator
 lazy from .widgets import UnsavedChangesDialog, retranslate_all
 
 
@@ -33,19 +33,17 @@ class Controller:
         scheduler: AutoUpdateScheduler,
         tray_available: bool,
         on_exit: Callable[[str], None],
-        gui_state: GUIState,
-        fetch_installed_notes_on_startup: bool = False,
-        on_persist_state: Callable[[], None] | None = None,
+        window_state: MainWindowState,
+        notes_cache: ReleaseNotesCache,
     ) -> None:
         self.runtime = runtime
         self._scheduler = scheduler
         self._on_exit = on_exit
         self._tray_available = tray_available
-        self._fetch_installed_notes_on_startup = fetch_installed_notes_on_startup
         self._tray_hint_shown = False
         self.window = MainWindow(
             icon,
-            window_state=gui_state.main_window,
+            window_state=window_state,
             latest_log_sequence=bridge.latest_sequence,
             on_start=lambda: self.actions.start(),
             on_stop=runtime.stop,
@@ -55,14 +53,7 @@ class Controller:
             on_show_release_notes=lambda installed: self.updates.show_release_notes(installed=installed),
         )
         self.actions = ConfigurationActions(self.window.config_editor, runtime, updater, self)
-        self.updates = UpdateCoordinator(
-            self.window,
-            updater,
-            self.actions,
-            self._show_tray_message,
-            gui_state,
-            on_persist_state=on_persist_state,
-        )
+        self.updates = UpdateCoordinator(self.window, updater, self.actions, self._show_tray_message, notes_cache)
         self.window.config_editor.global_config_saved.connect(self._apply_saved_preferences)
         self.window.config_editor.global_config_reloaded.connect(self._sync_language)
         self.window.set_close_to_tray(tray_available)
@@ -72,7 +63,7 @@ class Controller:
         runtime.config_error_occurred.connect(self.handle_config_error)
         runtime.user_failed.connect(self._handle_user_failure)
         self.tray = AppTrayIcon(icon, parent=self.window)
-        self.tray.setToolTip(APP_NAME)
+        self.tray.setToolTip(const.APP_NAME)
         self.tray.setup_menu(
             on_show=self.window.show_main_window,
             on_start=self.actions.start,
@@ -97,7 +88,7 @@ class Controller:
         self.window.show_main_window()
         enabled = self._auto_update_check_enabled()
         self._scheduler.sync(enabled)
-        self.updates.start(fetch_installed_notes=self._fetch_installed_notes_on_startup, auto_check=enabled)
+        self.updates.start(auto_check=enabled)
 
     def close(self) -> None:
         self.updates.close()
@@ -117,7 +108,7 @@ class Controller:
         except Exception:
             logger.exception(
                 "Failed to read automatic update setting; config_file={!s}; disabling automatic update checks",
-                GLOBAL_CONFIG_FILE,
+                const.GLOBAL_CONFIG_FILE,
             )
             return False
 
@@ -128,14 +119,14 @@ class Controller:
         except Exception:
             logger.exception(
                 "Failed to read desktop notification setting; config_file={!s}; keeping notifications enabled",
-                GLOBAL_CONFIG_FILE,
+                const.GLOBAL_CONFIG_FILE,
             )
             return True
 
     def _show_tray_message(self, message: str, icon: QSystemTrayIcon.MessageIcon, timeout: int) -> bool:
         if not self._tray_available or not self._desktop_notifications_enabled():
             return False
-        self.tray.showMessage(APP_NAME, message, icon, timeout)
+        self.tray.showMessage(const.APP_NAME, message, icon, timeout)
         return True
 
     def _window_backgrounded(self) -> bool:

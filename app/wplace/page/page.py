@@ -13,8 +13,9 @@ lazy import asyncio
 lazy import anyio
 lazy from playwright.async_api import ConsoleMessage, Error, Locator, Page, Request, Response
 
+lazy from app import assets
 lazy from app.browser import pw_timeout_error
-lazy from app.const import APP_NAME_HUMAN_READABLE, assets
+lazy from app.const import APP_NAME_HUMAN_READABLE
 lazy from app.exception import (
     ElementNotFound,
     PaintAccountBanned,
@@ -92,14 +93,11 @@ class WplacePage:
         self = cls(context)
         self.page = page
         self.log.debug(f"Using submit bridge: <c>{self.submit_bridge_selector}</>")
-        if reuse:
-            await page.bring_to_front()
-        else:
+        if not reuse:
             self.log.info(
                 f"WPlace Version: <y>{escape_tag(resolved_js.patch_version)}</> "
                 f"(build <y>{escape_tag(resolved_js.build_version or 'unknown')}</>)"
             )
-            await page.add_init_script(assets.paint_init(resolved_js.patch_version))
             await page.goto(
                 batch.location.to_share_url(zoom=CANVAS_ZOOM), timeout=60_000, wait_until="domcontentloaded"
             )

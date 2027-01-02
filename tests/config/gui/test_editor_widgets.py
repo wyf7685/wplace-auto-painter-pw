@@ -1,4 +1,3 @@
-import json
 from dataclasses import replace
 from typing import cast
 
@@ -9,7 +8,7 @@ from PySide6.QtWidgets import QApplication
 from qfluentwidgets import BodyLabel, CheckBox, ComboBox, LineEdit, MessageBoxBase, TextEdit, Theme, qconfig, setTheme
 
 import app.gui.config.editor.navigation as navigation_module
-from app.const import assets
+from app import assets
 from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.fields import GLOBAL_FIELD_BY_PATH, USER_FIELD_BY_PATH, FieldGroup
 from app.gui.config.forms import ConfigForm
@@ -173,9 +172,7 @@ def test_optional_field_text_uses_fallback_or_stays_absent(
 ) -> None:
     app, editor = config_editor
     spec = GLOBAL_FIELD_BY_PATH[("proxy",)]
-    tables = {
-        code: json.loads((assets.locales / f"{code}.json").read_text(encoding="utf-8")) for code in ("zh_CN", "en_US")
-    }
+    tables = {code: dict(assets.load_locale(code) or {}) for code in ("zh_CN", "en_US")}
     help_key = spec.text_key("help")
     placeholder_key = spec.text_key("placeholder")
     for key in (help_key, placeholder_key):
@@ -259,8 +256,8 @@ def test_long_user_identifier_keeps_error_badge_in_viewport(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app, editor = config_editor
-    assert editor.users_list.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
-    assert editor.users_list.textElideMode() == Qt.TextElideMode.ElideRight
+    assert editor._sidebar.users_list.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+    assert editor._sidebar.users_list.textElideMode() == Qt.TextElideMode.ElideRight
     editor.user_detail_card.set_value(("identifier",), "very_long_user_identifier_" * 4)
     editor.user_detail_card.set_value(("min_paint_charges",), "bad")
     QApplication.sendEvent(
@@ -276,9 +273,9 @@ def test_long_user_identifier_keeps_error_badge_in_viewport(
         paint_count(painter, rect, count)
 
     monkeypatch.setattr(navigation_module, "_paint_count", record)
-    editor.users_list.grab()
+    editor._sidebar.users_list.grab()
     assert painted
-    assert all(count == 1 and right <= editor.users_list.viewport().rect().right() for right, count in painted)
+    assert all(count == 1 and right <= editor._sidebar.users_list.viewport().rect().right() for right, count in painted)
 
 
 def test_config_editor_preserves_label_styles_across_theme_switches(
@@ -292,14 +289,14 @@ def test_config_editor_preserves_label_styles_across_theme_switches(
         app.processEvents()
         assert "#ff9ca3af" in editor._sidebar.users_section_label.styleSheet().lower()
         assert editor._sidebar.users_section_label.font().weight() == QFont.Weight.DemiBold
-        assert "#ffd1d5db" in editor.status_label.styleSheet().lower()
-        assert editor.status_label.font().weight() == QFont.Weight.DemiBold
+        assert "#ffd1d5db" in editor._header.status_label.styleSheet().lower()
+        assert editor._header.status_label.font().weight() == QFont.Weight.DemiBold
         assert "#fffde68a" in editor._runtime_banner.label.styleSheet().lower()
 
         setTheme(Theme.LIGHT)
         app.processEvents()
         assert "#ff57606a" in editor._sidebar.users_section_label.styleSheet().lower()
-        assert "#ff4b5563" in editor.status_label.styleSheet().lower()
+        assert "#ff4b5563" in editor._header.status_label.styleSheet().lower()
         assert "#ff78350f" in editor._runtime_banner.label.styleSheet().lower()
     finally:
         setTheme(previous_theme)
@@ -310,7 +307,7 @@ def test_global_settings_button_paints_focus_and_pressed_states(
     config_editor: tuple[QApplication, ConfigEditorWidget],
 ) -> None:
     app, editor = config_editor
-    button = editor.global_button
+    button = editor._sidebar.global_button
     button.set_selected(False)
     button.clearFocus()
     button.setDown(False)

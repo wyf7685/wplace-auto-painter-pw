@@ -139,6 +139,8 @@ class SourceAdapter(LineEditAdapter):
         self.line_edit.setReadOnly(True)
         self.original_paths: dict[str, str] = {}
         self.action_button = self._add_action(FluentIcon.FOLDER)
+        self.capture_button = PushButton(FluentIcon.CAMERA, "")
+        self._row.addWidget(self.capture_button)
         self.clear_button = PushButton()
         self._translate_buttons()
         self.clear_button.setEnabled(False)
@@ -158,6 +160,7 @@ class SourceAdapter(LineEditAdapter):
 
     def _translate_buttons(self) -> None:
         self.action_button.setText(tr("config.template_source.browse"))
+        self.capture_button.setText(tr("capture.action"))
         self.clear_button.setText(tr("config.template_source.clear"))
 
 

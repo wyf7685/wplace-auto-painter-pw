@@ -1,3 +1,5 @@
+import base64
+import json
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -11,6 +13,33 @@ from app.gui.config.editor import ConfigEditorWidget
 from app.gui.config.persistence import SaveResult
 from app.gui.config.sections import Section
 from app.gui.config.template import TemplatePreview
+
+
+def make_shared_template(tmp_path: Path, **options: object) -> Path:
+    image = QImage(1, 1, QImage.Format.Format_ARGB32)
+    image.fill(0xFFAAAAAA)
+    source = tmp_path / "paid.png"
+    assert image.save(str(source))
+    payload = {
+        "schemaVersion": "1",
+        "id": "example",
+        "name": "overlay.png",
+        "bounds": {
+            "north": 0.001,
+            "south": -0.002,
+            "west": -0.002,
+            "east": 0.003,
+        },
+        "image": {
+            "dataUrl": "data:image/png;base64," + base64.b64encode(source.read_bytes()).decode(),
+            "width": 1,
+            "height": 1,
+        },
+        **options,
+    }
+    path = tmp_path / "template.wplace"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
 
 
 def make_test_image(path: Path) -> None:
@@ -63,9 +92,13 @@ def wait_until(ready: Callable[[], bool]) -> None:
         tick.stop()
 
 
-def reload_users(editor: ConfigEditorWidget) -> None:
-    editor.reload_users_button.click()
+def wait_for_editor(editor: ConfigEditorWidget) -> None:
     wait_until(lambda: not editor.is_busy)
+
+
+def reload_users(editor: ConfigEditorWidget) -> None:
+    editor.reload_from_disk(Section.USERS)
+    wait_for_editor(editor)
 
 
 def wait_preview_image(preview: TemplatePreview) -> QImage:

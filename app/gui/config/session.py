@@ -5,7 +5,7 @@ from app.schemas.fields import FieldPath, RawValue
 lazy from app.schemas import WplaceCredentials
 
 from .fields import GLOBAL_FIELD_BY_PATH, USER_FIELD_BY_PATH, default_globals, default_user_fields
-from .sections import SECTIONS, Section
+from .sections import Section
 
 _MISSING = sentinel("missing")
 
@@ -45,13 +45,9 @@ class ConfigEditSession:
     _saved_globals: dict[FieldPath, RawValue]
     _saved_users: list[UserDraft]
 
-    def __init__(self, raw: dict[str, RawValue] | None = None) -> None:
-        raw_config = raw if raw is not None else {}
-        if not isinstance(raw_config, dict):
-            raise TypeError("raw config must be a mapping")
-
-        self.replace_globals(raw_config)
-        self.replace_users(raw_config)
+    def __init__(self) -> None:
+        self.replace_globals({})
+        self.replace_users({})
 
     def replace_globals(self, raw_config: dict[str, RawValue]) -> None:
         self.globals = default_globals()
@@ -140,7 +136,7 @@ class ConfigEditSession:
         if self.selected_key == key or self.selected_key not in {user.key for user in self.users}:
             self.selected_key = self.users[min(index, len(self.users) - 1)].key if self.users else None
 
-    def snapshot(self, sections: tuple[Section, ...] = SECTIONS) -> SaveSnapshot:
+    def snapshot(self, sections: tuple[Section, ...]) -> SaveSnapshot:
         return SaveSnapshot(
             deepcopy(self.globals) if Section.GLOBAL in sections else {},
             [UserDraft(user.key, deepcopy(user.fields)) for user in self.users] if Section.USERS in sections else [],

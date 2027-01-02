@@ -5,20 +5,20 @@ lazy from PySide6.QtCore import QTimer, SignalInstance
 lazy from PySide6.QtWidgets import QSystemTrayIcon
 
 lazy from app.const import REPOSITORY_RELEASES_URL
+lazy from app.i18n import LocalizedText
 lazy from app.version import UNKNOWN_VERSION, get_app_version
 
 from .notifications import NotificationView, UpdateNotifications
 lazy from ..configuration_actions import ConfigurationActions
 lazy from ..release_notes.browser import open_safe_https_url
 lazy from ..signals import BoundSignal
-lazy from ..state import GUIState
 lazy from .cache import ReleaseNotesCache
 lazy from .controller import GuiUpdateController
-lazy from .model import DownloadProgress, UpdateErrorDetail, UpdateSnapshot, UpdateState
+lazy from .model import DownloadProgress, UpdateSnapshot, UpdateState
 
 
 class NotesStatus(Protocol):
-    def set_installed_status(self, error: UpdateErrorDetail | None = None) -> None: ...
+    def set_installed_status(self, error: LocalizedText | None = None) -> None: ...
 
 
 class UpdateView(NotificationView, Protocol):
@@ -47,9 +47,7 @@ class UpdateCoordinator:
         updater: GuiUpdateController,
         actions: ConfigurationActions,
         show_tray_message: Callable[[str, QSystemTrayIcon.MessageIcon, int], bool],
-        gui_state: GUIState,
-        *,
-        on_persist_state: Callable[[], None] | None = None,
+        notes_cache: ReleaseNotesCache,
     ) -> None:
         self._view = window
         self.updater = updater
@@ -64,7 +62,7 @@ class UpdateCoordinator:
         self._waiting_for_banner = False
         self._startup_notes_pending = False
         self._first_boot_pending = False
-        self._cache = ReleaseNotesCache(gui_state, on_persist=on_persist_state)
+        self._cache = notes_cache
         self._view.dismissal_changed.connect(self._set_dismissed)
         self._view.reading_update_changed.connect(updater.set_reading_update)
         self._view.set_dismissed_version(self._cache.dismissed_version)
@@ -77,7 +75,7 @@ class UpdateCoordinator:
         updater.error_occurred.connect(self._handle_update_error)
         updater.restart_requested.connect(self.actions.restart_for_update)
 
-    def start(self, *, fetch_installed_notes: bool, auto_check: bool) -> None:
+    def start(self, *, auto_check: bool) -> None:
         current = get_app_version()
         known_version = bool(current and current != UNKNOWN_VERSION)
         self._view.set_current_release_notes_available(known_version)
@@ -89,10 +87,10 @@ class UpdateCoordinator:
         if first_boot:
             self._first_boot_pending = True
             self._schedule_startup_notes()
-        elif fetch_installed_notes and known_version and not self._cache.has_seen(current):
+        elif known_version and not self._cache.has_seen(current):
             if self._cache.installed(current) is not None:
                 self._schedule_startup_notes()
-            elif auto_check:
+            elif auto_check and self.updater.state is not UpdateState.UNSUPPORTED:
                 self._startup_notes_pending = True
                 self.updater.fetch_installed_release_notes(current)
 
@@ -135,13 +133,13 @@ class UpdateCoordinator:
         else:
             self._open_startup_notes()
 
-    def _handle_installed_notes_failed(self, version: str, detail: UpdateErrorDetail) -> None:
+    def _handle_installed_notes_failed(self, version: str, detail: LocalizedText) -> None:
         self._startup_notes_pending = False
         if version == get_app_version() and self._view.has_open_installed_notes_dialog:
             self._display_installed(version, error=detail)
 
     def _display_installed(
-        self, version: str, notes: str | None = None, url: str | None = None, *, error: UpdateErrorDetail | None = None
+        self, version: str, notes: str | None = None, url: str | None = None, *, error: LocalizedText | None = None
     ) -> None:
         if url is None:
             url = f"{REPOSITORY_RELEASES_URL}/tag/v{version}"
@@ -216,7 +214,7 @@ class UpdateCoordinator:
             self._show_available_release_notes()
         self._startup_notes_pending = False
 
-    def _handle_update_error(self, detail: UpdateErrorDetail) -> None:
+    def _handle_update_error(self, detail: LocalizedText) -> None:
         self.actions.update_failed()
         self.notifications.show_error(detail)
 

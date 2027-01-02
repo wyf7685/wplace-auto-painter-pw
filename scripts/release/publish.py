@@ -52,14 +52,21 @@ def get_release_assets(assets_dir: Path) -> list[ReleaseAsset]:
     return assets
 
 
-def release_asset_matches(asset: ReleaseAsset, release: dict[str, object]) -> bool:
+def _read_draft(tag: str) -> dict[str, object]:
+    release = github.read_release(tag)
+    if release is None or release.get("isDraft") is not True:
+        raise RuntimeError(f"Draft release disappeared or was published: {tag}")
+    return release
+
+
+def _asset_uploaded(tag: str, asset: ReleaseAsset, release: dict[str, object]) -> bool:
     remote = github.get_remote_release_asset(asset.path.name, release)
-    return (
-        remote is not None
-        and remote.get("size") == asset.size
-        and remote.get("digest") == asset.digest
-        and remote.get("state") == "uploaded"
-    )
+    if remote is None:
+        return False
+    # Deleting by tag can race publication or another upload. Only add missing assets.
+    if remote.get("size") != asset.size or remote.get("digest") != asset.digest or remote.get("state") != "uploaded":
+        raise RuntimeError(f"Conflicting release asset: {tag}/{asset.path.name}")
+    return True
 
 
 def upload_release_asset_data(release: dict[str, object], asset: ReleaseAsset) -> None:
@@ -125,19 +132,10 @@ def prepare_draft_release(tag: str) -> None:
 
 def upload_release_asset(tag: str, asset: ReleaseAsset) -> None:
     for attempt in range(1, UPLOAD_ATTEMPTS + 1):
-        release = github.read_release(tag)
-        if release is None:
-            raise RuntimeError(f"Draft release disappeared during upload: {tag}")
-        if release_asset_matches(asset, release):
+        release = _read_draft(tag)
+        if _asset_uploaded(tag, asset, release):
             print(f"Release asset already verified: {asset.path.name}", flush=True)
             return
-
-        remote = github.get_remote_release_asset(asset.path.name, release)
-        if remote is not None:
-            github.run_gh("release", "delete-asset", tag, asset.path.name, "--yes", timeout=30)
-            release = github.read_release(tag)
-            if release is None:
-                raise RuntimeError(f"Draft release disappeared during upload: {tag}")
 
         print(f"Uploading {asset.path.name} (attempt {attempt}/{UPLOAD_ATTEMPTS})", flush=True)
         try:
@@ -147,11 +145,10 @@ def upload_release_asset(tag: str, asset: ReleaseAsset) -> None:
         except ReleaseUploadError as exc:
             print(f"Release asset upload failed: {asset.path.name}: {exc}", file=sys.stderr, flush=True)
         else:
-            release = github.read_release(tag)
-            if release is not None and release_asset_matches(asset, release):
+            if _asset_uploaded(tag, asset, _read_draft(tag)):
                 print(f"Release asset uploaded and verified: {asset.path.name}", flush=True)
                 return
-            print(f"Uploaded asset metadata does not match: {asset.path.name}", file=sys.stderr, flush=True)
+            print(f"Uploaded asset is not visible: {asset.path.name}", file=sys.stderr, flush=True)
 
         if attempt < UPLOAD_ATTEMPTS:
             time.sleep(attempt * UPLOAD_RETRY_DELAY_SECONDS)
@@ -160,12 +157,10 @@ def upload_release_asset(tag: str, asset: ReleaseAsset) -> None:
 
 
 def verify_release_assets(tag: str, assets: list[ReleaseAsset]) -> None:
-    release = github.read_release(tag)
-    if release is None:
-        raise RuntimeError(f"Draft release is missing: {tag}")
-    mismatches = [asset.path.name for asset in assets if not release_asset_matches(asset, release)]
-    if mismatches:
-        raise RuntimeError(f"Release asset verification failed: {', '.join(mismatches)}")
+    release = _read_draft(tag)
+    missing = [asset.path.name for asset in assets if not _asset_uploaded(tag, asset, release)]
+    if missing:
+        raise RuntimeError(f"Missing release assets: {', '.join(missing)}")
     for asset in assets:
         print(f"Release asset verified: {asset.path.name}", flush=True)
 

@@ -24,6 +24,7 @@ const initPage = new Function("window", "navigator", "localStorage", script("pag
 const initPaint = new Function(
   "window",
   "localStorage",
+  "sessionStorage",
   script("paint_init").replace("{{patch_version}}", "1.2.3"),
 );
 
@@ -75,8 +76,13 @@ for (const [name, frame] of Object.entries({
 test("the WPlace main frame initializes both patch markers without overwriting location", () => {
   const local = storage();
   local.values.set("location", "saved-location");
-  initPaint(mainFrame(), local);
+  const tab = storage();
+  initPaint(mainFrame(), local, tab);
   assert.equal(local.values.get("location"), "saved-location");
   assert.equal(local.values.get("last_seen_patch_version"), "1.2.3");
   assert.equal(local.values.get("last_shown_patch_version"), "1.2.3");
+  tab.setItem("wap:patch", "1.2.4");
+  initPaint(mainFrame(), local, tab);
+  assert.equal(local.values.get("last_seen_patch_version"), "1.2.4");
+  assert.equal(local.values.get("last_shown_patch_version"), "1.2.4");
 });

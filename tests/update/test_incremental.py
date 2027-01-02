@@ -278,7 +278,7 @@ def _configure(
     monkeypatch.setattr(service, "IS_FROZEN", True)
     monkeypatch.setattr(service, "UPDATES_DIR", updates_dir)
     monkeypatch.setattr(service, "INSTALL_DIR", local_dir)
-    monkeypatch.setattr(service.assets, "update_helper", Path(__file__))
+    monkeypatch.setattr(service.assets, "UPDATE_HELPER", Path(__file__))
     monkeypatch.setattr(service, "get_build_info", lambda: local_build)
     platform_index = index.platforms[platform]
     selected = platform_index.segments[: platform_index.baselines[0].segment_count]
@@ -847,7 +847,7 @@ def test_prepare_incremental_rejects_bad_segment_or_staging_and_falls_back(
 
 def test_missing_helper_stops_before_payload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     scenario = _configure(tmp_path, monkeypatch)
-    monkeypatch.setattr(service.assets, "update_helper", tmp_path / "missing")
+    monkeypatch.setattr(service.assets, "UPDATE_HELPER", tmp_path / "missing")
     ranges = FakeRange(scenario)
     chunks = LazyChunks(scenario.full_archive)
     with pytest.raises(UpdateError) as error:
@@ -864,7 +864,7 @@ def test_prepare_incremental_does_not_fallback_on_disk_check(tmp_path: Path, mon
     chunks = LazyChunks(scenario.full_archive)
     helper = tmp_path / "helper"
     helper.write_bytes(b"x" * (2 * 1024 * 1024))
-    monkeypatch.setattr(service.assets, "update_helper", helper)
+    monkeypatch.setattr(service.assets, "UPDATE_HELPER", helper)
     available = scenario.target_size + helper.stat().st_size - 1
     monkeypatch.setattr(shutil, "disk_usage", lambda _path: type("Usage", (), {"free": available})())
 

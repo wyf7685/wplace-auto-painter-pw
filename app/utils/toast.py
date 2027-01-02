@@ -14,8 +14,9 @@ import sys
 import threading
 from typing import TYPE_CHECKING
 
-from app.const import APP_ID, APP_NAME_HUMAN_READABLE, assets
+from app.const import APP_ID, APP_NAME_HUMAN_READABLE
 from app.log import logger
+lazy from app import assets
 lazy from app.config import GlobalConfig
 
 if TYPE_CHECKING:
@@ -102,7 +103,7 @@ if _WINDOWS_TOASTS_AVAILABLE:
         key_path = f"SOFTWARE\\Classes\\AppUserModelId\\{APP_ID}"
         with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, key_path) as master_key:
             winreg.SetValueEx(master_key, "DisplayName", 0, winreg.REG_SZ, APP_NAME_HUMAN_READABLE)
-            winreg.SetValueEx(master_key, "IconUri", 0, winreg.REG_SZ, str(assets.icon))
+            winreg.SetValueEx(master_key, "IconUri", 0, winreg.REG_SZ, str(assets.ICON))
 
     def _is_disabled() -> bool:
         """Return ``True`` if notifications are disabled."""

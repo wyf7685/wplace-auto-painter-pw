@@ -6,7 +6,7 @@ from typing import Any, cast
 import anyio
 import pytest
 
-from app.const import assets
+from app import assets
 from app.exception import ResolveFailed, ResolveTemporarilyUnavailable, flatten_exception_group
 from app.wplace.resolver import browser, parse, service
 from app.wplace.resolver.cache import Chunks

@@ -8,8 +8,8 @@ lazy from playwright.async_api import Error as PlaywrightError
 lazy from playwright.async_api import Page
 
 from app.exception import ResolveFailed
+lazy from app import assets
 lazy from app.browser import get_browser
-lazy from app.const import assets
 lazy from app.log import logger
 
 from .backoff import temporarily_unavailable

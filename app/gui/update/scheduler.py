@@ -5,6 +5,7 @@ from PySide6.QtCore import QTimer
 
 lazy from .model import CHECKABLE_UPDATE_STATES, UpdateState
 
+_INITIAL_DELAY_MS = 1000
 UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000
 
 
@@ -16,9 +17,8 @@ class UpdateChecker(Protocol):
 
 
 class AutoUpdateScheduler:
-    def __init__(self, updater: UpdateChecker, *, initial_delay_ms: int = 1000) -> None:
+    def __init__(self, updater: UpdateChecker) -> None:
         self._updater = updater
-        self._initial_delay_ms = initial_delay_ms
         self._timer = QTimer()
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._tick)
@@ -27,7 +27,7 @@ class AutoUpdateScheduler:
         if not enabled:
             self.stop()
         elif not self._timer.isActive():
-            self._timer.start(self._initial_delay_ms)
+            self._timer.start(_INITIAL_DELAY_MS)
 
     def _tick(self) -> None:
         jitter = UPDATE_CHECK_INTERVAL_MS // 10

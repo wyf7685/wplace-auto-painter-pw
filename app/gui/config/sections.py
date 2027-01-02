@@ -1,6 +1,8 @@
+from pathlib import Path
 from typing import LiteralString, override
 
 from app.i18n import TranslatableEnum
+lazy from app import const
 
 __all__ = ["SECTIONS", "Section"]
 
@@ -8,6 +10,10 @@ __all__ = ["SECTIONS", "Section"]
 class Section(TranslatableEnum, tr_prefix="config"):
     GLOBAL = "global"
     USERS = "users"
+
+    @property
+    def config_file(self) -> Path:
+        return const.GLOBAL_CONFIG_FILE if self is Section.GLOBAL else const.USERS_CONFIG_FILE
 
     @override
     def tr_key(self) -> LiteralString:
