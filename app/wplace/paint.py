@@ -207,6 +207,59 @@ class Painter:
 
         return True
 
+    async def _auto_purchase(self, context: UserContext, user_info: WplaceUserInfo) -> WplaceUserInfo:
+        config = self.user.auto_purchase
+        if config is None:
+            return user_info
+
+        logger.info(f"Checking auto-purchase: {Highlight.apply(config)}")
+        if not await process_purchase(context, user_info):
+            logger.info("No purchase made.")
+            return user_info
+
+        logger.info("Purchase completed, refetching user info...")
+        self._user_info_cache = None
+        return await self.get_user_info(context)
+
+    async def _report_selected_area(self, context: UserContext) -> None:
+        if self.user.selected_area is None:
+            return
+
+        context.progress.operation(PaintOperation.CALCULATE_DIFF)
+        cropped = self.user.template.crop(self.user.selected_area)
+        diff = await calc_template_diff(cropped, include_pixels=False)
+        if top := sorted((e for e in diff if e.count), key=lambda e: e.count, reverse=True)[:5]:
+            logger.info(f"Top {len(top)} colors needed in selected area:")
+            for idx, entry in enumerate(top, 1):
+                logger.info(f" {idx}. <g>{entry.name}</>: <y>{entry.count}</> pixels")
+        else:
+            logger.warning("Selected area is fully painted, consider changing it.")
+
+    def _plan_wait(self, user_info: WplaceUserInfo, *, painted: bool, can_paint: bool) -> Wait:
+        charges = user_info.charges
+        minimum = self.user.min_paint_charges
+        reason = WaitReason.INTERVAL
+        if painted:
+            wait_secs = min(
+                60 * 60 * 4 + random.uniform(-10, 10) * 60,  # 4hrs +/- 10min
+                charges.remaining_secs() * random.uniform(0.85, 0.95),
+            )
+        else:
+            wait_secs = max(
+                60 * 10 + random.uniform(-2, 2) * 60,  # 10min +/- 2min
+                charges.secs_until(minimum),
+            )
+            # A purchase can lift an initially low balance above the threshold without a paint attempt.
+            if can_paint:
+                reason = WaitReason.BLOCKED
+            elif charges.count < minimum:
+                reason = WaitReason.LOW_BALANCE
+
+        wakeup_at = datetime.now() + timedelta(seconds=wait_secs)
+        logger.info(f"Sleeping for <y>{wait_secs / 60:.2f}</> minutes...")
+        logger.info(f"Next paint cycle at <g>{wakeup_at:%Y-%m-%d %H:%M:%S}</>.")
+        return Wait(wake_at=time.monotonic() + wait_secs, reason=reason)
+
     async def _run_once(self, context: UserContext, limit: float) -> Literal["continue"] | Wait:
         logger.info("Starting painting cycle...")
         logger.debug(f"User config: {Highlight.apply(self.user)}")
@@ -216,8 +269,9 @@ class Painter:
             raise TokenExpired("Token expired")
 
         user_info = await self.get_user_info(context)
+        minimum = self.user.min_paint_charges
+        can_paint = user_info.charges.count >= minimum
         painted = False
-        can_paint = user_info.charges.count >= self.user.min_paint_charges
         if can_paint:
             painted = await self.paint_pixels(context, user_info, limit)
             if painted:
@@ -227,59 +281,17 @@ class Painter:
                 logger.warning("Nothing was painted this cycle.")
         else:
             logger.warning("Not enough charges to paint pixels.")
-            logger.warning(f"Minimum required charges: <y>{self.user.min_paint_charges}</>")
+            logger.warning(f"Minimum required charges: <y>{minimum}</>")
 
-        if self.user.auto_purchase is not None:
-            logger.info(f"Checking auto-purchase: {Highlight.apply(self.user.auto_purchase)}")
-            if await process_purchase(context, user_info):
-                logger.info("Purchase completed, refetching user info...")
-                # A successful purchase mutates charges/droplets
-                self._user_info_cache = None
-                user_info = await self.get_user_info(context)
-            else:
-                logger.info("No purchase made.")
+        user_info = await self._auto_purchase(context, user_info)
+        # Immediately retrying a cycle that never painted could busy-spin on a blocked color.
+        if painted:
+            if user_info.charges.count >= minimum:
+                logger.info(f"Still have enough charges to paint (>=<y>{minimum}</>), continuing immediately.")
+                return "continue"
+            await self._report_selected_area(context)
 
-        wait_secs = (
-            min(
-                60 * 60 * 4 + random.uniform(-10, 10) * 60,  # 4hrs +/- 10min
-                user_info.charges.remaining_secs() * random.uniform(0.85, 0.95),
-            )
-            if painted
-            else max(
-                60 * 10 + random.uniform(-2, 2) * 60,  # 10min +/- 2min
-                user_info.charges.secs_until(self.user.min_paint_charges),
-            )
-        )
-
-        # Only loop straight into another cycle when this one actually painted;
-        # otherwise we would busy-spin against whatever blocked it.
-        if painted and user_info.charges.count >= self.user.min_paint_charges:
-            logger.info(
-                f"Still have enough charges to paint (>=<y>{self.user.min_paint_charges}</>), continuing immediately."
-            )
-            return "continue"
-
-        if painted and self.user.selected_area is not None:
-            context.progress.operation(PaintOperation.CALCULATE_DIFF)
-            cropped = self.user.template.crop(self.user.selected_area)
-            diff = await calc_template_diff(cropped, include_pixels=False)
-            if top := sorted((e for e in diff if e.count), key=lambda e: e.count, reverse=True)[:5]:
-                logger.info(f"Top {len(top)} colors needed in selected area:")
-                for idx, entry in enumerate(top, 1):
-                    logger.info(f" {idx}. <g>{entry.name}</>: <y>{entry.count}</> pixels")
-            else:
-                logger.warning("Selected area is fully painted, consider changing it.")
-
-        wakeup_at = datetime.now() + timedelta(seconds=wait_secs)
-        logger.info(f"Sleeping for <y>{wait_secs / 60:.2f}</> minutes...")
-        logger.info(f"Next paint cycle at <g>{wakeup_at:%Y-%m-%d %H:%M:%S}</>.")
-        reason = WaitReason.INTERVAL
-        if not painted:
-            if can_paint:
-                reason = WaitReason.BLOCKED
-            elif user_info.charges.count < self.user.min_paint_charges:
-                reason = WaitReason.LOW_BALANCE
-        return Wait(wake_at=time.monotonic() + wait_secs, reason=reason)
+        return self._plan_wait(user_info, painted=painted, can_paint=can_paint)
 
     async def run_cycle(self, context: UserContext, *, first_cycle: bool) -> CycleResult:
         # Limit only the first batch in a fresh context, where a manual challenge can stall submission.

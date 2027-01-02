@@ -449,6 +449,54 @@ def test_failed_site_request_does_not_write_credentials(
     anyio.run(run)
 
 
+@pytest.mark.parametrize(
+    ("painted", "balance", "expected"),
+    [
+        # At t=100, midpoint jitter gives a 600s idle floor or 90% of the 160s refill after painting.
+        (False, 20, paint_module.Wait(wake_at=700, reason=WaitReason.LOW_BALANCE)),
+        (False, 30, paint_module.Wait(wake_at=700, reason=WaitReason.INTERVAL)),
+        (True, 20, paint_module.Wait(wake_at=244, reason=WaitReason.INTERVAL)),
+        (True, 30, "continue"),
+    ],
+)
+def test_cycle_uses_post_purchase_balance_but_only_continues_after_paint(
+    browser: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    painted: bool,
+    balance: int,
+    expected: paint_module.Wait | str,
+) -> None:
+    user = _user()
+    user.min_paint_charges = 30
+    user.auto_purchase = PurchaseChargeConfig(type="charges")
+    user.selected_area = None
+    painter = paint_module.Painter(user)
+    monkeypatch.setattr(painter, "paint_pixels", AsyncMock(return_value=True))
+    monkeypatch.setattr(paint_module, "is_token_expired", lambda _: False)
+    monkeypatch.setattr(paint_module, "time", SimpleNamespace(monotonic=lambda: 100.0))
+    monkeypatch.setattr(paint_module, "random", SimpleNamespace(uniform=lambda low, high: (low + high) / 2))
+
+    before = json.loads(_USER_INFO)
+    before["charges"]["count"] = 10
+    before["droplets"] = 500
+    after = json.loads(_USER_INFO)
+    after["charges"]["count"] = balance
+    # A painted cycle reads the initial balance before the two readings bracketing the purchase.
+    readings = [_USER_INFO] if painted else []
+    browser.response.text.side_effect = [*readings, json.dumps(before), json.dumps(after)]
+    events: list[PaintSnapshot] = []
+
+    async def run() -> None:
+        async with UserContext.create(user, progress=PaintProgress.create(user, events.append)) as context:
+            assert await painter.run_cycle(context, first_cycle=False) == expected
+            assert events[-1].stats.purchases == 1
+            assert events[-1].resources is not None
+            assert not events[-1].resources.pending
+            assert events[-1].resources.observation.charges.count == balance
+
+    anyio.run(run)
+
+
 def test_interrupted_purchase_refreshes_balance_before_another_decision(
     browser: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
