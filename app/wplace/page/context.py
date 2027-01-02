@@ -22,6 +22,7 @@ lazy from app.log import escape_tag, user_logger
 lazy from app.schemas import UserConfig, WplaceUserInfo
 lazy from app.utils import toast
 
+from ..progress import NO_PROGRESS, PaintOperation, PaintProgress
 lazy from ..script_data import PaintBatch, ResolvedJs, SiteResponse
 lazy from .page import WplacePage
 lazy from .window import paint_window
@@ -48,8 +49,9 @@ def _clearance_scope(cookie: Cookie) -> str:
 
 
 class UserContext:
-    def __init__(self, user: UserConfig) -> None:
+    def __init__(self, user: UserConfig, *, progress: PaintProgress = NO_PROGRESS) -> None:
         self.user = user
+        self.progress = progress
         self.log = user_logger(user.identifier)
         self._context: BrowserContext | None = None
         self._stack = contextlib.AsyncExitStack()
@@ -65,8 +67,8 @@ class UserContext:
 
     @classmethod
     @contextlib.asynccontextmanager
-    async def create(cls, user: UserConfig) -> AsyncGenerator[Self]:
-        self = cls(user)
+    async def create(cls, user: UserConfig, *, progress: PaintProgress = NO_PROGRESS) -> AsyncGenerator[Self]:
+        self = cls(user, progress=progress)
         try:
             async with self._stack:
                 yield self
@@ -142,6 +144,7 @@ class UserContext:
             if self._context is not None:
                 return self._context
 
+            self.progress.operation(PaintOperation.OPEN_BROWSER)
             await self.notify_open_browser()
             cm = get_persistent_context(
                 user_data_dir=self.user_data_dir,
@@ -183,7 +186,9 @@ class UserContext:
     async def post_purchase(self, product_id: int, amount: int) -> None:
         page = await self.get_page()
         await self._ensure_site(page)
+        self.progress.dispatch(PaintOperation.PURCHASE)
         await self._site_request(page, product={"id": product_id, "amount": amount})
+        self.progress.purchased()
 
     async def _site_request(self, page: Page, *, product: dict[str, int] | None = None) -> str:
         operation = "purchase" if product is not None else "user info"
@@ -229,6 +234,7 @@ class UserContext:
     async def fetch_user_info(self) -> WplaceUserInfo:
         expected = self.user.credentials
         page = await self.get_page()
+        self.progress.operation(PaintOperation.READ_ACCOUNT)
         if page.url.startswith(_APP_URL):
             text = await self._site_request(page)
         else:
@@ -242,14 +248,15 @@ class UserContext:
                 raise FetchFailed(f"User info request failed with HTTP {resp.status}")
             text = await resp.text()
 
-        cookies = await page.context.cookies(_USER_INFO_URL)
-        clearance = self._check_clearance(cookies)
         try:
             user_info = self._parse_user_info(text)
         except FetchFailed, TokenExpired:
             self.log.debug("cf_clearance writeback skipped: invalid /me response")
             raise
 
+        self.progress.observe(user_info)
+        cookies = await page.context.cookies(_USER_INFO_URL)
+        clearance = self._check_clearance(cookies)
         self._refresh_credentials(cookies, clearance, expected)
         return user_info
 

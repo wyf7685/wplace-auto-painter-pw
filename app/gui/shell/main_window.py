@@ -16,6 +16,7 @@ from ..widgets import FluentWindow
 lazy from ..capture import CaptureDialog
 lazy from ..config import ConfigEditorWidget
 lazy from ..logging import AnsiLogViewer, LogEntry
+lazy from ..progress import PaintStatusPage
 lazy from ..release_notes import ReleaseNotesDialog, ReleaseNotesHost
 lazy from ..runtime import RuntimeState, runtime_active
 lazy from ..state import MainWindowState
@@ -27,6 +28,7 @@ lazy from .tool_row import ToolRowWidget
 
 class NavigationPage(TranslatableEnum, tr_prefix="main.nav"):
     CONFIG = "config"
+    STATUS = "status"
     LOGS = "logs"
     ABOUT = "about"
 
@@ -37,6 +39,7 @@ class MainWindow(FluentWindow):
     obscured = Signal()
     dismissal_changed = TypedSignal[str, bool]()
     reading_update_changed = TypedSignal[bool]()
+    status_created = TypedSignal["PaintStatusPage"]()
 
     def __init__(
         self,
@@ -65,6 +68,7 @@ class MainWindow(FluentWindow):
         self._on_show_release_notes = on_show_release_notes
 
         self._tool_rows: list[ToolRowWidget] = []
+        self._status_content: PaintStatusPage | None = None
         self._about_content: AboutPage | None = None
         self.release_notes = ReleaseNotesHost(
             self, on_update, self.dismissal_changed.emit, self.shown.emit, self.reading_update_changed.emit
@@ -82,6 +86,7 @@ class MainWindow(FluentWindow):
         self.log_viewer = AnsiLogViewer(latest_sequence=latest_log_sequence)
 
         self.config_page = self._build_page(self.config_editor, "ConfigPage")
+        self.status_page = self._build_page(None, "StatusPage")
         self.logs_page = self._build_page(self.log_viewer, "LogsPage")
         self.about_page = QWidget(self)
         self.about_page.setObjectName("AboutPage")
@@ -100,6 +105,7 @@ class MainWindow(FluentWindow):
             page: self.addSubInterface(widget, icon, " ", position=position)
             for page, widget, icon, position in (
                 (NavigationPage.CONFIG, self.config_page, FluentIcon.SETTING, NavigationItemPosition.TOP),
+                (NavigationPage.STATUS, self.status_page, FluentIcon.SPEED_HIGH, NavigationItemPosition.TOP),
                 (NavigationPage.LOGS, self.logs_page, FluentIcon.DOCUMENT, NavigationItemPosition.TOP),
                 (NavigationPage.ABOUT, self.about_page, FluentIcon.INFO, NavigationItemPosition.BOTTOM),
             )
@@ -168,19 +174,21 @@ class MainWindow(FluentWindow):
         retranslate_all(
             *self._tool_rows,
             self.config_editor,
+            self._status_content,
             self.log_viewer,
             self._about_content,
             self.release_notes.current,
         )
 
-    def _build_page(self, content: QWidget, name: str) -> QWidget:
+    def _build_page(self, content: QWidget | None, name: str) -> QWidget:
         page = QWidget(self)
         page.setObjectName(name)
         layout = QVBoxLayout(page)
         layout.setContentsMargins(20, 14, 20, 18)
         layout.setSpacing(12)
         layout.addWidget(self._create_tool_row())
-        layout.addWidget(content, 1)
+        if content is not None:
+            layout.addWidget(content, 1)
         return page
 
     def _create_tool_row(self) -> ToolRowWidget:
@@ -197,6 +205,16 @@ class MainWindow(FluentWindow):
 
     @override
     def switchTo(self, interface: QWidget) -> None:
+        if interface is self.status_page and self._status_content is None:
+            self._status_content = PaintStatusPage(
+                self.status_page,
+                on_open_config=self.goto_config_page,
+                on_open_logs=self.goto_logs_page,
+            )
+            layout = self.status_page.layout()
+            assert isinstance(layout, QVBoxLayout)
+            layout.addWidget(self._status_content, 1)
+            self.status_created.emit(self._status_content)
         if interface is self.about_page and self._about_content is None:
             content = AboutPage(
                 self.windowIcon(),

@@ -10,20 +10,34 @@ from app.exception import PaintFinished
 from app.wplace import session
 from app.wplace.page import UserContext
 from app.wplace.paint import Retry, Wait
+from app.wplace.progress import PaintPhase, PaintSnapshot, WaitReason
+
+
+def test_progress_does_not_leak_between_runs_of_the_same_account() -> None:
+    user = cast("Any", SimpleNamespace(identifier="one", min_paint_charges=10))
+    events: list[PaintSnapshot] = []
+    first = session.UserSession(user, on_progress=events.append)
+    first.progress.submitted(3)
+    session.UserSession(user).progress.submitted(7)
+    second = session.UserSession(user, on_progress=events.append)
+    second.progress.waiting(WaitReason.RETRY, 145)
+
+    assert [(s.stats.pixels, s.stats.retries) for s in events] == [(3, 0), (0, 1)]
 
 
 @pytest.mark.parametrize(("cleanup", "remaining"), [(8, 52), (75, 0)])
 def test_session_reuses_context_and_counts_cleanup_towards_wait(
     monkeypatch: pytest.MonkeyPatch, cleanup: int, remaining: int
 ) -> None:
-    user = cast("Any", SimpleNamespace(identifier="one"))
-    worker = session.UserSession(user)
+    user = cast("Any", SimpleNamespace(identifier="one", min_paint_charges=10))
+    events: list[PaintSnapshot] = []
+    worker = session.UserSession(user, on_progress=events.append)
     clock = 100.0
     contexts: list[UserContext] = []
     actions: list[tuple[str, float]] = []
 
     @asynccontextmanager
-    async def create(_user: Any) -> AsyncGenerator[UserContext]:
+    async def create(_user: Any, **_kwargs: object) -> AsyncGenerator[UserContext]:
         nonlocal clock
         ctx = UserContext(user)
         contexts.append(ctx)
@@ -40,7 +54,7 @@ def test_session_reuses_context_and_counts_cleanup_towards_wait(
             raise PaintFinished("done")
         if len(actions) < 4:
             return "continue"
-        return Wait(wake_at=clock + 60)
+        return Wait(wake_at=clock + 60, reason=WaitReason.INTERVAL)
 
     async def sleep(delay: float) -> None:
         nonlocal clock
@@ -53,6 +67,12 @@ def test_session_reuses_context_and_counts_cleanup_towards_wait(
     monkeypatch.setattr(session.anyio, "sleep", sleep)
     monkeypatch.setattr(worker.painter, "_run_once", cycle)
     anyio.run(worker.run)
+    assert [(s.reason, s.deadline) for s in events if s.phase is PaintPhase.WAITING] == [
+        (WaitReason.INTERVAL, 101.5),
+        (WaitReason.INTERVAL, 161.5),
+    ]
+    assert events[-1].phase is PaintPhase.FINISHED
+    assert events[-1].deadline is None
     assert actions == [
         ("cycle", 10),
         ("sleep", 1.5),
@@ -65,10 +85,11 @@ def test_session_reuses_context_and_counts_cleanup_towards_wait(
     ]
 
 
-@pytest.mark.parametrize("result", [Wait(wake_at=145), Retry(retry_at=145)])
+@pytest.mark.parametrize("result", [Wait(wake_at=145, reason=WaitReason.LOW_BALANCE), Retry(retry_at=145)])
 def test_first_cycle_wait_does_not_start_another_batch(monkeypatch: pytest.MonkeyPatch, result: Wait | Retry) -> None:
-    user = cast("Any", SimpleNamespace(identifier="one"))
-    worker = session.UserSession(user)
+    user = cast("Any", SimpleNamespace(identifier="one", min_paint_charges=10))
+    events: list[PaintSnapshot] = []
+    worker = session.UserSession(user, on_progress=events.append)
     seen: list[UserContext] = []
     waits: list[float] = []
 
@@ -86,16 +107,21 @@ def test_first_cycle_wait_does_not_start_another_batch(monkeypatch: pytest.Monke
     monkeypatch.setattr(worker.painter, "_run_once", cycle)
     anyio.run(worker.run)
     assert waits == [45]
+    (waiting,) = [s for s in events if s.phase is PaintPhase.WAITING]
+    assert waiting.deadline == 145
+    assert waiting.reason is (WaitReason.RETRY if isinstance(result, Retry) else WaitReason.LOW_BALANCE)
+    assert events[-1].stats.retries == int(isinstance(result, Retry))
     assert seen[0] is not seen[1]
 
 
 def test_session_cancellation_closes_live_context(monkeypatch: pytest.MonkeyPatch) -> None:
-    user = cast("Any", SimpleNamespace(identifier="one"))
-    worker = session.UserSession(user)
+    user = cast("Any", SimpleNamespace(identifier="one", min_paint_charges=10))
+    events: list[PaintSnapshot] = []
+    worker = session.UserSession(user, on_progress=events.append)
     closed = False
 
     @asynccontextmanager
-    async def create(_user: Any) -> AsyncGenerator[UserContext]:
+    async def create(_user: Any, **_kwargs: object) -> AsyncGenerator[UserContext]:
         nonlocal closed
         try:
             yield UserContext(user)
@@ -118,3 +144,5 @@ def test_session_cancellation_closes_live_context(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(session.UserContext, "create", create)
     anyio.run(exercise)
     assert closed
+    assert events[-1].phase is PaintPhase.STOPPED
+    assert events[-1].deadline is None

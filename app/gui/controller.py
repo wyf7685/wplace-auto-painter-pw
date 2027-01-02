@@ -14,6 +14,7 @@ lazy from app.log import logger
 lazy from .config import SaveResult
 lazy from .configuration_actions import ConfigurationActions, Confirmation
 lazy from .logging import LogBridge
+lazy from .progress import ProgressCoordinator
 lazy from .runtime import RuntimeState, TaskRuntime
 lazy from .shell import AppTrayIcon, MainWindow
 lazy from .state import MainWindowState
@@ -54,6 +55,10 @@ class Controller:
         )
         self.actions = ConfigurationActions(self.window.config_editor, runtime, updater, self)
         self.updates = UpdateCoordinator(self.window, updater, self.actions, self._show_tray_message, notes_cache)
+        self.progress = ProgressCoordinator(const.USERS_CONFIG_FILE.with_name("paint-snapshots.json"))
+        self.window.status_created.connect(self.progress.attach)
+        self.window.config_editor.accounts_changed.connect(self.progress.set_accounts)
+        runtime.progress_changed.connect(self.progress.record)
         self.window.config_editor.global_config_saved.connect(self._apply_saved_preferences)
         self.window.config_editor.global_config_reloaded.connect(self._sync_language)
         self.window.set_close_to_tray(tray_available)
@@ -96,6 +101,7 @@ class Controller:
         try:
             self.window.config_editor.shutdown()
         finally:
+            self.progress.shutdown()
             self._scheduler.stop()
             self.window.allow_exit()
             self.window.close()
@@ -144,6 +150,7 @@ class Controller:
         )
 
     def _handle_runtime_state(self, state: RuntimeState) -> None:
+        self.progress.set_runtime_state(state, self.runtime.generation)
         self.window.set_runtime_state(state)
         self.tray.set_runtime_state(state)
         if state is RuntimeState.ERROR and self._window_backgrounded():
@@ -201,7 +208,8 @@ class Controller:
             self._show_top_bar(
                 "info", tr("controller.runtime.title"), tr("controller.runtime.already_running"), duration=5000
             )
-        self.window.goto_logs_page()
+        if not started or self.window.stackedWidget.currentWidget() is not self.window.status_page:
+            self.window.goto_logs_page()
 
     def show_busy(self) -> None:
         if not self.window.isVisible():

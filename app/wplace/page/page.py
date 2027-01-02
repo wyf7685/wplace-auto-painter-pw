@@ -29,6 +29,7 @@ lazy from app.i18n import tr
 lazy from app.log import escape_tag
 lazy from app.utils import toast
 
+lazy from ..progress import PaintOperation
 lazy from ..script_data import PaintBatch, ResolvedJs
 lazy from .context import UserContext
 lazy from .panel import PaintPanel
@@ -58,9 +59,11 @@ class WplacePage:
     """One batch's controls and response state on a context-owned browser page."""
 
     page: Page
+    _target_count: int
 
     def __init__(self, context: UserContext) -> None:
         self.log = context.log
+        self._progress = context.progress
         self._channel_id = uuid.uuid4().hex[:8]
         self._console_prefix = f"{self._channel_id} "
         self.has_captcha = False
@@ -92,6 +95,7 @@ class WplacePage:
     ) -> AsyncGenerator[Self]:
         self = cls(context)
         self.page = page
+        self._target_count = len(batch.paint_args)
         self.log.debug(f"Using submit bridge: <c>{self.submit_bridge_selector}</>")
         if not reuse:
             self.log.info(
@@ -183,6 +187,7 @@ class WplacePage:
         try:
             self.check_document()
             self._submit_started = True
+            self._progress.dispatch(PaintOperation.SUBMIT)
             await handle.evaluate("(element) => element.runSubmit()")
         finally:
             await handle.dispose()
@@ -198,6 +203,7 @@ class WplacePage:
             return
         self._challenge_started = time.monotonic()
         self.has_captcha = True
+        self._progress.operation(PaintOperation.VERIFY)
         self.log.warning("Captcha detected after triggering submit, manual intervention is required")
         toast.notify(
             APP_NAME_HUMAN_READABLE,
@@ -250,9 +256,12 @@ class WplacePage:
         match topic:
             case "submit-success":
                 self.log.success(f"Paint submit <g>success</>, charges recovered: <g>{escape_tag(message)}</>")
+                confirmed = self._submit_started and not self._submit_succeeded
                 self._submit_succeeded = True
                 self.has_captcha = False
                 self._finish_challenge("submit succeeded")
+                if confirmed:
+                    self._progress.submitted(self._target_count)
             case "submit-error":
                 if self.has_captcha and message != "Error: Challenge verification not completed":
                     message = "Submission failed during challenge"

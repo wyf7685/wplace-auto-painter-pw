@@ -39,10 +39,15 @@ class _Relay(QObject):
 
 
 if TYPE_CHECKING:
+    from app.gui.config.editor import ConfigEditorWidget
+    from app.gui.config.session import SavedAccount
+    from app.gui.progress import PaintStatusPage
     from app.gui.runtime import TaskRuntime
+    from app.gui.shell import MainWindow
     from app.gui.update.controller import GuiUpdateController
     from app.gui.update.network import Metadata
     from app.i18n import LocalizedText
+    from app.wplace.progress import PaintSnapshot
 
     # Each ignore expects one diagnostic. If a signature widens, ty reports an unused ignore.
     def _check_signal_types(source: _Source, relay: _Relay, other: BoundSignal[int, bool]) -> None:
@@ -71,6 +76,23 @@ if TYPE_CHECKING:
         runtime._finished.emit("running")  # ty: ignore[invalid-argument-type]
         updater._bytes_received.emit(("full", 10, "bad"))  # ty: ignore[invalid-argument-type]
 
+    def _check_progress_signals(
+        runtime: TaskRuntime,
+        editor: ConfigEditorWidget,
+        window: MainWindow,
+        page: PaintStatusPage,
+        snapshot: PaintSnapshot,
+    ) -> None:
+        assert_type(runtime.progress_changed, BoundSignal[int, PaintSnapshot])
+        runtime.progress_changed.emit(2, snapshot)
+        runtime.progress_changed.emit(2, snapshot.identifier)  # ty: ignore[invalid-argument-type]
+        runtime.progress_changed.emit(2)  # ty: ignore[missing-argument]
+        assert_type(editor.accounts_changed, BoundSignal[tuple[SavedAccount, ...], bool])
+        editor.accounts_changed.emit((), True)
+        editor.accounts_changed.emit((snapshot,), False)  # ty: ignore[invalid-argument-type]
+        window.status_created.emit(page)
+        window.status_created.emit(window)  # ty: ignore[invalid-argument-type]
+
     def _check_metadata_signal(probe: Metadata[bool]) -> None:
         assert_type(probe.completed, BoundSignal[bool | Exception])
         probe.completed.emit(("notes", "url"))  # ty: ignore[invalid-argument-type]
@@ -97,6 +119,38 @@ def test_queued_forward_reference_preserves_enum_and_receiver_thread() -> None:
     assert number == generation
     assert state is _State.READY
     assert thread == get_ident()
+
+
+def test_runtime_progress_keeps_its_original_generation_across_restarts(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.gui.runtime import TaskRuntime
+    from app.wplace.progress import PaintPhase, PaintSnapshot, ProgressCallback
+
+    app = QApplication.instance() or QApplication([])
+    callbacks: list[ProgressCallback] = []
+    observed: list[tuple[int, PaintSnapshot]] = []
+    queued = PaintSnapshot(identifier="alpha", minimum=25, phase=PaintPhase.QUEUED)
+
+    async def paint(_failure: object, *, on_progress: ProgressCallback) -> bool:
+        callbacks.append(on_progress)
+        on_progress(queued)
+        return True
+
+    monkeypatch.setattr("app.gui.runtime.run_painter", paint)
+    runtime = TaskRuntime()
+    runtime.progress_changed.connect(lambda generation, snapshot: observed.append((generation, snapshot)))
+    for _ in range(2):
+        assert runtime.start()
+        runtime.join(timeout=5)
+        app.processEvents()
+        assert not runtime.is_running
+    callbacks[0](queued)
+    app.processEvents()
+    assert [generation for generation, _ in observed] == [
+        runtime.generation - 1,
+        runtime.generation,
+        runtime.generation - 1,
+    ]
+    assert all(snapshot is queued for _, snapshot in observed)
 
 
 def test_callable_payload_and_targeted_disconnect() -> None:

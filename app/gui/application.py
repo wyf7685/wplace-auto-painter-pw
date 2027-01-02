@@ -132,7 +132,6 @@ class Application:
         resources.callback(bridge.stop)
         resources.callback(updater.close)
         runtime = TaskRuntime()
-        resources.callback(runtime.join)
 
         store = GUIStateStore(DATA_DIR / "gui_state.json")
         state = store.load()
@@ -162,6 +161,7 @@ class Application:
         )
         # Join worker threads before releasing the single-instance data/ lock in run().
         resources.callback(controller.close)
+        resources.callback(runtime.join)
         resources.callback(runtime.stop)
         self._mark("window_construction")
 

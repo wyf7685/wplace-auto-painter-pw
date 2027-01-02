@@ -1,8 +1,9 @@
 import json
 from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
 
 import anyio
@@ -21,6 +22,8 @@ from app.schemas import PaintInputMode, PurchaseChargeConfig, UserConfig, Wplace
 from app.wplace.page import UserContext, WplacePage
 from app.wplace.page.page import PAINT_OPEN_SELECTOR, PAINT_REQUEST_URL
 from app.wplace.paint_input.common import Pixel
+from app.wplace.paint_input.space_drag_retrace import plan_space_drag_strokes
+from app.wplace.progress import PaintOperation, PaintProgress, PaintSessionStats, PaintSnapshot, WaitReason
 from app.wplace.script_data import ModuleReference, PaintBatch, ResolvedJs, ScriptModules, SubmitModules
 
 _USER_INFO = json.dumps(
@@ -446,25 +449,86 @@ def test_failed_site_request_does_not_write_credentials(
     anyio.run(run)
 
 
+@pytest.mark.parametrize(
+    ("painted", "balance", "expected"),
+    [
+        # At t=100, midpoint jitter gives a 600s idle floor or 90% of the 160s refill after painting.
+        (False, 20, paint_module.Wait(wake_at=700, reason=WaitReason.LOW_BALANCE)),
+        (False, 30, paint_module.Wait(wake_at=700, reason=WaitReason.INTERVAL)),
+        (True, 20, paint_module.Wait(wake_at=244, reason=WaitReason.INTERVAL)),
+        (True, 30, "continue"),
+    ],
+)
+def test_cycle_uses_post_purchase_balance_but_only_continues_after_paint(
+    browser: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    painted: bool,
+    balance: int,
+    expected: paint_module.Wait | str,
+) -> None:
+    user = _user()
+    user.min_paint_charges = 30
+    user.auto_purchase = PurchaseChargeConfig(type="charges")
+    user.selected_area = None
+    painter = paint_module.Painter(user)
+    monkeypatch.setattr(painter, "paint_pixels", AsyncMock(return_value=True))
+    monkeypatch.setattr(paint_module, "is_token_expired", lambda _: False)
+    monkeypatch.setattr(paint_module, "time", SimpleNamespace(monotonic=lambda: 100.0))
+    monkeypatch.setattr(paint_module, "random", SimpleNamespace(uniform=lambda low, high: (low + high) / 2))
+
+    before = json.loads(_USER_INFO)
+    before["charges"]["count"] = 10
+    before["droplets"] = 500
+    after = json.loads(_USER_INFO)
+    after["charges"]["count"] = balance
+    # A painted cycle reads the initial balance before the two readings bracketing the purchase.
+    readings = [_USER_INFO] if painted else []
+    browser.response.text.side_effect = [*readings, json.dumps(before), json.dumps(after)]
+    events: list[PaintSnapshot] = []
+
+    async def run() -> None:
+        async with UserContext.create(user, progress=PaintProgress.create(user, events.append)) as context:
+            assert await painter.run_cycle(context, first_cycle=False) == expected
+            assert events[-1].stats.purchases == 1
+            assert events[-1].resources is not None
+            assert not events[-1].resources.pending
+            assert events[-1].resources.observation.charges.count == balance
+
+    anyio.run(run)
+
+
 def test_interrupted_purchase_refreshes_balance_before_another_decision(
     browser: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     user = _user()
     user.auto_purchase = PurchaseChargeConfig(type="charges")
     user.min_paint_charges = 50
+    events: list[PaintSnapshot] = []
+    progress = PaintProgress.create(user, events.append)
     painter = paint_module.Painter(user)
     monkeypatch.setattr(paint_module, "is_token_expired", lambda _: False)
     browser.response.text.side_effect = [json.dumps(json.loads(_USER_INFO) | {"droplets": 500}), _USER_INFO]
 
     async def run() -> None:
-        async with UserContext.create(user) as context:
+        async with UserContext.create(user, progress=progress) as context:
             page = await browser.new_page()
             page.evaluate.side_effect = PlaywrightError("Execution context was destroyed")
             assert isinstance(await painter.run_cycle(context, first_cycle=True), paint_module.Retry)
             page.evaluate.assert_awaited_once()
             assert page.evaluate.await_args.args[1]["product"] == {"id": 80, "amount": 1}
-        async with UserContext.create(user) as fresh:
-            assert isinstance(await painter.run_cycle(fresh, first_cycle=True), paint_module.Wait)
+        interrupted = events[-1]
+        assert interrupted.resources is not None
+        assert interrupted.resources.pending
+        assert interrupted.resources.observation.droplets == 500
+        assert interrupted.stats.purchases == 0
+        async with UserContext.create(user, progress=progress) as fresh:
+            result = await painter.run_cycle(fresh, first_cycle=True)
+            assert isinstance(result, paint_module.Wait)
+            assert result.reason is WaitReason.LOW_BALANCE
+            assert events[-1].resources is not None
+            assert not events[-1].resources.pending
+            assert events[-1].resources.observation.droplets == 0
+            assert events[-1].stats.purchases == 0
             [tab] = browser.pages
             assert tab.url == "https://backend.wplace.live/me"
             tab.evaluate.assert_not_awaited()
@@ -646,6 +710,130 @@ def test_missing_initial_canvas_aborts_before_map_import(browser: SimpleNamespac
     anyio.run(run)
 
 
+def test_observation_survives_cache_hit_and_later_credential_failure(browser: SimpleNamespace) -> None:
+    user = _user()
+    user.min_paint_charges = 20
+    events: list[PaintSnapshot] = []
+    painter = paint_module.Painter(user)
+    browser.cookies.side_effect = [[], [], [_PROFILE_COOKIE]]
+    browser.save.side_effect = PermissionError("locked")
+
+    async def run() -> None:
+        async with UserContext.create(user, progress=PaintProgress.create(user, events.append)) as context:
+            first = await painter.get_user_info(context)
+            original = events[-1].resources
+            assert original is not None
+            assert original.observation.charges.count == 30
+            assert original.observation.observed_at.utcoffset() == timedelta(0)
+            assert await painter.get_user_info(context) is first
+            assert events[-1].resources is original
+            browser.response.text.assert_awaited_once()
+            browser.response.text.return_value = json.dumps(json.loads(_USER_INFO) | {"droplets": 300})
+            with pytest.raises(PermissionError):
+                await context.fetch_user_info()
+            assert events[-1].resources is not None
+            assert events[-1].resources.observation.droplets == 300
+            assert original.observation.droplets == 0
+            assert "secret" not in events[-1].model_dump_json()
+
+    anyio.run(run)
+    assert [s.operation for s in events[:2]] == [PaintOperation.OPEN_BROWSER, PaintOperation.READ_ACCOUNT]
+
+
+@pytest.mark.parametrize("purchase", [False, True])
+def test_confirmed_side_effect_keeps_original_resources_until_fresh_identity(
+    browser: SimpleNamespace, purchase: bool
+) -> None:
+    user = _user()
+    user.min_paint_charges = 12
+    events: list[PaintSnapshot] = []
+    progress = PaintProgress.create(user, events.append)
+
+    async def run() -> None:
+        async with UserContext.create(user, progress=progress) as context:
+            await context.fetch_user_info()
+            measured = events[-1].resources
+            assert measured is not None
+            if purchase:
+                await context.post_purchase(80, 2)
+                assert events[-1].stats.purchases == 1
+                assert events[-1].stats.batches == 0
+            else:
+                targets = [Pixel(1, 1, 5), Pixel(0, 0, 5), Pixel(2, 2, 5)]
+                assert sum(map(len, plan_space_drag_strokes(targets))) > len(targets)
+                batch = paint_module._construct_paint_batch(_TILE_CORNER, targets)
+                async with context.open_user_page(batch, _resolved_js()) as current:
+                    [page] = browser.pages
+                    await _submit(current)
+                    _submit_success(page)
+                stats = events[-1].stats
+                assert stats.batches == 1
+                assert stats.pixels == stats.last_pixels == len(targets)
+                assert stats.last_at is not None
+                assert stats.purchases == 0
+            browser.response.text.return_value = "not-json"
+            with pytest.raises(FetchFailed):
+                await context.fetch_user_info()
+            stale = events[-1].resources
+            assert stale is not None
+            assert stale.pending
+            assert stale.observation == measured.observation
+            assert not measured.pending
+            progress.waiting(WaitReason.RETRY, 123)
+            assert events[-1].stats.retries == 1
+            browser.response.text.return_value = json.dumps(json.loads(_USER_INFO) | {"id": 999, "name": "new"})
+            await context.fetch_user_info()
+            new = events[-1]
+            assert new.resources is not None
+            assert new.resources.observation.id == 999
+            assert not new.resources.pending
+            assert new.stats == PaintSessionStats()
+
+    anyio.run(run)
+
+
+@pytest.mark.parametrize("missing_bridge", [False, True])
+def test_progress_does_not_confirm_input_http_or_challenge_completion(
+    browser: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, missing_bridge: bool
+) -> None:
+    user = _user()
+    user.min_paint_charges = 10
+    events: list[PaintSnapshot] = []
+    monkeypatch.setattr("app.wplace.page.page.toast.notify", Mock())
+
+    async def run() -> None:
+        async with UserContext.create(user, progress=PaintProgress.create(user, events.append)) as context:
+            await context.fetch_user_info()
+
+            async def dispatch() -> None:
+                async with context.open_user_page(_batch(), _resolved_js()) as current:
+                    [page] = browser.pages
+                    if missing_bridge:
+                        page.bridge_handle.side_effect = PlaywrightTimeout("missing")
+                    else:
+
+                        async def challenge(_expression: str) -> None:
+                            assert events[-1].operation is PaintOperation.SUBMIT
+                            assert events[-1].resources is not None
+                            assert events[-1].resources.pending
+                            response = SimpleNamespace(status=403, headers={"cf-mitigated": "challenge"})
+                            current._handle_paint_response(cast("Any", response), {})
+                            assert events[-1].operation is PaintOperation.VERIFY
+                            await current._read_paint_response(cast("Any", SimpleNamespace(ok=True, status=200)))
+                            current._finish_challenge("challenge ended")
+
+                        page.trigger.side_effect = challenge
+                    await _submit(current)
+
+            with pytest.raises(ElementNotFound if missing_bridge else PaintRequestFailed):
+                await dispatch()
+            assert events[-1].resources is not None
+            assert events[-1].resources.pending is not missing_bridge
+            assert all(s.stats.batches == s.stats.pixels == 0 for s in events)
+
+    anyio.run(run)
+
+
 def test_reuse_survives_user_info_fetch_but_isolates_batch_and_context(browser: SimpleNamespace) -> None:
     async def run() -> None:
         user = _user()
@@ -748,11 +936,19 @@ def test_cleanup_failure_keeps_paint_success_and_refreshes_user_info(
     updated = json.loads(_USER_INFO)
     updated["charges"]["count"] = 29
     browser.response.text.side_effect = [_USER_INFO, json.dumps(updated)]
+    events: list[PaintSnapshot] = []
 
     async def run() -> None:
-        async with UserContext.create(user) as context:
+        async with UserContext.create(user, progress=PaintProgress.create(user, events.append)) as context:
             assert await painter.run_cycle(context, first_cycle=False) == "continue"
             assert (await painter.get_user_info(context)).charges.count == 29
+            assert events[-1].resources is not None
+            assert events[-1].resources.observation.charges.count == 29
+            assert not events[-1].resources.pending
+            assert events[-1].stats.pixels == 1
+            assert {PaintOperation.CALCULATE_DIFF, PaintOperation.PREPARE_PIXELS, PaintOperation.PAINT} <= {
+                event.operation for event in events
+            }
             [old_page] = discarded
             old_page.dismiss = None
             old_page.wait_for_selector.side_effect = None
@@ -760,6 +956,9 @@ def test_cleanup_failure_keeps_paint_success_and_refreshes_user_info(
                 assert fresh.page is old_page
                 assert old_page.goto.await_count == 3
                 await _submit(fresh)
+            assert events[-1].stats.batches == 2
+            assert events[-1].stats.pixels == 2
+            assert browser.response.text.await_count == 2
 
     anyio.run(run)
 

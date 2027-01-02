@@ -14,6 +14,7 @@ import app.wplace.session as session_module
 from app.exception import PaintFinished, ResolveTemporarilyUnavailable, TokenExpired
 from app.log import logger
 from app.wplace.page import UserContext
+from app.wplace.progress import PaintPhase, PaintSnapshot
 
 
 def test_setup_paint_distinguishes_completion_from_failure(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -33,6 +34,36 @@ def test_setup_paint_distinguishes_completion_from_failure(monkeypatch: pytest.M
 
     assert asyncio.run(run_with(PaintFinished("complete")))
     assert not asyncio.run(run_with(TokenExpired("expired")))
+
+
+def test_stagger_queues_all_accounts_and_reports_distinct_terminal_phases(monkeypatch: pytest.MonkeyPatch) -> None:
+    users = [SimpleNamespace(identifier=name, min_paint_charges=limit) for name, limit in (("first", 20), ("next", 40))]
+    monkeypatch.setattr(runner_module.UsersConfig, "load", lambda: SimpleNamespace(users=users))
+    events: list[PaintSnapshot] = []
+    failed: list[str] = []
+
+    async def stagger(delay: float) -> None:
+        assert delay == 30
+        assert [(s.identifier, s.minimum) for s in events if s.phase is PaintPhase.QUEUED] == [
+            ("first", 20),
+            ("next", 40),
+        ]
+        assert not any(s.identifier == "next" and s.phase is PaintPhase.STARTING for s in events)
+        await anyio.lowlevel.checkpoint()
+
+    async def run_once(painter: paint_module.Painter, _context: UserContext, _limit: float) -> None:
+        if painter.user.identifier == "first":
+            raise TokenExpired("expired")
+        raise PaintFinished("No colors available to paint")
+
+    monkeypatch.setattr(runner_module.anyio, "sleep", stagger)
+    monkeypatch.setattr(paint_module.Painter, "_run_once", run_once)
+    assert not asyncio.run(runner_module.setup_paint(failed.append, on_progress=events.append))
+    assert failed == ["first"]
+    assert {event.identifier: event.phase for event in events} == {
+        "first": PaintPhase.FAILED,
+        "next": PaintPhase.FINISHED,
+    }
 
 
 def test_setup_paint_reports_failure_without_stopping_other_users(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -59,7 +90,7 @@ def test_setup_paint_reports_failure_without_stopping_other_users(monkeypatch: p
         setup_results: list[bool] = []
 
         class SessionStub:
-            def __init__(self, user: Any) -> None:
+            def __init__(self, user: Any, **_kwargs: object) -> None:
                 self.user = user
 
             async def run(self) -> None:
@@ -126,7 +157,7 @@ def test_setup_paint_retries_shared_resolver_block_without_failing_users(monkeyp
     monkeypatch.setattr(paint_module, "time", SimpleNamespace(monotonic=lambda: 100.0))
 
     @asynccontextmanager
-    async def context(user: Any) -> AsyncGenerator[Any]:
+    async def context(user: Any, **_kwargs: object) -> AsyncGenerator[Any]:
         active_contexts.add(user.identifier)
         try:
             yield SimpleNamespace()
