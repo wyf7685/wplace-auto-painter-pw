@@ -258,7 +258,7 @@ class PaintStatusPage(QWidget):
         super().__init__(parent)
         self._on_open_config = on_open_config
         self._on_open_logs = on_open_logs
-        self._source_accounts: list[AccountStatus] = []
+        self._source_accounts: dict[str, AccountStatus] = {}
         self._accounts: list[AccountStatus] = []
         self._rows: dict[str, int] = {}
         self._sort_column: int | None = None
@@ -510,14 +510,19 @@ class PaintStatusPage(QWidget):
         for field, metric in self._fields.items():
             metric.caption.display(tr(field.tr_key()))
         now = monotonic()
-        for row, account in enumerate(self._accounts):
-            self._render_row(row, account, now)
-        self._render_details()
+        if self._sort_column == 1:
+            # Actions within a phase are ordered by their translated text.
+            self._apply_accounts(self._current(), now, redraw=True)
+        else:
+            for row, account in enumerate(self._accounts):
+                self._render_row(row, account, now)
+            self._render_details()
 
-    def _ordered(self, accounts: list[AccountStatus], now: float) -> list[AccountStatus]:
+    def _ordered(self, now: float) -> list[AccountStatus]:
+        accounts = self._source_accounts.values()
         column = self._sort_column
         if column is None:
-            return accounts.copy()
+            return list(accounts)
         reverse = self._sort_order == Qt.SortOrder.DescendingOrder
         present: list[tuple[tuple[float, str], AccountStatus]] = []
         missing: list[AccountStatus] = []
@@ -561,13 +566,9 @@ class PaintStatusPage(QWidget):
         header.setSortIndicatorShown(self._sort_column is not None)
         if self._sort_column is not None:
             header.setSortIndicator(self._sort_column, self._sort_order)
-        self._apply_accounts(self._source_accounts, reloaded=False)
+        self._apply_accounts(self._current(), monotonic())
 
     def set_accounts(self, accounts: list[AccountStatus], *, reloaded: bool = False) -> None:
-        self._source_accounts = accounts.copy()
-        self._apply_accounts(self._source_accounts, reloaded=reloaded)
-
-    def _apply_accounts(self, accounts: list[AccountStatus], *, reloaded: bool) -> None:
         previous = self._current()
         if previous is not None and reloaded:
             # Reload recreates keys from position. Keep the selection only across an unambiguous name match.
@@ -578,42 +579,54 @@ class PaintStatusPage(QWidget):
                 if name and len(matches) == 1 and sum(a.identifier == name for a in self._accounts) == 1
                 else None
             )
-        now = monotonic()
-        ordered = self._ordered(accounts, now)
-        self._accounts = ordered
-        self._rows = {account.key: row for row, account in enumerate(ordered)}
-        has_accounts = bool(ordered)
+        # Updating an existing key preserves configuration order for ties and the unsorted view.
+        self._source_accounts = {account.key: account for account in accounts}
+        has_accounts = bool(accounts)
         self._empty.setVisible(not has_accounts)
         self._splitter.setVisible(has_accounts)
         self._table.setVisible(has_accounts)
         self._details.setVisible(has_accounts)
-        with QSignalBlocker(self._table):
-            self._table.setRowCount(len(ordered))
-            for row, account in enumerate(ordered):
-                self._render_row(row, account, now)
-            if ordered:
-                target_row = self._rows.get(previous.key, 0) if previous else 0
-                self._table.setCurrentCell(target_row, 0)
-                self._table.selectRow(target_row)
+        self._apply_accounts(previous, monotonic(), redraw=True)
         self._render_summary()
-        self._render_details()
         if has_accounts:
             if (root_layout := self.layout()) is not None:
                 root_layout.activate()
             self._sync_splitter_sizes()
         self._sync_timer()
 
+    def _apply_accounts(self, previous: AccountStatus | None, now: float, *, redraw: bool = False) -> None:
+        old = self._accounts
+        self._accounts = self._ordered(now)
+        self._rows = {account.key: row for row, account in enumerate(self._accounts)}
+        target = self._rows.get(previous.key) if previous is not None else None
+        if target is None:
+            # A fallback selection can occupy the same row as the account it replaced.
+            self._scroll.verticalScrollBar().setValue(0)
+            target = 0
+        with QSignalBlocker(self._table):
+            self._table.setRowCount(len(self._accounts))
+            for row, account in enumerate(self._accounts):
+                if redraw or old[row] is not account:
+                    self._render_row(row, account, now)
+            if self._accounts and (redraw or target != self._table.currentRow()):
+                self._table.setCurrentCell(target, max(0, self._table.currentColumn()))
+                self._table.selectRow(target)
+        self._render_details()
+
     def update_account(self, account: AccountStatus) -> None:
-        for index, existing in enumerate(self._source_accounts):
-            if existing.key == account.key:
-                self._source_accounts[index] = account
-                break
         row = self._rows[account.key]
-        self._accounts[row] = account
-        self._render_row(row, account, monotonic())
+        old = self._accounts[row]
+        self._source_accounts[account.key] = account
+        now = monotonic()
+        column = self._sort_column
+        if column is not None and self._sort_value(old, column, now) != self._sort_value(account, column, now):
+            self._apply_accounts(self._current(), now)
+        else:
+            self._accounts[row] = account
+            self._render_row(row, account, now)
+            if row == self._table.currentRow():
+                self._render_details()
         self._render_summary()
-        if row == self._table.currentRow():
-            self._render_details()
 
     def _current(self) -> AccountStatus | None:
         row = self._table.currentRow()

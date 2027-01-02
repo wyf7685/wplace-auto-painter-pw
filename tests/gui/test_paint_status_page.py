@@ -31,14 +31,16 @@ lazy from app.wplace.progress import (
 _NOW = datetime(2026, 2, 1, 12, 0, tzinfo=UTC)
 
 
-def resources(count: float = 20.25, cooldown: int = 2000, *, pending: bool = False) -> PaintResources:
+def resources(
+    count: float = 20.25, cooldown: int = 2000, *, pending: bool = False, droplets: int = 37
+) -> PaintResources:
     return PaintResources(
         observation=AccountObservation(
             id=123,
             name="Sample",
             level=4.25,
             pixels_painted=1220,
-            droplets=37,
+            droplets=droplets,
             observed_at=_NOW,
             charges=Charges.model_validate({"count": count, "max": 100, "cooldownMs": cooldown}),
         ),
@@ -403,3 +405,109 @@ def test_sorting_ctrl_click_scroll_reset_and_truncation_tooltips(page: PaintStat
     page._table.setCurrentCell(0, 0)
     QApplication.processEvents()
     assert sb.value() == 0
+
+
+@pytest.mark.parametrize("column", [2, 3, 4, 5], ids=["balance", "droplets", "pixels", "countdown"])
+def test_live_sort_moves_changed_rows_and_keeps_selection(
+    page: PaintStatusPage, monkeypatch: pytest.MonkeyPatch, column: int
+) -> None:
+    monkeypatch.setattr(view, "monotonic", lambda: 100.0)
+
+    def account(name: str, n: int) -> AccountStatus:
+        snapshot = PaintSnapshot(
+            identifier=name,
+            minimum=20,
+            phase=PaintPhase.WAITING,
+            reason=WaitReason.INTERVAL,
+            deadline=100 + n if column == 5 else 120,
+            stats=PaintSessionStats(pixels=n if column == 4 else 0),
+        )
+        measured = resources(n if column == 2 else 20, droplets=n if column == 3 else 37)
+        return AccountStatus(name, name, 20, snapshot, measured)
+
+    def names() -> list[str]:
+        return [page._cell(row, 0).text() for row in range(3)]
+
+    idle = AccountStatus("gamma", "gamma", 20)
+    page.set_accounts([account("alpha", 10), account("beta", 30), idle])
+    page._toggle_sort(column)
+    page.update_account(account("alpha", 80))
+    assert names() == ["beta", "alpha", "gamma"]
+    assert page._table.currentRow() == 1
+    assert page._title.accessibleName() == "alpha"
+    field = {2: _Field.MEASURED, 3: _Field.DROPLETS, 4: _Field.PIXELS, 5: _Field.NEXT}[column]
+    assert value(page, field) == page._cell(1, column).text()
+
+    page._toggle_sort(column)
+    page.update_account(account("gamma", 90))
+    assert names() == ["gamma", "alpha", "beta"]
+    assert page._table.currentRow() == 1
+    page.update_account(idle)
+    assert names() == ["alpha", "beta", "gamma"]
+    page.update_account(account("beta", 95))
+    assert names() == ["beta", "alpha", "gamma"]
+    latest = page._cell(0, column).text()
+    page.update_account(account("alpha", 95))
+    assert names() == ["alpha", "beta", "gamma"]
+    page._toggle_sort(column)
+    assert names() == ["alpha", "beta", "gamma"]
+    assert page._cell(0, column).text() == page._cell(1, column).text() == latest
+
+
+def test_action_sort_follows_language_and_live_phase(page: PaintStatusPage) -> None:
+    opening = PaintSnapshot(
+        identifier="alpha", minimum=20, phase=PaintPhase.RUNNING, operation=PaintOperation.OPEN_BROWSER
+    )
+    verifying = PaintSnapshot(identifier="beta", minimum=20, phase=PaintPhase.RUNNING, operation=PaintOperation.VERIFY)
+    page.set_accounts([AccountStatus("a", "alpha", 20, opening), AccountStatus("b", "beta", 20, verifying)])
+    QApplication.processEvents()
+    header = page._table.horizontalHeader()
+    point = header.viewport().rect().center()
+    point.setX(header.sectionViewportPosition(1) + header.sectionSize(1) // 2)
+    QTest.mouseClick(header.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    assert page._cell(0, 0).text() == "beta"
+    assert page._table.currentRow() == 1
+
+    lang.set_language("zh_CN")
+    page.retranslate()
+    assert page._cell(0, 0).text() == "alpha"
+    assert page._cell(0, 1).text() == tr("progress.operation.open_browser")
+    assert page._table.currentRow() == 0
+    failed = PaintSnapshot(identifier="beta", minimum=20, phase=PaintPhase.FAILED)
+    page.update_account(AccountStatus("b", "beta", 20, failed))
+    assert page._cell(0, 0).text() == "beta"
+    assert page._table.currentRow() == 1
+    assert page._title.accessibleName() == "alpha"
+    assert value(page, _Field.ACTION) == tr("progress.operation.open_browser")
+
+
+@pytest.mark.parametrize("reloaded", [False, True], ids=["delete", "reload"])
+def test_details_scroll_follows_account_identity(page: PaintStatusPage, reloaded: bool) -> None:
+    alpha = AccountStatus("1", "alpha", 20, resources=resources(10))
+    beta = AccountStatus("2", "beta", 20, resources=resources(30))
+    page.set_accounts([alpha, beta])
+    page.window().resize(520, 420)
+    QApplication.processEvents()
+    bar = page._scroll.verticalScrollBar()
+    position = bar.maximum() // 2
+    assert position > 0
+    bar.setValue(position)
+    page._toggle_sort(2)
+    page.update_account(replace(alpha, resources=resources(80)))
+    QApplication.processEvents()
+    assert page._table.currentRow() == 1
+    assert [index.row() for index in page._table.selectionModel().selectedRows()] == [1]
+    assert bar.value() == position
+
+    if reloaded:
+        # The loader reassigns keys by position, even when the selected name survives.
+        page.set_accounts([replace(beta, key="1"), replace(alpha, key="2")], reloaded=True)
+        assert page._title.accessibleName() == "alpha"
+        assert bar.value() == position
+        page.set_accounts([replace(beta, key="1")], reloaded=True)
+    else:
+        page.set_accounts([beta])
+    QApplication.processEvents()
+    assert page._table.currentRow() == 0
+    assert page._title.accessibleName() == "beta"
+    assert bar.value() == 0
