@@ -466,7 +466,7 @@ def test_runtime_reports_failed_painter_as_error(
     qt_app: QApplication,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def failed_painter(_on_user_failed: Any = None) -> bool:
+    async def failed_painter(_on_user_failed: Any, **_callbacks: object) -> bool:
         return False
 
     monkeypatch.setattr(runtime_module, "run_painter", failed_painter)
@@ -485,7 +485,7 @@ def test_runtime_emits_user_failure_without_error_state(
     qt_app: QApplication,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def partially_failed_painter(on_user_failed: Any = None) -> bool:
+    async def partially_failed_painter(on_user_failed: Any, **_callbacks: object) -> bool:
         assert on_user_failed is not None
         on_user_failed("failed-user")
         return True
@@ -506,7 +506,7 @@ def test_runtime_emits_user_failure_without_error_state(
 
 
 def test_runtime_stop_reserves_run_until_gui_completion(qt_app: QApplication, monkeypatch: pytest.MonkeyPatch) -> None:
-    async def wait_for_stop(_on_user_failed: Any) -> None:
+    async def wait_for_stop(_on_user_failed: Any, **_callbacks: object) -> None:
         await anyio.sleep_forever()
 
     monkeypatch.setattr(runtime_module, "run_painter", wait_for_stop)
@@ -525,7 +525,7 @@ def test_runtime_stop_reserves_run_until_gui_completion(qt_app: QApplication, mo
 
 
 def test_runtime_retry_and_restart_from_completion(qt_app: QApplication, monkeypatch: pytest.MonkeyPatch) -> None:
-    async def complete(_on_user_failed: Any) -> bool:
+    async def complete(_on_user_failed: Any, **_callbacks: object) -> bool:
         return True
 
     def reject_start(_thread: threading.Thread) -> None:

@@ -9,6 +9,7 @@ from app.exception import ConfigError
 from app.i18n import TranslatableEnum
 lazy from app.log import logger
 lazy from app.wplace import run_painter
+lazy from app.wplace.progress import PaintSnapshot
 
 from .signals import TypedSignal, slot
 
@@ -37,17 +38,23 @@ class TaskRuntime(QObject):
     state_changed = TypedSignal[RuntimeState]()
     config_error_occurred = TypedSignal[ConfigError]()
     user_failed = TypedSignal[str]()
+    progress_changed = TypedSignal[int, "PaintSnapshot"]()
     _finished = TypedSignal[_TerminalState]()
 
     def __init__(self) -> None:
         super().__init__()
         self._state = RuntimeState.STOPPED
+        self._generation = 0
         self._thread: threading.Thread | None = None
         self._finished.connect(self._finish)
 
     @property
     def state(self) -> RuntimeState:
         return self._state
+
+    @property
+    def generation(self) -> int:
+        return self._generation
 
     @property
     def is_running(self) -> bool:
@@ -61,6 +68,7 @@ class TaskRuntime(QObject):
         if self.is_running:
             return False
         self._stop_event = threading.Event()
+        self._generation += 1
         thread = threading.Thread(target=self._thread_main, args=(self._stop_event,), name="anyio-main", daemon=True)
         try:
             thread.start()
@@ -91,6 +99,10 @@ class TaskRuntime(QObject):
 
     def _thread_main(self, stop_event: threading.Event) -> None:
         failed = False
+        generation = self._generation
+
+        def report(snapshot: PaintSnapshot) -> None:
+            self.progress_changed.emit(generation, snapshot)
 
         async def runner() -> None:
             nonlocal failed
@@ -102,7 +114,7 @@ class TaskRuntime(QObject):
             async with anyio.create_task_group() as tg:
                 tg.start_soon(stop_waiter)
                 try:
-                    failed = not await run_painter(self.user_failed.emit)
+                    failed = not await run_painter(self.user_failed.emit, on_progress=report)
                 except ConfigError as exc:
                     # Handle this before the task group wraps it in an exception group.
                     failed = True

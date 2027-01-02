@@ -10,6 +10,7 @@ from app.exception import PaintFinished, RetryableError, TokenExpired
 from app.schemas import WplacePixelCoords
 from app.wplace.page import UserContext
 from app.wplace.paint_input.common import Pixel
+from app.wplace.progress import WaitReason
 
 
 def test_paint_batch_keeps_first_target_and_pixel_order_across_tile_boundaries() -> None:
@@ -60,6 +61,7 @@ def test_busy_colors_wait_then_become_eligible_without_losing_area_fallback(monk
             result = await painter.run_cycle(context, first_cycle=True)
             assert isinstance(result, paint_module.Wait)
             assert result.wake_at > paint_module.time.monotonic()
+            assert result.reason is WaitReason.BLOCKED
             white.count = 1
             assert await painter.select_paint_color(info, 5) == (template, [white])
         assert await painter.select_paint_color(info, 5) == (area, [black])

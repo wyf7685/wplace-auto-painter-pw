@@ -34,6 +34,7 @@ from app.gui.widgets import ConfirmDialog, UnsavedChangesDialog
 from app.i18n import lang, tr
 from app.log import logger
 from app.version import get_app_version
+from app.wplace.progress import PaintPhase, PaintSnapshot, WaitReason
 from tests.config.gui.helpers import wait_for_editor, wait_until
 
 
@@ -281,6 +282,54 @@ def test_tray_start_uses_saved_account_and_opens_logs(
     assert window.stackedWidget.currentWidget() is window.logs_page
 
 
+def test_status_follows_committed_accounts_and_keeps_the_running_threshold(
+    controller: Controller, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = controller.window
+    assert window.stackedWidget.currentWidget() is window.config_page
+    editor = window.config_editor
+    _configure(editor, tmp_path)
+    form = editor.user_detail_card
+    form.set_value(("identifier",), "  alpha  ")
+    form.set_value(("min_paint_charges",), "40")
+    window.switchTo(window.status_page)
+    page = window._status_content
+    assert page is not None
+    assert page._table.rowCount() == 0
+    editor.global_form.set_value(("language",), "en_US")
+    const.GLOBAL_CONFIG_FILE.mkdir()
+    assert _save_result(editor, lambda: editor.request_save(show_message=False)).saved_scopes == {Section.USERS}
+    const.GLOBAL_CONFIG_FILE.rmdir()
+    assert page._cell(0, 0).text() == "alpha"
+    form.set_value(("identifier",), "draft")
+    form.set_value(("min_paint_charges",), "0")
+    assert not _save_result(editor, lambda: editor.request_save(show_message=False)).success
+    assert page._cell(0, 0).text() == "alpha"
+    form.set_value(("min_paint_charges",), "45")
+
+    def start() -> bool:
+        controller.runtime.state_changed.emit(RuntimeState.RUNNING)
+        return True
+
+    monkeypatch.setattr(controller.runtime, "start", start)
+    assert _save_result(editor, window._tool_rows[1].start_btn.click).success
+    assert window.stackedWidget.currentWidget() is window.status_page
+    assert page._cell(0, 0).text() == "draft"
+    controller.runtime.progress_changed.emit(
+        controller.runtime.generation,
+        PaintSnapshot(identifier="draft", minimum=45, phase=PaintPhase.WAITING, reason=WaitReason.INTERVAL, deadline=1),
+    )
+    form.set_value(("min_paint_charges",), "80")
+    assert _save_result(editor, lambda: editor.request_save(show_message=False)).success
+    (active,) = page._accounts
+    assert active.minimum == 45
+    controller.runtime.state_changed.emit(RuntimeState.STOPPED)
+    (stopped,) = page._accounts
+    assert stopped.minimum == 80
+    assert stopped.snapshot is not None
+    assert stopped.snapshot.deadline is None
+
+
 def test_shutdown_drains_save_without_starting(
     controller: Controller, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -388,6 +437,7 @@ def test_live_language_preserves_active_window_and_invalid_draft(controller: Con
         assert form._errors[path].text() == tr("config.validation.selected_area_format")
         assert controller.tray.start_action.text() == tr("tray.start")
         assert not controller.tray.start_action.isEnabled()
+        assert window._navigation_items[NavigationPage.STATUS].toolTip() == tr("main.nav.status")
         assert window._navigation_items[NavigationPage.LOGS].toolTip() == tr("main.nav.logs")
         assert window._capture_item.text() == window._capture_item.toolTip() == tr("capture.title")
         source = form.adapters[("_template_source",)]

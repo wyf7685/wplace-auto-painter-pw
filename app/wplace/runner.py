@@ -9,10 +9,13 @@ lazy from app.log import logger
 lazy from app.schemas import UserConfig
 lazy from app.version import get_app_version
 
+lazy from .progress import PaintPhase, PaintSnapshot, ProgressCallback
 lazy from .session import UserSession
 
 
-async def setup_paint(on_user_failed: Callable[[str], None] | None = None) -> bool:
+async def setup_paint(
+    on_user_failed: Callable[[str], None] | None = None, *, on_progress: ProgressCallback | None = None
+) -> bool:
     failed = False
 
     async def run_user(user: UserConfig) -> None:
@@ -20,15 +23,21 @@ async def setup_paint(on_user_failed: Callable[[str], None] | None = None) -> bo
         with logger.contextualize(user_id=user.identifier):
             logger.info("Starting paint loop")
             try:
-                await UserSession(user).run()
+                await UserSession(user, on_progress=on_progress).run()
             except Exception:
                 failed = True
                 logger.exception("Paint loop failed")
                 if on_user_failed is not None:
                     on_user_failed(user.identifier)
 
+    users = UsersConfig.load().users
+    if on_progress is not None:
+        for user in users:
+            on_progress(
+                PaintSnapshot(identifier=user.identifier, minimum=user.min_paint_charges, phase=PaintPhase.QUEUED)
+            )
     async with anyio.create_task_group() as tg:
-        for index, user in enumerate(UsersConfig.load().users):
+        for index, user in enumerate(users):
             if index:
                 await anyio.sleep(30)
             tg.start_soon(run_user, user)
@@ -36,14 +45,16 @@ async def setup_paint(on_user_failed: Callable[[str], None] | None = None) -> bo
     return not failed
 
 
-async def run_painter(on_user_failed: Callable[[str], None] | None = None) -> bool:
+async def run_painter(
+    on_user_failed: Callable[[str], None] | None = None, *, on_progress: ProgressCallback | None = None
+) -> bool:
     logger.opt(colors=True).info(f"Starting painter loop (version=<c>{get_app_version()}</>)")
     ensure_config_ready()
 
     failed = False
     try:
         async with create_playwright_context():
-            failed = not await setup_paint(on_user_failed)
+            failed = not await setup_paint(on_user_failed, on_progress=on_progress)
     except* KeyboardInterrupt:
         logger.info("Received keyboard interrupt, shutting down...")
     except* AppException:

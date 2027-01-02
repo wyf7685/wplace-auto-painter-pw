@@ -17,6 +17,29 @@ class UserDraft:
     share_restore: dict[FieldPath, RawValue] = field(default_factory=dict, compare=False, repr=False)
 
 
+@dataclass(frozen=True, slots=True)
+class SavedAccount:
+    """The non-secret fields needed to identify an account outside the editor."""
+
+    key: str
+    identifier: str
+    minimum: int | None
+
+    @classmethod
+    def from_draft(cls, draft: UserDraft) -> SavedAccount:
+        name = draft.fields[("identifier",)]
+        spec = USER_FIELD_BY_PATH[("min_paint_charges",)]
+        try:
+            minimum = spec.to_config(draft.fields[spec.path])
+        except TypeError, ValueError:
+            minimum = None
+        return cls(
+            draft.key,
+            name.strip() if isinstance(name, str) else "",
+            minimum if isinstance(minimum, int) and minimum > 0 else None,
+        )
+
+
 @dataclass(slots=True)
 class SaveSnapshot:
     globals: dict[FieldPath, RawValue]

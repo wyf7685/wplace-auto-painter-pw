@@ -9,7 +9,7 @@ from app.schemas.fields import RawValue
 from ...signals import TypedSignal, slot
 from ..persistence import SaveIntent, SaveRequest, SaveResult
 from ..sections import Section
-from ..session import ConfigEditSession
+from ..session import ConfigEditSession, SavedAccount, UserDraft
 from ..validation import ValidationIssue
 from .workers import ConfigLoadThread, ConfigSaveThread
 
@@ -19,6 +19,7 @@ class EditorOperations(QObject):
     loaded = TypedSignal[ConfigLoadThread]()
     saved = TypedSignal[SaveRequest | None, SaveResult, bool, RawValue]()
     credentials_synced = Signal()
+    accounts_changed = TypedSignal[tuple[SavedAccount, ...], bool]()
 
     def __init__(self) -> None:
         super().__init__()
@@ -108,6 +109,9 @@ class EditorOperations(QObject):
         if self.sender() is self._worker:
             self.finish_pending()
 
+    def _publish_accounts(self, users: list[UserDraft], *, reloaded: bool) -> None:
+        self.accounts_changed.emit(tuple(SavedAccount.from_draft(user) for user in users), reloaded)
+
     def finish_pending(self) -> None:
         worker = self._worker
         if worker is None:
@@ -115,9 +119,9 @@ class EditorOperations(QObject):
         worker.wait()
         self._worker = None
         worker.deleteLater()
-        if self._closing:
-            return
         if isinstance(worker, ConfigLoadThread):
+            if self._closing:
+                return
             self.session.adopt_loaded(worker.session, tuple(worker.loaded))
             for section in worker.sections:
                 if section in worker.loaded:
@@ -125,18 +129,24 @@ class EditorOperations(QObject):
                 else:
                     self.load_errors[section] = tr_lazy("config.load.read_failed", path=str(section.config_file))
             self._sync_credentials()
+            if Section.USERS in worker.loaded:
+                self._publish_accounts(self.session.users, reloaded=True)
             self.loaded.emit(worker)
             return
 
         result = worker.result or SaveResult((ValidationIssue(None, (), tr_lazy("config.save.unexpected_failure")),))
+        if Section.USERS in result.saved_scopes:
+            # A completed users write also owns the new identifiers during a synchronous exit drain.
+            self.session.accept_saved_users(worker.snapshot)
+            self._publish_accounts(worker.snapshot.users, reloaded=False)
+        if self._closing:
+            return
         callback, self._callback = self._callback, None
         show_message = self._show_message
         language = None
         if Section.GLOBAL in result.saved_scopes:
             self.session.accept_saved_globals(worker.snapshot)
             language = worker.snapshot.globals[("language",)]
-        if Section.USERS in result.saved_scopes:
-            self.session.accept_saved_users(worker.snapshot)
         self._sync_credentials()
         self.saved.emit(worker.request, result, show_message, language)
         if callback and not self._closing:

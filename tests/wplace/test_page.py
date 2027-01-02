@@ -289,7 +289,7 @@ def test_response_classification_uses_full_body_without_logging_it(captcha_notif
         return "private content" + " " * 400 + "<html>"
 
     async def run() -> None:
-        context = SimpleNamespace(log=SimpleNamespace(debug=messages.append, warning=messages.append))
+        context = SimpleNamespace(log=SimpleNamespace(debug=messages.append, warning=messages.append), progress=None)
         page = WplacePage(cast("Any", context))
         response = SimpleNamespace(ok=False, status=403, headers={}, text=text)
         await page._read_paint_response(cast("Any", response))
@@ -305,7 +305,7 @@ def test_challenge_failure_logs_only_safe_browser_diagnostics(captcha_notify: Mo
     log = SimpleNamespace(debug=messages.append, warning=messages.append, error=messages.append)
 
     async def run() -> None:
-        page = WplacePage(cast("Any", SimpleNamespace(log=log)))
+        page = WplacePage(cast("Any", SimpleNamespace(log=log, progress=None)))
         headers = {"cf-mitigated": "challenge", "cf-ray": "0123456789abcdef-SJC"}
         page._handle_paint_response(cast("Any", SimpleNamespace(status=403, headers=headers)), {})
         captcha_notify.assert_called_once_with(
@@ -350,7 +350,7 @@ def test_challenge_success_ignores_unrelated_failures_and_invalid_ray(captcha_no
     log = SimpleNamespace(debug=messages.append, warning=messages.append, success=messages.append)
 
     async def run() -> None:
-        page = WplacePage(cast("Any", SimpleNamespace(log=log)))
+        page = WplacePage(cast("Any", SimpleNamespace(log=log, progress=None)))
         response = SimpleNamespace(status=403, headers={"cf-ray": "private"})
         page._handle_paint_response(cast("Any", response), {"error": "challenge-required", "tier": 3})
         captcha_notify.assert_called_once()

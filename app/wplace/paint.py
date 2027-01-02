@@ -23,10 +23,12 @@ lazy from app.exception import (
 lazy from app.schemas import TemplateConfig, UserConfig, WplacePixelCoords, WplaceUserInfo
 lazy from app.utils import Highlight
 
+from .progress import WaitReason
 lazy from .credentials import is_token_expired
 lazy from .page import UserContext
 lazy from .paint_input import PAINT_INPUT_HANDLERS
 lazy from .paint_input.common import Pixel
+lazy from .progress import PaintOperation
 lazy from .purchase import process_purchase
 lazy from .resolver import resolve_js
 lazy from .script_data import PaintBatch
@@ -48,6 +50,7 @@ def _construct_paint_batch(base: WplacePixelCoords, pixels: list[Pixel]) -> Pain
 
 class Wait(BaseModel, frozen=True):
     wake_at: float
+    reason: WaitReason
 
 
 class Retry(BaseModel, frozen=True):
@@ -163,6 +166,9 @@ class Painter:
         return pixels[:pixels_to_paint]
 
     async def paint_pixels(self, context: UserContext, user_info: WplaceUserInfo, limit: float) -> bool:
+        progress = context.progress
+        if progress is not None:
+            progress.operation(PaintOperation.CALCULATE_DIFF)
         resolved_js = await resolve_js()
         logger.info(f"Resolved paint functions: {Highlight.apply(resolved_js)}")
 
@@ -176,6 +182,8 @@ class Painter:
                 logger.warning("All selected colors were claimed by other painters, skipping this cycle.")
                 return False
 
+            if progress is not None:
+                progress.operation(PaintOperation.PREPARE_PIXELS)
             pixels = await self.prepare_pixels(
                 [entry for entry in entries if entry.name in claimed],
                 int(min(user_info.charges.count, limit)),
@@ -185,6 +193,8 @@ class Painter:
 
             batch = _construct_paint_batch(base, pixels)
             async with context.open_user_page(batch, resolved_js) as page:
+                if progress is not None:
+                    progress.operation(PaintOperation.PAINT)
                 delay = random.uniform(3, 7)
                 logger.info(f"Waiting for <y>{delay:.2f}</> seconds before painting...")
                 await anyio.sleep(delay)
@@ -211,7 +221,8 @@ class Painter:
 
         user_info = await self.get_user_info(context)
         painted = False
-        if user_info.charges.count >= self.user.min_paint_charges:
+        can_paint = user_info.charges.count >= self.user.min_paint_charges
+        if can_paint:
             painted = await self.paint_pixels(context, user_info, limit)
             if painted:
                 self._user_info_cache = None
@@ -253,6 +264,8 @@ class Painter:
             return "continue"
 
         if painted and self.user.selected_area is not None:
+            if context.progress is not None:
+                context.progress.operation(PaintOperation.CALCULATE_DIFF)
             cropped = self.user.template.crop(self.user.selected_area)
             diff = await calc_template_diff(cropped, include_pixels=False)
             if top := sorted((e for e in diff if e.count), key=lambda e: e.count, reverse=True)[:5]:
@@ -265,7 +278,13 @@ class Painter:
         wakeup_at = datetime.now() + timedelta(seconds=wait_secs)
         logger.info(f"Sleeping for <y>{wait_secs / 60:.2f}</> minutes...")
         logger.info(f"Next paint cycle at <g>{wakeup_at:%Y-%m-%d %H:%M:%S}</>.")
-        return Wait(wake_at=time.monotonic() + wait_secs)
+        reason = WaitReason.INTERVAL
+        if not painted:
+            if can_paint:
+                reason = WaitReason.BLOCKED
+            elif user_info.charges.count < self.user.min_paint_charges:
+                reason = WaitReason.LOW_BALANCE
+        return Wait(wake_at=time.monotonic() + wait_secs, reason=reason)
 
     async def run_cycle(self, context: UserContext, *, first_cycle: bool) -> CycleResult:
         # Limit only the first batch in a fresh context, where a manual challenge can stall submission.

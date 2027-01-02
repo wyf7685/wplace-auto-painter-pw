@@ -1,0 +1,257 @@
+import os
+from collections.abc import Iterator
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
+from qfluentwidgets import Theme, qconfig, setTheme
+
+from app.gui.progress import page as view
+from app.gui.progress.estimates import UNKNOWN, countdown, estimate
+from app.gui.progress.model import AccountStatus
+from app.gui.progress.page import PaintStatusPage, _Field
+from app.i18n import lang, tr
+from app.schemas.wplace import Charges
+lazy from app.wplace.progress import (
+    AccountObservation,
+    PaintOperation,
+    PaintPhase,
+    PaintResources,
+    PaintSessionStats,
+    PaintSnapshot,
+    WaitReason,
+)
+
+_NOW = datetime(2026, 2, 1, 12, 0, tzinfo=UTC)
+
+
+def resources(count: float = 20.25, cooldown: int = 2000, *, pending: bool = False) -> PaintResources:
+    return PaintResources(
+        observation=AccountObservation(
+            id=123,
+            name="Sample",
+            level=4.25,
+            pixels_painted=1220,
+            droplets=37,
+            observed_at=_NOW,
+            charges=Charges.model_validate({"count": count, "max": 100, "cooldownMs": cooldown}),
+        ),
+        pending=pending,
+    )
+
+
+def local(seconds: int) -> str:
+    return (_NOW + timedelta(seconds=seconds)).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def test_fractional_estimate_uses_observation_time_not_monotonic_deadline() -> None:
+    saved = resources()
+    assert estimate(saved, 30, _NOW - timedelta(days=1)) == ("20.25", local(20), local(160))
+    assert estimate(saved, 30, _NOW + timedelta(seconds=1)) == ("20.75", local(20), local(160))
+    assert estimate(saved, 30, _NOW + timedelta(seconds=19.5)) == ("30", tr("progress.reached"), local(160))
+    assert estimate(saved, None, _NOW + timedelta(days=2)) == ("100", UNKNOWN, tr("progress.reached"))
+    assert saved.observation.charges.count == 20.25
+
+
+def test_above_capacity_zero_cooldown_and_unknown_resources() -> None:
+    reached, impossible = tr("progress.reached"), tr("progress.unreachable")
+    assert estimate(resources(120.5, 0), 120, _NOW) == ("120.5", reached, reached)
+    assert estimate(resources(120.5), 121, _NOW + timedelta(days=1)) == ("120.5", impossible, reached)
+    assert estimate(resources(100), 101, _NOW) == ("100", impossible, reached)
+    assert estimate(resources(10, 0), 11, _NOW) == (UNKNOWN, UNKNOWN, UNKNOWN)
+    assert estimate(resources(10, 0), 9, _NOW) == (UNKNOWN, reached, UNKNOWN)
+    assert estimate(resources(10, 0), 110, _NOW) == (UNKNOWN, impossible, UNKNOWN)
+    assert estimate(resources(120, pending=True), 50, _NOW) == (UNKNOWN, UNKNOWN, UNKNOWN)
+    assert estimate(None, 50, _NOW) == (UNKNOWN, UNKNOWN, UNKNOWN)
+    assert countdown(None, 0) == UNKNOWN
+    assert countdown(10.01, 10) == "00:00:01"
+    assert countdown(0, 1) == "00:00:00"
+    assert countdown(90062, 1) == "25:01:01"
+
+
+@pytest.fixture
+def page(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[PaintStatusPage]:
+    monkeypatch.chdir(tmp_path)
+    app = QApplication.instance() or QApplication([])
+    previous = lang.get_language()
+    lang.set_language("en_US")
+    parent = QWidget()
+    layout = QVBoxLayout(parent)
+    widget = PaintStatusPage(parent)
+    layout.addWidget(widget)
+    parent.resize(980, 660)
+    parent.show()
+    app.processEvents()
+    try:
+        yield widget
+    finally:
+        parent.close()
+        parent.deleteLater()
+        app.processEvents()
+        lang.set_language(previous)
+
+
+def value(page: PaintStatusPage, field: _Field) -> str:
+    return page._fields[field].value.accessibleName()
+
+
+def test_read_only_unsaved_accounts_do_not_imply_measurements_or_runs(page: PaintStatusPage) -> None:
+    assert page._empty.isVisible()
+    page.set_accounts([AccountStatus("first", "duplicate", 50), AccountStatus("second", "duplicate", None)])
+    assert value(page, _Field.MEASURED) == UNKNOWN
+    assert value(page, _Field.PIXELS) == UNKNOWN
+    assert "50" in page._fields[_Field.MINIMUM].caption.accessibleName()
+    page._table.setFocus()
+    QTest.keyClick(page._table, Qt.Key.Key_Down)
+    assert page._fields[_Field.MINIMUM].caption.accessibleName() == tr("progress.field.minimum")
+    QTest.keyClick(page._table, Qt.Key.Key_F2)
+    QTest.keyClicks(page._table, "changed")
+    assert page._cell(1, 0).text() == "duplicate"
+    page.set_accounts([AccountStatus("second", "renamed", None), AccountStatus("first", "duplicate", 50)])
+    assert page._table.currentRow() == 0
+    assert page._title.accessibleName() == "renamed"
+    page.set_accounts([AccountStatus("first", "duplicate", 50)])
+    assert page._title.accessibleName() == "duplicate"
+    page.set_accounts([AccountStatus("first", "renamed", 25), AccountStatus("second", "duplicate", 50)], reloaded=True)
+    assert page._title.accessibleName() == "duplicate"
+    assert page._table.currentRow() == 1
+
+
+def test_hidden_minimized_and_stopped_do_not_advance_schedule(
+    page: PaintStatusPage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seconds = 0
+
+    class Clock:
+        @staticmethod
+        def now(_zone: object) -> datetime:
+            return _NOW + timedelta(seconds=seconds)
+
+    monkeypatch.setattr(view, "datetime", Clock)
+    monkeypatch.setattr(view, "monotonic", lambda: 40 + seconds)
+    waiting = PaintSnapshot(
+        identifier="one", minimum=30, phase=PaintPhase.WAITING, reason=WaitReason.RETRY, deadline=50.1
+    )
+    account = AccountStatus("1", "one", 30, waiting, resources(), historical=True)
+    page.set_accounts([account])
+    assert page._timer.isActive()
+    assert value(page, _Field.ACTION) == tr(WaitReason.RETRY.tr_key())
+    assert value(page, _Field.NEXT) == "00:00:11"
+    assert value(page, _Field.MINIMUM) == local(20)
+    assert value(page, _Field.FULL) == local(160)
+    page.hide()
+    assert not page._timer.isActive()
+    seconds = 3
+    page.show()
+    assert value(page, _Field.NEXT) == "00:00:08"
+    assert value(page, _Field.ESTIMATE) == "21.75"
+    page.window().showMinimized()
+    QApplication.processEvents()
+    assert not page._timer.isActive()
+    seconds = 20
+    page.window().showNormal()
+    QApplication.processEvents()
+    assert page._timer.isActive()
+    assert value(page, _Field.NEXT) == "00:00:00"
+    assert value(page, _Field.MINIMUM) == tr("progress.reached")
+    assert page._phase.label.text() == tr("progress.phase.waiting")
+    page.update_account(
+        replace(account, snapshot=PaintSnapshot(identifier="one", minimum=30, phase=PaintPhase.STOPPED))
+    )
+    seconds = 30
+    page._timer.timeout.emit()
+    assert value(page, _Field.NEXT) == page._cell(0, 5).text() == UNKNOWN
+    assert value(page, _Field.ESTIMATE) == "35.25"
+
+
+def test_selection_by_key_summary_and_pending_survive_updates(page: PaintStatusPage) -> None:
+    stats = PaintSessionStats(batches=2, pixels=56, last_pixels=30, last_at=_NOW, purchases=3, retries=2)
+    running = PaintSnapshot(
+        identifier="one", minimum=50, phase=PaintPhase.RUNNING, operation=PaintOperation.PAINT, stats=stats
+    )
+    one = AccountStatus("a", "one", 50, running)
+    two = AccountStatus(
+        "b",
+        "two",
+        20,
+        PaintSnapshot(identifier="two", minimum=20, phase=PaintPhase.QUEUED),
+        resources(pending=True),
+        True,
+    )
+    page.set_accounts([one, two])
+    page.setFocus()
+    QApplication.processEvents()
+    assert page._table.hasFocus()
+    assert page._cell(0, 1).text() == tr("progress.operation.paint")
+    assert value(page, _Field.LAST_PIXELS) == "30"
+    assert value(page, _Field.LAST_AT) == local(0)
+    assert value(page, _Field.PURCHASES) == "3"
+    assert value(page, _Field.RETRIES) == "2"
+    assert [metric.value.text() for metric in page._totals] == ["2", "1", "1", "0", "56"]
+    QTest.keyClick(page._table, Qt.Key.Key_Down)
+    assert page._phase.label.text() == tr("progress.phase.queued")
+    assert tr("progress.historical_pending") in page._cell(1, 2).text()
+    assert value(page, _Field.MEASURED) == "20.25 / 100"
+    assert value(page, _Field.OBSERVED) == local(0)
+    assert value(page, _Field.ESTIMATE) == UNKNOWN
+    lang.set_language("zh_CN")
+    page.retranslate()
+    assert page._table.currentRow() == 1
+    assert page._phase.label.text() == "等待启动"
+    assert page._cell(1, 2).text().startswith("历史 · 待刷新")
+    assert value(page, _Field.ESTIMATE) == UNKNOWN
+    assert value(page, _Field.MINIMUM) == UNKNOWN
+    assert value(page, _Field.FULL) == UNKNOWN
+    failed = replace(one, snapshot=PaintSnapshot(identifier="one", minimum=50, phase=PaintPhase.FAILED, stats=stats))
+    page.update_account(failed)
+    assert [metric.value.text() for metric in page._totals] == ["2", "0", "1", "1", "56"]
+    assert value(page, _Field.MEASURED) == "20.25 / 100"
+    page.set_accounts([replace(two, identifier="renamed"), failed])
+    assert page._table.currentRow() == 0
+    assert "renamed" in page._title.text()
+    page.update_account(replace(two, resources=resources(101), historical=False))
+    assert value(page, _Field.ESTIMATE) == "101"
+    assert page._cell(0, 2).text() == "101 / 100"
+    finished = PaintSnapshot(identifier="two", minimum=20, phase=PaintPhase.FINISHED, stats=stats)
+    page.update_account(replace(two, snapshot=finished, resources=resources(101), historical=False))
+    assert page._phase.label.text() == "本次结束"
+    assert value(page, _Field.NEXT) == UNKNOWN
+    assert value(page, _Field.BATCHES) == "2"
+    assert page._totals[-1].value.text() == "112"
+    page.set_accounts([])
+    assert page._empty.isVisible()
+    assert not page._details.isVisible()
+    assert not page._timer.isActive()
+
+
+def test_theme_language_long_text_and_narrow_layout(page: PaintStatusPage) -> None:
+    name = "<b>Example</b>" * 100
+    page.set_accounts([AccountStatus("a", name, None, resources=resources(120), historical=True)])
+    previous = qconfig.themeMode.value
+    try:
+        page.window().resize(480, 400)
+        for language, theme in (("lzh", Theme.DARK), ("zh_CN", Theme.LIGHT), ("en_US", Theme.DARK)):
+            lang.set_language(language)
+            page.retranslate()
+            setTheme(theme, save=False)
+            QApplication.processEvents()
+            assert page.width() <= 480
+            assert page._table.horizontalScrollBar().maximum() > 0
+            assert page._scroll.verticalScrollBar().maximum() > 0
+            assert page._cell(0, 0).text() == name
+            assert page._title.text().endswith("…")
+            assert page._title.accessibleName().startswith(name)
+            assert page._identity.text() == "Sample   #123"
+            assert tr("progress.historical") in page._cell(0, 2).text()
+            assert page._phase.label.text() == tr("progress.idle")
+            assert value(page, _Field.ESTIMATE) == "120"
+            assert value(page, _Field.MINIMUM) == UNKNOWN
+            assert value(page, _Field.PIXELS) == UNKNOWN
+    finally:
+        setTheme(previous, save=False)

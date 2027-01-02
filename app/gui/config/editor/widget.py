@@ -38,6 +38,7 @@ class ConfigEditorWidget(QWidget):
         self._issue_tracker = IssueTracker()
         self._operations = EditorOperations()
         self.session = self._operations.session
+        self.accounts_changed = self._operations.accounts_changed
         self._operations.started.connect(self._operation_started)
         self._operations.loaded.connect(self._finish_load)
         self._operations.saved.connect(self._finish_save)
