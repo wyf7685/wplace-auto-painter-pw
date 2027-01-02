@@ -296,6 +296,10 @@ def test_status_follows_committed_accounts_and_keeps_the_running_threshold(
     page = window._status_content
     assert page is not None
     assert page._table.rowCount() == 0
+    assert page._open_config_btn.isVisible()
+    page._open_config_btn.click()
+    assert window.stackedWidget.currentWidget() is window.config_page
+    window.switchTo(window.status_page)
     editor.global_form.set_value(("language",), "en_US")
     const.GLOBAL_CONFIG_FILE.mkdir()
     assert _save_result(editor, lambda: editor.request_save(show_message=False)).saved_scopes == {Section.USERS}

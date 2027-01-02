@@ -206,7 +206,11 @@ class MainWindow(FluentWindow):
     @override
     def switchTo(self, interface: QWidget) -> None:
         if interface is self.status_page and self._status_content is None:
-            self._status_content = PaintStatusPage(self.status_page)
+            self._status_content = PaintStatusPage(
+                self.status_page,
+                on_open_config=self.goto_config_page,
+                on_open_logs=self.goto_logs_page,
+            )
             layout = self.status_page.layout()
             assert isinstance(layout, QVBoxLayout)
             layout.addWidget(self._status_content, 1)

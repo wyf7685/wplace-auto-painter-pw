@@ -247,11 +247,159 @@ def test_theme_language_long_text_and_narrow_layout(page: PaintStatusPage) -> No
             assert page._cell(0, 0).text() == name
             assert page._title.text().endswith("…")
             assert page._title.accessibleName().startswith(name)
-            assert page._identity.text() == "Sample   #123"
+            assert page._identity.text() == "Sample · #123"
             assert tr("progress.historical") in page._cell(0, 2).text()
+            assert page._freshness.isVisible()
+            assert page._freshness.label.text() == tr("progress.historical")
+            assert page._freshness.toolTip() == tr("progress.historical_hint")
+            assert page._fields[_Field.MEASURED].caption.accessibleName() == tr("progress.field.measured")
             assert page._phase.label.text() == tr("progress.idle")
             assert value(page, _Field.ESTIMATE) == "120"
             assert value(page, _Field.MINIMUM) == UNKNOWN
             assert value(page, _Field.PIXELS) == UNKNOWN
     finally:
         setTheme(previous, save=False)
+
+
+def test_header_width_zero_summary_tones_and_action_shortcuts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    app = QApplication.instance() or QApplication([])
+    previous = lang.get_language()
+    lang.set_language("en_US")
+    opened: list[str] = []
+    parent = QWidget()
+    layout = QVBoxLayout(parent)
+    widget = PaintStatusPage(
+        parent,
+        on_open_config=lambda: opened.append("config"),
+        on_open_logs=lambda: opened.append("logs"),
+    )
+    layout.addWidget(widget)
+    parent.resize(980, 660)
+    parent.show()
+    app.processEvents()
+    try:
+        assert widget._open_config_btn.isVisible()
+        widget._open_config_btn.click()
+        assert opened == ["config"]
+        # Zero counters stay muted rather than displaying red/amber/blue zeros.
+        for metric in widget._totals[1:4]:
+            assert "#ff57606a" in metric.value.styleSheet().lower() or "#ff9ca3af" in metric.value.styleSheet().lower()
+
+        long_name = "never-run-account-with-a-fairly-long-identifier-string-here"
+        failed = AccountStatus(
+            "f",
+            "failed-one",
+            20,
+            PaintSnapshot(identifier="failed-one", minimum=20, phase=PaintPhase.FAILED),
+            resources(pending=True),
+            False,
+        )
+        queued = AccountStatus(
+            "q",
+            long_name,
+            50,
+            PaintSnapshot(identifier=long_name, minimum=50, phase=PaintPhase.QUEUED),
+            None,
+            False,
+        )
+        widget.set_accounts([queued, failed])
+        app.processEvents()
+        # Hidden identity must not reserve half the header width against a long account title.
+        assert not widget._identity.isVisible()
+        assert widget._title.text() == long_name
+        assert widget._phase._tone == "warning"
+        assert not widget._logs_btn.isVisible()
+        assert (
+            "#ff912018" in widget._totals[3].value.styleSheet().lower()
+            or "#fffecdd3" in widget._totals[3].value.styleSheet().lower()
+        )
+
+        widget._table.setCurrentCell(1, 0)
+        app.processEvents()
+        assert widget._logs_btn.isVisible()
+        assert widget._freshness.isVisible()
+        assert widget._freshness.toolTip() == tr("progress.pending_hint")
+        widget._logs_btn.click()
+        assert opened == ["config", "logs"]
+    finally:
+        parent.close()
+        parent.deleteLater()
+        app.processEvents()
+        lang.set_language(previous)
+
+
+def test_sorting_ctrl_click_scroll_reset_and_truncation_tooltips(page: PaintStatusPage) -> None:
+    running = AccountStatus(
+        "a",
+        "alpha",
+        20,
+        PaintSnapshot(identifier="alpha", minimum=20, phase=PaintPhase.RUNNING, operation=PaintOperation.VERIFY),
+        resources(10),
+        False,
+    )
+    failed = AccountStatus(
+        "b",
+        "beta-with-a-very-long-account-identifier-that-will-definitely-overflow",
+        20,
+        PaintSnapshot(
+            identifier="beta-with-a-very-long-account-identifier-that-will-definitely-overflow",
+            minimum=20,
+            phase=PaintPhase.FAILED,
+        ),
+        resources(90),
+        False,
+    )
+    idle = AccountStatus("c", "gamma", 20, None, None, False)
+    page.set_accounts([running, failed, idle])
+    QApplication.processEvents()
+
+    # Short cells must not show redundant tooltips; truncated cells do.
+    assert page._cell(0, 0).toolTip() == ""
+    assert page._cell(1, 0).toolTip().startswith("<qt>beta-with-a-very-long")
+
+    # Ctrl+Click on the selected row must keep visual selection synchronized with the details panel.
+    index = page._table.model().index(0, 0)
+    rect = page._table.visualRect(index)
+    QTest.mouseClick(
+        page._table.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ControlModifier, rect.center()
+    )
+    QApplication.processEvents()
+    assert page._table.currentRow() == 0
+    assert [idx.row() for idx in page._table.selectionModel().selectedRows()] == [0]
+
+    # Sorting by Action / reason places Failed before Running and keeps selection on alpha; third click restores order.
+    page._toggle_sort(1)
+    assert [a.key for a in page._accounts] == ["b", "a", "c"]
+    current = page._current()
+    assert current is not None
+    assert current.key == "a"
+    page._toggle_sort(1)
+    assert [a.key for a in page._accounts] == ["c", "a", "b"]
+    page._toggle_sort(1)
+    assert [a.key for a in page._accounts] == ["a", "b", "c"]
+
+    # Sorting numeric column keeps missing observations at the bottom in both directions.
+    page._toggle_sort(2)
+    assert [a.key for a in page._accounts] == ["a", "b", "c"]
+    page._toggle_sort(2)
+    assert [a.key for a in page._accounts] == ["b", "a", "c"]
+
+    # Manual column width resize is respected on subsequent window resizes and updates tooltips.
+    page._table.setColumnWidth(1, 60)
+    QApplication.processEvents()
+    assert page._user_resized_columns
+    assert page._cell(1, 1).toolTip() == f"<qt>{tr('progress.operation.verify')}</qt>"
+    page.window().resize(1040, 660)
+    QApplication.processEvents()
+    assert page._table.columnWidth(1) == 60
+
+    # Switching accounts resets the details scroll bar to the top.
+    page.window().resize(520, 420)
+    QApplication.processEvents()
+    sb = page._scroll.verticalScrollBar()
+    assert sb.maximum() > 0
+    sb.setValue(sb.maximum())
+    page._table.setCurrentCell(0, 0)
+    QApplication.processEvents()
+    assert sb.value() == 0
