@@ -187,8 +187,7 @@ class WplacePage:
         try:
             self.check_document()
             self._submit_started = True
-            if self._progress is not None:
-                self._progress.dispatch(PaintOperation.SUBMIT)
+            self._progress.dispatch(PaintOperation.SUBMIT)
             await handle.evaluate("(element) => element.runSubmit()")
         finally:
             await handle.dispose()
@@ -204,8 +203,7 @@ class WplacePage:
             return
         self._challenge_started = time.monotonic()
         self.has_captcha = True
-        if self._progress is not None:
-            self._progress.operation(PaintOperation.VERIFY)
+        self._progress.operation(PaintOperation.VERIFY)
         self.log.warning("Captcha detected after triggering submit, manual intervention is required")
         toast.notify(
             APP_NAME_HUMAN_READABLE,
@@ -262,7 +260,7 @@ class WplacePage:
                 self._submit_succeeded = True
                 self.has_captcha = False
                 self._finish_challenge("submit succeeded")
-                if confirmed and self._progress is not None:
+                if confirmed:
                     self._progress.submitted(self._target_count)
             case "submit-error":
                 if self.has_captcha and message != "Error: Challenge verification not completed":

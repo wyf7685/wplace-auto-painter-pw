@@ -13,6 +13,18 @@ from app.wplace.paint import Retry, Wait
 from app.wplace.progress import PaintPhase, PaintSnapshot, WaitReason
 
 
+def test_progress_does_not_leak_between_runs_of_the_same_account() -> None:
+    user = cast("Any", SimpleNamespace(identifier="one", min_paint_charges=10))
+    events: list[PaintSnapshot] = []
+    first = session.UserSession(user, on_progress=events.append)
+    first.progress.submitted(3)
+    session.UserSession(user).progress.submitted(7)
+    second = session.UserSession(user, on_progress=events.append)
+    second.progress.waiting(WaitReason.RETRY, 145)
+
+    assert [(s.stats.pixels, s.stats.retries) for s in events] == [(3, 0), (0, 1)]
+
+
 @pytest.mark.parametrize(("cleanup", "remaining"), [(8, 52), (75, 0)])
 def test_session_reuses_context_and_counts_cleanup_towards_wait(
     monkeypatch: pytest.MonkeyPatch, cleanup: int, remaining: int

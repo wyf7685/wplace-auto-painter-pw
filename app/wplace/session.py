@@ -16,33 +16,28 @@ class UserSession:
     def __init__(self, user: UserConfig, *, on_progress: ProgressCallback | None = None) -> None:
         self.user = user
         self.painter = Painter(user)
-        self.progress = PaintProgress(user, on_progress) if on_progress is not None else None
+        self.progress = PaintProgress.create(user, on_progress)
 
     async def run(self) -> None:
         try:
             await self._run_loop()
         except anyio.get_cancelled_exc_class():
-            if self.progress is not None:
-                self.progress.publish(PaintPhase.STOPPED)
+            self.progress.publish(PaintPhase.STOPPED)
             raise
         except Exception:
-            if self.progress is not None:
-                self.progress.publish(PaintPhase.FAILED)
+            self.progress.publish(PaintPhase.FAILED)
             raise
         else:
-            if self.progress is not None:
-                self.progress.publish(PaintPhase.FINISHED)
+            self.progress.publish(PaintPhase.FINISHED)
 
     async def _run_loop(self) -> None:
         while True:
-            if self.progress is not None:
-                self.progress.publish(PaintPhase.STARTING)
+            self.progress.publish(PaintPhase.STARTING)
             async with UserContext.create(self.user, progress=self.progress) as context:
                 result = await self.painter.run_cycle(context, first_cycle=True)
                 if result == "continue":
                     delay = random.uniform(0.5, 2.5)
-                    if self.progress is not None:
-                        self.progress.waiting(WaitReason.INTERVAL, time.monotonic() + delay)
+                    self.progress.waiting(WaitReason.INTERVAL, time.monotonic() + delay)
                     await anyio.sleep(delay)
                     while result == "continue":
                         result = await self.painter.run_cycle(context, first_cycle=False)
@@ -50,7 +45,6 @@ class UserSession:
                     return
                 deadline = result.retry_at if isinstance(result, Retry) else result.wake_at
 
-            if self.progress is not None:
-                self.progress.waiting(WaitReason.RETRY if isinstance(result, Retry) else result.reason, deadline)
+            self.progress.waiting(WaitReason.RETRY if isinstance(result, Retry) else result.reason, deadline)
             # RetryableError deadlines use time.monotonic(), not the event loop's clock epoch.
             await anyio.sleep(max(0.0, deadline - time.monotonic()))

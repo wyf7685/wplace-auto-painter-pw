@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Literal, override
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
@@ -79,9 +79,53 @@ class PaintSnapshot(BaseModel, frozen=True):
 
 
 type ProgressCallback = Callable[[PaintSnapshot], None]
+type _DispatchOperation = Literal[PaintOperation.SUBMIT, PaintOperation.PURCHASE]
 
 
 class PaintProgress:
+    """The default observer ignores all events and can be shared across sessions."""
+
+    __slots__ = ()
+
+    @staticmethod
+    def create(user: UserConfig, callback: ProgressCallback | None) -> PaintProgress:
+        if callback is None:
+            return NO_PROGRESS
+        return _ReportingPaintProgress(user, callback)
+
+    def publish(
+        self,
+        phase: PaintPhase,
+        *,
+        operation: PaintOperation | None = None,
+        reason: WaitReason | None = None,
+        deadline: float | None = None,
+    ) -> None:
+        pass
+
+    def operation(self, operation: PaintOperation) -> None:
+        pass
+
+    def waiting(self, reason: WaitReason, deadline: float) -> None:
+        pass
+
+    def observe(self, info: WplaceUserInfo) -> None:
+        pass
+
+    def dispatch(self, operation: _DispatchOperation) -> None:
+        pass
+
+    def submitted(self, targets: int) -> None:
+        pass
+
+    def purchased(self) -> None:
+        pass
+
+
+NO_PROGRESS = PaintProgress()
+
+
+class _ReportingPaintProgress(PaintProgress):
     """One session's observer. Only immutable projections cross the callback boundary."""
 
     def __init__(self, user: UserConfig, callback: ProgressCallback) -> None:
@@ -91,6 +135,7 @@ class PaintProgress:
         self._resources: PaintResources | None = None
         self._stats = PaintSessionStats()
 
+    @override
     def publish(
         self,
         phase: PaintPhase,
@@ -112,14 +157,17 @@ class PaintProgress:
             )
         )
 
+    @override
     def operation(self, operation: PaintOperation) -> None:
         self.publish(PaintPhase.RUNNING, operation=operation)
 
+    @override
     def waiting(self, reason: WaitReason, deadline: float) -> None:
         if reason is WaitReason.RETRY:
             self._stats = self._stats.model_copy(update={"retries": self._stats.retries + 1})
         self.publish(PaintPhase.WAITING, reason=reason, deadline=deadline)
 
+    @override
     def observe(self, info: WplaceUserInfo) -> None:
         if self._resources is not None and self._resources.observation.id != info.id:
             self._stats = PaintSessionStats()
@@ -136,12 +184,14 @@ class PaintProgress:
         )
         self.operation(PaintOperation.READ_ACCOUNT)
 
-    def dispatch(self, operation: Literal[PaintOperation.SUBMIT, PaintOperation.PURCHASE]) -> None:
+    @override
+    def dispatch(self, operation: _DispatchOperation) -> None:
         # Losing the response cannot establish that the server did not apply the request.
         if self._resources is not None:
             self._resources = self._resources.model_copy(update={"pending": True})
         self.operation(operation)
 
+    @override
     def submitted(self, targets: int) -> None:
         self._stats = self._stats.model_copy(
             update={
@@ -153,6 +203,7 @@ class PaintProgress:
         )
         self.operation(PaintOperation.SUBMIT)
 
+    @override
     def purchased(self) -> None:
         self._stats = self._stats.model_copy(update={"purchases": self._stats.purchases + 1})
         self.operation(PaintOperation.PURCHASE)

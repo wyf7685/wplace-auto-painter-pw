@@ -456,7 +456,7 @@ def test_interrupted_purchase_refreshes_balance_before_another_decision(
     user.auto_purchase = PurchaseChargeConfig(type="charges")
     user.min_paint_charges = 50
     events: list[PaintSnapshot] = []
-    progress = PaintProgress(user, events.append)
+    progress = PaintProgress.create(user, events.append)
     painter = paint_module.Painter(user)
     monkeypatch.setattr(paint_module, "is_token_expired", lambda _: False)
     browser.response.text.side_effect = [json.dumps(json.loads(_USER_INFO) | {"droplets": 500}), _USER_INFO]
@@ -671,7 +671,7 @@ def test_observation_survives_cache_hit_and_later_credential_failure(browser: Si
     browser.save.side_effect = PermissionError("locked")
 
     async def run() -> None:
-        async with UserContext.create(user, progress=PaintProgress(user, events.append)) as context:
+        async with UserContext.create(user, progress=PaintProgress.create(user, events.append)) as context:
             first = await painter.get_user_info(context)
             original = events[-1].resources
             assert original is not None
@@ -699,7 +699,7 @@ def test_confirmed_side_effect_keeps_original_resources_until_fresh_identity(
     user = _user()
     user.min_paint_charges = 12
     events: list[PaintSnapshot] = []
-    progress = PaintProgress(user, events.append)
+    progress = PaintProgress.create(user, events.append)
 
     async def run() -> None:
         async with UserContext.create(user, progress=progress) as context:
@@ -754,7 +754,7 @@ def test_progress_does_not_confirm_input_http_or_challenge_completion(
     monkeypatch.setattr("app.wplace.page.page.toast.notify", Mock())
 
     async def run() -> None:
-        async with UserContext.create(user, progress=PaintProgress(user, events.append)) as context:
+        async with UserContext.create(user, progress=PaintProgress.create(user, events.append)) as context:
             await context.fetch_user_info()
 
             async def dispatch() -> None:
@@ -891,7 +891,7 @@ def test_cleanup_failure_keeps_paint_success_and_refreshes_user_info(
     events: list[PaintSnapshot] = []
 
     async def run() -> None:
-        async with UserContext.create(user, progress=PaintProgress(user, events.append)) as context:
+        async with UserContext.create(user, progress=PaintProgress.create(user, events.append)) as context:
             assert await painter.run_cycle(context, first_cycle=False) == "continue"
             assert (await painter.get_user_info(context)).charges.count == 29
             assert events[-1].resources is not None

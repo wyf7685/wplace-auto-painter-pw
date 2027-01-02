@@ -23,12 +23,11 @@ lazy from app.exception import (
 lazy from app.schemas import TemplateConfig, UserConfig, WplacePixelCoords, WplaceUserInfo
 lazy from app.utils import Highlight
 
-from .progress import WaitReason
+from .progress import PaintOperation, WaitReason
 lazy from .credentials import is_token_expired
 lazy from .page import UserContext
 lazy from .paint_input import PAINT_INPUT_HANDLERS
 lazy from .paint_input.common import Pixel
-lazy from .progress import PaintOperation
 lazy from .purchase import process_purchase
 lazy from .resolver import resolve_js
 lazy from .script_data import PaintBatch
@@ -167,8 +166,7 @@ class Painter:
 
     async def paint_pixels(self, context: UserContext, user_info: WplaceUserInfo, limit: float) -> bool:
         progress = context.progress
-        if progress is not None:
-            progress.operation(PaintOperation.CALCULATE_DIFF)
+        progress.operation(PaintOperation.CALCULATE_DIFF)
         resolved_js = await resolve_js()
         logger.info(f"Resolved paint functions: {Highlight.apply(resolved_js)}")
 
@@ -182,8 +180,7 @@ class Painter:
                 logger.warning("All selected colors were claimed by other painters, skipping this cycle.")
                 return False
 
-            if progress is not None:
-                progress.operation(PaintOperation.PREPARE_PIXELS)
+            progress.operation(PaintOperation.PREPARE_PIXELS)
             pixels = await self.prepare_pixels(
                 [entry for entry in entries if entry.name in claimed],
                 int(min(user_info.charges.count, limit)),
@@ -193,8 +190,7 @@ class Painter:
 
             batch = _construct_paint_batch(base, pixels)
             async with context.open_user_page(batch, resolved_js) as page:
-                if progress is not None:
-                    progress.operation(PaintOperation.PAINT)
+                progress.operation(PaintOperation.PAINT)
                 delay = random.uniform(3, 7)
                 logger.info(f"Waiting for <y>{delay:.2f}</> seconds before painting...")
                 await anyio.sleep(delay)
@@ -264,8 +260,7 @@ class Painter:
             return "continue"
 
         if painted and self.user.selected_area is not None:
-            if context.progress is not None:
-                context.progress.operation(PaintOperation.CALCULATE_DIFF)
+            context.progress.operation(PaintOperation.CALCULATE_DIFF)
             cropped = self.user.template.crop(self.user.selected_area)
             diff = await calc_template_diff(cropped, include_pixels=False)
             if top := sorted((e for e in diff if e.count), key=lambda e: e.count, reverse=True)[:5]:
